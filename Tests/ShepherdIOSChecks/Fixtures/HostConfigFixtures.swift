@@ -27,16 +27,37 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-agents-profiles", hosts: FixtureData.configuredHosts(), routes: [.settings(.agents)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-mcp", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings),
-            // Tools' Extensions: the pi extensions added in Shepherd or copied from the host's pi, each with its switch.
-            FixtureScreen(name: "settings-extensions", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            // Tools' foot (SplitTools): how the agent uses the servers, and Shepherd's tools for every harness.
+            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+                          prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // A host that predates `harnesses.v1` keeps pi's extensions and switches on Tools and Agents.
+            FixtureScreen(name: "settings-tools-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
+                          routes: [.settings(.tools)], tab: .settings, prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            FixtureScreen(name: "settings-agents-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
+                          routes: [.settings(.agents)], tab: .settings),
+            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, Context and tools, Subagents.
+            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
+                          prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // "subagent" (SplitPhoneSearch): Pi's switches, Agents' Profiles (not on Kestrel yet), a space's profiles.
+            FixtureScreen(name: "settings-search-subagent", hosts: FixtureData.configuredHosts(), routes: [.settings(.root)], tab: .settings,
+                          prepare: { app in app.navigator.settingsSelection.searchQuery = "subagent" },
+                          verify: { _ in
+                              let hits = SettingsSearch.hits(for: "subagent", showsHooks: true).map { "\($0.page.title): \($0.rows.joined(separator: ", "))" }
+                              let expected = ["Agents: Profiles", "Pi: Native subagents, Show subagent runs", "Spaces: Subagent profiles"]
+                              FixtureCheck.report(Set(hits) == Set(expected)
+                                  ? "FIXTURE CHECK ok: settings search lists each page's own subagent rows"
+                                  : "FIXTURE CHECK FAILED: settings search found \(hits)")
+                          }),
+            // Pi's Extensions: the pi extensions added in Shepherd or copied from the host's pi, each with its switch.
+            FixtureScreen(name: "settings-extensions", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // Its two dialogs: Add from a Git repository, and Remove…'s confirmation.
-            FixtureScreen(name: "settings-extensions-add", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-extensions-add", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { app in
                               await TriggerFlowCheck.scrollDown(holding: nil)
                               SettingsStore.of(app.hosts).addingExtension = true
                           }),
-            FixtureScreen(name: "settings-extensions-remove", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-extensions-remove", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { app in
                               await TriggerFlowCheck.scrollDown(holding: nil)
                               SettingsStore.of(app.hosts).removingExtension = HostExtension(

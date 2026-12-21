@@ -365,8 +365,8 @@ public enum SpaceConfigurationSection: String, Identifiable, Codable, Sendable {
         switch self {
         case .skills: "Skills"
         case .extensions: "Extensions"
-        case .prompts: "Slash commands"
-        case .agents: "Subagents"
+        case .prompts: "Prompt templates"
+        case .agents: "Subagent profiles"
         case .mcp: "MCP servers"
         }
     }
@@ -378,8 +378,8 @@ public enum SpaceConfigurationSection: String, Identifiable, Codable, Sendable {
         switch value {
         case "Skills": self = .skills
         case "Extensions": self = .extensions
-        case "Slash commands": self = .prompts
-        case "Subagents": self = .agents
+        case "Slash commands", "Prompt templates": self = .prompts
+        case "Subagents", "Subagent profiles": self = .agents
         case "MCP servers": self = .mcp
         default:
             guard let section = Self(rawValue: value) else {

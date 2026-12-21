@@ -383,7 +383,7 @@
     when their pull request merges (missing from an older host: off). `hostSettings.subThreads.v1`
     adds Threads can start threads and Where they work (`threadsStartThreads`, `subThreadPlace`;
     missing from an older host: off and the same checkout).
-  - `hostInventory` (`hostInventory.v1`): read-only, what the host's Settings ▸ Tools (MCP), Agents ▸ Subagents and
+  - `hostInventory` (`hostInventory.v1`): read-only, what the host's Settings ▸ Tools (MCP), Agents ▸ Profiles and
     Harnesses (sign-in) show (`RemoteHostInventoryRequest`: `mcp`, `subagents`, `subagent(file:)`,
     `providers`, `extensions`), answered by the host through `HostStores`. A sign-in column in words that name no machine ("Not
     signed in", "Expired"; an older host's "Sign in on the Mac" reads as the state alone),
@@ -418,7 +418,7 @@
     the capability refuses before sending. The additive
     `goalCrossProviderEvaluation` is legacy: false when missing/null, always false from current
     hosts, and its change is ignored. Both clients disclose that scope
-  - `hostExtensions` (`hostExtensions.v1`): the host's pi extensions, as Settings ▸ Tools ▸
+  - `hostExtensions` (`hostExtensions.v1`): the host's pi extensions, as Settings ▸ Pi ▸
     Extensions lists them. `hostInventory(.extensions)` answers `[HostExtension]` (id = the copy's
     place in the host's pi home, name, the Mac's subtitle words, on, pi's failure reason, whether it was
     added in Shepherd, and `support`, works or partly, with `supportDetail`); `hostConfig` takes `extensionSetEnabled(destination:on:)`,

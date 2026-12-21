@@ -254,7 +254,7 @@ to 0–100, cuts words short, masks the provider's own key out of them, and drop
 or takes more than 10 seconds. Sign-in reads usage when it opens; a paired device's provider list
 reads it again once it is five minutes old. Shepherd reads no provider's usage itself: Anthropic's and OpenAI Codex's come from
 `Extensions/shepherd-usage.mjs`, a provider extension like any other that only the bridge loads
-(Settings ▸ Tools ▸ Built in ▸ Subscription usage; `SHEPHERD_USAGE_EXTENSION=1` switches it on). A
+(Settings ▸ Pi ▸ Subscriptions ▸ Subscription usage; `SHEPHERD_USAGE_EXTENSION=1` switches it on). A
 usage request also lists each saved account that isn't active (`accounts`); the hook gets that
 account's stored credential as it is, never refreshed, and a reading and `email` it returns are
 saved with the account. Rows show the fullest window and the balance
@@ -391,7 +391,7 @@ a server on Search as `codemode`: scripts call its tools without loading them. W
 turn it off), `shepherd-status.ts` turns `tool_search` on and says so in a rule line, and pi's search loads `codemode`
 tools as well, so they stay reachable.
 
-Settings ▸ Agents ▸ Context ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
+Settings ▸ Pi ▸ Context and tools ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
 writes `codemode.enabled` in the host's Pi home under Pi's settings lock. A space's
 Project `settings.json` in `.shepherd` or `.pi` can override it. `shepherd-status.ts` uses Pi's `createCodemodeExtension` factory
 with `models: false` and `mode: "on"`. It caps each script at five minutes and 128 nested tool calls.
@@ -413,7 +413,7 @@ What pi's MCP adds to a launch is `/mcp` (over RPC it answers with this thread's
 (codemode)`), a server section in the system prompt, `tool_search` where codemode is off, and `<home>/mcp-auth.json` for
 sign-ins. A space's `.shepherd/mcp.json` is read too (a project's `.pi/mcp.json` never is). `llama.cpp`, the
 fourth built-in, is a provider pi has always shipped and stays; `/llama` still does nothing over RPC and
-the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone, a host's
+the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone for a host that predates `harnesses.v1`, a host's
 `hostSettings`) ignore the `builtin:` entries.
 `Tests/Extensions/builtin-extensions.canary.test.mjs` pins pi's side of the home's switch, so a pi that renames
 it or loads the built-ins anyway fails before a release, and

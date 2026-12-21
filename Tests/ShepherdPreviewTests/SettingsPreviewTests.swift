@@ -23,9 +23,10 @@ struct SettingsPreviewTests {
         workspace.vm.settingsSection = section
         // Tall enough for the whole page.
         let height: CGFloat = switch section {
-        case .pi: 3000
+        case .pi: 4600
         case .keyboard: 2400
-        case .general, .agents, .tools: 1400
+        case .general, .tools: 1400
+        case .agents: 900
         case .worktrees: 1000
         case .appearance: 1800
         default: 900
@@ -35,7 +36,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Tools ▸ Extensions and Sign-in once pi has loaded the extensions: what each adds, how far it
+    /// Pi's Extensions and Sign-in once pi has loaded the extensions: what each adds, how far it
     /// works in Shepherd, and the provider row naming the extension it came from.
     func extensionSupportAndProviderSources() async throws {
         let workspace = try PreviewWorkspace()
@@ -55,7 +56,7 @@ struct SettingsPreviewTests {
         auth.balances = ["deepseek": PiBalance(amount: 110, currency: "CNY"), "openai": PiBalance(amount: 18.4, currency: "USD", label: "Credit")]
         for section in [SettingsSection.tools, .pi] {
             workspace.vm.settingsSection = section
-            try await Preview.render("settings-\(section.rawValue)-extension-support", size: CGSize(width: 1280, height: section == .tools ? 1400 : 1500)) {
+            try await Preview.render("settings-\(section.rawValue)-extension-support", size: CGSize(width: 1280, height: section == .tools ? 1400 : 4600)) {
                 SettingsView(vm: workspace.vm)
             }
         }
@@ -184,21 +185,21 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Agents ▸ Context, at the defaults (pi's own compaction, trimming and deferring on) and chosen (80%,
-    /// both off), each in light and dark at text scale 1 and 1.3, where the subtitles wrap.
+    /// Pi ▸ Context and tools, at the defaults (pi's own compaction, trimming and deferring on) and chosen (80%,
+    /// all off), each in light and dark at text scale 1 and 1.3, where the subtitles wrap; the whole Pi page.
     @Test(arguments: [(false, "settings-agents-context"), (true, "settings-agents-context-chosen")])
     func settingsAgentsContext(chosen: Bool, surface: String) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .agents
+        workspace.vm.settingsSection = .pi
         if chosen {
             workspace.settings.compactAtPercent = 80
             workspace.settings.trimToolOutput = false
             workspace.settings.deferTools = false
             workspace.settings.codemode = false
         }
-        // Tall enough that the last row still shows at text scale 1.3, where the subtitles wrap to four lines.
-        try await Preview.renderMatrix(surface, size: CGSize(width: 1280, height: 1750)) {
+        // Tall enough that the last row still shows at text scale 1.3, where the subtitles wrap.
+        try await Preview.renderMatrix(surface, size: CGSize(width: 1280, height: 5600)) {
             SettingsView(vm: workspace.vm)
         }
     }

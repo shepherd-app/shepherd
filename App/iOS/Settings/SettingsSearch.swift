@@ -1,11 +1,13 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdProtocol
 
 // Settings search (MobileSettings): over page and row titles, like the Mac's. A hit opens its
 // page; row hits can't deep-link to the row, so they open the page too.
 
 enum SettingsSearch {
-    /// The row titles each page draws, as it draws them.
+    /// The row titles each page draws, as it draws them on a host with harnesses (SplitPhone): pi's own settings on Pi,
+    /// Shepherd's on Tools and Agents.
     static let rows: [SettingsPage: [String]] = [
         .general: ["Questions and approvals", "Failures", "Finished work",
                    "Only when I’m away from my Mac", "Live Activities",
@@ -14,25 +16,25 @@ enum SettingsSearch {
         .models: ["Model", "Thinking", "Speed",
                   "Text generation model", "Image reading model"],
         .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
-                  "Compact at", "Concurrency", "Subagent context", "Subagent thinking",
                   "Profiles", "New profile", "Restore defaults"],
         .instructions: ["Shepherd’s AGENTS.md", "System prompt", "History", "Restore", "Save", "Files"],
         .skills: ["Installed", "Update", "Updating", "Add from repo", "Search skills.sh",
                   "View on skills.sh", "Use it", "Show in the / menu", "Update automatically",
                   "Repository", "SKILL.md", "Select all new", "Install"],
-        .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
-                 "Commands in the / menu", "Built in", "Use them",
-                 "Extensions", "Add from Git"],
-        .pi: ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use",
-              "API keys", "Add an API key", "Custom providers"],
+        .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json", "Shepherd tools",
+                 "Terminals and agent tools", "Diff review", "Browser", "Design references"],
+        .pi: ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use", "Subscription usage",
+              "API keys", "Add an API key", "Custom providers", "Extensions", "Add from Git", "Commands in the / menu",
+              "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
+              "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context"],
         .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
                    "API keys", "Add an API key", "Remove"],
         .hooks: ["Add hook", "Sources", "Files a Mac reads hooks from", "When", "Command",
                  "Time limit", "Matches", "Runs", "Output", "Shown in the thread",
                  "While it runs", "Show", "Status while it runs", "Delete hook",
                  "Read Claude Code hooks", "Read Codex hooks"],
-        .spaces: ["Spaces", "Resources", "Skills, extensions and MCP servers",
-                  "Instructions", "Extensions", "MCP servers", "Organize spaces"],
+        .spaces: ["Spaces", "Instructions", "Skills", "Prompt templates", "MCP servers", "Subagent profiles",
+                  "Pi settings", "Extensions", "Organize spaces"],
         .git: ["Base branch", "Fetch before creating", "Draft commit messages",
                "Deleting a worktree agent", "Close threads when their pull request merges", "Worktree"],
         .apps: ["Run", "Stop", "Restart", "Output", "Command", "Folder", "Quick action", "Agents can start it"],
@@ -44,20 +46,49 @@ enum SettingsSearch {
                        "Open Instructions"],
     ]
 
-    /// What Models draws on a host that predates `harnesses.v1`, where the providers haven't moved to Pi.
-    static let legacyModelRows = ["Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
-                                  "API keys", "Add an API key", "Custom providers"]
+    /// What a page draws on a host that predates `harnesses.v1`, where it differs: the providers stay on Models, and Agents
+    /// and Tools keep pi's settings.
+    static let legacyRows: [SettingsPage: [String]] = [
+        .models: ["Model", "Thinking", "Speed", "Text generation model", "Image reading model",
+                  "Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
+                  "API keys", "Add an API key", "Custom providers"],
+        .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
+                  "Compact at", "Concurrency", "Subagent context", "Subagent thinking",
+                  "Profiles", "New profile", "Restore defaults"],
+        .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
+                 "Commands in the / menu", "Built in", "Use them",
+                 "Extensions", "Add from Git"],
+    ]
+
+    /// Words a row is found by besides its title, where people search for one its title doesn't say.
+    static let keywords: [String: [String]] = ["Profiles": ["subagent"]]
+
+    /// The line under a hit that needs one (SplitPhoneSearch): what a harness that is on doesn't run yet, or where a space's
+    /// row is.
+    static func note(for row: String, on page: SettingsPage, harnesses: [HostSettings.Harness]) -> String? {
+        switch (page, row) {
+        case (.agents, "Profiles"): HarnessSupport.note(.subagentProfiles, among: harnesses)
+        case (.spaces, "Subagent profiles"): "In each space"
+        default: nil
+        }
+    }
 
     /// The pages with a hit, each with its matching rows (empty when only the page's title did). Pi and Kestrel only where a host
-    /// offers harnesses; without one, Models keeps the providers.
-    static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true) -> [(page: SettingsPage, rows: [String])] {
+    /// offers harnesses; without one, Models keeps the providers and Agents and Tools pi's settings.
+    /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`).
+    static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil) -> [(page: SettingsPage, rows: [String])] {
+        let harnessLayout = harnessLayout ?? showsHarnesses
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .hooks || showsHooks else { return nil }
             guard showsHarnesses || (page != .pi && page != .kestrel) else { return nil }
-            let pageRows = rows[page, default: []] + (page == .models && !showsHarnesses ? legacyModelRows : [])
-            let rows = pageRows.filter { $0.localizedCaseInsensitiveContains(query) }
+            // Models keeps the providers only where no host offers harnesses (Pi would list them); Agents and Tools follow the settings host.
+            let legacy = page == .models ? !showsHarnesses : !harnessLayout
+            let pageRows = (legacy ? legacyRows[page] : nil) ?? rows[page, default: []]
+            let rows = pageRows.filter { row in
+                row.localizedCaseInsensitiveContains(query) || keywords[row, default: []].contains { $0.localizedCaseInsensitiveContains(query) }
+            }
             guard page.title.localizedCaseInsensitiveContains(query) || !rows.isEmpty else { return nil }
             return (page, rows)
         }
@@ -68,6 +99,8 @@ enum SettingsSearch {
 /// open one); or that nothing matched.
 struct SettingsSearchResults: View {
     let hits: [(page: SettingsPage, rows: [String])]
+    /// Settings ▸ Harnesses' rows, for what a harness that is on doesn't run yet.
+    var harnesses: [HostSettings.Harness] = []
     let pad: Bool
     let selection: SettingsSelection
     let open: (SettingsPage, String?) -> Void
@@ -87,7 +120,7 @@ struct SettingsSearchResults: View {
                         } else {
                             ForEach(rows, id: \.self) { row in
                                 Button { open(page, row) } label: {
-                                    SettingsRow(row, subtitle: rows.count > 1 ? page.title : nil, chevron: !pad,
+                                    SettingsRow(row, subtitle: SettingsSearch.note(for: row, on: page, harnesses: harnesses), chevron: !pad,
                                                 selected: pad && selection.isSelected(page, row: row))
                                 }
                                 .buttonStyle(.shRow(radius: 0))

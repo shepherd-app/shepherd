@@ -38,6 +38,8 @@ extension SettingsPreviewTests {
         case settingsPiWithNoPiOfYours
         case settingsPiModelsRow
         case settingsPiSignIn
+        case settingsSplitSearch
+        case settingsSplitSpacePrompts
         case signInSheet
         case renameDialog
         case renameSpaceDialog
@@ -98,6 +100,8 @@ extension SettingsPreviewTests {
         case .settingsPiWithNoPiOfYours: try await settingsPiWithNoPiOfYours()
         case .settingsPiModelsRow: try await settingsPiModelsRow()
         case .settingsPiSignIn: try await settingsPiSignIn()
+        case .settingsSplitSearch: try await settingsSplitSearch()
+        case .settingsSplitSpacePrompts: try await settingsSplitSpacePrompts()
         case .signInSheet: try await signInSheet()
         case .renameDialog: try await renameDialog()
         case .renameSpaceDialog: try await renameSpaceDialog()

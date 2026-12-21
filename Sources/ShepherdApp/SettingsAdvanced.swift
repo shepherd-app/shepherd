@@ -97,7 +97,7 @@ struct GeneralSettings: View {
                     .shTransition(.disclosure)
                 }
                 if updatesAvailable {
-                    SettingsRow(title: "Version \(version)", subtitle: vm.pi.engine.version.map { "agent \($0)" }) {
+                    SettingsRow(title: "Version \(version)") {
                         Button("Check now") { updater.checkForUpdates() }
                             .buttonStyle(.sh(.secondary, size: .s))
                     }

@@ -20,7 +20,8 @@ struct ProjectsSettings: View {
                                           vm.settingsSection = .hooks
                                       },
                                       rename: project.project.projectID != nil ? { vm.spaceRenameTarget = project.project.projectID } : nil,
-                                      remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil)
+                                      remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil,
+                                      harnesses: vm.settings.harnessRows)
             } else {
                 list
             }

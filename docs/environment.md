@@ -28,7 +28,7 @@
     Only an explicit child or workflow cancel, or a Stop that aborts the child, requests a sweep of
     that attempt. A child exit, pause, deadline or other system stop leaves escaped jobs for thread
     teardown. User hooks and terminal tabs get neither marker.
-  - The sign-in bridge alone gets `SHEPHERD_USAGE_EXTENSION=1` when Settings ▸ Tools ▸ Built in ▸
+  - The sign-in bridge alone gets `SHEPHERD_USAGE_EXTENSION=1` when Settings ▸ Pi ▸ Subscriptions ▸
     Subscription usage is on; without it `shepherd-usage.mjs` does nothing.
   - By the launcher (`<support>/pi/bin/pi`), after setting aside every `PI_*`, `JITI_*`, `NODE_*`
     and `OPENSSL_CONF` it was started with under `_SHEPHERD_STASH_<name>` (listed in
@@ -49,7 +49,7 @@
     `SHEPHERD_EXT_CHILDREN`, and `SHEPHERD_CHILD_*`. The retired `SHEPHERD_CHILD_SCOPE` is
     ignored; profiles load only from `<PI_CODING_AGENT_DIR>/agents`. `SHEPHERD_CHILD_MODEL`,
     `SHEPHERD_CHILD_THINKING`, `SHEPHERD_CHILD_CONTEXT` and `SHEPHERD_CHILD_CONCURRENCY` retain
-    their Settings ▸ Agents ▸ Subagents settings; `SHEPHERD_EXT_GOAL=1` loads the
+    their Settings ▸ Pi ▸ Subagents settings; `SHEPHERD_EXT_GOAL=1` loads the
     conversation-goal controller after the child controller, even while the experiment is off
     so it can switch live. `SHEPHERD_GOALS_ENABLED` is explicitly `0` by default, `1` only while
     Settings > Experiments > Goals is on. The host's internal configure command updates running
@@ -58,11 +58,11 @@
     coordinator and a side chat) is `<support>/hooks`, where the hooks runtime reads `settings.json`.
   - A side chat (`/btw`, `Agent.sideChatOf`) launches with `--tools read,grep,find,ls --no-mcp` (pi registers no other tool, so
     no extension or codemode script can turn one on), no MCP extension, `SHEPHERD_GOALS_ENABLED=0` and an empty `SHEPHERD_HOOKS_DIR`.
-    For Settings ▸ Tools ▸ MCP servers, pi's own MCP
+    For Settings ▸ Tools ▸ MCP servers (loaded on demand while Settings ▸ Pi ▸ Load MCP tools on demand is on), pi's own MCP
     (`-e builtin:mcp`, no variable) and `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>`, one per Keychain
     secret the derived `mcp.json` refers to, with `SHEPHERD_MCP_SECRETS` naming them (the launcher keeps them from the model's shell and the servers that don't name them), and `SHEPHERD_EXT_MCP_PROJECT=1` (the installed
     `shepherd-mcp-project.ts`) while Settings ▸ Tools ▸ Also use a repo's .mcp.json is on.
-  - For Settings ▸ Agents ▸ Context: `SHEPHERD_EXT_CONTEXT` (the installed `shepherd-context.ts`) while Trim old tool
+  - For Settings ▸ Pi ▸ Context and tools: `SHEPHERD_EXT_CONTEXT` (the installed `shepherd-context.ts`) while Trim old tool
     output is on, and `SHEPHERD_DEFER_TOOLS=1` while Defer rarely used tools is on, for a thread's and an automation's
     agent and never a design's (docs/context-budget.md). The extensions register the browser, other-thread,
     automation, review and ordinary-thread design tools `deferred` when they read it, and the launch adds `-e builtin:tool-search`,

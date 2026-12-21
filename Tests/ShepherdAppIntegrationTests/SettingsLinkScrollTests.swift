@@ -8,7 +8,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// Sign-in's Add a provider opens Settings ▸ Tools scrolled to Extensions, not at the top of the page.
+/// Sign-in's Add a provider scrolls Settings ▸ Pi down to its Extensions, not left at the top of the page.
 @Suite("Settings links into another page", .integrationTimeLimit)
 struct SettingsLinkScrollTests {
     @Test func settingsSwitchesFromModelsToKestrelAndOpensOnlyTheFixtureBrowser() async {
@@ -68,7 +68,7 @@ struct SettingsLinkScrollTests {
         }
     }
 
-    @Test func addAProviderScrollsToolsToExtensions() async {
+    @Test func addAProviderScrollsPiToExtensions() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.addAProvider() }
         }
@@ -80,7 +80,7 @@ struct SettingsLinkScrollTests {
         defer { app.stop() }
         let vm = try await app.start()
         vm.settingsSection = .pi
-        // Short enough that Extensions starts below the fold of Tools.
+        // Short enough that Extensions starts below the fold of Pi.
         let window = OffscreenWindow(size: CGSize(width: 1000, height: 500), dark: false)
         defer { window.close() }
         window.show(SettingsView(vm: vm))
@@ -88,15 +88,15 @@ struct SettingsLinkScrollTests {
 
         try window.press("Add a provider")
 
-        try await eventuallyOnMain("Tools scrolls to Extensions") {
+        try await eventuallyOnMain("Pi scrolls to Extensions") {
             ListPerf.settle(window)
             let offset = scrollViews(window.host).map(\.contentView.bounds.origin.y).max() ?? 0
-            return vm.settingsSection == .tools && vm.settingsScrollTarget == nil && offset > 0
+            return vm.settingsSection == .pi && vm.settingsScrollTarget == nil && offset > 0
         }
     }
 
-    /// Sign-in's Show the extension opens Tools at that extension's row. The row draws only once the page has read
-    /// the extension list, after Tools appears, so the scroll waits for it.
+    /// Sign-in's Show the extension scrolls Pi to that extension's row. The row draws only once the page has read
+    /// the extension list, after Pi appears, so the scroll waits for it.
     @Test func showTheExtensionScrollsToItsRowOnceTheListLoads() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.showTheExtension() }
@@ -123,11 +123,13 @@ struct SettingsLinkScrollTests {
         window.show(SettingsView(vm: vm))
         ListPerf.settle(window)
 
-        // What Sign-in's Show the extension does (`SettingsView`'s `openExtension`).
-        vm.settingsSection = .tools
+        // What Sign-in's Show the extension does (`SettingsView`'s `openExtension`), from the top of another page.
+        vm.settingsSection = .models
+        ListPerf.settle(window)
+        vm.settingsSection = .pi
         vm.settingsScrollTarget = ExtensionsSettingsGroup.rowScrollID(copy.destination)
 
-        try await eventuallyOnMain("Tools scrolls to the extension") {
+        try await eventuallyOnMain("Pi scrolls to the extension") {
             ListPerf.settle(window)
             let offset = scrollViews(window.host).map(\.contentView.bounds.origin.y).max() ?? 0
             return vm.yourPi.survey?.extensions.isEmpty == false && vm.settingsScrollTarget == nil && offset > 0

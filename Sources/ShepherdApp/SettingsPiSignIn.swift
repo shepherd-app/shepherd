@@ -7,13 +7,15 @@ import ShepherdProtocol
 /// Settings ▸ Pi ▸ Accounts (SettingsPiSignIn, SettingsPiSignInKeys):
 /// Subscriptions, API keys and Custom providers, each provider with its state and what to do
 /// about it. Everything here is Shepherd's pi's alone.
-struct PiSignInSettings: View {
+struct PiSignInSettings<SubscriptionsFooter: View>: View {
     let yourPi: YourPiModel
     let auth: PiAuthStore
-    /// Opens Settings ▸ Tools, where extensions that add providers are added. Nil hides the link.
+    /// Scrolls to Pi's Extensions, where extensions that add providers are added. Nil hides the link.
     var openExtensions: (() -> Void)? = nil
-    /// Opens Settings ▸ Tools at one extension's row, by its copy's destination.
+    /// Scrolls to one extension's row on Pi's Extensions, by its copy's destination.
     var openExtension: ((String) -> Void)? = nil
+    /// The Subscriptions card's last row (Subscription usage on Settings ▸ Pi).
+    @ViewBuilder var subscriptionsFooter: SubscriptionsFooter
     @State private var renaming: Renaming?
     @State private var newName = ""
 
@@ -34,11 +36,12 @@ struct PiSignInSettings: View {
                 SettingsGroup(title: "Subscriptions", footnote: PiSignInWords.sharedLoginNote(page.subscriptions.filter(\.sharedLoginNote).map(\.name)),
                               trailing: (yourPi.pi.home.path as NSString).abbreviatingWithTildeInPath,
                               links: openExtensions.map { open in
-                                  [SettingsLink("Add a provider", help: "Providers come from extensions, added in Settings ▸ Tools.", action: open)]
+                                  [SettingsLink("Add a provider", help: "Providers come from extensions, added in Extensions below.", action: open)]
                               } ?? []) {
                     ForEach(page.subscriptions) { row in
                         providerRow(row).id(row.id)
                     }
+                    subscriptionsFooter
                 }
                 SettingsGroup(title: "API keys", footnote: "Sign in once: every Mac in the fleet uses the same keys.") {
                     ForEach(page.apiKeys) { row in
@@ -328,3 +331,9 @@ enum PiSignInWords {
 
 }
 
+
+extension PiSignInSettings where SubscriptionsFooter == EmptyView {
+    init(yourPi: YourPiModel, auth: PiAuthStore, openExtensions: (() -> Void)? = nil, openExtension: ((String) -> Void)? = nil) {
+        self.init(yourPi: yourPi, auth: auth, openExtensions: openExtensions, openExtension: openExtension) { EmptyView() }
+    }
+}

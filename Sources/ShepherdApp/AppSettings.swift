@@ -296,7 +296,7 @@ final class AppSettings {
         if on { hiddenSlashCommands.remove(name) } else { hiddenSlashCommands.insert(name) }
     }
 
-    /// Settings ▸ Agents ▸ Trim old tool output from the model's context: agents get
+    /// Settings ▸ Pi ▸ Trim old tool output from the model's context: agents get
     /// `shepherd-context.ts` (`SHEPHERD_EXT_CONTEXT`), which clips any one tool result in what the
     /// model is sent and, as the context fills, clears the oldest tool output, file contents,
     /// reasoning payloads and screenshots (docs/context-budget.md). The thread keeps all of it.
@@ -317,7 +317,7 @@ final class AppSettings {
         }
     }
 
-    /// Settings ▸ Agents ▸ Defer rarely used tools: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
+    /// Settings ▸ Pi ▸ Load rarely used tools on demand: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
     /// other-thread, automation and review tools stay out of every request. Codemode scripts call them;
     /// where codemode is off, pi's `tool_search` loads them (docs/context-budget.md, Deferred tools).
     /// Off sends them all, as before. Agents launched after a change follow it.
@@ -354,7 +354,7 @@ final class AppSettings {
         }
     }
 
-    /// Settings ▸ Agents ▸ Compact at: the share of a model's window past which pi compacts on its
+    /// Settings ▸ Pi ▸ Compact at: the share of a model's window past which pi compacts on its
     /// own (`PiCompactionThreshold.choices`); nil is pi's own default. Written into Shepherd's pi
     /// home through `onCompactAtChange`, which a new agent reads at its start.
     var compactAtPercent: Int? {
@@ -401,7 +401,7 @@ final class AppSettings {
         didSet { store.set(piBrowserExtension, forKey: Key.piBrowserExtension) }
     }
 
-    /// Settings ▸ Tools ▸ Built in ▸ Subscription usage: Sign-in loads `shepherd-usage.mjs`, which
+    /// Settings ▸ Pi ▸ Subscriptions ▸ Subscription usage: Sign-in loads `shepherd-usage.mjs`, which
     /// reads Anthropic's and OpenAI Codex's limits with the signed-in token. Agents never load it.
     var piUsageExtension: Bool {
         didSet { store.set(piUsageExtension, forKey: Key.piUsageExtension) }
@@ -779,7 +779,6 @@ final class AppSettings {
 
     /// The rows of Settings ▸ Harnesses.
     var harnessRows: [HostSettings.Harness] { AgentHarnesses.rows(switched: harnesses) }
-
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.

@@ -15,13 +15,13 @@ search, a long log, a review, a parallel lane. Only its answer comes back, which
   A steer reaches a helper between tool calls. A helper with `bash` also has `wait` (for a file, a pattern in it, a
   process or seconds), which returns as soon as you write, and its `sleep` of a minute or more is refused.
 - Start, resume and cancel return the task and output cut short; `shepherd_child_result` has them whole. With Settings ▸
-  Agents ▸ Trim old tool output on, helpers are trimmed as threads are.
-- Limits: 4 running at once by default (Settings ▸ Subagents, 1 to 16); a start past that is refused. 64 kept per thread;
+  Pi ▸ Trim old tool output on, helpers are trimmed as threads are.
+- Limits: 4 running at once by default (Settings ▸ Pi ▸ Subagents, 1 to 16); a start past that is refused. 64 kept per thread;
   past that the oldest finished one whose result was read is dropped. Results are capped at 16 KiB; the full transcript
   is in the session file.
 - Helpers can't start helpers or create worktrees. Their `cwd` is not a sandbox, and their tools are a subset of yours.
   Keep one writer per checkout. Helpers stop when your thread stops and are not replayed.
-- Profiles are Markdown agent files in `<support>/pi/agents` (Settings ▸ Subagents), overridden by a project's
+- Profiles are Markdown agent files in `<support>/pi/agents` (Settings ▸ Agents ▸ Profiles), overridden by a project's
   `.shepherd/agents`. A project's `.pi/agents` is never read.
 
 ## Scripted workflows (`shepherd_workflow`)

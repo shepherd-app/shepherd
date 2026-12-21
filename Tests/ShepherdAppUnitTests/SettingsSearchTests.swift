@@ -10,7 +10,7 @@ struct SettingsSearchTests {
     @Test func subPagesHighlightTheirParent() {
         #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands])
         #expect(SettingsSection.subagents.navSelection == .agents)
-        #expect(SettingsSection.piSlashCommands.navSelection == .tools)
+        #expect(SettingsSection.piSlashCommands.navSelection == .pi)
         #expect(SettingsSection.groups.flatMap(\.sections).count + 2 == SettingsSection.allCases.count)
     }
 
@@ -44,6 +44,8 @@ struct SettingsSearchTests {
         ("registerCommand", .piSlashCommands, ["Extensions"]),
         ("session naming", .models, ["Titles and commit messages"]),
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
+        ("concurrency", .pi, ["Run at most"]),
+        ("tool_search", .pi, ["Load rarely used tools on demand"]),
     ] as [(String, SettingsSection, [String])])
     func rowsMatchByKeyword(query: String, section: SettingsSection, rows: [String]) {
         #expect(section.matches(for: query) == rows)
@@ -96,6 +98,29 @@ struct SettingsSearchTests {
     }
 
 
+
+    /// Pi's own settings are found on Pi, Shepherd's on Tools and Agents, each row on one page only.
+    @Test func harnessOwnedRowsAreFoundOnPi() {
+        for item in ["Subscription usage", "Extensions", "Commands in the / menu", "Compact at", "Trim old tool output",
+                     "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand", "Native subagents",
+                     "Show subagent runs", "Run at most"] {
+            #expect(SettingsSection.pi.items.contains(item), "\(item)")
+            #expect(!SettingsSection.tools.items.contains(item) && !SettingsSection.agents.items.contains(item), "\(item)")
+        }
+        #expect(SettingsSection.agents.items == ["Send queued messages", "Threads can start threads", "Where they work", "Profiles"])
+        #expect(SettingsSection.tools.items.contains("Terminals and agent tools"))
+        #expect(!SettingsSection.general.matches(for: "agent").contains("Version"), "Version names no harness's version")
+    }
+
+    /// "subagent" lists Pi's switches, Agents' Profiles and a space's profiles (SplitSearch), and a Pi hit lands at its group.
+    @Test func subagentSearchListsEachPagesOwnRows() {
+        let hits = SettingsSection.hits(for: "subagent").map { "\($0.section.navSelection.title) / \($0.item)" }
+        #expect(hits == ["Pi / Native subagents", "Pi / Show subagent runs", "Agents / Profiles", "Spaces / Subagent profiles"])
+        #expect(SettingsSearchHit(section: .pi, item: "Native subagents").scrollTarget == PiSettings.subagentsID)
+        #expect(SettingsSearchHit(section: .pi, item: "Extensions").scrollTarget == ExtensionsSettingsGroup.scrollID)
+        #expect(SettingsSearchHit(section: .pi, item: "Codemode").scrollTarget == PiSettings.contextID)
+        #expect(SettingsSearchHit(section: .tools, item: "Browser").scrollTarget == nil)
+    }
 
     /// There is no theme-sync setting anywhere: "theme" finds the Appearance row only.
     @Test func piThemeSyncIsNotASetting() {
