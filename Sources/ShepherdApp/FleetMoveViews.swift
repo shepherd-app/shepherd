@@ -65,7 +65,7 @@ struct FleetMoveCardView: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .frame(maxWidth: AppLayout.threadMaxWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, SH.Space.xxl)

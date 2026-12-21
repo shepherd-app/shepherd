@@ -283,7 +283,7 @@ struct FleetLimitStripView: View {
         .padding(.vertical, SH.Space.l)
         .padding(.horizontal, SH.Space.xl)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -313,6 +313,14 @@ struct FleetPill: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
+    }
+}
+
+extension View {
+    /// Fleet's card (FleetPage, the dispatch, move, check and invite views): raised, a strong hairline, radius 14, on the lift.
+    /// One style, so every Fleet card is drawn alike.
+    func fleetCard() -> some View {
+        shCard(radius: SH.Radius.xl, fill: Color.sh.bgRaised, line: Color.sh.lineStrong, lift: true)
     }
 }
 
@@ -443,7 +451,7 @@ struct FleetMacDetailView: View, Equatable {
         .padding(.vertical, SH.Space.xxl)
         .padding(.horizontal, AppLayout.fleetDetailInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(detail.name)
     }
