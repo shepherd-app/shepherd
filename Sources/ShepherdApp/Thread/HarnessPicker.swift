@@ -1,0 +1,175 @@
+import Foundation
+import SwiftUI
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+import ShepherdUI
+
+extension EnvironmentValues {
+    /// The harness a thread runs on: its composer's picker offers that harness's models and dims the others.
+    @Entry var threadHarness: AgentEngine = .pi
+    /// This Mac's harnesses that are on, where Settings opens for each, and This Mac's listing with every harness's models.
+    @Entry var modelPickerContext: ModelPickerContext? = nil
+}
+
+/// What a model picker reads from the app (`EnvironmentValues.modelPickerContext`). Equal on the harnesses: the actions are
+/// the app's own, so a new value with the same harnesses redraws no composer.
+struct ModelPickerContext: Equatable {
+    static func == (a: Self, b: Self) -> Bool { a.harnesses == b.harnesses }
+
+    /// Settings ▸ Harnesses' rows that are on, This Mac's.
+    var harnesses: [HarnessModelPicker.Harness]
+    /// Opens Settings ▸ Pi or Settings ▸ Kestrel.
+    var openSettings: (AgentEngine) -> Void
+    /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
+    var listing: () async -> ModelListing
+}
+
+extension ShepherdViewModel {
+    /// This Mac's harnesses that are on, for a picker of This Mac's models.
+    var harnessesOn: [HarnessModelPicker.Harness] {
+        settings.harnessRows.filter(\.on).map { HarnessModelPicker.Harness(id: AgentEngine(rawValue: $0.id), name: $0.name) }
+    }
+
+    /// Settings ▸ Pi, or the harness's own page.
+    func openHarnessSettings(_ engine: AgentEngine) {
+        settingsSection = engine == .kestrel ? .kestrel : .pi
+        showSettings = true
+    }
+
+    var modelPickerContext: ModelPickerContext {
+        ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0) },
+                           listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) })
+    }
+}
+
+/// An open picker's search, the rail's place and the lists it shows, derived again only when the query, the place or the
+/// models change, never while drawing.
+@MainActor @Observable
+final class HarnessPickerState {
+    var query = "" {
+        didSet { if query != oldValue { rebuild() } }
+    }
+    private(set) var tab: HarnessModelPicker.Tab = .harness(.pi)
+    private(set) var rail: [SHHarnessRailItem] = []
+    private(set) var sections: [SHHarnessModelSection] = []
+    private(set) var empty: SHHarnessEmpty?
+    private(set) var signIn: String?
+    private(set) var loading = true
+    @ObservationIgnored private(set) var picker: HarnessModelPicker?
+    @ObservationIgnored private var recent: [String] = []
+    @ObservationIgnored private(set) var current: String?
+
+    init() {}
+
+    init(_ picker: HarnessModelPicker?, recent: [String], current: String?) {
+        open(picker, recent: recent, current: current)
+    }
+
+    /// The picker opens: a new search, on the current model's harness.
+    func open(_ picker: HarnessModelPicker?, recent: [String], current: String?) {
+        self.picker = picker
+        self.recent = recent
+        self.current = current.flatMap { $0.isEmpty ? nil : $0 }
+        tab = picker?.openingTab(current: self.current) ?? .harness(.pi)
+        if query.isEmpty { rebuild() } else { query = "" }
+    }
+
+    /// The models arrived or changed while it is open; the place stays where it can.
+    func update(_ picker: HarnessModelPicker?, current: String?) {
+        let opening = self.picker == nil
+        self.picker = picker
+        self.current = current.flatMap { $0.isEmpty ? nil : $0 }
+        if opening || !(picker?.tabs.contains(tab) ?? false) { tab = picker?.openingTab(current: self.current) ?? .harness(.pi) }
+        rebuild()
+    }
+
+    func choose(tab id: String) {
+        guard let next = Self.tab(id), next != tab || !query.isEmpty else { return }
+        tab = next
+        if query.isEmpty { rebuild() } else { query = "" }
+    }
+
+    /// The harness Settings opens for: the one showing, else an existing thread's own, else pi.
+    var settingsEngine: AgentEngine {
+        if case .harness(let engine) = tab { return engine }
+        return picker?.lockedTo ?? .pi
+    }
+
+    static func id(_ tab: HarnessModelPicker.Tab) -> String {
+        switch tab {
+        case .recent: "recent"
+        case .harness(let engine): "harness:" + engine.rawValue
+        }
+    }
+
+    static func tab(_ id: String) -> HarnessModelPicker.Tab? {
+        if id == "recent" { return .recent }
+        guard id.hasPrefix("harness:") else { return nil }
+        return .harness(AgentEngine(rawValue: String(id.dropFirst("harness:".count))))
+    }
+
+    private func rebuild() {
+        guard let picker else {
+            (rail, sections, empty, signIn, loading) = ([], [], nil, nil, true)
+            return
+        }
+        loading = false
+        rail = picker.rail(query: query).map {
+            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn, locked: $0.locked, help: $0.help)
+        }
+        sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
+            SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
+                SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
+                                  name: AgentEngine.parse($0.id).model)
+            })
+        }
+        if case .harness(let engine) = tab, !picker.offersModels(engine) {
+            let name = picker.name(of: engine)
+            empty = SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
+                                   action: HarnessModelPicker.settingsTitle(name))
+            signIn = nil
+        } else {
+            empty = nil
+            if case .harness = tab, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+        }
+    }
+}
+
+/// The model picker over `SHHarnessModelPicker`, with the picker's chord in its search row. Equal while it shows the same
+/// picker with the same Thinking and Speed: its search, place and lists reach it through the state's observation, so a
+/// composer redraw for something else leaves it alone.
+struct HarnessPicker: View, Equatable {
+    @Bindable var state: HarnessPickerState
+    var thinking: [SHThinkingOption]
+    var currentThinking: String?
+    var speeds: [SHSpeedOption]
+    var currentSpeed: String
+    var modelEnabled = true
+    var thinkingEnabled = true
+    var speedEnabled = true
+    var maxHeight: CGFloat?
+    let choose: (String) -> Void
+    let chooseThinking: (String) -> Void
+    let chooseSpeed: (String) -> Void
+    let openSettings: (AgentEngine) -> Void
+    let close: () -> Void
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.state === b.state && a.thinking == b.thinking && a.currentThinking == b.currentThinking && a.speeds == b.speeds
+            && a.currentSpeed == b.currentSpeed && a.modelEnabled == b.modelEnabled && a.thinkingEnabled == b.thinkingEnabled
+            && a.speedEnabled == b.speedEnabled && a.maxHeight == b.maxHeight
+    }
+
+    var body: some View {
+        SHHarnessModelPicker(
+            query: $state.query, rail: state.rail, tab: state.query.isEmpty ? HarnessPickerState.id(state.tab) : nil,
+            sections: state.sections, empty: state.empty, signIn: state.signIn, loading: state.loading,
+            thinking: thinking, currentThinking: currentThinking, speeds: speeds, currentSpeed: currentSpeed,
+            modelEnabled: modelEnabled, thinkingEnabled: thinkingEnabled, speedEnabled: speedEnabled,
+            shortcut: KeybindingsStore.shared.display(.modelPicker), maxHeight: maxHeight,
+            chooseTab: { state.choose(tab: $0) }, chooseModel: choose,
+            openSettings: { openSettings(state.settingsEngine) },
+            chooseThinking: chooseThinking, chooseSpeed: chooseSpeed, close: close)
+    }
+}

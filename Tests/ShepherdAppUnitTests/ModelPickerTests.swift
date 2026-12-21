@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 import Testing
@@ -124,22 +125,40 @@ struct ModelPickerTests {
     }
 
 
-    @MainActor @Test func aPickerOpenedBeforeTheCatalogShowsRecentWhileItLoads() {
-        let state = ModelPickerState(catalog: nil, recent: ["openai/gpt-5"], current: nil)
-        #expect(state.loading)
-        #expect(state.list.options.map(\.id) == ["openai/gpt-5"])
+    /// New thread's picker where Kestrel is on and pi has the catalog's models.
+    private static var harnesses: HarnessModelPicker {
+        HarnessModelPicker(entries: catalog.models.map { HarnessModelPicker.Entry(id: $0.id, context: $0.context, fast: $0.fast) }
+                           + [HarnessModelPicker.Entry(id: "kestrel:openai-codex/gpt-6", context: "400K", fast: true)])
+    }
 
-        state.update(Self.catalog)
-
+    @MainActor @Test func aPickerOpenedBeforeTheModelsArriveSaysItIsLoading() {
+        let state = HarnessPickerState(nil, recent: ["openai/gpt-5"], current: "kestrel:openai-codex/gpt-6")
+        #expect(state.loading && state.sections.isEmpty)
+        state.update(Self.harnesses, current: "kestrel:openai-codex/gpt-6")
         #expect(!state.loading)
-        #expect(state.list.options.count == 4)
+        #expect(state.tab == .harness(.kestrel), "it opens on the current model's harness")
+        #expect(state.rail.map(\.title) == ["Recent", "Pi", "Kestrel"])
+        #expect(state.sections.flatMap(\.rows).map(\.id) == ["kestrel:openai-codex/gpt-6"])
+        #expect(state.signIn == HarnessModelPicker.signInRow)
     }
 
-    @MainActor @Test func typingRederivesTheListFromTheCatalog() {
-        let state = ModelPickerState(catalog: Self.catalog, recent: [], current: nil)
-        state.query = "claude"
-        #expect(state.list.options.map(\.id) == ["anthropic/claude-opus-4-5", "anthropic/claude-haiku-4-5"])
-        state.query = ""
-        #expect(state.list.options.count == 4)
+    @MainActor @Test func typingRederivesTheListAcrossHarnesses() {
+        let state = HarnessPickerState(Self.harnesses, recent: [], current: nil)
+        state.query = "gpt"
+        #expect(state.sections.map(\.title) == ["Pi · OpenAI", "Pi · OpenRouter", "Kestrel · OpenAI"])
+        #expect(state.rail.map(\.count) == [nil, 2, 1])
+        #expect(state.signIn == nil, "a search has no sign-in row")
+        state.choose(tab: "recent")
+        #expect(state.query.isEmpty && state.tab == .recent)
     }
+
+    @MainActor @Test func aHarnessWithNothingSignedInShowsItsEmptyPage() {
+        let state = HarnessPickerState(HarnessModelPicker(entries: [.init(id: "openai/gpt-5")], on: [.init(.pi), .init(.kestrel)]),
+                                       recent: [], current: "openai/gpt-5")
+        state.choose(tab: "harness:kestrel")
+        #expect(state.empty?.title == "Nothing signed in for Kestrel")
+        #expect(state.empty?.action == "Open Settings ▸ Kestrel")
+        #expect(state.signIn == nil && state.settingsEngine == .kestrel)
+    }
+
 }

@@ -128,6 +128,8 @@ struct AgentLayoutModel: Equatable {
         let live: AgentLive
         /// Not signed in: the line or card at its end.
         var authNotice: ThreadAuthNotice? = nil
+        /// The harness it runs on: its picker offers that harness's models.
+        var engine: AgentEngine? = nil
         /// The branch the card beside the transcript names; nil outside a git checkout and for a
         /// design's chat. Deliberately not the checkout's changed-file count: a checkout read
         /// writes every thread in it, and the count changing must rerun no layout. The card on
@@ -220,7 +222,7 @@ struct AgentLayoutModel: Equatable {
             let thread = agentsByTab[tab.id].flatMap { agent in
                 tab.layout.leaves.first { primaryAgent(in: tab, pane: $0, agents: [agent]) != nil }
                     .map { Thread(agentID: agent.id, paneID: $0.id, agentName: agent.name, piSessionID: agent.effectivePiSessionID,
-                                  live: vm.agentLive(agent.id), authNotice: notice(agent),
+                                  live: vm.agentLive(agent.id), authNotice: notice(agent), engine: agent.engine,
                                   branch: agent.designID == nil ? AgentBranchLabel(agent: agent)?.branch : nil,
                                   fleet: agent.designID == nil ? fleet(agent) : nil) }
             }
@@ -529,6 +531,7 @@ struct PaneTreeView: View {
             authNotice: thread?.authNotice,
             branch: thread?.branch, fleet: thread?.fleet,
             inspectingRunID: thread == nil ? nil : model.inspectingRunID,
+            engine: thread?.engine,
             threadAgentID: thread == nil ? model.thread?.agentID : nil
         )
     }
@@ -554,6 +557,8 @@ struct PaneLeafModel: Equatable {
     var fleet: FleetThreadSurface? = nil
     /// The subagent the right pane inspects (`AgentLayoutView`): the thread yields keyboard focus.
     let inspectingRunID: String?
+    /// The harness its thread runs on.
+    var engine: AgentEngine? = nil
     /// For a terminal pane, the agent whose thread its selection can be added to.
     var threadAgentID: AgentID? = nil
 }
@@ -615,6 +620,8 @@ struct PaneLeafView: View, Equatable {
                 // Thread links in its prose and its # picker (ThreadLinkA).
                 .environment(\.shThreadLinks, vm.threadLinks)
                 .environment(\.threadLinkSelf, agentID.rawValue)
+                // Its picker offers its harness's models.
+                .environment(\.threadHarness, model.engine ?? .pi)
                 // Dispatches: what this thread sent, or where it came from (nil outside Fleet).
                 .environment(\.fleetThread, model.fleet)
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
@@ -691,6 +698,8 @@ struct RemoteLayoutModel: Equatable {
         var fleet: FleetThreadSurface? = nil
         /// The branch its card names and the checkout's changed-file count, which moves the card's read.
         var branch: AgentBranchLabel? = nil
+        /// The harness it runs on: its picker offers that harness's models.
+        var engine: AgentEngine? = nil
     }
 
     let ref: RemoteAgentRef
@@ -835,7 +844,7 @@ extension RemoteLayoutModel {
             primaryAgent(in: tab, pane: leaf, agents: own).map {
                 Thread(paneID: leaf.id, agentName: $0.name, cwd: leaf.cwd,
                        fleet: screen.fleet.map { var fleet = $0; fleet.offline = dispatchedAway; return fleet },
-                       branch: AgentBranchLabel(agent: $0))
+                       branch: AgentBranchLabel(agent: $0), engine: $0.engine)
             }
         }.first
         let panel = screen.panel(tab.id)
@@ -1177,7 +1186,7 @@ private struct RemotePaneLeafView: View {
                                       inspectingRunID: model.inspectingRunID, supportsChanges: model.supportsChanges,
                                       designReferences: model.designReferences, fleet: thread.fleet,
                                       branch: thread.branch, hostName: model.hostName,
-                                      slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) })
+                                      slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) }, engine: thread.engine)
             } else if let target = reviewTarget {
                 if let review {
                     ReviewPane(session: review, actions: vm.reviewActions(for: review, remote: true), chrome: .header)
@@ -1243,6 +1252,8 @@ struct RemoteAgentThreadPane: View {
     var hostName: String? = nil
     /// `/btw` in the composer (`ThreadView.slashBtw`): the side chat runs on the thread's host. Never in a design's chat or a side chat.
     var slashBtw: ((String) -> Void)? = nil
+    /// The harness the thread runs on: its picker offers that harness's models.
+    var engine: AgentEngine? = nil
 
     var body: some View {
         ThreadView(
@@ -1269,10 +1280,11 @@ struct RemoteAgentThreadPane: View {
                 review: { turnID, path in vm.openTurnReview(.remote(ref), turnID: turnID, path: path) },
                 undo: { await vm.undoTurn(.remote(ref), turnID: $0) },
                 redo: { await vm.redoTurn(.remote(ref), turnID: $0) }) : nil,
-            listModels: {
+            listModels: { [engine] in
                 guard let listing = try? await vm.remoteHosts.listModels(hostID: ref.hostID) else { return .empty }
                 let allLevels = vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.supportsAllThinkingLevels ?? false
-                return await ModelCatalog.derive(listing, hostTakesAllLevels: allLevels)
+                // A thread on another harness switches among that harness's models.
+                return await ModelCatalog.derive(listing.models(of: engine ?? .pi), hostTakesAllLevels: allLevels)
             },
             slashBtw: designChat ? nil : slashBtw,
             designChat: designChat, hookDirectory: cwd, retainedInput: vm.remoteThreadStores.input(for: ref)
@@ -1280,6 +1292,7 @@ struct RemoteAgentThreadPane: View {
         // References to the host's own designs, where it takes them.
         .environment(\.designReferences, designReferences)
         .environment(\.fleetThread, fleet)
+        .environment(\.threadHarness, engine ?? .pi)
         .environment(\.shThreadLinks, vm.threadLinks)
         .environment(\.threadLinkSelf, ref.agentID.rawValue)
         // Its hook rows, proposals and glyph open and count the host's hooks.

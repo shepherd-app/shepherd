@@ -170,7 +170,14 @@ final class NewThreadState {
     private(set) var thinking: ThinkingLevel = .medium
     private(set) var serviceTier: ServiceTier = .standard
     /// The target's catalog, for the model picker and the levels its model takes.
-    private(set) var listing: ModelListing?
+    private(set) var listing: ModelListing? {
+        didSet { if listing != oldValue { harnessPicker = listing.map { HarnessModelPicker(listing: $0, on: harnessesOn) } } }
+    }
+    /// The picker's harnesses and models, derived once per listing (`HarnessModelPicker`).
+    private(set) var harnessPicker: HarnessModelPicker?
+    /// This Mac's harnesses that are on, while the thread would start on This Mac's harnesses; nil for another host's (its
+    /// listing says which it offers).
+    @ObservationIgnored private var harnessesOn: [HarnessModelPicker.Harness]?
     private(set) var catalog: ModelCatalog?
     /// The target's defaults and model capabilities are loading.
     private(set) var loadingDefaults = false
@@ -396,6 +403,12 @@ final class NewThreadState {
         edited.speed = true
     }
 
+    /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
+    var harnessName: String? {
+        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
+        return harnessPicker.name(of: AgentEngine.parse(model).engine)
+    }
+
     func serviceTiers(_ vm: ShepherdViewModel) -> [ServiceTier] {
         if let host = place?.host,
            vm.remoteHosts.allConnections.first(where: { $0.id == host })?.supportsCreateAgentServiceTier != true { return [] }
@@ -437,6 +450,7 @@ final class NewThreadState {
         defaultsHost = .some(host)
         let request = UUID()
         defaultsRequest = request
+        harnessesOn = host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
         listing = nil
         catalog = nil
         loadingDefaults = true
@@ -504,6 +518,7 @@ final class NewThreadState {
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         }
         guard self.place == place else { return }
+        harnessesOn = place?.host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
         self.listing = listing
         catalog = loaded
     }

@@ -1947,16 +1947,17 @@ private static func chipsAndLinks() async throws {
         // The model, from the full picker: the owner's setting for the coordinator, not the task threads'.
         try window.press(try #require(chip()?.label))
         try await eventuallyOnMain("the settings popover with the Project's levels") {
-            window.layout(); return window.element("All models\u{2026}") != nil && !window.buttons(in: "Thinking").isEmpty
+            window.layout(); return window.element("Model, thinking and speed") != nil && !window.buttons(in: "Thinking").isEmpty
         }
         // The default model is not one the catalog lists, so the standard four are offered.
         #expect(window.buttons(in: "Thinking").compactMap(\.label) == ["Off", "Low", "Medium", "High"])
-        try window.press("All models\u{2026}")
+        // The models are in the same popover (HarnessPicker boards).
         let pick = "openai/gpt-5"
-        try await eventuallyOnMain("the full picker lists the pick") {
-            window.layout(); return window.controls().contains { $0.label?.hasPrefix(pick + ", ") == true && $0.isEnabled }
+        func listed(_ id: String) -> (Control) -> Bool { { $0.label == id || $0.label?.hasPrefix(id + ", ") == true } }
+        try await eventuallyOnMain("the picker lists the pick") {
+            window.layout(); return window.controls().contains { listed(pick)($0) && $0.isEnabled }
         }
-        try window.press(try #require(window.controls().first { $0.label?.hasPrefix(pick + ", ") == true }?.label))
+        try window.press(try #require(window.controls().first(where: listed(pick))?.label))
         try await eventuallyOnMain("the owner saved the coordinator's model") { owner()?.conversationModel == pick && !vm.logicalProjects.busy.contains(ref) }
         #expect(owner()?.threadModel == "anthropic/claude-haiku-4-5", "the task threads' model is untouched")
         try await eventuallyOnMain("the chip names it") { window.layout(); return chip()?.label == "Model settings: \(pick)" }
@@ -1974,12 +1975,11 @@ private static func chipsAndLinks() async throws {
 
         // Back to a model whose levels lack Extra high: the saved level is clamped with it, as pi would. A level leaves the popover open,
         // as in any thread.
-        try window.press("All models\u{2026}")
         let back = "anthropic/claude-opus-4-5"
-        try await eventuallyOnMain("the full picker lists it") {
-            window.layout(); return window.controls().contains { $0.label?.hasPrefix(back + ", ") == true && $0.isEnabled }
+        try await eventuallyOnMain("the picker lists it") {
+            window.layout(); return window.controls().contains { listed(back)($0) && $0.isEnabled }
         }
-        try window.press(try #require(window.controls().first { $0.label?.hasPrefix(back + ", ") == true }?.label))
+        try window.press(try #require(window.controls().first(where: listed(back))?.label))
         try await eventuallyOnMain("the model and its clamped level are saved together") {
             owner()?.conversationModel == back && owner()?.conversationThinking == "high" && !vm.logicalProjects.busy.contains(ref)
         }
@@ -2336,8 +2336,6 @@ private static func chipsAndLinks() async throws {
         // The popover lists the owner's catalog, and its first model row is the pick (its row says which model: "claude-opus-4-5").
         let choice = "anthropic/claude-opus-4-5"
         try await eventuallyOnMain("the popover lists the owner's models") { window.layout(); return window.element("Model, thinking and speed") != nil }
-        try window.press("All models…")
-        try await eventuallyOnMain("the full picker") { window.layout(); return window.element("Choose a model") != nil }
         let choiceLabel = try #require(window.controls().first { $0.label == choice || $0.label?.hasPrefix(choice + ", ") == true }?.label)
         try window.press(choiceLabel)
         try await eventuallyOnMain("the pick is the Project's conversation model") {
@@ -2395,9 +2393,7 @@ private static func chipsAndLinks() async throws {
         try await eventuallyOnMain("the owner has no project, as this Mac sees it") { r.app.server.state.projects.isEmpty && r.vm.state.projects.isEmpty }
         try await eventuallyOnMain("the chip is still offered") { window.layout(); return window.controls().contains { $0.label == "Model settings: Default model" && $0.isEnabled } }
         try window.press("Model settings: Default model")
-        try await eventuallyOnMain("the popover") { window.layout(); return window.element("All models…") != nil }
-        try window.press("All models…")
-        try await eventuallyOnMain("the full picker") { window.layout(); return window.element("Choose a model") != nil }
+        try await eventuallyOnMain("the popover") { window.layout(); return window.element("Model, thinking and speed") != nil }
         let choice = "anthropic/claude-opus-4-5"
         let choiceLabel = try #require(window.controls().first { $0.label == choice || $0.label?.hasPrefix(choice + ", ") == true }?.label)
         try window.press(choiceLabel)
@@ -2459,18 +2455,18 @@ private static func chipsAndLinks() async throws {
         let chip = "Model settings: anthropic/claude-opus-4-5"
         try await eventuallyOnMain("the idle thread's model chip") { window.layout(); return window.controls().contains { $0.label == chip && $0.isEnabled } }
         #expect(!window.elements().contains { $0.label?.localizedCaseInsensitiveContains("branch") == true }, "no branch beside the chip")
-        func settings() async throws { try window.press(chip); try await eventuallyOnMain("the popover") { window.layout(); return window.element("All models\u{2026}") != nil } }
+        let picker = "Model, thinking and speed"
+        func settings() async throws { try window.press(chip); try await eventuallyOnMain("the popover") { window.layout(); return window.element(picker) != nil } }
 
         let pick = "anthropic/claude-3-5-haiku-20241022"
-        let row = "\(pick), \(try #require(ModelCatalog(models).model(pick)).thinking)"
+        let row = pick
         func pickFromFullPicker() async throws {
-            try window.press("All models\u{2026}")
-            try await eventuallyOnMain("one enabled model row in the full picker") {
-                let groups = window.elements().filter { $0.role == ControlRole.group && $0.label == "Choose a model" }
-                let choices = ControlPress.controls(in: "Choose a model", under: window.host).filter { $0.role == ControlRole.button && $0.label == row }
+            try await eventuallyOnMain("one enabled model row in the picker") {
+                let groups = window.elements().filter { $0.role == ControlRole.group && $0.label == picker }
+                let choices = ControlPress.controls(in: picker, under: window.host).filter { $0.role == ControlRole.button && $0.label == row }
                 return groups.count == 1 && choices.count == 1 && choices[0].isEnabled && !choices[0].frame.isEmpty
             }
-            try window.press(row, in: "Choose a model")
+            try window.press(row, in: picker)
         }
 
         // A refused save: the thread is never told, the chip keeps its model.
@@ -2478,7 +2474,7 @@ private static func chipsAndLinks() async throws {
         try await settings()
         try await pickFromFullPicker()
         try await eventuallyOnMain("the save was attempted") { saved.current == [pick] }
-        try await eventuallyOnMain("the refused pick closes the full picker") { window.element("Choose a model") == nil }
+        try await eventuallyOnMain("the refused pick closes the picker") { window.element(picker) == nil }
         #expect(!requests.current.contains { if case .setModel = $0 { true } else { false } }, "a refused save sends the thread no setModel")
         #expect(store.model == "anthropic/claude-opus-4-5")
 
