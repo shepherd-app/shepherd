@@ -17,8 +17,6 @@ import Foundation
 /// host for each request's sign-in, and the host answers from pi's own store, renewing it as pi does
 /// (`KestrelMCPCredentials`, with what `signIns` says of the server). No token is in an argument or Kestrel's environment.
 public enum KestrelMCP {
-    /// What a server a pi thread here would have, but this one doesn't, is said to begin with.
-    public static let notOnKestrel = "Not on Kestrel yet"
     /// The variables the servers' own values travel in. `MCPPiConfig.secretPrefix`, so a server pi's wrapper starts
     /// (`MCPPiConfig.shellWrapper`) unsets them, and Kestrel's shell tool never passes them on (their names say SECRET).
     static let valuePrefix = MCPPiConfig.secretPrefix + "_KESTREL"
@@ -30,7 +28,7 @@ public enum KestrelMCP {
         public var environment: [String: String] = [:]
         /// The servers given, as Kestrel names them (`mcp__<name>__<tool>`).
         public var names: [String] = []
-        /// A server a pi thread here would get that this one doesn't, by name, with why (`notOnKestrel`, …).
+        /// A server neither a pi thread here nor this one runs, by name, with pi's words for why (a legacy SSE server).
         public var skipped: [String: String] = [:]
         /// The servers the host signs in to, as Kestrel names them: what pi keys and renews each one's sign-in by.
         public var signIns: [String: SignIn] = [:]
@@ -105,10 +103,10 @@ public enum KestrelMCP {
             case .none: continue
             case .refused(let reason): out.skipped[candidate.name] = reason
             case .server(let object):
-                if let scope, !scope.writes(loopStep) {
-                    out.skipped[candidate.name] = "\(notOnKestrel): this loop step may only read, and Kestrel can't keep a server's write tools to the steps the loop allows."
-                    continue
-                }
+                var object = object
+                // A step the loop doesn't write in is offered the server's tools, and its write tools are refused with
+                // the loop's reason, as `shepherd-loop-scope.ts` refuses them in pi.
+                if let scope, !scope.writes(loopStep) { object["readOnly"] = scope.readOnly }
                 if object["auth"] as? String == "host" {
                     out.signIns[namespace(candidate.name)] = signIn(candidate, environment: env)
                 }
@@ -160,12 +158,14 @@ public enum KestrelMCP {
         }
         var object: [String: Any] = ["name": namespace(name)]
         if (entry["type"] as? String)?.lowercased() == "sse" {
-            return .refused("\(notOnKestrel): it uses the legacy SSE transport.")
+            // pi's MCP runs no legacy SSE server: its configuration refuses one in its words, and a repo's is never
+            // registered (`shepherd-mcp-project.ts`); Settings says it can't run (`MCPPiConfig`).
+            if case .repo = candidate.source { return .none }
+            return .refused("server \"\(name)\": legacy SSE transport is not supported; use the streamable HTTP URL")
         }
-        switch tools(entry) {
-        case .refused(let reason): return .refused(reason)
-        case .allowed(let list): if let list { object["tools"] = list }
-        }
+        let offered = tools(entry)
+        if let list = offered.allowed { object["tools"] = list }
+        if !offered.excluded.isEmpty { object["exclude"] = offered.excluded }
         let timeout = (entry["timeout"] as? Double).flatMap { $0 > 0 ? $0 : nil } ?? Double(MCPShepherdSettings.defaultTimeoutSeconds)
         object["timeout"] = timeout
         if let url = entry["url"] as? String {
@@ -183,20 +183,23 @@ public enum KestrelMCP {
         guard let command = entry["command"] as? String, !command.trimmingCharacters(in: .whitespaces).isEmpty else { return .none }
         let args = (entry["args"] as? [Any] ?? []).compactMap { $0 as? String }
         var words = [command] + args
+        var folder = (entry["cwd"] as? String).map { fromSettings ? $0 : withoutShepherdVariables($0) }
+        // A folder that names a variable is expanded by the shell that starts the server, as a repo's is expanded for pi
+        // (`shepherd-mcp-project.ts`); Kestrel starts the shell where a relative folder is relative to.
+        let expandedFolder = folder?.contains("${") == true ? folder : nil
+        if expandedFolder != nil { folder = nil }
         if !fromSettings {
             // A project's words may name variables, which the shell that starts the server expands, as pi's extension does.
             words = words.map(withoutShepherdVariables)
-            if words.contains(where: { $0.contains("${") }) {
-                words = ["/bin/zsh"] + MCPPiConfig.shellWrapper(words: words, home: userHome, expands: true)
-            }
+        }
+        if expandedFolder != nil || (!fromSettings && words.contains(where: { $0.contains("${") })) {
+            words = ["/bin/zsh"] + MCPPiConfig.shellWrapper(words: words, home: userHome, expands: true, folder: expandedFolder)
         }
         object["command"] = words
         var environment: [String: String] = [:]
         for (key, raw) in entry["env"] as? [String: Any] ?? [:] { if let text = raw as? String { environment[key] = value(text) } }
         if !environment.isEmpty { object["env"] = environment }
-        if var folder = entry["cwd"] as? String {
-            if !fromSettings { folder = withoutShepherdVariables(folder) }
-            if folder.contains("${") { return .refused("\(notOnKestrel): its working folder names a variable.") }
+        if var folder {
             folder = expandingHome(folder, home: userHome)
             if case .owned(let root) = candidate.source, !folder.hasPrefix("/") {
                 // An owned worktree's servers start in the space's own folder, never from the branch's files.
@@ -209,23 +212,21 @@ public enum KestrelMCP {
         return .server(object)
     }
 
-    enum Tools: Equatable {
-        case allowed([String]?)
-        case refused(String)
+    /// The tools pi's exposure leaves the model: only `allowed` when it is given, and never one `excluded`.
+    struct Tools: Equatable {
+        var allowed: [String]?
+        var excluded: [String] = []
     }
 
-    /// The tools pi's exposure leaves the model: `hidden` with `toolExposure` is Settings' "Choose which tools…".
+    /// pi's exposure as Kestrel's lists: `hidden` with `toolExposure` is Settings' "Choose which tools…" (only those, none
+    /// when none is chosen), and a tool `hidden` under any other exposure is the one tool the model isn't offered.
     static func tools(_ entry: [String: Any]) -> Tools {
         let exposure = entry["exposure"] as? String
         let chosen = entry["toolExposure"] as? [String: Any] ?? [:]
         if exposure == "hidden" {
-            let list = chosen.filter { ($0.value as? String) != "hidden" }.keys.sorted()
-            return list.isEmpty ? .refused("\(notOnKestrel): none of its tools are chosen.") : .allowed(list)
+            return Tools(allowed: chosen.filter { ($0.value as? String) != "hidden" }.keys.sorted())
         }
-        if chosen.values.contains(where: { ($0 as? String) == "hidden" }) {
-            return .refused("\(notOnKestrel): it hides some of its tools, and Kestrel offers only the tools a server names.")
-        }
-        return .allowed(nil)
+        return Tools(allowed: nil, excluded: chosen.filter { ($0.value as? String) == "hidden" }.keys.sorted())
     }
 
     // MARK: Values
@@ -373,15 +374,33 @@ public enum KestrelMCP {
     struct LoopScope {
         var servers: Set<String>
         var writeSteps: [String]
+        /// `server/tool` patterns naming the loop's write tools; none: any tool its server doesn't mark read-only.
+        var writeTools: [String] = []
         func writes(_ step: String?) -> Bool { step.map(writeSteps.contains) ?? false }
+
+        /// Kestrel's `readOnly` for a step that doesn't write: the write tools as patterns over a tool's full name, as
+        /// `writePattern` reads them, and the loop extension's refusal.
+        var readOnly: [String: Any] {
+            let writes = writeTools.compactMap { pattern -> String? in
+                guard let slash = pattern.firstIndex(of: "/") else { return nil }
+                let name = "mcp__\(pattern[..<slash])__\(pattern[pattern.index(after: slash)...])"
+                return String(name.unicodeScalars.map { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "*") ? Character($0) : "_" })
+            }
+            let where_ = writeSteps.isEmpty ? "no step" : writeSteps.joined(separator: " and ")
+            return ["writes": writes,
+                    "reason": "{tool} changes things outside Shepherd, and this loop runs its write tools only in \(where_) (after Pick). "
+                        + "Don't post, reply or update anything in this step: say in your report what should be done."]
+        }
     }
 
-    /// A Goal loop's servers and the steps its write tools run in (`LoopScopeExtension.scope`).
+    /// A Goal loop's servers, the steps its write tools run in and which they are (`LoopScopeExtension.scope`).
     static func loopScope(_ value: String?) -> LoopScope? {
         guard let data = value?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = object["servers"] as? [Any] else { return nil }
-        let steps = ((object["writes"] as? [String: Any])?["steps"] as? [Any])?.compactMap { $0 as? String } ?? ["build", "reflect"]
-        return LoopScope(servers: Set(servers.compactMap { $0 as? String }.map(namespace)), writeSteps: steps)
+        let writes = object["writes"] as? [String: Any]
+        let steps = (writes?["steps"] as? [Any])?.compactMap { $0 as? String } ?? ["build", "reflect"]
+        let tools = (writes?["tools"] as? [Any])?.compactMap { $0 as? String }.filter { $0.contains("/") } ?? []
+        return LoopScope(servers: Set(servers.compactMap { $0 as? String }.map(namespace)), writeSteps: steps, writeTools: tools)
     }
 
     private static func expandingHome(_ word: String, home: String) -> String {

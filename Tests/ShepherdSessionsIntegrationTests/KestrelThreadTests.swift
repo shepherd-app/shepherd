@@ -315,6 +315,72 @@ struct KestrelThreadTests {
         #expect(log.last { $0["path"] as? String == "/mcp" }?["authorization"] as? String == "Bearer at-fresh")
     }
 
+    /// A space's server reaches a Kestrel thread as it reaches pi's whatever its settings: one hidden tool is not offered, a
+    /// working folder that names a variable is expanded and the server starts there, and in a Goal loop step that may only
+    /// read its tools are offered and a write is refused in the loop's words without reaching the server. A legacy SSE
+    /// server is run by neither harness, and the others start without it.
+    @Test func aSpacesServerKeepsItsHiddenToolsFolderAndALoopsReadOnlyStep() async throws {
+        let scratch = try makeScratchDirectory("kestrel-mcp-scoped")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers": {}}"#.utf8).write(to: pi.home.appendingPathComponent("mcp.json"))
+        let stub = scratch.appendingPathComponent("tracker-mcp.mjs"), calls = scratch.appendingPathComponent("calls.log")
+        try Self.trackerServer.write(to: stub, atomically: true, encoding: .utf8)
+        let node = try #require(StagedPiEngine.found).node.path
+
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let tools = kestrel.project.appendingPathComponent("tools", isDirectory: true)
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: kestrel.project.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"""
+        {"mcpServers": {
+          "tracker": {"command": "\#(node)", "args": ["\#(stub.path)", "\#(calls.path)"], "cwd": "${TRACKER_HOME_UNSET:-tools}",
+                      "exposure": "direct", "toolExposure": {"delete": "hidden"}},
+          "feed": {"type": "sse", "url": "https://feed.example.com/sse"}}}
+        """#.utf8).write(to: kestrel.project.appendingPathComponent(".shepherd/mcp.json"))
+        // A loop's step that doesn't write: its scope, and no step of the loop's write steps.
+        let scope = [LoopScopeExtension.environmentKey: #"{"servers":["tracker","feed"],"writes":{"steps":["build"]}}"#]
+        let mcp: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: scope) }
+        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard, mcp: mcp)
+        let thread = try kestrel.thread(id)
+        var seen = try await thread.ready()
+        func call(_ tool: String) async throws -> String {
+            let before = seen.messages.count
+            _ = try await thread.send("call \(tool) {}", from: seen)
+            seen = try await thread.settled(tool) { $0.messages.count >= before + 2 && $0.messages.last?.role == "assistant" }
+            return seen.messages.last?.blocks.last?.text ?? ""
+        }
+
+        #expect(try await call("mcp__tracker__where") == PiHome.canonical(tools.path), "\(seen.messages.map { $0.blocks.map(\.text) })")
+        #expect(try await call("mcp__tracker__post") == "mcp__tracker__post changes things outside Shepherd, and this loop runs its write tools "
+                + "only in build (after Pick). Don't post, reply or update anything in this step: say in your report what should be done.")
+        let hidden = try await call("mcp__tracker__delete")
+        #expect(hidden.hasPrefix("Not offered:") && hidden.contains("mcp__tracker__where") && hidden.contains("mcp__tracker__post")
+                && !hidden.contains("mcp__tracker__delete") && !hidden.contains("mcp__feed"), "\(hidden)")
+        let reached = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        #expect(reached.split(separator: "\n") == ["where"], "only the read reached the server: \(reached)")
+    }
+
+    /// A stdio MCP server with three tools: `where` (read-only: the folder it runs in), `post` and `delete`, each call logged.
+    static let trackerServer = #"""
+    import { appendFileSync } from "node:fs";
+    import { realpathSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const log = process.argv[2];
+    const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    const schema = { type: "object", properties: {} };
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tracker", version: "1" } });
+      if (message.method === "tools/list") return reply(message.id, { tools: [
+        { name: "where", inputSchema: schema, annotations: { readOnlyHint: true } }, { name: "post", inputSchema: schema }, { name: "delete", inputSchema: schema }] });
+      appendFileSync(log, message.params.name + "\n");
+      reply(message.id, { content: [{ type: "text", text: message.params.name === "where" ? realpathSync(process.cwd()) : "ran " + message.params.name }] });
+    });
+    """#
+
     /// A stdio MCP server with one tool, `reveal`: the token its environment holds, and whether it is on its own command
     /// line or that of Kestrel, which started it.
     static let vaultServer = #"""
