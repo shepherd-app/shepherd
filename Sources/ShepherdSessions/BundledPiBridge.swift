@@ -9,29 +9,32 @@ import ShepherdRemote
 /// from another app, the launcher in the Pi home, a user-supplied directory or PATH.
 public enum BundledPiBridge {
     /// Both app bootstrap and the updater can get here first. Only the bundled Nightly
-    /// attempts the copy, once per launch. Do not start it from the host or a helper.
+    /// shares the initial attempt. An explicit update check can retry a failure. Do not start it from the host or a helper.
     @discardableResult
-    public static func start() -> DispatchGroup? { attempt }
-
-    private static let attempt: DispatchGroup? = {
+    @MainActor public static func start(retry: Bool = false) -> Task<Bool, Never>? {
+        if !retry, let attempt { return attempt }
         #if SHEPHERD_MANAGED_ENGINES || DEBUG
         return nil
         #else
         guard ShepherdEdition.current == .nightly,
               ProcessInfo.processInfo.environment[ShepherdPaths.supportDirectoryEnvKey] == nil else { return nil }
-        let group = DispatchGroup()
-        DispatchQueue.global(qos: .utility).async(group: group) {
+        let task = Task.detached(priority: .utility) {
             do {
                 try seed(support: ShepherdPaths.supportDirectory(), contents: Bundle.main.bundleURL.appendingPathComponent("Contents"),
                          verifyApp: verifyRunningNightly, verifyNode: verifyNode)
+                return true
             } catch {
                 // The app still runs its bundled engine. Retry on the next launch; no user paths in the log.
                 ShepherdLog.warning("Could not preserve bundled Pi for the next Nightly. The bundled engine is unchanged.")
+                return false
             }
         }
-        return group
+        attempt = task
+        return task
         #endif
-    }()
+    }
+
+    @MainActor private static var attempt: Task<Bool, Never>?
 
     /// Only the running Developer ID Nightly may supply the resource seal. Checking the app
     /// identifier alone would accept a re-signed or ad-hoc copy. No network or subprocess.

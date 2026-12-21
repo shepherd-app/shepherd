@@ -414,6 +414,9 @@ jobs:
         run: |
           STAGE=$(mktemp -d "$RUNNER_TEMP/release-dmg.XXXXXX")
           cp -R "$PRODUCTS/$PRODUCT" "$STAGE/"
+          if [[ "$CHANNEL" == nightly && '${{ steps.cert.outputs.identity }}' != '-' ]]; then
+            python3 scripts/release.py verify-signed-nightly "$STAGE/$PRODUCT"
+          fi
           ln -s /Applications "$STAGE/Applications"
           hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
           if [[ '${{ steps.cert.outputs.identity }}' != '-' ]]; then

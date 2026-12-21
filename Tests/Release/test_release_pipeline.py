@@ -174,6 +174,23 @@ class BuildPreparationTests(unittest.TestCase):
 
 
 class PackageStagingTests(unittest.TestCase):
+    def test_only_signed_nightly_checks_the_final_copy_before_creating_the_dmg(self):
+        body = script(BUILD, "Package DMG").split("hdiutil create")[0]
+        fake = '''
+        mktemp() { echo stage; }
+        cp() { echo copied; }
+        ln() { :; }
+        python3() { echo "$*"; return 43; }
+        '''
+        for channel, identity, checked in (("nightly", "Developer ID", True), ("nightly", "-", False),
+                                           ("stable", "Developer ID", False)):
+            with self.subTest(channel=channel, identity=identity), tempfile.TemporaryDirectory() as directory:
+                code = fake + body.replace("${{ steps.cert.outputs.identity }}", identity)
+                result = bash(code, directory, dict(CHANNEL=channel, PRODUCT="Shepherd Nightly.app"))
+                self.assertEqual(result.returncode, 43 if checked else 0, result.stderr)
+                self.assertEqual(result.stdout, "copied\n" + (
+                    "scripts/release.py verify-signed-nightly stage/Shepherd Nightly.app\n" if checked else ""))
+
     def run_staging(self, files):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

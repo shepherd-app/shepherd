@@ -31,6 +31,8 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
 
 - **Mac harnesses.** The standard build links Kestrel into Shepherd and bundles [Pi and Node](pi-engine.md).
   `release-build.yml` stages Pi before Xcode builds and runs `release.py verify-app` before signing.
+  For Developer ID Nightly, `release.py verify-signed-nightly` checks the stapled app in the DMG
+  staging directory against the stock Pi pin, resource seal and app and Node signing requirements.
   Nightly overlaps staging with pinned Swift package resolution when needed; both must finish
   successfully before importing the Developer ID certificate.
   `scripts/managed_dev.py` and `scripts/private_catalog.py` are local test tools, not release steps.

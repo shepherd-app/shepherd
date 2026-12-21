@@ -226,16 +226,28 @@ final class AppUpdater {
             self.availableVersion = version
         }
         guard available else { return }
-        if let attempt = BundledPiBridge.start() {
-            // Give the running Nightly a chance to preserve its signed resources before
-            // Sparkle can replace them. Never hold up the UI or strand security updates.
-            DispatchQueue.global(qos: .utility).async {
-                if attempt.wait(timeout: .now() + 30) == .timedOut {
-                    ShepherdLog.warning("Bundled Pi preservation is still running; starting updates anyway.")
+        prepareForUpdates()
+    }
+
+    private func prepareForUpdates(retry: Bool = false) {
+        guard let attempt = BundledPiBridge.start(retry: retry) else {
+            startUpdater()
+            return
+        }
+        remoteDriver.status.phase = .idle
+        remoteDriver.status.error = nil
+        Task { @MainActor in
+            guard await attempt.value else {
+                let reason = "Shepherd couldn't save a copy of Pi for offline use. Check available disk space and try Check for Updates again."
+                remoteDriver.status.phase = .failed
+                remoteDriver.status.error = reason
+                if pendingLocalCheck {
+                    pendingLocalCheck = false
+                    NSApp.presentError(NSError(domain: "Shepherd.Update", code: 1,
+                                               userInfo: [NSLocalizedDescriptionKey: reason]))
                 }
-                DispatchQueue.main.async { self.startUpdater() }
+                return
             }
-        } else {
             startUpdater()
         }
     }
@@ -273,6 +285,7 @@ final class AppUpdater {
     func checkForUpdates() {
         if available, !started, remoteDriver.status.phase != .unsupported {
             pendingLocalCheck = true
+            if remoteDriver.status.phase == .failed { prepareForUpdates(retry: true) }
             return
         }
         guard canCheck else { return }
@@ -292,7 +305,16 @@ final class AppUpdater {
     }
 
     func remoteUpdate(_ request: RemoteHostUpdateRequest, authorized: @escaping () async -> Bool) async -> HostUpdateStatus {
-        guard available, started, await authorized(), let server = gate else { return remoteDriver.status }
+        guard available, await authorized(), let server = gate else { return remoteDriver.status }
+        guard started else {
+            if request == .check, remoteDriver.status.phase == .failed { prepareForUpdates(retry: true) }
+            var status = remoteDriver.status
+            if status.phase == .idle {
+                status.phase = .failed
+                status.error = "Shepherd is saving Pi for offline use. Try checking for updates again shortly."
+            }
+            return status
+        }
         if request == .cancel {
             remoteDriver.cancelRemote()
             return remoteDriver.status

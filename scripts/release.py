@@ -46,6 +46,7 @@ usage:
   release.py verify-app <app> <app-key> [version]  check a built app is the app it claims to be,
                                         is arm64 only, and carries the pinned pi engine
                                         (scripts/pi_engine.py)
+  release.py verify-signed-nightly <app>  check the sealed stock Pi and nested Node before packaging
   release.py embed-profile <app-key> <app> <entitlements-out>
                                         embed the Developer ID provisioning profile (secret in $PROFILE_NIGHTLY or
                                         $PROFILE_STABLE, base64) as Contents/embedded.provisionprofile and write the
@@ -635,6 +636,76 @@ def publish(casts: str, pages: str) -> list[str]:
 def _write(path: str, text: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def verify_signed_nightly(path: str, run=subprocess.run) -> None:
+    """Check BundledPiBridge's inputs in the final DMG staging copy, without running or signing it."""
+    contents = Path(path) / "Contents"
+
+    def verify(target, identifier, *, cdhash=None):
+        requirement = (f'=identifier "{identifier}" and anchor apple generic '
+                       'and certificate leaf[subject.OU] = "4J6D7M7D79" '
+                       'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+        command = ["/usr/bin/codesign", "--verify", "--strict"]
+        if cdhash is None:
+            command.append("--deep")
+        else:
+            requirement += f' and cdhash H"{cdhash.hex()}"'
+        run([*command, "-R", requirement, str(target)], check=True, timeout=120)
+
+    def regular(file):
+        if file.is_symlink() or not file.is_file():
+            raise ValueError(f"expected a regular file: {file}")
+        return file.read_bytes()
+
+    verify(path, APPS["nightly"].bundle_id)
+    for folder in (contents, contents / "Resources", contents / "Helpers", contents / "_CodeSignature"):
+        if folder.is_symlink():
+            raise ValueError(f"linked directory in signed Nightly: {folder}")
+    seal = plistlib.loads(regular(contents / "_CodeSignature/CodeResources"))
+    if not isinstance(seal, dict) or not isinstance(seal.get("files2"), dict):
+        raise ValueError("CodeResources is missing files2")
+    entries = seal["files2"]
+
+    def sealed(relative):
+        data = regular(contents / relative)
+        entry = entries.get(relative)
+        if not isinstance(entry, dict) or entry.get("hash2") != hashlib.sha256(data).digest():
+            raise ValueError(f"missing or incorrect sealed hash2 for {relative}")
+        return data
+
+    pin_bytes = sealed("Resources/pi-stock.json")
+    if pin_bytes != Path(pi_engine.PIN).read_bytes():
+        raise ValueError("sealed pi-stock.json differs from the release pin")
+    pin = json.loads(pin_bytes)
+    if (not isinstance(pin, dict) or "patch" in pin or "bundler" in pin
+            or pin.get("pi", {}).get("name") != "@earendil-works/pi-coding-agent"):
+        raise ValueError("expected a stock Pi pin")
+
+    prefix = pi_engine.ENGINE + "/"
+    engine = contents / pi_engine.ENGINE
+    if engine.is_symlink() or not engine.is_dir():
+        raise ValueError("expected a real Pi SDK directory")
+    hashes = {}
+    for file in engine.rglob("*"):
+        if not file.is_symlink() and file.is_dir():
+            continue
+        name = file.relative_to(engine).as_posix()
+        if not re.fullmatch(r'[ -~]+', name) or '"' in name or '\\' in name:
+            raise ValueError(f"unsupported sealed SDK path: {name!r}")
+        sealed(prefix + name)
+        hashes[name] = entries[prefix + name]["hash2"].hex()
+    if set(hashes) != {key[len(prefix):] for key in entries if key.startswith(prefix)}:
+        raise ValueError("sealed Pi SDK paths differ from packaged files")
+    if hashes.pop("NODE-LICENSE", None) is None or pi_engine.sdk_digest(hashes) != pin.get("sdkSha256"):
+        raise ValueError("sealed Pi SDK differs from the pinned stock package or lacks NODE-LICENSE")
+
+    node = contents / pi_engine.NODE
+    entry = entries.get(pi_engine.NODE)
+    cdhash = entry.get("cdhash") if isinstance(entry, dict) else None
+    if node.is_symlink() or not node.is_file() or not isinstance(cdhash, bytes) or len(cdhash) != 20:
+        raise ValueError("missing nested Helpers/node or invalid sealed cdhash")
+    verify(node, "node", cdhash=cdhash)
 
 
 def verify_app(path: str, key: str, version: str | None = None) -> list[str]:
@@ -1541,6 +1612,13 @@ def main(argv: list[str]) -> int:
     elif command == "thin-app" and len(args) == 1:
         for relative in thin_app(args[0]):
             print(f"thinned {relative} to {pi_engine.ARCHITECTURE}")
+    elif command == "verify-signed-nightly" and len(args) == 1:
+        try:
+            verify_signed_nightly(args[0])
+        except (OSError, ValueError, ExpatError, plistlib.InvalidFileException, subprocess.SubprocessError) as error:
+            print(f"::error::{args[0]}: {error}", file=sys.stderr)
+            return 1
+        print("Verified Nightly's sealed stock Pi SDK and signed nested Node")
     elif command == "verify-app" and len(args) in (2, 3):
         problems = verify_app(*args)
         for problem in problems:

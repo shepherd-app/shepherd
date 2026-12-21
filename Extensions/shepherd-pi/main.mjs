@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
 import { createModelRuntime, packageRoot } from './provider.mjs';
 import { createResources, refreshSkills, watchSkillPaths } from './resources.mjs';
@@ -57,21 +58,51 @@ async function servicesFor(sdk, ai, args, context, manager, activeSession) {
   return { agentDir, cwd, modelRuntime, settingsManager: settings, resourceLoader, diagnostics: [] };
 }
 
+// Resolve after extension providers register, on startup and every session replacement.
+export async function createSession(sdk, ai, args, services, sessionManager, sessionStartEvent) {
+  const { modelRuntime, settingsManager } = services;
+  const patterns = args.models ?? settingsManager.getEnabledModels();
+  const scope = patterns?.length ? await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime,
+    { signal: AbortSignal.timeout(15_000) }) : { scopedModels: [], diagnostics: [] };
+  const { scopedModels } = scope;
+  const diagnostics = [...services.diagnostics, ...scope.diagnostics];
+  if (args.provider && !args.model) throw new Error(`--provider requires --model (for example: --provider ${args.provider} --model <pattern>)`);
+  const resolved = args.model ? sdk.resolveCliModel({ cliProvider: args.provider, cliModel: args.model,
+    cliThinking: args.thinking, inlineApiKey: Boolean(args.apiKey), modelRuntime }) : {};
+  if (resolved.error) throw new Error(resolved.error);
+  if (resolved.warning) diagnostics.push({ type: 'warning', message: resolved.warning });
+
+  // A scope limits cycling, not restoration of a previously selected model.
+  let selection = resolved;
+  if (!resolved.model && scopedModels.length && !sessionManager.buildSessionContext().messages.length) {
+    const provider = settingsManager.getDefaultProvider();
+    const id = settingsManager.getDefaultModel();
+    const saved = provider && id && modelRuntime.getModel(provider, id);
+    selection = (saved && scopedModels.find(entry => ai.modelsAreEqual(entry.model, saved))) || scopedModels[0];
+  }
+  if (args.apiKey) {
+    if (!selection.model) throw new Error('--api-key requires a model to be specified via --model, --provider/--model, or --models');
+    await modelRuntime.setRuntimeApiKey(selection.model.provider, args.apiKey);
+  }
+  const result = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent,
+    model: selection.model, thinkingLevel: args.thinking ?? selection.thinkingLevel, scopedModels,
+    tools: args.tools, excludeTools: args.excludeTools, noTools: args.noTools ? 'all' : args.noBuiltinTools ? 'builtin' : undefined });
+  if (result.session.model) {
+    if (args.thinking !== undefined || resolved.thinkingLevel) result.session.setThinkingLevel(result.session.thinkingLevel);
+    if (result.modelFallbackMessage) diagnostics.push({ type: 'warning', message: result.modelFallbackMessage });
+  }
+  return { ...result, services, diagnostics };
+}
+
 async function makeRuntime(sdk, ai, args, agentDir) {
   const cwd = process.cwd();
   return sdk.createAgentSessionRuntime(async context => {
     const manager = historyManager(sdk, context.sessionManager);
     let session;
     const services = await servicesFor(sdk, ai, args, context, manager, () => session);
-    const resolved = args.model ? sdk.resolveCliModel({ cliProvider: args.provider, cliModel: args.model,
-      cliThinking: args.thinking, inlineApiKey: Boolean(args.apiKey), modelRuntime: services.modelRuntime }) : {};
-    if (resolved.error) throw new Error(resolved.error);
-    if (args.apiKey && resolved.model) await services.modelRuntime.setRuntimeApiKey(resolved.model.provider, args.apiKey);
-    const result = await sdk.createAgentSessionFromServices({ services, sessionManager: manager.forSession(),
-      sessionStartEvent: context.sessionStartEvent, model: resolved.model, thinkingLevel: args.thinking ?? resolved.thinkingLevel,
-      tools: args.tools, excludeTools: args.excludeTools, noTools: args.noTools ? 'all' : args.noBuiltinTools ? 'builtin' : undefined });
+    const result = await createSession(sdk, ai, args, services, manager.forSession(), context.sessionStartEvent);
     session = result.session;
-    return { ...result, services, diagnostics: services.diagnostics };
+    return result;
   }, { cwd, agentDir, sessionManager: openSession(sdk, args, cwd) });
 }
 
@@ -104,6 +135,19 @@ function serve(sdk, runtime, ai, ignore) {
       },
     },
   });
+}
+
+async function printInput(root, parsed) {
+  const stdinContent = process.stdin.isTTY ? undefined : (await text(process.stdin)).trim() || undefined;
+  const { buildInitialMessage } = await import(pathToFileURL(join(root, 'dist/cli/initial-message.js')).href);
+  let files;
+  if (parsed.fileArgs.length) {
+    const { processFileArguments } = await import(pathToFileURL(join(root, 'dist/cli/file-processor.js')).href);
+    // AgentSession resizes images after extension hooks select the request model.
+    files = await processFileArguments(parsed.fileArgs, { autoResizeImages: false });
+  }
+  // Pi consumes only the first positional message; the rest are separate prompts.
+  return buildInitialMessage({ parsed, stdinContent, fileText: files?.text, fileImages: files?.images });
 }
 
 export async function runCLI(argv, { sdkEntry = 'dist/index.js' } = {}) {
@@ -152,8 +196,15 @@ export async function runCLI(argv, { sdkEntry = 'dist/index.js' } = {}) {
     console.log('Model catalogs refreshed');
     return 0;
   }
+  if (args.mode === 'rpc' && args.fileArgs.length) throw new Error('@file arguments are not supported in RPC mode');
+  const input = args.mode === 'rpc' ? undefined : await printInput(root, args);
   const runtime = await makeRuntime(sdk, ai, args, agentDir);
+  for (const diagnostic of runtime.takeUnreportedDiagnostics()) console.error(diagnostic.message);
+  if (!runtime.session.model && runtime.modelFallbackMessage) {
+    console.error(runtime.modelFallbackMessage);
+    await runtime.dispose();
+    return 1;
+  }
   if (args.mode === 'rpc') return serve(sdk, runtime, ai, require('ignore'));
-  const [initialMessage, ...messages] = args.messages;
-  return sdk.runPrintMode(runtime, { mode: args.mode ?? 'text', initialMessage, messages });
+  return sdk.runPrintMode(runtime, { mode: args.mode ?? 'text', ...input, messages: args.messages });
 }
