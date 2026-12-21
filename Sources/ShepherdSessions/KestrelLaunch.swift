@@ -6,7 +6,7 @@ import ShepherdProtocol
 /// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
-    public static let version = "0.1.11"
+    public static let version = "0.1.12"
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
