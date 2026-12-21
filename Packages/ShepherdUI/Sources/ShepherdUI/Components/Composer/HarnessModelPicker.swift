@@ -369,7 +369,7 @@ public struct SHHarnessModelPicker: View {
             ForEach(Array(rail.enumerated()), id: \.element.id) { index, item in
                 SHHarnessRailButton(item: item, selected: item.id == tab) { chooseTab(item.id) }
                 // Recent stands apart from the harnesses.
-                if index == 0 { Color.clear.frame(height: SH.Space.s) }
+                if index == 0 && rail.dropFirst().first?.id != "reset" || item.id == "reset" { Color.clear.frame(height: SH.Space.s) }
             }
             Spacer(minLength: 0)
         }
@@ -498,7 +498,7 @@ public struct SHHarnessModelPicker: View {
         case .list:
             // With words typed, the arrows move the caret.
             guard query.isEmpty else { return .ignored }
-            if let next = Self.neighbor(of: tab, in: rail.map(\.id), by: step), next != tab { chooseTab(next) }
+            if let next = Self.neighbor(of: tab, in: rail.map(\.id).filter { $0 != "reset" }, by: step), next != tab { chooseTab(next) }
             return .handled
         }
     }
@@ -557,6 +557,9 @@ struct SHHarnessRailButton: View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.railRadius)
         HStack(spacing: SH.Space.s) {
+            #if os(macOS)
+            mark.frame(width: 16, height: 16).accessibilityHidden(true)
+            #endif
             Text(item.title)
                 #if os(macOS)
                 .font(.sh(.ui, weight: selected ? .medium : .regular))
@@ -564,7 +567,7 @@ struct SHHarnessRailButton: View {
                 .font(.shSans(SHHarnessPickerMetrics.searchSize, selected ? .medium : .regular))
                 #endif
                 .foregroundStyle(sh.textPrimary)
-                .lineLimit(1)
+                .lineLimit(item.id == "reset" ? 2 : 1)
             Spacer(minLength: 0)
             if let count = item.count {
                 Text("\(count)").font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit()
@@ -573,7 +576,7 @@ struct SHHarnessRailButton: View {
             }
         }
         .padding(.horizontal, SHHarnessPickerMetrics.railItemInset)
-        .frame(height: SHHarnessPickerMetrics.railItemHeight)
+        .frame(minHeight: SHHarnessPickerMetrics.railItemHeight)
         .frame(maxWidth: .infinity)
         .background(selected ? sh.bgSelected : hovering ? sh.bgHover : .clear, in: shape)
         .contentShape(shape)
@@ -584,6 +587,26 @@ struct SHHarnessRailButton: View {
         .accessibilityValue(item.signIn ? "Sign in" : item.count.map { "\($0) models" } ?? "")
         .accessibilityAction { choose() }
     }
+
+    #if os(macOS)
+    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+        Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
+    }
+
+    @ViewBuilder private var mark: some View {
+        switch item.id {
+        case "recent": Image(systemName: "clock")
+        case "reset": Image(systemName: "sparkles")
+        default:
+            if let logo = Self.logos[String(item.id.dropFirst("harness:".count))] {
+                let side: CGFloat = item.id == "harness:pi" ? 14 : 18
+                Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit().frame(width: side, height: side)
+            } else {
+                Image(systemName: "cpu")
+            }
+        }
+    }
+    #endif
 }
 
 /// One row of the list. Equatable on what it draws, so a highlight moving redraws the two rows it moves between.

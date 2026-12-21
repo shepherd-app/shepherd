@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdSidebar
 
 extension EnvironmentValues {
     /// The harness a thread runs on: a pick on it changes the model, a pick on another switches the thread's harness.
@@ -27,6 +28,7 @@ struct ModelPickerContext: Equatable {
     var openSettings: (AgentEngine, UUID?) -> Void
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
+    var remoteListing: (UUID) async -> ModelListing? = { _ in nil }
 }
 
 extension ShepherdViewModel {
@@ -44,7 +46,8 @@ extension ShepherdViewModel {
 
     var modelPickerContext: ModelPickerContext {
         ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0, hostID: $1) },
-                           listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) })
+                           listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) },
+                           remoteListing: { [weak self] host in try? await self?.remoteHosts.listModels(hostID: host) })
     }
 }
 
@@ -185,6 +188,7 @@ struct HarnessPicker: View, Equatable {
     var thinkingEnabled = true
     var speedEnabled = true
     var maxHeight: CGFloat?
+    var resetTitle: String? = nil
     let choose: (String) -> Void
     let chooseThinking: (String) -> Void
     let chooseSpeed: (String) -> Void
@@ -194,17 +198,25 @@ struct HarnessPicker: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.state === b.state && a.thinking == b.thinking && a.currentThinking == b.currentThinking && a.speeds == b.speeds
             && a.currentSpeed == b.currentSpeed && a.modelEnabled == b.modelEnabled && a.thinkingEnabled == b.thinkingEnabled
-            && a.speedEnabled == b.speedEnabled && a.maxHeight == b.maxHeight
+            && a.speedEnabled == b.speedEnabled && a.maxHeight == b.maxHeight && a.resetTitle == b.resetTitle
+    }
+
+    private var rail: [SHHarnessRailItem] {
+        var items = state.rail
+        if let resetTitle, !items.isEmpty {
+            items.insert(SHHarnessRailItem(id: "reset", title: resetTitle), at: 1)
+        }
+        return items
     }
 
     var body: some View {
         SHHarnessModelPicker(
-            query: $state.query, rail: state.rail, tab: state.query.isEmpty ? HarnessPickerState.id(state.tab) : nil,
+            query: $state.query, rail: rail, tab: state.query.isEmpty ? HarnessPickerState.id(state.tab) : nil,
             sections: state.sections, empty: state.empty, signIn: state.signIn, loading: state.loading,
             thinking: thinking, currentThinking: currentThinking, speeds: speeds, currentSpeed: currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: thinkingEnabled, speedEnabled: speedEnabled,
-            shortcut: KeybindingsStore.shared.display(.modelPicker), maxHeight: maxHeight,
-            chooseTab: { state.choose(tab: $0) }, chooseModel: choose,
+            shortcut: resetTitle == nil ? KeybindingsStore.shared.display(.modelPicker) : nil, maxHeight: maxHeight,
+            chooseTab: { if $0 == "reset" { choose("") } else { state.choose(tab: $0) } }, chooseModel: choose,
             openSettings: { openSettings(state.settingsEngine) },
             chooseThinking: chooseThinking, chooseSpeed: chooseSpeed, close: close)
     }
