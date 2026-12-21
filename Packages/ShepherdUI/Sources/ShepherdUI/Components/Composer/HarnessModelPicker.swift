@@ -319,7 +319,7 @@ public struct SHHarnessModelPicker: View {
         .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
         .accessibilityElement(children: .contain)
         #if os(macOS)
-        .accessibilityLabel(showsThinking || showsSpeed ? "Model, thinking and speed" : "Choose model")
+        .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
         #else
         .accessibilityLabel("Model, thinking and speed")
         #endif
