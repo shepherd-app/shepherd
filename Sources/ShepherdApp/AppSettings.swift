@@ -453,6 +453,9 @@ final class AppSettings {
         didSet { if editorsByType.isEmpty { store.removeObject(forKey: Key.editorsByType) } else { store.set(editorsByType, forKey: Key.editorsByType) } }
     }
 
+    /// The `editorsByType` key for a checkout folder: the app the thread details card's Open in last opened one in.
+    static let checkoutType = "/"
+
     /// The app `url` opens in: its type's pick, else `editor`; nil is the file's own default app.
     func editor(for url: URL) -> String? {
         editorsByType[Self.fileType(of: url)] ?? editor
