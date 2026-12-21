@@ -138,7 +138,9 @@ export async function startThread(options = {}) {
   const model = { id: "gpt-6-sol", name: "gpt-6-sol", reasoning: false, input: ["text"], contextWindow: options.contextWindow ?? 272000, maxTokens: 8192,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...(options.compat ? { compat: options.compat } : {}) };
   const baseUrl = `http://127.0.0.1:${fake.port}${api === "anthropic-messages" ? "" : "/v1"}`;
-  fs.writeFileSync(path.join(config, "models.json"), JSON.stringify({ providers: { openai: { baseUrl, apiKey: "fixture-not-secret", api, models: [model] } } }));
+  const models = [model];
+  if (options.switchWindow) models.push({ ...model, id: "fixture-small", name: "fixture-small", contextWindow: options.switchWindow });
+  fs.writeFileSync(path.join(config, "models.json"), JSON.stringify({ providers: { openai: { baseUrl, apiKey: "fixture-not-secret", api, models } } }));
 
   // The app's extension socket: acknowledge empty native queue boundaries like SessionServer; other
   // requests are answered by `onFrame`. `frames` is every frame the extensions sent, in order.
