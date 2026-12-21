@@ -275,6 +275,7 @@ extension SessionServer {
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
+                kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
                 command = try harness.command(for: agent, cwd: cwd, launch: launch)
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])

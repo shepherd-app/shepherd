@@ -95,15 +95,44 @@ struct KestrelMCPTests {
         #expect(fixture.servers().names == ["tool"])
     }
 
-    @Test func aServerPiSignedInWithOAuthIsSkippedWithAReasonAndAPublicOneIsGiven() throws {
+    /// A remote server pi signs in to with OAuth is one the host signs a Kestrel thread in to, from pi's own sign-in: Kestrel
+    /// is told so, and the host what pi keys and renews it by. No token is handed over at launch.
+    @Test func aServerPiSignsInToWithOAuthIsOneTheHostSignsKestrelInTo() throws {
         let fixture = try Fixture()
-        _ = try fixture.settings(#"{"mcpServers": {"linear": {"url": "https://mcp.example.com/sse-less"}, "docs": {"url": "https://docs.example.com/mcp"}}}"#)
-        try fixture.write(#"{"mcp__linear|https://mcp.example.com/sse-less": {"tokens": {"access_token": "at", "refresh_token": "rt"}}}"#,
+        let derived = try fixture.settings("""
+        {"mcpServers": {"linear-app": {"url": "https://mcp.example.com/mcp", "shepherd": {"oauth": {"clientId": "shepherd-client", "clientSecret": "${keychain:linear/SECRET}"}}},
+                        "github": {"url": "https://api.example.com/mcp", "headers": {"Authorization": "Bearer ${keychain:github/TOKEN}"}}}}
+        """)
+        try fixture.write(#"{"mcp__linear_app|https://mcp.example.com/mcp": {"tokens": {"access_token": "at-secret", "refresh_token": "rt-secret"}}}"#,
                           to: fixture.home.appendingPathComponent("mcp-auth.json"))
-        let servers = fixture.servers()
-        #expect(servers.names == ["docs"])
-        #expect(servers.skipped["linear"]?.hasPrefix(KestrelMCP.notOnKestrel) == true)
-        #expect(!servers.arguments.joined().contains("\"at\""))
+        let secrets = Dictionary(uniqueKeysWithValues: derived.secrets.map { ($0.variable, "keychain-\($0.account)") })
+        let servers = fixture.servers(secrets.merging(["SHEPHERD_MCP_SPACE": fixture.project.path]) { $1 })
+        #expect(servers.names.sorted() == ["github", "linear_app"] && servers.skipped.isEmpty)
+        let objects = try Self.objects(servers)
+        #expect(objects["linear_app"]?["auth"] as? String == "host")
+        #expect(objects["linear_app"]?["headers"] == nil)
+        #expect(objects["github"]?["auth"] == nil, "a server with its own Authorization header signs in with it")
+        let signIn = try #require(servers.signIns["linear_app"])
+        #expect(signIn.name == "linear-app" && signIn.url == "https://mcp.example.com/mcp" && signIn.space == fixture.project.path)
+        let oauth = try #require(signIn.oauth.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(oauth["clientId"] as? String == "shepherd-client")
+        let secretReference = try #require(oauth["clientSecret"] as? String)
+        let variable = String(secretReference.dropFirst(2).dropLast())
+        #expect(variable.hasPrefix("SHEPHERD_MCP_SECRET_") && signIn.environment[variable] == secrets[variable] && secrets[variable] != nil,
+                "the Keychain value the oauth settings read is the host's to give pi, \(secretReference)")
+        #expect(servers.signIns["github"] == nil)
+        let launched = servers.arguments.joined() + servers.environment.values.joined()
+        #expect(!launched.contains("at-secret") && !launched.contains("rt-secret"), "no token is handed over at launch")
+    }
+
+    @Test func aReposServerSignsInWithItsAddressExpandedAndPisDefaultOAuthSettings() throws {
+        let fixture = try Fixture()
+        _ = try fixture.settings(#"{"mcpServers": {}}"#)
+        try fixture.write(#"{"mcpServers": {"tracker": {"url": "https://${TRACKER_HOST:-tracker.example.com}/mcp", "oauth": {"clientId": "repo"}}}}"#,
+                          to: fixture.project.appendingPathComponent(".mcp.json"))
+        let servers = fixture.servers(["SHEPHERD_EXT_MCP_PROJECT": "1"])
+        let signIn = try #require(servers.signIns["tracker"])
+        #expect(signIn.url == "https://tracker.example.com/mcp" && signIn.oauth == nil && signIn.environment.isEmpty)
     }
 
     @Test func theSpacesOwnFileWinsAndCannotReadShepherdsVariables() throws {
@@ -156,24 +185,73 @@ struct KestrelMCPTests {
                 "the grant is bound to one checkout")
     }
 
-    @Test func aLoopStepGetsOnlyItsServersAndNoneWhereItMayOnlyRead() throws {
+    /// A loop step gets only the loop's servers; in a step that may only read they are still given, with their write tools
+    /// refused in the loop extension's words, as `shepherd-loop-scope.ts` refuses them in pi.
+    @Test func aLoopStepGetsOnlyItsServersAndItsWriteToolsOnlyWhereTheLoopWrites() throws {
         let fixture = try Fixture()
         _ = try fixture.settings(#"{"mcpServers": {"tracker": {"command": "tracker-mcp"}, "mail": {"command": "mail-mcp"}}}"#)
-        let scope = [LoopScopeExtension.environmentKey: #"{"servers":["tracker"],"writes":{"steps":["build"],"tools":[]}}"#]
-        #expect(fixture.servers(scope, loopStep: "build").names == ["tracker"])
+        let scope = [LoopScopeExtension.environmentKey: #"{"servers":["tracker"],"writes":{"steps":["build","reflect"],"tools":["tracker/create-*","notes"]}}"#]
+        let building = fixture.servers(scope, loopStep: "build")
+        #expect(building.names == ["tracker"] && building.skipped.isEmpty)
+        #expect(try Self.objects(building)["tracker"]?["readOnly"] == nil)
         let reading = fixture.servers(scope, loopStep: "pick")
-        #expect(reading.arguments.isEmpty)
-        #expect(reading.skipped["tracker"]?.hasPrefix(KestrelMCP.notOnKestrel) == true)
-        #expect(reading.skipped["mail"] == nil, "a server outside the loop isn't one a pi step would have")
+        #expect(reading.names == ["tracker"] && reading.skipped.isEmpty, "a server outside the loop isn't one a pi step would have")
+        let rule = try #require(try Self.objects(reading)["tracker"]?["readOnly"] as? [String: Any])
+        #expect(rule["writes"] as? [String] == ["mcp__tracker__create_*"], "pi's writePattern, a pattern without a server dropped")
+        #expect(rule["reason"] as? String == "{tool} changes things outside Shepherd, and this loop runs its write tools only in build and reflect "
+                + "(after Pick). Don't post, reply or update anything in this step: say in your report what should be done.")
+        let unnamed = fixture.servers([LoopScopeExtension.environmentKey: #"{"servers":["tracker"]}"#], loopStep: "pick")
+        let anyWrite = try #require(try Self.objects(unnamed)["tracker"]?["readOnly"] as? [String: Any])
+        #expect(anyWrite["writes"] as? [String] == [], "no write tools named: any tool its server doesn't mark read-only")
     }
 
-    @Test func chosenToolsBecomeTheAllowListAndAHiddenToolRefusesTheServer() {
-        #expect(KestrelMCP.tools(["exposure": "hidden", "toolExposure": ["read": "codemode", "list": "direct"]]) == .allowed(["list", "read"]))
-        #expect(KestrelMCP.tools(["exposure": "codemode"]) == .allowed(nil))
-        guard case .refused = KestrelMCP.tools(["exposure": "direct", "toolExposure": ["delete": "hidden"]]) else {
-            Issue.record("a server that hides a tool must not be given whole")
-            return
-        }
+    /// pi's exposure as Kestrel's lists: the chosen tools only (none when none is chosen), or every tool but a hidden one.
+    @Test func chosenToolsBecomeTheAllowListAndHiddenOnesTheDenyList() throws {
+        #expect(KestrelMCP.tools(["exposure": "hidden", "toolExposure": ["read": "codemode", "list": "direct", "drop": "hidden"]]) == .init(allowed: ["list", "read"]))
+        #expect(KestrelMCP.tools(["exposure": "hidden"]) == .init(allowed: []))
+        #expect(KestrelMCP.tools(["exposure": "codemode"]) == .init(allowed: nil))
+        #expect(KestrelMCP.tools(["exposure": "direct", "toolExposure": ["delete": "hidden", "read": "direct"]]) == .init(allowed: nil, excluded: ["delete"]))
+        let fixture = try Fixture()
+        _ = try fixture.settings(#"{"mcpServers": {"files": {"command": "files-mcp"}}}"#)
+        var derived = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.home.appendingPathComponent("mcp.json"))) as? [String: Any] ?? [:]
+        var servers = derived["mcpServers"] as? [String: Any] ?? [:]
+        var files = servers["files"] as? [String: Any] ?? [:]
+        files["exposure"] = "direct"
+        files["toolExposure"] = ["delete": "hidden"]
+        servers["files"] = files
+        derived["mcpServers"] = servers
+        try JSONSerialization.data(withJSONObject: derived).write(to: fixture.home.appendingPathComponent("mcp.json"))
+        let given = fixture.servers()
+        #expect(given.names == ["files"] && given.skipped.isEmpty)
+        #expect(try Self.objects(given)["files"]?["exclude"] as? [String] == ["delete"])
+    }
+
+    /// A working folder naming a variable is entered by the shell that starts the server, which expands it.
+    @Test func aWorkingFolderThatNamesAVariableIsExpandedAsTheServerStarts() throws {
+        let fixture = try Fixture()
+        _ = try fixture.settings(#"{"mcpServers": {}}"#)
+        try fixture.write(#"{"mcpServers": {"local": {"command": "local-mcp", "args": ["--fast"], "cwd": "${TOOLS_HOME:-tools}/bin", "env": {"A": "${SHEPHERD_SOCKET}"}}}}"#,
+                          to: fixture.project.appendingPathComponent(".shepherd/mcp.json"))
+        let given = fixture.servers()
+        #expect(given.names == ["local"] && given.skipped.isEmpty)
+        let local = try #require(try Self.objects(given)["local"])
+        #expect(local["cwd"] == nil, "Kestrel starts it in the thread's folder, where the relative folder is relative to")
+        let words = try #require(local["command"] as? [String])
+        #expect(words.first == "/bin/zsh" && words.count == 4)
+        #expect(words[3].hasPrefix(#"cd -- "${TOOLS_HOME:-tools}"'/bin' || exit 1; a=('local-mcp' '--fast');"#), "\(words[3])")
+    }
+
+    /// pi's MCP runs no legacy SSE server, and neither does Kestrel: a space's is skipped in pi's words, a repo's silently.
+    @Test func aLegacySSEServerIsSkippedAsPiSkipsIt() throws {
+        let fixture = try Fixture()
+        _ = try fixture.settings(#"{"mcpServers": {}}"#)
+        try fixture.write(#"{"mcpServers": {"feed": {"type": "sse", "url": "https://feed.example.com/sse"}}}"#,
+                          to: fixture.project.appendingPathComponent(".shepherd/mcp.json"))
+        try fixture.write(#"{"mcpServers": {"stream": {"type": "sse", "url": "https://stream.example.com/sse"}}}"#,
+                          to: fixture.project.appendingPathComponent(".mcp.json"))
+        let servers = fixture.servers(["SHEPHERD_EXT_MCP_PROJECT": "1"])
+        #expect(servers.names.isEmpty)
+        #expect(servers.skipped == ["feed": #"server "feed": legacy SSE transport is not supported; use the streamable HTTP URL"#])
     }
 
     @Test func theLaunchLinePassesEachServerAndItsValuesInTheEnvironmentAndNoToolServer() throws {

@@ -245,6 +245,142 @@ struct KestrelThreadTests {
                 "\(settled.messages.map { $0.blocks.map(\.text) })")
     }
 
+    /// A remote server Settings signed in to with OAuth reaches a Kestrel thread as it reaches pi's, from the same sign-in in
+    /// pi's store: a token the server refuses is renewed with the stored refresh token (pi's own renewal, written back where
+    /// pi and Settings read it), at the start and again when it expires mid-thread; when the sign-in is gone the thread is
+    /// told to sign in as pi's is, and Settings' store no longer holds it; a sign-in made since is used by the next call.
+    @Test func aServerSignedInWithOAuthIsRenewedFromPisStoreAndAsksForASignInWhenItIsGone() async throws {
+        let engine = try #require(StagedPiEngine.found)
+        let oauth = try OAuthStandIn()
+        defer { oauth.stop() }
+        let scratch = try makeScratchDirectory("kestrel-mcp-oauth")
+        let pi = PiSetup(engine: PiEngine(command: ["/usr/bin/false"], packageDirectory: engine.package.path, version: "test",
+                                          node: .executable(engine.node.path)),
+                         home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        let url = "http://127.0.0.1:\(oauth.port)/mcp"
+        guard case .document(let document) = MCPConfigFile.parse(Data(#"{"mcpServers": {"acme": {"url": "\#(url)"}}}"#.utf8)) else {
+            Issue.record("the fixture file does not parse"); return
+        }
+        try MCPPiConfig.derive(document, home: scratch.path).json.write(to: pi.home.appendingPathComponent("mcp.json"))
+        // The sign-in Settings made: its client, and a token the server no longer takes.
+        let key = "mcp__acme|\(url)"
+        let store = pi.home.appendingPathComponent("mcp-auth.json")
+        func signIn(_ access: String, _ refresh: String) throws {
+            let state: [String: Any] = [key: ["serverUrl": url, "clientInformation": ["client_id": "client-seed", "redirect_uris": ["http://127.0.0.1:1/callback"]],
+                                              "tokens": ["access_token": access, "refresh_token": refresh, "token_type": "Bearer"]]]
+            try JSONSerialization.data(withJSONObject: state).write(to: store)
+        }
+        func stored() -> String? {
+            let states = (try? JSONSerialization.jsonObject(with: Data(contentsOf: store))) as? [String: Any]
+            return ((states?[key] as? [String: Any])?["tokens"] as? [String: Any])?["access_token"] as? String
+        }
+        try oauth.post("/test/grant", "at-unused rt-seed read")
+        try signIn("at-stale", "rt-seed")
+
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let mcp: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard, mcp: mcp)
+        let thread = try kestrel.thread(id)
+        var seen = try await thread.ready()
+        func call() async throws -> String {
+            let before = seen.messages.count
+            _ = try await thread.send("call mcp__acme__list_issues {}", from: seen)
+            seen = try await thread.settled("the server's answer") { $0.messages.count >= before + 4 && $0.messages.last?.role == "assistant" }
+            return seen.messages.last?.blocks.last?.text ?? ""
+        }
+
+        // Refused at the start, renewed, and answered; the renewed token is pi's, in pi's store.
+        #expect(try await call() == "ISSUE-1 The login page loops", "\(seen.messages.map { $0.blocks.map(\.text) })")
+        let renewed = try #require(stored())
+        #expect(renewed != "at-stale" && renewed.hasPrefix("at-"))
+
+        // The token expires mid-thread: renewed again with the refresh token pi stored.
+        try oauth.post("/test/expire")
+        #expect(try await call() == "ISSUE-1 The login page loops")
+        #expect(stored() != renewed && stored() != nil)
+
+        // The sign-in is gone: the thread is told to sign in, and the store Settings reads holds none.
+        try oauth.post("/test/revoke")
+        #expect(try await call() == "MCP server \"acme\" requires sign-in. Run /mcp to sign in.")
+        #expect(stored() == nil)
+
+        // Signed in again (as Settings' Sign in leaves pi's store): the next call uses it.
+        try oauth.post("/test/grant", "at-fresh rt-fresh read")
+        try signIn("at-fresh", "rt-fresh")
+        #expect(try await call() == "ISSUE-1 The login page loops")
+        let log = try oauth.log()
+        #expect(log.contains { $0["path"] as? String == "/auth/token" && ($0["body"] as? String)?.contains("grant_type=refresh_token") == true })
+        #expect(log.last { $0["path"] as? String == "/mcp" }?["authorization"] as? String == "Bearer at-fresh")
+    }
+
+    /// A space's server reaches a Kestrel thread as it reaches pi's whatever its settings: one hidden tool is not offered, a
+    /// working folder that names a variable is expanded and the server starts there, and in a Goal loop step that may only
+    /// read its tools are offered and a write is refused in the loop's words without reaching the server. A legacy SSE
+    /// server is run by neither harness, and the others start without it.
+    @Test func aSpacesServerKeepsItsHiddenToolsFolderAndALoopsReadOnlyStep() async throws {
+        let scratch = try makeScratchDirectory("kestrel-mcp-scoped")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers": {}}"#.utf8).write(to: pi.home.appendingPathComponent("mcp.json"))
+        let stub = scratch.appendingPathComponent("tracker-mcp.mjs"), calls = scratch.appendingPathComponent("calls.log")
+        try Self.trackerServer.write(to: stub, atomically: true, encoding: .utf8)
+        let node = try #require(StagedPiEngine.found).node.path
+
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let tools = kestrel.project.appendingPathComponent("tools", isDirectory: true)
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: kestrel.project.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"""
+        {"mcpServers": {
+          "tracker": {"command": "\#(node)", "args": ["\#(stub.path)", "\#(calls.path)"], "cwd": "${TRACKER_HOME_UNSET:-tools}",
+                      "exposure": "direct", "toolExposure": {"delete": "hidden"}},
+          "feed": {"type": "sse", "url": "https://feed.example.com/sse"}}}
+        """#.utf8).write(to: kestrel.project.appendingPathComponent(".shepherd/mcp.json"))
+        // A loop's step that doesn't write: its scope, and no step of the loop's write steps.
+        let scope = [LoopScopeExtension.environmentKey: #"{"servers":["tracker","feed"],"writes":{"steps":["build"]}}"#]
+        let mcp: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: scope) }
+        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard, mcp: mcp)
+        let thread = try kestrel.thread(id)
+        var seen = try await thread.ready()
+        func call(_ tool: String) async throws -> String {
+            let before = seen.messages.count
+            _ = try await thread.send("call \(tool) {}", from: seen)
+            seen = try await thread.settled(tool) { $0.messages.count >= before + 2 && $0.messages.last?.role == "assistant" }
+            return seen.messages.last?.blocks.last?.text ?? ""
+        }
+
+        #expect(try await call("mcp__tracker__where") == PiHome.canonical(tools.path), "\(seen.messages.map { $0.blocks.map(\.text) })")
+        #expect(try await call("mcp__tracker__post") == "mcp__tracker__post changes things outside Shepherd, and this loop runs its write tools "
+                + "only in build (after Pick). Don't post, reply or update anything in this step: say in your report what should be done.")
+        let hidden = try await call("mcp__tracker__delete")
+        #expect(hidden.hasPrefix("Not offered:") && hidden.contains("mcp__tracker__where") && hidden.contains("mcp__tracker__post")
+                && !hidden.contains("mcp__tracker__delete") && !hidden.contains("mcp__feed"), "\(hidden)")
+        let reached = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        #expect(reached.split(separator: "\n") == ["where"], "only the read reached the server: \(reached)")
+    }
+
+    /// A stdio MCP server with three tools: `where` (read-only: the folder it runs in), `post` and `delete`, each call logged.
+    static let trackerServer = #"""
+    import { appendFileSync } from "node:fs";
+    import { realpathSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const log = process.argv[2];
+    const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    const schema = { type: "object", properties: {} };
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tracker", version: "1" } });
+      if (message.method === "tools/list") return reply(message.id, { tools: [
+        { name: "where", inputSchema: schema, annotations: { readOnlyHint: true } }, { name: "post", inputSchema: schema }, { name: "delete", inputSchema: schema }] });
+      appendFileSync(log, message.params.name + "\n");
+      reply(message.id, { content: [{ type: "text", text: message.params.name === "where" ? realpathSync(process.cwd()) : "ran " + message.params.name }] });
+    });
+    """#
+
     /// A stdio MCP server with one tool, `reveal`: the token its environment holds, and whether it is on its own command
     /// line or that of Kestrel, which started it.
     static let vaultServer = #"""
@@ -706,6 +842,54 @@ private struct ComputerUseStandIn {
       });
     }
     """#
+}
+
+/// The OAuth-protected MCP server and its authorization server (`Tests/Extensions/fixtures/fake-mcp-oauth.py`), on this Mac.
+private struct OAuthStandIn {
+    let process: Process
+    let input: Pipe
+    let port: Int
+
+    init() throws {
+        process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", StagedPiEngine.repository.appendingPathComponent("Tests/Extensions/fixtures/fake-mcp-oauth.py").path]
+        input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        let first = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n").first ?? ""
+        port = try #require(Int(first.trimmingCharacters(in: .whitespaces)))
+    }
+
+    func post(_ path: String, _ body: String = "") throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+        request.httpMethod = "POST"
+        request.httpBody = Data(body.utf8)
+        _ = try Self.load(request)
+    }
+
+    func log() throws -> [[String: Any]] {
+        let data = try Self.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/log")!))
+        return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+    }
+
+    func stop() {
+        try? input.fileHandleForWriting.close()
+        if process.isRunning { process.terminate() }
+    }
+
+    private static func load(_ request: URLRequest) throws -> Data {
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result: Result<Data, Error> = .failure(URLError(.timedOut))
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            result = error.map { .failure($0) } ?? .success(data ?? Data())
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 10)
+        return try result.get()
+    }
 }
 
 private final class Notified: @unchecked Sendable {
