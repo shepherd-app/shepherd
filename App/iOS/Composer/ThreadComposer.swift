@@ -66,6 +66,13 @@ struct ThreadComposer: View {
     }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
+    /// Both panes read the same notice. While answering a run, show it once by the reply draft.
+    private func showsNoticeBesideReply(_ store: NativeThreadStore) -> Bool {
+        guard project == nil, navigator.layout == .pad, navigator.sidePane.isOpen, navigator.sidePane.tab == .subagents,
+              let runID = SubagentInspection.of(navigator).selected(in: ref) else { return false }
+        return store.subagents.contains { $0.runID == runID && nativeRunPhase($0) == .asked }
+    }
+
     var body: some View {
         let _ = SHRenderProbe.tick("composer.body")
         let store = project?.store ?? threads.store(for: ref)
@@ -85,7 +92,7 @@ struct ThreadComposer: View {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }
-            if let notice = store.notice {
+            if let notice = store.notice, !showsNoticeBesideReply(store) {
                 banner(notice)
             }
             if state.pendingImports > 0 { banner("Adding images…") }
