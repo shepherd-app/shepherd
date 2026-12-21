@@ -487,7 +487,11 @@ public struct RemoteCreationOptions: Codable, Hashable, Sendable {
     public var thinking: ThinkingLevel
     /// Nil from a host before creation could choose speed.
     public var serviceTier: ServiceTier?
-    public init(base: String, note: String, fetchFirst: Bool, model: String?, thinking: ThinkingLevel, serviceTier: ServiceTier? = nil) {
+    /// The space's own or inherited startup pick, before host and recent defaults. Nil on older hosts.
+    public var spaceModel: String?
+    public init(base: String, note: String, fetchFirst: Bool, model: String?, thinking: ThinkingLevel, serviceTier: ServiceTier? = nil,
+                spaceModel: String? = nil) {
+        self.spaceModel = spaceModel
         self.base = base; self.note = note; self.fetchFirst = fetchFirst
         self.model = model; self.thinking = thinking; self.serviceTier = serviceTier
     }

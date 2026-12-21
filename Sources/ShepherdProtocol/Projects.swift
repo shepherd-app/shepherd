@@ -304,7 +304,17 @@ public struct ProjectContext: Codable, Hashable, Sendable {
 /// Only these keys inherit: pi has no settings layer between a project and the user, so Shepherd
 /// passes them as launch flags (`--model`, `--thinking`).
 public struct SpaceInheritedDefaults: Codable, Hashable, Sendable {
-    public static let keys = ["defaultProvider", "defaultModel", "defaultThinkingLevel"]
+    /// A non-Pi pick is one Shepherd-only value, never a harness prefix in Pi's provider.
+    public static let startupKey = "shepherdStartupModel"
+    public static let keys = ["defaultProvider", "defaultModel", startupKey, "defaultThinkingLevel"]
+
+    public static func startupModel(in settings: [String: Any]) -> String? {
+        if let listed = settings[startupKey] as? String, AgentEngine.parse(listed).engine != .pi,
+           AgentEngine.parse(listed).model.contains("/") { return listed }
+        guard let provider = settings["defaultProvider"] as? String, !provider.isEmpty,
+              let model = settings["defaultModel"] as? String, !model.isEmpty else { return nil }
+        return provider + "/" + model
+    }
     public var model: String?
     public var thinking: String?
     public init(model: String?, thinking: String?) { self.model = model; self.thinking = thinking }

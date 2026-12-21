@@ -168,8 +168,8 @@ final class ProjectsModel {
     private(set) var formGroups: [SpaceSettingsForm.Group] = []
     private(set) var formTools: [String] = []
     private(set) var formInvalid = false
-    /// `provider/model` ids the Startup model menu offers, from `loadModels`.
-    var formModels: [String] = [] { didSet { if formModels != oldValue { deriveForm() } } }
+    /// Model ids for the Space resource editor. Startup model loads its own owner catalog.
+    var formModels: [String] = []
     @ObservationIgnored var loadModels: @MainActor (ProjectsHost) async -> [String] = { _ in [] }
     /// The last save found the file changed elsewhere: saving waits for Reload latest.
     private(set) var conflict = false
@@ -186,7 +186,7 @@ final class ProjectsModel {
         formParent = context.parentName.map { ($0, (context.parentSettings ?? [:]) as [String: Any]) }
         formSettings = SpaceSettingsForm.parse(draft)
         let object = formSettings ?? [:]
-        let groups = formSettings == nil ? [] : SpaceSettingsForm.groups(object, inherited: formInherited, parent: formParent, models: formModels)
+        let groups = formSettings == nil ? [] : SpaceSettingsForm.groups(object, inherited: formInherited, parent: formParent)
         if groups != formGroups { formGroups = groups }
         let tools = SpaceSettingsForm.selectedTools(object, inherited: formInherited)
         if tools != formTools { formTools = tools }

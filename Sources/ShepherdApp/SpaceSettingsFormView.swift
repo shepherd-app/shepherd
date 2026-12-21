@@ -85,6 +85,9 @@ struct SpaceSettingsFormView: View {
 
     @ViewBuilder private func control(_ row: SpaceSettingsForm.Row) -> some View {
         switch row.control {
+        case .model(let resetTitle):
+            HarnessModelField(title: row.label, selection: Binding(get: { row.value }, set: { model.setForm(row, $0) }),
+                              resetTitle: resetTitle, hostID: UUID(uuidString: project.host.id))
         case .dropdown(let options):
             SpaceMenu(label: row.label, value: options.first { $0.value == row.value }?.label ?? row.value) {
                 ForEach(options, id: \.self) { option in Button(option.label) { model.setForm(row, option.value) } }

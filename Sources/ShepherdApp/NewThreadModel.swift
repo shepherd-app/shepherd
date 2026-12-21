@@ -459,8 +459,14 @@ final class NewThreadState {
             if !edited.thinking { thinking = vm.settings.defaultThinking }
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
             let picked = pickedMac(vm)
+            let space = place?.space
             Task {
-                let (listing, all) = await Self.listing(on: picked, vm)
+                async let models = Self.listing(on: picked, vm)
+                var spaceModel: String?
+                if picked == nil, let space, let owner = vm.localHost, !edited.model {
+                    spaceModel = try? await vm.remoteHosts.creationOptions(hostID: owner.id, spaceID: space, cwd: nil, fetchFirst: nil).spaceModel
+                }
+                let (listing, all) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                 guard defaultsRequest == request else { return }
                 self.listing = listing
@@ -470,7 +476,7 @@ final class NewThreadState {
                 // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
                 if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
                 // Where another harness is on: the model, and so the harness, the last new thread used.
-                if picked == nil, !edited.model, let last = LastNewThreadModel.opening(listing, host: nil, current: model) { model = last }
+                if picked == nil, !edited.model, let choice = spaceModel ?? LastNewThreadModel.opening(listing, host: nil, current: model) { model = choice }
                 loadingDefaults = false
             }
             return
@@ -481,13 +487,13 @@ final class NewThreadState {
             do {
                 let options = try await vm.remoteHosts.creationOptions(hostID: host, spaceID: space, cwd: nil, fetchFirst: nil)
                 guard defaultsRequest == request else { return }
-                if !edited.model { model = options.model ?? "" }
+                if !edited.model { model = options.spaceModel ?? options.model ?? "" }
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
                 if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request {
                     let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
                     self.listing = listing
-                    if !edited.model, let last = LastNewThreadModel.opening(listing, host: host, current: model) { model = last }
+                    if !edited.model, options.spaceModel == nil, let last = LastNewThreadModel.opening(listing, host: host, current: model) { model = last }
                     let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                     guard defaultsRequest == request else { return }
                     self.catalog = catalog
