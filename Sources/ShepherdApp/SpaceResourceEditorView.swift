@@ -10,8 +10,6 @@ import ShepherdUI
 struct SpaceResourceEditorView: View {
     @Bindable var model: SpaceResourcesModel
     let project: ProjectsRow
-    /// `provider/model` ids for a subagent's Model menu.
-    let models: [String]
 
     private static let thinking = [("", "Use the parent thinking level"), ("off", "Off"), ("minimal", "Minimal"), ("low", "Low"),
                                    ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
@@ -107,8 +105,8 @@ struct SpaceResourceEditorView: View {
     @ViewBuilder private func agentFields(_ editor: SpaceResourcesModel.Editor) -> some View {
         two {
             field("Model") {
-                SpaceResourceDropdown(label: "Subagent model", value: binding(\.model),
-                                      options: [("", "Use the parent model")] + Array(Set(models + [editor.model].filter { !$0.isEmpty })).sorted().map { ($0, $0) })
+                HarnessModelField(title: "Subagent model", selection: binding(\.model), resetTitle: "Use the parent model",
+                                  hostID: project.host.endpointID)
             }
         } _: {
             field("Thinking") { SpaceResourceDropdown(label: "Subagent thinking level", value: binding(\.thinking), options: Self.thinking) }

@@ -50,7 +50,7 @@ struct PiSettings: View {
             .task { await instructions.refresh() }
             PiContextSettings(settings: settings)
                 .settingsScrollTarget(Self.contextID)
-            NativeSubagentSettings(pi: pi, settings: settings)
+            NativeSubagentSettings(settings: settings)
                 .settingsScrollTarget(Self.subagentsID)
             SettingsGroup(title: "Shepherd’s pi") {
                 PathRow(title: pi.engine.version.map { "pi \($0)" } ?? "pi",
@@ -159,10 +159,7 @@ struct PiModelsRow: View {
 /// Settings ▸ Pi ▸ Subagents: whether pi runs native subagents, whether the app shows them, and the defaults a
 /// child run starts with. The profiles are Shepherd's, in Settings ▸ Agents.
 struct NativeSubagentSettings: View {
-    /// Shepherd's pi on this Mac, whose catalog names the subagent model choices.
-    let pi: PiSetup
     @Bindable var settings: AppSettings
-    @State private var modelOptions: [String] = []
 
     var body: some View {
         SettingsGroup(title: "Subagents", footnote: "Explicit settings and profile values override these defaults.") {
@@ -177,15 +174,7 @@ struct NativeSubagentSettings: View {
                     SHStepper("Concurrency", value: $settings.childConcurrency, in: 1...16)
                 }
                 SettingsRow(title: "Model") {
-                    SHPopupMenu(settings.childModel.isEmpty ? "Inherit parent" : settings.childModel,
-                                mono: !settings.childModel.isEmpty, minWidth: 0) {
-                        Button("Inherit parent") { settings.childModel = "" }
-                        Divider()
-                        ForEach(childModelOptions, id: \.self) { id in
-                            Button(id) { settings.childModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Subagent model")
+                    HarnessModelField(title: "Subagent model", selection: $settings.childModel, resetTitle: "Inherit parent")
                 }
                 SettingsRow(title: "Thinking") {
                     SHPopupMenu(settings.childThinking.isEmpty ? "Inherit parent" : settings.childThinking.capitalized, minWidth: 0) {
@@ -202,19 +191,6 @@ struct NativeSubagentSettings: View {
                 }
             }
         }
-        .task {
-            // Shepherd's pi's catalog: its home's models.json names only custom providers.
-            let catalog = pi.catalog
-            modelOptions = await Task.detached(priority: .userInitiated) {
-                Array(Set(catalog.entriesOrConfigured().map(\.id))).sorted()
-            }.value
-        }
         .shAnimation(.disclosure, value: settings.piNativeSubagents)
-    }
-
-    /// The configured subagent model always stays listed, even when pi's catalog lacks it.
-    private var childModelOptions: [String] {
-        guard !settings.childModel.isEmpty, !modelOptions.contains(settings.childModel) else { return modelOptions }
-        return (modelOptions + [settings.childModel]).sorted()
     }
 }

@@ -29,6 +29,21 @@ const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true
 const finished = (h, id) => h.tools.get("shepherd_child_result").execute("c", { id }, undefined, undefined, h.ctx).then(async (r) => r.details);
 const settle = async (h, id) => { for (let i = 0; i < 400; i++) { const r = await finished(h, id); if (["complete", "failed", "stopped"].includes(r.state)) return r; await new Promise((x) => setTimeout(x, 25)); } throw Error("never settled"); };
 
+test("a qualified Pi profile overrides the child default, and inherit still overrides the profile", { timeout: 120000 }, async () => {
+  await withEnv({ SHEPHERD_CHILD_MODEL: "unavailable/default" }, () => withParent("pi-profile", async (h, { home }) => {
+    const profile = path.join(home, "agents", "picked.md");
+    const save = (model) => put(profile, `---\nname: picked\ndescription: Read files\nmodel: ${model}\n---\nRead the task.\n`);
+    save("pi:fixture/fixture");
+    const run = await h.call("start", { task: "profile choice", agent: "picked" });
+    assert.equal(run.model, "fixture/fixture");
+    assert.equal((await settle(h, run.id)).state, "complete");
+    save("unavailable/profile");
+    const inherited = await h.call("start", { task: "call override", agent: "picked", model: "inherit" });
+    assert.equal(inherited.model, "fixture/fixture");
+    assert.equal((await settle(h, inherited.id)).state, "complete");
+  }));
+});
+
 test("a label is shown, persisted with the run and restored, and a run without one still decodes", { timeout: 120000 }, async () => {
   await withParent("label", async (h, { dir }) => {
     const receipt = await h.call("start", { task: "Check card network rules", agent: "scout", name: "card-network-rules" });
