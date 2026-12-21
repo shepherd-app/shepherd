@@ -23,7 +23,7 @@ public enum BannerTarget: Hashable, Sendable {
 public enum BannerAction: Equatable, Sendable {
     /// Open Shepherd at the thing.
     case open
-    /// Send the prompt that opened a failed turn again.
+    /// Continue from the notification's checkpoint without sending the prompt again.
     case retry
     /// Open the thread's Changes.
     case review
@@ -48,7 +48,8 @@ public enum BannerAction: Equatable, Sendable {
     public var title: String {
         switch self {
         case .open: "Open"
-        case .retry, .reconnect: "Retry"
+        case .retry: "Continue"
+        case .reconnect: "Retry"
         case .review: "Review"
         case .option(_, let title): title
         case .reply: "Reply…"
@@ -84,7 +85,12 @@ public struct AgentBanner: Equatable, Sendable {
     public let subtitle: String?
     public let body: String
     public let level: Level
-    public let actions: [BannerAction]
+    private let candidateActions: [BannerAction]
+    /// A failed turn starts with Open only. Offer Continue only after binding its exact checkpoint.
+    public var actions: [BannerAction] {
+        if case .retry(_, _, _, _, _?)? = recovery { return candidateActions }
+        return candidateActions.filter { $0 != .retry }
+    }
     /// Grouped by the thing, not the app: a thread's banners stack together.
     public let group: String
     /// What a question's actions answer: pi's dialog id.
@@ -106,7 +112,7 @@ public struct AgentBanner: Equatable, Sendable {
         self.subtitle = subtitle
         self.body = body
         self.level = level
-        self.actions = actions
+        self.candidateActions = actions
         self.group = group
         self.question = question
         self.recovery = recovery
@@ -115,9 +121,7 @@ public struct AgentBanner: Equatable, Sendable {
 
 public enum AgentBanners {
     public static func recovery(in snapshot: NativeThreadSnapshot) -> NativeThreadRequest? {
-        guard !snapshot.running, snapshot.dialogs.isEmpty,
-              snapshot.supportedActions.contains("checkpointRecovery"),
-              let checkpoint = snapshot.checkpointRecovery?.checkpoint,
+        guard let checkpoint = snapshot.continuationCheckpoint,
               let entryID = lastPromptEntry(in: snapshot.messages) else { return nil }
         return .retry(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
                       operationID: checkpoint.operationID(sessionID: snapshot.piSessionID),
@@ -125,11 +129,7 @@ public enum AgentBanners {
     }
 
     public static func matchesRecovery(_ request: NativeThreadRequest, in snapshot: NativeThreadSnapshot) -> Bool {
-        guard case .retry(let sessionID, let generation, _, let entryID, let checkpoint) = request,
-              let checkpoint else { return false }
-        return !snapshot.running && snapshot.dialogs.isEmpty && snapshot.supportedActions.contains("checkpointRecovery") &&
-            sessionID == snapshot.piSessionID && generation == snapshot.generation &&
-            checkpoint == snapshot.checkpointRecovery?.checkpoint && entryID == lastPromptEntry(in: snapshot.messages)
+        recovery(in: snapshot) == request
     }
 
     /// The longest error, question or result a banner quotes, in characters.
@@ -275,8 +275,7 @@ public enum AgentBanners {
         return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
-    /// The user message that opened the last turn in `messages`, which Retry sends again in place:
-    /// the last one pi has read that wasn't steered into a turn.
+    /// The user message anchoring Continue, never a request to resend it.
     public static func lastPromptEntry(in messages: [NativeThreadMessage]) -> String? {
         messages.last { $0.role == "user" && $0.status == nil && $0.origin != .steered }?.entryID
     }

@@ -2181,7 +2181,8 @@ struct NativeThreadStoreTests {
             return .accepted(operationID: id)
         }
         let row = try #require(store.rows.last)
-        #expect(store.canRetry(row, running: false) && !store.canRetry(row, running: true))
+        #expect(store.canRetry(row, running: false) == supported)
+        #expect(!store.canRetry(row, running: true))
         await store.retry(row)
         if supported {
             let action = try #require(host.actions.first)
@@ -2192,8 +2193,42 @@ struct NativeThreadStoreTests {
             #expect(host.actions.count == 1)
         } else {
             #expect(host.actions.isEmpty, "old send/rewind fallback must not run")
-            #expect(store.notice?.contains("message-free checkpoint recovery") == true)
+            #expect(store.notice == "This thread doesn’t support message-free checkpoint recovery.")
         }
+    }
+
+    @Test func continueRequiresARecoverableInterruptionEvenWhenTheHostSupportsRetry() async throws {
+        var snapshot = F.snapshot(actions: ["send", "retry", "checkpointRecovery"],
+                                  messages: [F.user("question", id: "u"), F.assistant("done", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_not_failed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        let completed = try #require(store.rows.last)
+        #expect(!store.canRetry(completed, running: false))
+
+        snapshot.messages.append(F.assistant("interrupted", status: "error", id: "b"))
+        let checkpoint = NativeRecoveryCheckpoint(token: "sealed", failedEntryID: "b")
+        for recovery in [NativeCheckpointRecovery(), NativeCheckpointRecovery(refusal: "recovery_uncertain_tool"),
+                         NativeCheckpointRecovery(checkpoint: checkpoint, refusal: "recovery_uncertain_tool"),
+                         NativeCheckpointRecovery(version: 2, checkpoint: checkpoint), NativeCheckpointRecovery(checkpoint: checkpoint)] {
+            snapshot.checkpointRecovery = recovery
+            snapshot.revision += 1
+            host.snapshot = snapshot
+            await store.refresh()
+            let current = try #require(store.rows.last)
+            #expect(!store.canRetry(completed, running: false))
+            let eligible = recovery.version == 1 && recovery.checkpoint != nil && recovery.refusal == nil
+            #expect(store.canRetry(current, running: false) == eligible)
+            if !eligible { await store.retry(current) }
+        }
+        snapshot.queue = NativeQueue(items: [.init(id: UUID(), text: "next", sentAt: 1)], paused: true)
+        snapshot.revision += 1
+        host.snapshot = snapshot
+        await store.refresh()
+        let queued = try #require(store.rows.last)
+        #expect(!store.canRetry(queued, running: false))
+        await store.retry(queued)
+        #expect(host.actions.isEmpty)
     }
 
     @Test func uncertainRecoveryKeepsItsOperationAndLateReplyCannotChangeTheNewRun() async throws {

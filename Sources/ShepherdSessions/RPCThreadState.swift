@@ -795,8 +795,21 @@ final class RPCThreadState {
         }
     }
 
-    func canRecoverCheckpoint(operationID: UUID) -> Bool {
-        isServable && !running && !inputActive && compactingRun == nil && openingPrompts.isEmpty
+    /// Do not expose an engine checkpoint before the host could actually dispatch it.
+    /// Keep the engine's original for revalidation and reconciliation of an existing operation.
+    private var publishedRecovery: NativeCheckpointRecovery? {
+        guard var recovery = checkpointRecovery, recovery.checkpoint != nil else { return checkpointRecovery }
+        guard recovery.usableCheckpoint != nil else {
+            recovery.checkpoint = nil
+            return recovery
+        }
+        return canRecoverCheckpoint() ? recovery : NativeCheckpointRecovery(refusal: "recovery_busy")
+    }
+
+    func canRecoverCheckpoint(operationID: UUID? = nil) -> Bool {
+        isServable && !running && retry == nil && !inputActive && compactingRun == nil && openingPrompts.isEmpty
+            && (!restoringRecovery || recoveryAtLaunch == nil) && !recoveryResumePending
+            && (recoveryPending == nil || recoveryPending?.id == operationID)
             && dialogs.isEmpty && items.isEmpty && dispatches.isEmpty
             && (retryDispatch == nil || retryDispatch == operationID)
             && preparingPrompts.isEmpty && recoveryPreparations.isEmpty && settleCapture == nil && sendAfterCapture == nil
@@ -972,6 +985,8 @@ final class RPCThreadState {
             // Socket marks can arrive after stdout settles or starts the next run. Keep the
             // bounded correlation records until session reset (a new process owns a new state).
             retry = nil
+            // A new settlement invalidates the previous reply's seal until get_state answers.
+            if checkpointRecovery?.usableCheckpoint != nil { checkpointRecovery = .init(refusal: "recovery_busy") }
             refreshState()
             dropStreamingCalls()
             askingCalls.removeAll()
@@ -986,6 +1001,7 @@ final class RPCThreadState {
                     self.onActualTurnSettled?()
                     self.drainIfReady()
                     self.idleAfterQueue()
+                    self.commit()
                 }
             } else {
                 onTurnEvent?(.settled)
@@ -3582,7 +3598,7 @@ final class RPCThreadState {
         hasher.combine(originsPending)
         hasher.combine(liveLeftOut)
         hasher.combine(running || retryDispatch != nil)
-        hasher.combine(checkpointRecovery)
+        hasher.combine(publishedRecovery)
         hasher.combine(model)
         hasher.combine(thinking)
         hasher.combine(thinkingLevels)
@@ -3671,7 +3687,7 @@ final class RPCThreadState {
             turnChanges: snapshotTurnChanges, retry: retry,
             serviceTier: serviceTier.rawValue, serviceTiers: serviceTiers.map(\.rawValue), goal: goal,
             clips: clips.isEmpty ? nil : clips, liveRequest: liveRequest,
-            initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : checkpointRecovery
+            initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : publishedRecovery
         )
         base.hookStatus = running ? hookStatus : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil

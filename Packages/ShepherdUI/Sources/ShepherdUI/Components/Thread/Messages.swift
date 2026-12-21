@@ -732,8 +732,8 @@ public struct SHTurnFooter: View {
                 Button(action: onRetry) { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
                     .buttonStyle(.shIcon(size: SHThreadMetrics.footerButton))
                     .focused($focus, equals: .retry)
-                    .help("Retry this turn")
-                    .accessibilityLabel("Retry turn")
+                    .help("Continue this reply")
+                    .accessibilityLabel("Continue")
                     .shTransition(.content)
             }
             if let timing {

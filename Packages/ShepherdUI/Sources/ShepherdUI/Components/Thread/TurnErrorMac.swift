@@ -159,9 +159,9 @@ extension SHTurnError {
         let sh = Color.sh
         return HStack(spacing: SHTurnErrorMacMetrics.actionGap) {
             if let retry {
-                Button("Retry", action: retry)
+                Button("Continue", action: retry)
                     .buttonStyle(SHTurnErrorLinkStyle())
-                    .shHelp("Retry this turn")
+                    .shHelp("Continue this reply")
                     .shTransition(.content)
             }
             if let signIn {
