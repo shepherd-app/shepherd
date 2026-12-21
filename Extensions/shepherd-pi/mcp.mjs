@@ -108,10 +108,13 @@ export function mcpExtension({ connect = connectHost } = {}) {
       }
       const active = pi.getActiveTools();
       const groups = resources ? [...rows, resources] : rows;
+      // The first prompt can arrive before tools/list. Activate discovery from the
+      // advertised route while Pi waits for calls to the pending namespace.
       const search = groups.some(row => row.prompt?.includes('(tool_search)') || row.tools?.some(tool => tool.exposure === 'deferred'));
+      const codemode = groups.some(row => row.prompt?.includes('(codemode)') || row.tools?.some(tool => tool.exposure === 'codemode'));
       const next = [...active];
       if (search && !active.includes('tool_search')) next.push('tool_search');
-      if (!active.includes('codemode') && groups.some(row => row.tools?.some(tool => tool.exposure === 'codemode')) &&
+      if (codemode && !active.includes('codemode') &&
           pi.getSettings().codemode?.enabled !== false && pi.getAllTools().some(tool => tool.name === 'codemode')) {
         next.push('codemode');
       }
