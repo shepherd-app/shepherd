@@ -198,7 +198,7 @@ extension SessionServer {
                 // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)
                 launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
-                                           pi.home.appendingPathComponent("skills")]
+                                           pi.files.sharedSkills]
                 launch.toolEnvironment = AgentHarnessLaunch.tools(for: agent, settings: spawn.settings, isAutomation: spawn.isAutomation)
                 if launch.toolEnvironment["SHEPHERD_PANES"] == "1", let skill = try? PanesExtension.installedSkillFolder() {
                     launch.skillDirectories.append(skill)

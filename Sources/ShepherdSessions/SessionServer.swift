@@ -1682,7 +1682,15 @@ public final class SessionServer: @unchecked Sendable {
         let skillsState = stateURL.deletingLastPathComponent().appendingPathComponent("skills", isDirectory: true)
         let imports = YourPiImport(home: pi.files, userHome: pi.userHome,
                                    offSkills: skillsState.appendingPathComponent("off", isDirectory: true))
-        self.skills = SkillsStore(directory: skillsDirectory ?? pi.home.appendingPathComponent("skills", isDirectory: true),
+        if skillsDirectory == nil {
+            do {
+                let stayed = try pi.files.moveSkillsToShepherd()
+                if !stayed.isEmpty { ShepherdLog.warning("Left \(stayed.count) skills in pi's home: Shepherd's skills have the same names") }
+                let profiles = try pi.files.moveSubagentsToShepherd()
+                if !profiles.isEmpty { ShepherdLog.warning("Left \(profiles.count) subagent profiles in pi's home: Shepherd's have the same names") }
+            } catch { ShepherdLog.warning("Couldn't move skills or subagent profiles out of pi's home: \(error)") }
+        }
+        self.skills = SkillsStore(directory: skillsDirectory ?? pi.files.sharedSkills,
                                   stateDirectory: skillsState,
                                   piSkills: { () -> SkillsStore.PiSkillsReader? in
                                       switch piSkills {

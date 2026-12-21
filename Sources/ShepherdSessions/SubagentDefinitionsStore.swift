@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 import CoreFoundation
 
-/// Files owned by this Mac's isolated pi home. Parsing uses the runtime's canonical module on
+/// Files in Shepherd's subagent folder (`PiHome.sharedSubagents`, beside this Mac's isolated pi home). Parsing uses the runtime's canonical module on
 /// bundled Node, without starting pi, loading profile extensions or contacting a provider.
 public final class SubagentDefinitionsStore: @unchecked Sendable {
     public struct Definition: Codable, Equatable, Identifiable, Sendable {
@@ -49,7 +49,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     public init(pi: PiSetup, parserSource: String) {
         self.pi = pi
         self.parserSource = parserSource
-        directory = pi.home.appendingPathComponent("agents", isDirectory: true)
+        directory = pi.files.sharedSubagents
     }
 
     public static func acceptsFilename(_ file: String) -> Bool {
@@ -190,7 +190,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     }
 
     private func seed() throws {
-        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try withParent("placeholder.md", create: true) { _, _ in }
         guard try read(Self.marker, internalName: true) == nil else { return }
         for (file, text) in try parse([]).defaults where try !exists(file) {
@@ -208,6 +208,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     private func parse(_ files: [[String: String]]) throws -> Parsed {
         guard let package = pi.engine.packageDirectory else { throw Failure("Subagent editing needs the pi engine bundled with Shepherd.") }
         let module = pi.home.appendingPathComponent("shepherd-children-config.ts")
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try PiHome.write(Data(parserSource.utf8), to: module, mode: 0o600)
         let input = try JSONSerialization.data(withJSONObject: ["package": package, "module": module.path, "directory": directory.path, "files": files])
         let script = #"""
@@ -246,14 +247,16 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     private func withParent<T>(_ file: String, create: Bool = false, internalName: Bool = false, _ body: (Int32, String) throws -> T) throws -> T {
         let components = file.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard internalName && file == Self.marker || Self.acceptsFilename(file) else { throw Failure("Choose a Markdown filename inside Shepherd's subagent folder.") }
-        var homeInfo = stat()
-        guard lstat(pi.home.path, &homeInfo) == 0, homeInfo.st_mode & S_IFMT == S_IFDIR,
-              let resolved = realpath(pi.home.path, nil) else { throw Failure("Could not open Shepherd's pi home without following symbolic links.") }
+        // The folder that holds the profiles (Shepherd's support folder), then the profiles' own, never through a link.
+        let root = directory.deletingLastPathComponent()
+        var rootInfo = stat()
+        guard lstat(root.path, &rootInfo) == 0, rootInfo.st_mode & S_IFMT == S_IFDIR,
+              let resolved = realpath(root.path, nil) else { throw Failure("Could not open Shepherd's support folder without following symbolic links.") }
         defer { free(resolved) }
         var fd = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw Failure("Could not open Shepherd's pi home.") }
+        guard fd >= 0 else { throw Failure("Could not open Shepherd's support folder.") }
         defer { Darwin.close(fd) }
-        let folders = String(cString: resolved).split(separator: "/").map(String.init) + ["agents"] + components.dropLast()
+        let folders = String(cString: resolved).split(separator: "/").map(String.init) + [directory.lastPathComponent] + components.dropLast()
         for folder in folders {
             if create, mkdirat(fd, folder, 0o700) != 0, errno != EEXIST { throw Failure("Could not create the subagent folder.") }
             let next = openat(fd, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)

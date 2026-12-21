@@ -37,6 +37,15 @@ public struct PiHome: Equatable, Sendable {
     /// Sourced before every command an agent's bash tool runs (`shellCommandPrefix`).
     public var restoreEnv: URL { directory.appendingPathComponent("restore-env.sh") }
     public var settings: URL { directory.appendingPathComponent("settings.json") }
+    /// Settings ▸ Skills: Shepherd's skills, beside this home in the support folder, which every harness reads. pi reads them
+    /// through its settings' `skills` list; its own `<home>/skills` is pi's and nothing of Shepherd's is kept there.
+    public var sharedSkills: URL {
+        directory.deletingLastPathComponent().appendingPathComponent("skills/installed", isDirectory: true)
+    }
+    /// Agents ▸ Subagents: Shepherd's subagent profiles, beside this home (`SHEPHERD_SUBAGENTS_DIR` for pi's children extension).
+    public var sharedSubagents: URL {
+        directory.deletingLastPathComponent().appendingPathComponent("agents", isDirectory: true)
+    }
     /// PEM of every certificate the Mac's keychain trusts (a private CA for an internal proxy or
     /// MCP server), exported so Node — which trusts only its own bundled CAs — can trust it too
     /// (`launcherScript`, `PiLaunch.clearedEnvironment`). Missing, or empty, when the keychain
@@ -82,7 +91,7 @@ public struct PiHome: Equatable, Sendable {
         "SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_EXT_STATUS",
         "SHEPHERD_EXT_PANES", "SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_NEEDS_NAME", "SHEPHERD_TEXT_GENERATION_MODELS", "SHEPHERD_AUTOMATION",
         "SHEPHERD_MODEL", "SHEPHERD_INSTRUCTIONS_DIR", "SHEPHERD_SUGGEST_FILES",
-        "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_HOOKS_DIR",
+        "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR",
         "SHEPHERD_OWNED_THREAD", "SHEPHERD_OWNED_BASH", "SHEPHERD_ORCHESTRATOR_ROLE",
         "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR", "PI_OFFLINE",
     ]
@@ -234,6 +243,7 @@ public struct PiHome: Equatable, Sendable {
         try GoalExtension.install(in: self)
         try AskExtension.install(in: self)
         try HooksExtension.install(in: self)
+        try files.createDirectory(at: sharedSkills, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try Self.write(Data(Self.markerText.utf8), to: marker, mode: 0o644)
         try Self.write(Data(restoreEnvScript.utf8), to: restoreEnv, mode: 0o644)
         try Self.write(Data(launcherScript.utf8), to: launcher, mode: 0o755)
@@ -243,7 +253,8 @@ public struct PiHome: Equatable, Sendable {
             settings["shellCommandPrefix"] = shellCommandPrefix
             // pi reads skills from `$HOME/.agents/skills` besides its own home; Shepherd's pi reads
             // only its home, so a `!` filter in its skills list turns that folder off.
-            let skills = Self.excludingUserSkills(settings["skills"], home: userHome)
+            var skills = Self.excludingUserSkills(settings["skills"], home: userHome)
+            if !skills.contains(where: { $0 as? String == sharedSkills.path }) { skills.append(sharedSkills.path) }
             if skills.isEmpty { settings.removeValue(forKey: "skills") } else { settings["skills"] = skills }
             // A user-scope package missing from <home>/npm makes pi load the user's global npm
             // install, even offline; packages come to Shepherd's pi only as imported extensions.
@@ -254,6 +265,41 @@ public struct PiHome: Equatable, Sendable {
             settings["cacheWarming"] = Self.cacheWarming(settings["cacheWarming"])
             return notes
         }
+    }
+
+    /// Before Shepherd owned its skills they were kept in `<home>/skills`: move each folder there to `sharedSkills`, once. A name
+    /// already in `sharedSkills` keeps that one and leaves pi's where it was. Returns the names that stayed behind.
+    @discardableResult
+    public func moveSkillsToShepherd() throws -> [String] {
+        try Self.move(directory.appendingPathComponent("skills", isDirectory: true), into: sharedSkills, hidden: false)
+    }
+
+    /// The same for subagent profiles, from `<home>/agents`, with the marker that says the defaults were written (so a default
+    /// someone deleted isn't written again).
+    @discardableResult
+    public func moveSubagentsToShepherd() throws -> [String] {
+        try Self.move(directory.appendingPathComponent("agents", isDirectory: true), into: sharedSubagents, hidden: true)
+    }
+
+    /// Moves each entry of `old` into `new` unless `new` has one by that name, then removes `old` if nothing is left in it.
+    /// Never follows a link in place of either folder. Returns the names that stayed.
+    static func move(_ old: URL, into new: URL, hidden: Bool) throws -> [String] {
+        let files = FileManager.default
+        guard (try? old.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let names = try? files.contentsOfDirectory(atPath: old.path) else { return [] }
+        guard !names.isEmpty else { try? files.removeItem(at: old); return [] }
+        try files.createDirectory(at: new, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard (try? new.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
+            throw PiHomeError("\(new.path) is a link, so Shepherd won't move anything into it")
+        }
+        var stayed: [String] = []
+        for name in names.sorted() where hidden || !name.hasPrefix(".") {
+            let target = new.appendingPathComponent(name)
+            if files.fileExists(atPath: target.path) { stayed.append(name); continue }
+            try files.moveItem(at: old.appendingPathComponent(name), to: target)
+        }
+        if (try? files.contentsOfDirectory(atPath: old.path))?.allSatisfy({ !hidden && $0.hasPrefix(".") }) == true { try? files.removeItem(at: old) }
+        return stayed
     }
 
     /// Writes pi's `mcp.json`: by temp file and rename, so pi never reads half of it

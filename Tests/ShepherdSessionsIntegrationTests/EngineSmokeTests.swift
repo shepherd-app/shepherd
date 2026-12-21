@@ -159,9 +159,9 @@ struct EngineSmokeTests {
         #expect(resolved.last?.hasSuffix("/quickjs-wasi/quickjs.wasm") == true)
     }
 
-    /// Skills come only from Shepherd's home: pi's own discovery of `$HOME/.agents/skills` is off
+    /// Skills come only from Shepherd's: pi's own discovery of `$HOME/.agents/skills` is off
     /// (Shepherd's settings filter it out), so a skill there never reaches an agent, while one in
-    /// the home's `skills/` does, and so do the ones copied from the user's pi and that folder.
+    /// Shepherd's skills folder (`PiHome.sharedSkills`, which pi reads through its settings) does.
     @Test func skillsComeOnlyFromShepherdsHomeNeverFromAgentsSkills() async throws {
         let engine = try #require(EngineSmoke.engine)
         try await EngineSmoke.runSkills(engine: engine)
@@ -653,13 +653,20 @@ enum EngineSmoke {
                           userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
-        try skill(home.directory.appendingPathComponent("skills/shepherds-own"), "shepherds-own")
+        // Shepherd's skills live beside the home, where every harness reads them; one left in the home from before moves there.
+        try skill(home.sharedSkills.appendingPathComponent("shepherds-own"), "shepherds-own")
         try skill(home.directory.appendingPathComponent("skills/agents-copied"), "agents-copied")
+        try skill(home.sharedSkills.appendingPathComponent("taken"), "taken")
+        try skill(home.directory.appendingPathComponent("skills/taken"), "taken")
+        #expect(try home.moveSkillsToShepherd() == ["taken"], "a name Shepherd already has stays in pi's folder")
+        #expect(files.fileExists(atPath: home.sharedSkills.appendingPathComponent("agents-copied/SKILL.md").path))
+        #expect(try home.moveSkillsToShepherd() == ["taken"], "moving again changes nothing")
+        try files.removeItem(at: home.directory.appendingPathComponent("skills"))
         try skill(userHome.appendingPathComponent(".agents/skills/agents-only"), "agents-only")
         try skill(userHome.appendingPathComponent(".agents/skills/group/nested-agents"), "nested-agents")
 
         let names = try await skillNames(home: home, userHome: userHome, temporary: temporary, project: project)
-        #expect(names == ["skill:agents-copied", "skill:shepherds-own"],
+        #expect(names == ["skill:agents-copied", "skill:shepherds-own", "skill:taken"],
                 "Shepherd-home skills load and standalone pi's do not: \(names)")
         #expect(!names.contains("skill:yours"), "nothing loads from ~/.pi/agent: \(names)")
         #expect(!names.contains("skill:agents-only") && !names.contains("skill:nested-agents"),

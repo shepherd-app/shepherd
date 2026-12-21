@@ -243,6 +243,8 @@ public enum StatusExtension {
         env.merge(ServiceTierExtension.environment(for: agentID, in: home)) { _, value in value }
         // Keep the controller loaded so the experiment can change without restarting pi.
         env[GoalExtension.environmentKey] = "1"
+        // Agents ▸ Subagents: Shepherd's profiles, beside the home.
+        env["SHEPHERD_SUBAGENTS_DIR"] = home.sharedSubagents.path
         // Hooks: the runtime reads trust.json from here; a coordinator runs none.
         env[HooksExtension.environmentKey] = HooksExtension.directory(in: home).path
         env["SHEPHERD_GOALS_ENABLED"] = goalsEnabled ? "1" : "0"
