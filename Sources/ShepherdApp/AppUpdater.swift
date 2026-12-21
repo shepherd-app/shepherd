@@ -176,6 +176,7 @@ final class AppUpdater {
     private var gate: HostUpdateGate?
     private var handlingRemoteRequest = false
     private var started = false
+    private var pendingLocalCheck = false
     private var terminationCheckID: UUID?
     private var terminationDeadline: Timer?
     private let store: UpdateChannelStore
@@ -224,10 +225,31 @@ final class AppUpdater {
             guard let self, version == nil || !self.remoteDriver.remote else { return }
             self.availableVersion = version
         }
-        if available {
-            do { try updater.start(); started = true }
-            catch { remoteDriver.status.phase = .unsupported; remoteDriver.status.error = error.localizedDescription }
+        guard available else { return }
+        if let attempt = BundledPiBridge.start() {
+            // Give the running Nightly a chance to preserve its signed resources before
+            // Sparkle can replace them. Never hold up the UI or strand security updates.
+            DispatchQueue.global(qos: .utility).async {
+                if attempt.wait(timeout: .now() + 30) == .timedOut {
+                    ShepherdLog.warning("Bundled Pi preservation is still running; starting updates anyway.")
+                }
+                DispatchQueue.main.async { self.startUpdater() }
+            }
+        } else {
+            startUpdater()
         }
+    }
+
+    private func startUpdater() {
+        do {
+            try updater.start()
+            started = true
+            if pendingLocalCheck { checkForUpdates() }
+        } catch {
+            remoteDriver.status.phase = .unsupported
+            remoteDriver.status.error = error.localizedDescription
+        }
+        pendingLocalCheck = false
     }
 
     /// Switches channel; a channel this app doesn't offer is ignored.
@@ -249,6 +271,10 @@ final class AppUpdater {
     var canCheck: Bool { available && started && !remoteDriver.installationHandedOff && updater.canCheckForUpdates }
 
     func checkForUpdates() {
+        if available, !started, remoteDriver.status.phase != .unsupported {
+            pendingLocalCheck = true
+            return
+        }
         guard canCheck else { return }
         updater.checkForUpdates()
     }
@@ -257,7 +283,8 @@ final class AppUpdater {
     /// which relays them (`ShepherdViewModel.installReviewHandler`).
     func connectRemoteUpdates(gate: HostUpdateGate) {
         self.gate = gate
-        guard available, started else { return }
+        // The bridge may still be copying. Wire these once, before accepting remote requests.
+        guard available else { return }
         remoteDriver.onEnd = { gate.release() }
         ChannelDelegate.shared.didDownload = { [weak remoteDriver] in remoteDriver?.preflightBeforeExtraction() }
         ChannelDelegate.shared.didFinish = { [weak remoteDriver] in remoteDriver?.updateCycleFinished() }
