@@ -317,7 +317,14 @@ extension ShepherdViewModel {
     func projectComposer(_ ref: LogicalProjectRef) -> (store: NativeThreadStore, input: ThreadInput)? {
         guard let project = logicalProjects.project(ref) else { return nil }
         guard let agent = project.coordinatorAgentID else { return (emptyProjectConversation, emptyProjectInput) }
-        return (threadStores.store(for: agent), threadStores.input(for: agent))
+        return (projectWorkerStore(ref.home, agent), projectConversationInput(ref.home, agent))
+    }
+
+    func projectConversationInput(_ home: LogicalProjectHome, _ agent: AgentID) -> ThreadInput {
+        switch home {
+        case .local: threadStores.input(for: agent)
+        case .host(let host): remoteThreadStores.input(for: RemoteAgentRef(hostID: host, agentID: agent))
+        }
     }
 
     /// The Project that owns an automation (This Mac's), nil for an ordinary one.

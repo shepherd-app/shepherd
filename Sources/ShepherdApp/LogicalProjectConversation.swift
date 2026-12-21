@@ -156,7 +156,7 @@ struct ConversationThreadContent: View, Equatable {
         ThreadView(store: store, active: true, isFocused: true, request: request, preview: preview, commandKey: nil, agentName: project.name,
                    workingDirectory: workingDirectory,
                    allowsLocalFiles: ref.home == .local,
-                   retainedInput: agent.map { vm.threadStores.input(for: $0) } ?? vm.emptyProjectInput)
+                   retainedInput: agent.map { vm.projectConversationInput(ref.home, $0) } ?? vm.emptyProjectInput)
             .modifier(ProjectThreadModels(vm: vm, home: ref.home, agent: agent, fallback: project.settings.conversationModel))
             .environment(\.projectComposerSend, composerSend)
             .environment(\.shUserBubbleMetrics, .lead)   // the boards' bubble: 520pt measure, 12 / 16 padding

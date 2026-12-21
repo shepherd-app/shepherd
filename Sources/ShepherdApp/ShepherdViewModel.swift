@@ -904,7 +904,17 @@ final class ShepherdViewModel {
                     return true
                 }
             }
-            self.remoteThreadStores.prune(live: liveRemote)
+            // Paired coordinators belong to Projects, not the sidebar's agents. A settings
+            // push must not stop the very store that's about to hand the conversation off.
+            var liveThreads = liveRemote
+            for connection in self.remoteHosts.connections {
+                for project in self.logicalProjects.list(.host(connection.id)) {
+                    if let id = project.coordinatorAgentID {
+                        liveThreads.insert(RemoteAgentRef(hostID: connection.id, agentID: id))
+                    }
+                }
+            }
+            self.remoteThreadStores.prune(live: liveThreads)
             self.remoteDeckRefs.removeAll { !liveRemote.contains($0) }
             self.browsers.prune(liveRemote: liveRemote, hosts: self.remoteHosts)
             self.syncRemoteBrowserDrive()
