@@ -7,6 +7,23 @@ import ShepherdSessions
 /// Expose the shared MCP entry point to the launcher, which links ShepherdApp.
 public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 
+public enum ShepherdMuse {
+    public static func main() -> Never {
+        #if SHEPHERD_MANAGED_ENGINES
+        do {
+            try MuseAdapter.runManaged()
+            exit(0)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Muse Code. Check installation and sign-in in Settings."
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            exit(69)
+        }
+        #else
+        exit(69)
+        #endif
+    }
+}
+
 /// Kestrel served from Shepherd's own executable, for the launcher shim: `Shepherd --kestrel-rpc <flags>` is one
 /// thread's engine on stdin and stdout (`KestrelEngine.app`), and Kestrel's Codemode starts its worker by running
 /// this executable again with its own argument. Neither starts anything of the app.

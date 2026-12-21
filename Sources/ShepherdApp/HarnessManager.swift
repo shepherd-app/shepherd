@@ -15,13 +15,14 @@ struct HarnessInstallState: Equatable {
 }
 
 @MainActor @Observable final class HarnessManager {
+    private static let runtimeIDs = ["pi", "kestrel", "muse"]
     static let shared: HarnessManager? = {
         #if SHEPHERD_MANAGED_ENGINES
         guard Bundle.main.bundleIdentifier == "com.bailycase.shepherd.dev" else { return nil }
         let environment = ProcessInfo.processInfo.environment
         return HarnessManager(root: ShepherdPaths.supportDirectory().appendingPathComponent("harnesses"),
                               catalog: environment["SHEPHERD_TEST_CATALOG"].flatMap(URL.init(string:)),
-                              key: environment["SHEPHERD_TEST_CATALOG_KEY"].flatMap { Data(base64Encoded: $0) })
+                              key: environment["SHEPHERD_TEST_CATALOG_KEY"].flatMap { Data(base64Encoded: $0) }, directMuse: true)
         #else
         return nil
         #endif
@@ -45,22 +46,24 @@ struct HarnessInstallState: Equatable {
     private var releases: [String: HarnessRelease] = [:]
     private var checking = false
     private let configured: Bool
+    let directMuse: Bool
     private let changed: @MainActor (String, Bool?) -> Void
 
-    init(root: URL, catalog: URL?, key: Data?, defaults: UserDefaults = .standard,
+    init(root: URL, catalog: URL?, key: Data?, directMuse: Bool = false, defaults: UserDefaults = .standard,
          changed: @escaping @MainActor (String, Bool?) -> Void = { id, enabled in
              if let enabled { AppSettings.shared.harnesses[id] = enabled }
              DistributedNotificationCenter.default().postNotificationName(.init("Shepherd.harnessInstallationChanged"),
                  object: ShepherdPaths.supportDirectory().path, userInfo: nil, deliverImmediately: true)
          }) {
         self.defaults = defaults
+        self.directMuse = directMuse
         orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
         self.changed = changed
         configured = catalog != nil && key?.count == 32
         store = HarnessRuntimeStore(root: root)
         installer = HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
-        for id in ["pi", "kestrel"] { readInstallation(id) }
-        let installed = ["pi", "kestrel"].filter { state($0).version != nil }
+        for id in Self.runtimeIDs { readInstallation(id) }
+        let installed = Self.runtimeIDs.filter { state($0).version != nil }
         installOrder = (defaults.stringArray(forKey: orderKey) ?? []).filter(installed.contains)
         for id in installed where !installOrder.contains(id) { installOrder.append(id) }
     }
@@ -95,17 +98,32 @@ struct HarnessInstallState: Equatable {
 
     private func check(automatic: Bool) {
         guard !checking else { return }
-        guard configured else {
-            for id in states.keys { states[id]?.error = "Connect the private test catalog to install or update." }
-            return
-        }
         checking = true
         Task {
             defer { checking = false }
+            if directMuse {
+                do {
+                    let release = try await installer.museRelease()
+                    releases["muse"] = release
+                    readInstallation("muse")
+                    states["muse"]?.available = release.version
+                    states["muse"]?.notes = release.notes
+                    states["muse"]?.bytes = release.bytes
+                    states["muse"]?.error = nil
+                    let status = state("muse")
+                    if automatic, status.automatic, let version = status.version,
+                       release.version.compare(version, options: .numeric) == .orderedDescending { install("muse") }
+                } catch { states["muse"]?.error = error.localizedDescription }
+            }
+            let otherIDs = Self.runtimeIDs.filter { $0 != "muse" }
+            guard configured else {
+                for id in otherIDs { states[id]?.error = "Connect the private test catalog to install or update." }
+                return
+            }
             do {
                 let catalog = try await installer.check()
-                releases = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
-                for id in ["pi", "kestrel"] {
+                for id in otherIDs {
+                    releases[id] = catalog.first { $0.id == id }
                     readInstallation(id)
                     let release = releases[id]
                     states[id]?.available = release?.version
@@ -117,7 +135,7 @@ struct HarnessInstallState: Equatable {
                        release.version.compare(version, options: .numeric) == .orderedDescending { install(id) }
                 }
             } catch {
-                for id in states.keys { states[id]?.error = error.localizedDescription }
+                for id in otherIDs { states[id]?.error = error.localizedDescription }
             }
         }
     }

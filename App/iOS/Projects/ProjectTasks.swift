@@ -270,7 +270,10 @@ struct ProjectTaskScreen: View {
         guard let host else { return "This host was forgotten." }
         if !host.phase.isConnected { return "\(host.name) is offline · showing the last known thread" }
         if let error = store.loadError { return error }
-        if let problem = store.startProblem { return "\(problem.title) \(problem.advice(host: host.name))" }
+        if let problem = store.startProblem {
+            let worker = projects.model.project(ref)?.tasks.first { $0.id == task }?.workerAgentID
+            return "\(problem.title(for: worker.flatMap { host.agent($0)?.engine })) \(problem.advice(host: host.name))"
+        }
         return nil
     }
 

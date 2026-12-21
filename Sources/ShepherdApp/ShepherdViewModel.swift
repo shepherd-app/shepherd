@@ -560,7 +560,12 @@ final class ShepherdViewModel {
     /// live resize (`beginSidebarDrag`). Observed, and set twice per drag (its start and its end), never per step.
     var sidebarDragFrozenSize: CGSize?
     var showSettings = false {
-        didSet { if !showSettings { harnessSettingsHostID = nil } }
+        didSet {
+            if !showSettings {
+                if settingsSection == .muse, harnessSettingsHostID != nil { settingsSection = .general }
+                harnessSettingsHostID = nil
+            }
+        }
     }
     /// Only a picker on another Mac targets its accounts. Never fall back to local credentials on disconnect.
     var harnessSettingsHostID: UUID?
@@ -576,7 +581,7 @@ final class ShepherdViewModel {
     /// A group the Settings page scrolls to once it shows (its view's `id`), then nil.
     var settingsScrollTarget: String?
     /// Counts the host's word that a harness's accounts changed (`RemoteSettingsPage.harnessAccounts`: a sign-in, sign-out or key
-    /// from any client): Settings ▸ Kestrel reads its accounts again on each.
+    /// from any client): the harness page reads its accounts again on each.
     let harnessAccountConfig = ClientHostConfig()
     var harnessAccountsRevision = 0
     @ObservationIgnored var madeProjects: ProjectsModel?

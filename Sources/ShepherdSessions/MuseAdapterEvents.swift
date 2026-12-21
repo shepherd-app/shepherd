@@ -1,0 +1,166 @@
+import Foundation
+
+extension MuseBridge {
+    func event(_ method: String, _ params: MuseFrame) throws {
+        switch method {
+        case "session/closed", "view/gap":
+            // Never keep accepting prompts against a stale view. Shepherd can reopen the binding.
+            throw MuseFailure("Muse Code session disconnected. Retry to reopen it.")
+        case "session/modelChanged":
+            if let id = params["modelId"] as? String { model = id }
+        case "session/reasoningEffortChanged":
+            let level = params["reasoningEffort"] as? String
+            thinking = level == "none" ? "off" : level
+        case "usage/changed" where configuration.subscription:
+            try? MuseUsage.record(params, home: configuration.home)
+        case "session/contextUsage": context(params)
+        case "session/tokenUsage":
+            if let cumulative = params["cumulative"] as? MuseFrame { usage(cumulative) }
+        case "approval/requested", "approval/updated", "userInput/requested": try present(params)
+        case "approval/resolved", "userInput/settled":
+            if let id = (params["approvalId"] ?? params["userInputId"]) as? String { dialogs.removeValue(forKey: id) }
+        case "turn/unqueued":
+            if let id = params["turnId"] as? String { queued.removeAll { $0.turn == id } }
+        case "turn/started":
+            guard let id = params["turnId"] as? String else { return }
+            queued.removeAll { $0.turn == id }
+            turn = id
+            if !started {
+                started = true
+                try host(["type": "agent_start"])
+                try host(["type": "turn_start"])
+            }
+        case "turn/completed":
+            guard let id = params["turnId"] as? String, id == turn else { return }
+            let terminal = params["terminal"] as? String
+            if terminal != "completed" {
+                var message = assistant([], stop: terminal == "cancelled" ? "aborted" : "error")
+                if terminal != "cancelled" {
+                    let error = params["error"] as? MuseFrame
+                    switch error?["kind"] as? String {
+                    case "authRequired": message["errorMessage"] = "Sign in to Muse Code in Shepherd, then retry."
+                    case "mcpLinkError": message["errorMessage"] = "Muse Code could not connect to an MCP server."
+                    case "contextOverflow": message["errorMessage"] = "Muse Code ran out of context. Compact the conversation and retry."
+                    default: message["errorMessage"] = "Muse Code could not finish the turn. Retry or check your account in Settings."
+                    }
+                }
+                try finish(message)
+            }
+            turn = nil
+            started = false
+            items.removeAll()
+            dialogs.removeAll()
+            try host(["type": "turn_end"])
+            try host(["type": "agent_end"])
+            try host(["type": "agent_settled"])
+        case "item/started", "item/updated", "item/completed":
+            guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }
+            if let target = item["turnId"] as? String, let turn, turn != target { return }
+            let first = items[id] == nil
+            var merged = items[id] ?? [:]
+            merged.merge(item) { _, new in new }
+            if method == "item/completed" { items.removeValue(forKey: id) } else { items[id] = merged }
+            try project(merged, first: first, complete: method == "item/completed")
+        case "item/delta": try delta(params)
+        default: break
+        }
+    }
+
+    func context(_ params: MuseFrame) {
+        guard let used = params["usedTokens"] as? Int else { return }
+        var usage: MuseFrame = ["tokens": used]
+        if let window = params["windowTokens"] as? Int, window > 0 {
+            usage["contextWindow"] = window
+            usage["percent"] = Double(used) * 100 / Double(window)
+        }
+        stats["contextUsage"] = usage
+    }
+
+    func usage(_ cumulative: MuseFrame) {
+        if let total = cumulative["totalTokens"] as? Int { stats["tokens"] = ["total": total] }
+        stats["cost"] = (cumulative["cost"] as? MuseFrame)?["usd"]
+    }
+
+    private func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
+        ["role": "assistant", "content": blocks, "provider": "meta", "model": model, "api": "muse:msp",
+         "stopReason": stop, "timestamp": Date().timeIntervalSince1970 * 1000]
+    }
+
+    private func finish(_ message: MuseFrame) throws {
+        try history.append(message)
+        try host(["type": "message_end", "message": message])
+    }
+
+    private func project(_ item: MuseFrame, first: Bool, complete: Bool) throws {
+        switch item["kind"] as? String {
+        case "userMessage" where complete:
+            let submission = (item["commandId"] as? String).flatMap { submissions.removeValue(forKey: $0) }
+            // Already projected as a custom message, never as a person's words.
+            if submission?["type"] as? String == "custom_message" { return }
+            let text = submission?["message"] as? String ?? item["displayText"] as? String ?? item["text"] as? String ?? ""
+            var blocks: [MuseFrame] = [["type": "text", "text": text]]
+            blocks += submission?["images"] as? [MuseFrame] ?? []
+            let message: MuseFrame = ["role": "user", "content": blocks, "timestamp": Date().timeIntervalSince1970 * 1000]
+            try host(["type": "message_start", "message": message])
+            try finish(message)
+        case "agentMessage", "reasoning":
+            if first { try host(["type": "message_start", "message": assistant([])]) }
+            guard complete else { return }
+            let reasoning = item["kind"] as? String == "reasoning"
+            let key = reasoning ? "thinking" : "text"
+            let summary = (item["summary"] as? [String])?.joined(separator: "\n")
+            let value = summary ?? item["text"] as? String ?? ""
+            try finish(assistant([["type": key, key: value]]))
+        case "toolCall":
+            guard let id = item["callId"] as? String, let tool = item["tool"] as? String else { return }
+            if first {
+                let raw = item["args"] as? String ?? "{}"
+                let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? MuseFrame ?? ["input": raw]
+                let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
+                try finish(assistant([block], stop: "toolUse"))
+                try host(["type": "tool_execution_start", "toolName": tool, "toolCallId": id, "args": args])
+            }
+            guard complete else { return }
+            let failed = item["status"] as? String != "completed"
+            let result = [item["visibleOutput"] as? String ?? item["streamed"] as? String, item["failureReason"] as? String]
+                .compactMap { $0 }.joined(separator: "\n")
+            let content = [["type": "text", "text": result]]
+            try host(["type": "tool_execution_end", "toolName": tool, "toolCallId": id,
+                      "result": ["content": content], "isError": failed])
+            // Execution ends the live row. Like Pi, also announce the saved result so the
+            // history fold replaces that row in place instead of trailing the final reply.
+            try finish(["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
+                        "content": content, "timestamp": Date().timeIntervalSince1970 * 1000])
+        case "compaction":
+            if first { try host(["type": "compaction_start", "reason": "threshold"]) }
+            if complete {
+                var result: MuseFrame = ["role": "compactionSummary", "timestamp": Date().timeIntervalSince1970 * 1000]
+                result["summary"] = item["text"]
+                result["tokensBefore"] = item["tokensBefore"]
+                result["estimatedTokensAfter"] = item["tokensAfter"]
+                let aborted = item["status"] as? String != "completed" || item["outcome"] as? String != "compacted"
+                if !aborted { try history.append(result) }
+                try host(["type": "compaction_end", "reason": "threshold", "aborted": aborted, "result": result])
+            }
+        default: break
+        }
+    }
+
+    private func delta(_ params: MuseFrame) throws {
+        guard let id = params["itemId"] as? String, let text = params["delta"] as? String,
+              let kind = items[id]?["kind"] as? String else { return }
+        let field = params["field"] as? String ?? "text"
+        if kind == "toolCall", field == "output", let call = items[id]?["callId"] as? String {
+            // The final item carries the bounded visibleOutput. Keep only a tail while streaming.
+            let tail = String(((items[id]?["streamed"] as? String ?? "") + text).suffix(8192))
+            items[id]?["streamed"] = tail
+            try host(["type": "tool_execution_update", "toolName": items[id]?["tool"] as? String ?? "",
+                      "toolCallId": call, "partialResult": ["content": [["type": "text", "text": tail]]]])
+        } else if (kind == "agentMessage" && field == "text") || (kind == "reasoning" && field.hasPrefix("summary.")) {
+            let type = kind == "reasoning" ? "thinking_delta" : "text_delta"
+            // The completed item carries the authoritative text, including corrections.
+            let event: MuseFrame = ["type": type, "contentIndex": 0, "delta": text]
+            try host(["type": "message_update", "assistantMessageEvent": event])
+        }
+    }
+}

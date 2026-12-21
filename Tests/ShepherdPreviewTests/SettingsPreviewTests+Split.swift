@@ -28,6 +28,23 @@ extension SettingsPreviewTests {
         }
     }
 
+    @Test func museSubscription() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        let now = Date().timeIntervalSince1970
+        for signedIn in [false, true] {
+            var row = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: signedIn ? .signedIn : .notSignedIn)
+            row.usageObservedAt = now
+            row.usage = [.init(name: "5-hour", usedPercent: 38, resetsAt: now + 3600),
+                         .init(name: "Week", usedPercent: 16, resetsAt: now + 172800)]
+            let rows = [row, HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn)]
+            try await Preview.render("settings-muse-" + (signedIn ? "signed-in" : "ready"),
+                                     size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
+                HarnessAccountSettings(vm: workspace.vm, engine: .muse, preview: rows)
+            }
+        }
+    }
+
     /// "subagent" lists Pi's switches, Agents' Profiles and a space's profiles under their pages (SplitSearch).
     func settingsSplitSearch() async throws {
         let workspace = try PreviewWorkspace()

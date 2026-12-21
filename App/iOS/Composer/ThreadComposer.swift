@@ -59,10 +59,10 @@ struct ThreadComposer: View {
     /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
     private var pickerPopover: Bool { navigator.layout == .pad }
 
-    /// Settings ▸ Pi or Settings ▸ Kestrel, from the picker's "Sign in to another provider" or an empty harness.
+    /// Open the harness's own settings from its picker.
     private func openHarnessSettings(_ engine: AgentEngine) {
         presentation.choosingModel = false
-        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
+        navigator.open(.settings(SettingsPage.harness(engine).route(host: ref.host)))
     }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
@@ -88,7 +88,7 @@ struct ThreadComposer: View {
             }
             // A Project's agents are started by their owner, not from here.
             if project == nil, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
-                                              host: host?.name ?? "the host") {
+                                              host: host?.name ?? "the host", engine: hosts.agent(ref)?.engine) {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }

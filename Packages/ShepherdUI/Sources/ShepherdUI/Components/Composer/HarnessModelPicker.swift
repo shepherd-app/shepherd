@@ -601,13 +601,14 @@ struct SHHarnessRailButton: View {
 public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
+    private static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse"]
     #if os(macOS)
-    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+    private static let logos: [String: NSImage] = names.compactMapValues { name in
         Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
     }
 
     #else
-    private static let logos: [String: UIImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+    private static let logos: [String: UIImage] = names.compactMapValues { name in
         Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Glyphs").flatMap { UIImage(contentsOfFile: $0.path) }
     }
     #endif

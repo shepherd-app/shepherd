@@ -113,6 +113,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
                                                on: true, added: true)]
     private var pendingPrompt: HostSignInPrompt?
     private var kestrelSignedIn = false
+    private var museSignedIn = false
     private var nextRead: SettingsRequestGate?
     func holdNextRead(_ gate: SettingsRequestGate) { lock.withLock { nextRead = gate } }
     private var configLog: [RemoteHostConfigRequest] = []
@@ -138,6 +139,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
         let result: RemoteHostInventoryResult = lock.withLock {
             log.append("inventory.\(request)")
             switch request {
+            case .harnessAccounts("muse"):
+                return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("kestrel"):
                 return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: kestrelSignedIn ? .signedIn : .notSignedIn)])
             case .providers:
@@ -173,6 +176,12 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             case .extensionAddGit(let url):
                 extensionRows.append(HostExtension(id: "your-extensions/added/acme-tools", name: "acme-tools", subtitle: "Added from \(url)", on: true, added: true))
                 return .extensions(extensionRows)
+            case .harnessAccount("muse", "meta", .signIn):
+                museSignedIn = true
+                return .signIn(HostSignInProgress(id: id, phase: .done, name: "Meta"))
+            case .harnessAccount("muse", "meta", .signOut):
+                museSignedIn = false
+                return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn)])
             case .harnessAccount("kestrel", "openai", .signIn):
                 kestrelSignedIn = true
                 return .signIn(HostSignInProgress(id: id, phase: .done, name: "OpenAI"))
@@ -285,6 +294,51 @@ struct ClientSettingsTests {
         #expect(model.settings(of: live)?.hiddenSlashCommands == ["review"])
         await model.change(.closeOnMerge(true), on: live)
         #expect(model.settings(of: live)?.closeOnMerge == true)
+    }
+
+    @Test func museSubscriptionIsScopedToItsHarnessAndHost() async {
+        let client = FakeConfigClient()
+        let config = ClientHostConfig()
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client,
+                                capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability,
+                                               RemoteProtocol.harnessAccountsCapability])
+        await config.refresh(.providers, on: host)
+        await config.refresh(.kestrel, on: host)
+        await config.refresh(.muse, on: host)
+        #expect(config.muse[host.id]?.first?.auth == .notSignedIn)
+        await config.perform(.harnessAccount(harness: "muse", provider: "meta", action: .signIn), on: host)
+        await config.follow(signInOn: host, page: .muse)
+        #expect(config.progress(on: host, page: .kestrel) == nil)
+        #expect(config.muse[host.id]?.first?.auth == .signedIn)
+        await config.perform(.harnessAccount(harness: "muse", provider: "meta", action: .signOut), on: host)
+        #expect(config.progress(on: host, page: .muse) == nil)
+        #expect(config.muse[host.id]?.first?.auth == .notSignedIn)
+        #expect(config.kestrel[host.id]?.first?.id == "openai")
+        #expect(config.providers[host.id]?.first?.id == "anthropic")
+        config.forget(host: host.id)
+        #expect(config.muse[host.id] == nil)
+    }
+
+    @Test func museVerificationOnlyOpensHTTPSMetaOrigins() {
+        for address in ["https://meta.ai/device", "https://www.meta.com/verify", "https://AUTH.Meta.AI/start", "https://meta.com/"] {
+            #expect(MuseAccount.verificationURL(address) != nil)
+        }
+        for address in ["http://meta.ai", "https://notmeta.com", "https://meta.ai.invalid", "file:///meta.com",
+                        "https://meta.com@invalid.test", "https://user@meta.com", "https://:password@meta.ai", "https://@meta.com", "https://meta.ai:8443", "https://.meta.com"] {
+            #expect(MuseAccount.verificationURL(address) == nil)
+        }
+    }
+
+    @Test func museAccountExplainsSharedLoginAndPreservesHostDetails() {
+        let account = MuseAccount(host: "Studio")
+        var provider = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn)
+        #expect(account.subscription(provider) == "Use your Muse Code plan")
+        #expect(account.sharing == "Shepherd shares this login with Muse Code on Studio.")
+        provider.auth = .signedIn
+        #expect(account.subscription(provider) == "Signed in on Studio")
+        #expect(account.warning == "Signing out also signs out Muse Code on Studio.")
+        provider.detail = "5-hour: 62% left\nWeek: 84% left\nAs of 1:15 PM"
+        #expect(account.subscription(provider) == provider.detail)
     }
 
     @Test func harnessAccountsRequireSupportAndNeverReplacePiAccounts() async {

@@ -603,7 +603,7 @@ final class NewThreadState {
             return "Choose an installed harness and sign in to start a thread."
         }
         if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
-            return listing.models.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
+            return listing.models.isEmpty ? "No models available. In Settings, choose a harness to enable it or sign in." : "Choose a model."
         }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {

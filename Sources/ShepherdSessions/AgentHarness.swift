@@ -301,7 +301,16 @@ public enum AgentHarnesses {
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)
 
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
-    public static func rows(_ harnesses: [any AgentHarness] = [KestrelHarness()], switched: [String: Bool]) -> [HostSettings.Harness] {
+    public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
+        var harnesses: [any AgentHarness] = [KestrelHarness()]
+        #if SHEPHERD_MANAGED_ENGINES
+        let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
+        if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
+        #endif
+        return rows(harnesses, switched: switched)
+    }
+
+    public static func rows(_ harnesses: [any AgentHarness], switched: [String: Bool]) -> [HostSettings.Harness] {
         let offer = HarnessOffer(pi: .app)
         _ = offer.set(switched)
         var rows = [pi]

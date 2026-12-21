@@ -1633,6 +1633,7 @@ public final class SessionServer: @unchecked Sendable {
     public func harnessInstallationChanged() {
         pi.catalog.invalidate()
         invalidateHarnessModels(.kestrel)
+        invalidateHarnessModels(.muse)
         settingsChanged(.harnessAccounts)
     }
     #endif
@@ -1708,6 +1709,7 @@ public final class SessionServer: @unchecked Sendable {
         if let root = pi.engine.managedRoot {
             let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
             harnesses[.kestrel] = KestrelHarness(.managed(home: home))
+            harnesses[.muse] = MuseHarness(home: root.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true))
         }
         #endif
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
@@ -3489,11 +3491,12 @@ public final class SessionServer: @unchecked Sendable {
         let stale = NativeOutcome.result(.failure(code: "stale_session", message: "The transcript changed. Nothing was copied."))
         guard expectedSessionID == nil || expectedSessionID == sessionID else { completion(stale); return }
         let root = pi.sessionsRoot
-        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
+        let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async {
             let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
-            let result = if let kestrel {
-                KestrelSessionFile.transcriptSnapshot(sessionID: sessionID, cwd: cwd, home: kestrel, beforeEntryID: beforeEntryID)
+            let result = if let harness {
+                KestrelSessionFile.transcriptSnapshot(transcript: harness.transcript(sessionID: sessionID, cwd: cwd),
+                                                      sessionID: sessionID, beforeEntryID: beforeEntryID)
             } else {
                 PiSessionFile.transcriptSnapshot(file: PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
                                                  sessionID: sessionID, beforeEntryID: beforeEntryID)
@@ -3525,11 +3528,11 @@ public final class SessionServer: @unchecked Sendable {
         let origins = originStore
         let model = agent.model, thinking = agent.thinkingLevel?.rawValue
         // Another harness's thread is read from its own files (`KestrelSessionFile`).
-        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
+        let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let saved = if let kestrel {
-                KestrelSessionFile.preview(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(cwd), home: kestrel, model: model, thinking: thinking,
-                                           originStore: origins)
+            let saved = if let harness {
+                KestrelSessionFile.preview(transcript: harness.transcript(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(cwd)),
+                                           sessionID: sessionID, model: model, thinking: thinking, originStore: origins)
             } else {
                 PiSessionPreview.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins) }
@@ -9756,7 +9759,8 @@ public final class SessionServer: @unchecked Sendable {
         let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
-        if let deleted, deleted.engine == .kestrel, let home = kestrelEngine?.home {
+        if let deleted, let home = deleted.engine == .muse ? (harnesses[.muse] as? MuseHarness)?.home
+            : (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
             let sessionID = deleted.effectivePiSessionID
             await Task.detached { KestrelSessionFile.removeLaunchFiles(sessionID: sessionID, home: home) }.value
         }
@@ -11519,7 +11523,8 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
-                let stateDirectory = (harnesses[.kestrel] as? KestrelHarness)?.engine.home
+                let stateDirectory = (params.env?["SHEPHERD_MUSE_HOME"] == nil ? nil : (harnesses[.muse] as? MuseHarness)?.home)
+                    ?? (harnesses[.kestrel] as? KestrelHarness)?.engine.home
                     ?? ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true)
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],

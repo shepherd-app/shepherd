@@ -16,6 +16,9 @@ public enum ShepherdToolServer {
     /// Serves until stdin closes, then exits.
     public static func main() -> Never {
         let environment = ProcessInfo.processInfo.environment
+        if let path = environment[MuseToolChannel.pathKey] {
+            MuseToolChannel.forward(path: path, environment: environment)
+        }
         let host = HostSocket(path: environment["SHEPHERD_SOCKET"] ?? "", agentID: environment["SHEPHERD_AGENT_ID"] ?? "")
         let tools = ShepherdTools.all
         let output = Output()

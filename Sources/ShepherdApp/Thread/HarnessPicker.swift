@@ -24,7 +24,7 @@ struct ModelPickerContext: Equatable {
 
     /// Settings ▸ Harnesses' rows that are on, This Mac's.
     var harnesses: [HarnessModelPicker.Harness]
-    /// Opens Settings ▸ Pi or Settings ▸ Kestrel.
+    /// Opens the selected harness’s Settings page.
     var openSettings: (AgentEngine, UUID?) -> Void
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
@@ -41,7 +41,7 @@ extension ShepherdViewModel {
 
     /// Settings ▸ Pi, or the harness's own page.
     func openHarnessSettings(_ engine: AgentEngine, hostID: UUID? = nil) {
-        settingsSection = engine == .kestrel ? .kestrel : .pi
+        settingsSection = engine == .muse ? .muse : engine == .kestrel ? .kestrel : .pi
         harnessSettingsHostID = hostID != localHost?.id ? hostID : nil
         showSettings = true
     }
@@ -182,7 +182,7 @@ final class HarnessPickerState {
             signIn = nil
         } else {
             empty = nil
-            if case .harness = tab, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, engine != .muse, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }

@@ -785,10 +785,12 @@ final class AppSettings {
     /// The rows of Settings ▸ Harnesses.
     var harnessManager: HarnessManager? = .shared
     var harnessRows: [HostSettings.Harness] {
-        AgentHarnesses.rows(switched: harnesses).map { row in
-            guard let harnessManager else { return row }
+        AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
+            guard let harnessManager else { return row.id == "muse" ? nil : row }
+            let state = harnessManager.state(row.id)
+            if row.id == "muse", !harnessManager.directMuse, state.version == nil { return nil }
             var installed = row
-            installed.on = harnessManager.state(row.id).version != nil && (harnesses[row.id] ?? true)
+            installed.on = state.version != nil && (harnesses[row.id] ?? true)
             return installed
         }
     }

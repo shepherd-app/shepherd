@@ -1,0 +1,226 @@
+import CryptoKit
+import Foundation
+import Security
+import ShepherdProtocol
+
+/// Muse owns the Mac's shared browser login. The optional, higher-priority key belongs only
+/// to this Shepherd support root. Never put that key into the account-control process.
+public struct MuseAccounts: Sendable {
+    let home: URL
+    private let executable: @Sendable () -> URL?
+    private let readKey: @Sendable () throws -> String?
+    private let writeKey: @Sendable (String?) throws -> Void
+
+    public init(home: URL) {
+        let root = home.deletingLastPathComponent().appendingPathComponent("harnesses", isDirectory: true)
+        let key = MuseKey(home: home)
+        self.init(home: home, executable: {
+            guard key.enabled else { return nil }
+            return HarnessRuntimeStore(root: root).active("muse")?.appendingPathComponent("Helpers/muse")
+        }, readKey: { try key.read() }, writeKey: { try key.write($0) })
+    }
+
+    package init(home: URL, executable: @escaping @Sendable () -> URL?,
+                 readKey: @escaping @Sendable () throws -> String?, writeKey: @escaping @Sendable (String?) throws -> Void) {
+        self.home = home
+        self.executable = executable
+        self.readKey = readKey
+        self.writeKey = writeKey
+    }
+
+    public func environment() throws -> [String: String] {
+        guard let key = try readKey() else { return [:] }
+        return ["META_API_KEY": key]
+    }
+
+    package func setKey(_ value: String?) throws {
+        let key = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let key {
+            guard !key.isEmpty, key.utf8.count <= 8192, !key.hasPrefix("$"),
+                  key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                throw RemoteCreateAgentError("Enter a Meta API key, not a variable or a value containing spaces.")
+            }
+        }
+        try writeKey(key)
+        MuseUsage.clear(home: home)
+    }
+
+    package func inventory() -> [HostProviderStatus] {
+        var subscription = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn)
+        var key = HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn)
+        do {
+            if try readKey() != nil {
+                key.auth = .apiKey
+                key.detail = "Saved in Shepherd · overrides subscription"
+            }
+        } catch {
+            key.problem = MuseKey.unavailable.message
+        }
+        do {
+            let state = try exchange(.read)
+            if state.state == "accountLogin" {
+                subscription.auth = .signedIn
+                subscription.detail = state.label
+                if key.auth != .apiKey, key.problem == nil { MuseUsage.apply(to: &subscription, home: home) }
+            }
+        } catch let error as RemoteCreateAgentError {
+            subscription.problem = error.message
+        } catch {
+            subscription.problem = Self.unavailable.message
+        }
+        return [subscription, key]
+    }
+
+    package func login(challenge: @escaping @Sendable (String, String) -> Void) throws {
+        MuseUsage.clear(home: home)
+        _ = try exchange(.login, challenge: challenge)
+    }
+
+    package func logout() throws {
+        _ = try exchange(.logout)
+        MuseUsage.clear(home: home)
+    }
+
+    private static let unavailable = RemoteCreateAgentError("Couldn’t access Muse Code accounts. Update Muse Code on the host and try again.")
+    private static let unsupported = RemoteCreateAgentError("This version of Muse Code doesn’t support account access. Update Muse Code on the host.")
+    private enum Operation { case read, login, logout }
+
+    // Meta's public schema/msp/experimental/msp.schema.json. Opt in per connection and
+    // require both the negotiated tier and an understood account/read before any mutation.
+    private struct Frame: Decodable {
+        struct Payload: Decodable {
+            var experimentalApi: Bool?
+            var state, label, verificationUrl, userCode, outcome: String?
+        }
+        let jsonrpc: String
+        let id: Int?
+        let method: String?
+        let result, params: Payload?
+    }
+
+    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
+        guard let executable = executable() else { throw RemoteCreateAgentError("Install Muse Code on the host first.") }
+        var environment = MuseHarness.environment(home: home, inherited: ProcessInfo.processInfo.environment)
+        environment.removeValue(forKey: "META_API_KEY")
+        let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"},"capabilities":{"experimentalApi":true}}}"#
+        var buffer = Data(), answer: Frame.Payload?
+        var expected = 1
+        do {
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            _ = try BoundedCommand.run([executable.path, "serve"], directory: home, directoryFD: nil, environment: environment,
+                                       input: Data((initialize + "\n").utf8), timeout: operation == .login ? 300 : 12,
+                                       outputLimit: 1 << 20) { chunk in
+                buffer.append(chunk)
+                var outgoing = Data()
+                while let end = buffer.firstIndex(of: 10) {
+                    let frame = try JSONDecoder().decode(Frame.self, from: buffer[..<end])
+                    buffer.removeSubrange(...end)
+                    guard frame.jsonrpc == "2.0" else { throw Self.unsupported }
+                    if frame.id == nil {
+                        guard expected == 4, frame.method == "account/loginCompleted" else { continue }
+                        guard frame.params?.outcome == "granted" else {
+                            throw RemoteCreateAgentError("Meta sign-in didn’t finish. Try signing in again.")
+                        }
+                        answer = frame.params
+                        return nil
+                    }
+                    guard frame.id == expected, let result = frame.result else { throw Self.unsupported }
+                    expected += 1
+                    switch frame.id {
+                    case 1:
+                        guard result.experimentalApi == true else { throw Self.unsupported }
+                        outgoing.append(Data(#"{"jsonrpc":"2.0","method":"initialized"}"#.utf8) + [10])
+                        outgoing.append(Data(#"{"jsonrpc":"2.0","id":2,"method":"account/read"}"#.utf8) + [10])
+                    case 2:
+                        guard result.state == "accountLogin" || result.state == "loggedOut" else {
+                            // account/logout would also erase the CLI's own saved key.
+                            if result.state == "apiKey" || result.state == "envKey" {
+                                throw RemoteCreateAgentError("A Muse Code API key takes priority on this Mac. Remove it in Muse Code before using a subscription.")
+                            }
+                            throw Self.unsupported
+                        }
+                        switch operation {
+                        case .read: answer = result; return nil
+                        case .login:
+                            outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/loginStart","params":{"type":"deviceCode"}}"#.utf8) + [10])
+                        case .logout:
+                            guard result.state == "accountLogin" else { answer = result; return nil }
+                            outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/logout"}"#.utf8) + [10])
+                        }
+                    case 3 where operation == .logout:
+                        guard result.state == "loggedOut" else { throw Self.unavailable }
+                        answer = result
+                        return nil
+                    case 3 where operation == .login:
+                        guard let url = result.verificationUrl, Self.accepts(url), let code = result.userCode,
+                              !code.isEmpty, code.utf8.count <= 64, code.utf8.allSatisfy({ (32...126).contains($0) }) else {
+                            throw RemoteCreateAgentError("Muse Code returned an invalid Meta sign-in challenge. Try again.")
+                        }
+                        challenge?(url, code)
+                    default: throw Self.unsupported
+                    }
+                }
+                return outgoing
+            }
+        } catch let error as RemoteCreateAgentError { throw error }
+        catch { throw Self.unavailable }
+        guard let answer else { throw Self.unavailable }
+        return answer
+    }
+
+    static func accepts(_ value: String) -> Bool { HostSignInProgress.museVerificationURL(value) != nil }
+}
+
+/// A failed Keychain read must not silently switch a paid API-key thread to a subscription.
+private struct MuseKey: Sendable {
+    static let unavailable = RemoteCreateAgentError("Couldn’t access the Meta API key in the host’s Keychain. Unlock it and try again.")
+    let enabled: Bool
+    private let service: String
+
+    init(home: URL) {
+        #if SHEPHERD_MANAGED_ENGINES
+        enabled = Bundle.main.bundleIdentifier == "com.bailycase.shepherd.dev"
+        #else
+        enabled = false
+        #endif
+        let root = home.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        let digest = Data(SHA256.hash(data: Data(root.path.utf8))).base64EncodedString()
+        service = "com.bailycase.shepherd.dev.\(digest).muse"
+    }
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: "meta-api", kSecUseDataProtectionKeychain as String: false]
+    }
+
+    func read() throws -> String? {
+        guard enabled else { return nil }
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else {
+            throw Self.unavailable
+        }
+        return value
+    }
+
+    func write(_ value: String?) throws {
+        guard enabled else { throw Self.unavailable }
+        guard let value else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.unavailable }
+            return
+        }
+        let data = Data(value.utf8)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw Self.unavailable }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrLabel as String] = "Shepherd · Meta API key"
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Self.unavailable }
+    }
+}
