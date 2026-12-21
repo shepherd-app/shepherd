@@ -299,7 +299,9 @@ struct OnboardingView: View {
                             Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
                         }
                         HStack(spacing: SH.Space.l) {
-                            SHHarnessLogo(id: row.id).accessibilityHidden(true)
+                            SHHarnessLogo(id: row.id)
+                                .frame(width: AppLayout.onboardingIconGlyph, height: AppLayout.onboardingIconGlyph)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
                                 Text(state.downloadDetail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)

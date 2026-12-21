@@ -55,7 +55,11 @@ struct HarnessInstallState: Equatable {
     private func readInstallation(_ id: String) {
         var next = state(id)
         next.version = store.active(id)?.lastPathComponent
-        next.previous = store.previous(id)?.lastPathComponent
+        next.previous = store.previous(id).flatMap { url in
+            let candidate = url.lastPathComponent
+            guard let current = next.version, current.compare(candidate, options: .numeric) == .orderedDescending else { return nil }
+            return candidate
+        }
         next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
         states[id] = next
     }
