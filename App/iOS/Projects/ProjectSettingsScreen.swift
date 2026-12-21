@@ -43,8 +43,8 @@ struct ProjectSettingsScreen: View {
                         // the list; Unarchive resumes it.
                         if projects.canArchive(ref) {
                             SettingsControlRow(project.archived ? "Archived" : "Archive project",
-                                               note: project.archived ? "Out of your project list, and nothing runs. Its conversation, memory and threads are kept."
-                                                   : "Stops its threads at a safe point and moves it out of your project list. Its conversation, memory and threads are kept.") {
+                                               note: project.archived ? "Archived projects don’t run. Their conversations, memory and threads are kept."
+                                                   : "Stops threads at a safe point and hides the project. Keeps its conversation, memory and threads.") {
                                 Button(project.archived ? "Unarchive" : "Archive") {
                                     Task { _ = await model.setArchived(ref, !project.archived) }
                                 }
@@ -60,7 +60,7 @@ struct ProjectSettingsScreen: View {
                     }
                 }
             } else {
-                SettingsFootnote("This project is gone. It was deleted on its host.")
+                SettingsFootnote("This project was deleted on its host.")
             }
         }
         .toolbar(.hidden, for: .tabBar)
@@ -99,7 +99,7 @@ struct ProjectSettingsScreen: View {
                         .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
                         .accessibilityLabel("Project name")
                 }
-                SettingsControlRow("Goal", note: "One line the project works toward. Optional.") {
+                SettingsControlRow("Goal", note: "One line, optional.") {
                     TextField("Goal", text: $goal)
                         .textFieldStyle(SHTextFieldStyle())
                         .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
@@ -144,7 +144,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Spaces") {
             SettingsCard {
                 if linked.isEmpty {
-                    SettingsControlRow("No spaces yet", note: "Add one, or let the project add one when the work needs it.") { EmptyView() }
+                    SettingsControlRow("No spaces yet") { EmptyView() }
                 }
                 ForEach(linked, id: \.id) { link in
                     let space = link.destination == .local ? owned.first { $0.id == link.spaceID } : nil
@@ -179,7 +179,7 @@ struct ProjectSettingsScreen: View {
         }
         SettingsSection("Where work happens") {
             SettingsCard {
-                SettingsSwitchRow("The project can add spaces", note: "It links a folder when work needs one and says so in the conversation. Off, it only suggests.",
+                SettingsSwitchRow("The project can add spaces", note: "Linked folders appear in the conversation. When off, the project can only suggest spaces.",
                                   isOn: project.settings.canRequestSpaceLinks) { value in
                     Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
                 }
@@ -254,7 +254,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Brief for new threads") {
             SettingsCard {
                 if project.brief.isEmpty {
-                    SettingsControlRow("Nothing pinned", note: "Notes and files pinned here reach every new thread with its task, and you can unpin any of them.") { EmptyView() }
+                    SettingsControlRow("Nothing pinned", note: "Every new thread receives pinned notes and files with its task.") { EmptyView() }
                 }
                 ForEach(project.brief) { item in
                     SettingsControlRow(item.label, note: item.preview) {
@@ -269,7 +269,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("What the project remembers") {
             SettingsCard {
                 if project.memory.isEmpty {
-                    SettingsControlRow("Nothing yet", note: "What you decide and what the project learns is kept here, and you can make it forget any of it.") { EmptyView() }
+                    SettingsControlRow("Nothing yet") { EmptyView() }
                 }
                 ForEach(project.memory) { entry in
                     SettingsControlRow(entry.text) {
@@ -291,7 +291,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Automations") {
             SettingsCard {
                 if rows.isEmpty {
-                    SettingsControlRow("No automations yet", note: "Automations that belong to \(project.name) show here with a switch for each.") { EmptyView() }
+                    SettingsControlRow("No automations yet") { EmptyView() }
                 }
                 ForEach(rows) { automation in
                     SettingsSwitchRow(automation.name, note: automation.prompt.split(whereSeparator: \.isNewline).first.map(String.init),
