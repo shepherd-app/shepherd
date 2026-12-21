@@ -135,7 +135,7 @@ struct ExperimentsSettings: View {
                     }
                     .accessibilityLabel("Can suggest for")
                 }
-                SettingsRow(title: "Where lines go", subtitle: "Both files sync across Macs.") {
+                SettingsRow(title: "Instruction files") {
                     Button("Open Instructions", action: openInstructions).buttonStyle(.sh(.secondary, size: .s))
                 }
             }

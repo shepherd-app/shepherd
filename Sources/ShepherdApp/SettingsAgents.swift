@@ -29,7 +29,7 @@ struct AgentModelGroups: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             SettingsGroup(title: "Defaults for new threads") {
-                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? agentDefault : nil) {
+                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
                     SHPopupMenu(settings.defaultModel.isEmpty ? "Use the agent’s default" : settings.defaultModel,
                                 mono: !settings.defaultModel.isEmpty, minWidth: 0) {
                         Button(agentDefault) { settings.defaultModel = "" }

@@ -206,7 +206,7 @@ struct SkillsSettings: View {
         case .updates: return "Every skill is up to date."
         case .all:
             if case .loading = model.state(of: hosts[0]) { return "Reading skills…" }
-            return "No skills yet. Browse skills.sh, or add them from a repo."
+            return "No skills installed"
         }
     }
 }
