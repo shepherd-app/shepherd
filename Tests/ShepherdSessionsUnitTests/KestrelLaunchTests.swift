@@ -107,6 +107,31 @@ struct KestrelLaunchTests {
 
     /// Trim old tool output, Compact at and the model's window reach Kestrel as its own flags; a model either list says
     /// can't view pictures gets Settings' image reading model, else the small fast ones Kestrel can run.
+    @Test func chatGPTLaunchUsesLocalWindowWithoutContactingProviders() {
+        let model = "openai-codex/gpt-6"
+        let catalog = ModelListing(models: [model], defaultModel: model, contexts: [model: "400K"])
+        let context = KestrelLaunch.launchContext(model: model, trimToolOutput: true, compactAtPercent: 70,
+                                                  visionModel: "", catalog: catalog) {
+            Issue.record("Starting a ChatGPT thread must not wait for provider discovery")
+            return catalog
+        }
+        #expect(context.contextWindow == 400_000)
+        #expect(context.compactAtPercent == 70 && context.trimToolOutput)
+        #expect(context.describers.isEmpty)
+    }
+
+    @Test func launchStillDiscoversImageReadersAndProviderSpecificWindows() {
+        let chat = "openai-codex/gpt-6", api = "openai/gpt-6", reader = "anthropic/haiku"
+        let catalog = ModelListing(models: [chat, api], defaultModel: chat, contexts: [api: "100K"], withoutImages: [chat])
+        let offered = ModelListing(models: [reader], defaultModel: reader, contexts: [api: "200K"])
+        func launch(_ model: String) -> KestrelLaunch.Context {
+            KestrelLaunch.launchContext(model: model, trimToolOutput: false, compactAtPercent: nil,
+                                        visionModel: "", catalog: catalog) { offered }
+        }
+        #expect(launch(chat).describers == ["anthropic:haiku"])
+        #expect(launch(api).contextWindow == 200_000)
+    }
+
     @Test func aThreadsContextOptionsBecomeKestrelsFlags() throws {
         let kestrel = ModelListing(models: ["deepseek/flash", "anthropic/claude-haiku-5", "openai-codex/gpt-6"], defaultModel: nil,
                                    contexts: ["deepseek/flash": "128K"], withoutImages: ["deepseek/flash"])

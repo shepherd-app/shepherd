@@ -148,6 +148,18 @@ public enum KestrelLaunch {
         public init() {}
     }
 
+    /// Kestrel 0.1.16's `listModels` reports ChatGPT models with images and no context window.
+    /// Asking every signed-in provider can't add anything for those models unless the catalog says
+    /// a picture needs a describer. Keep that lookup lazy on both launch and model changes.
+    static func launchContext(model: String?, trimToolOutput: Bool, compactAtPercent: Int?, visionModel: String,
+                              catalog: ModelListing, endpointProviders: Set<String> = [],
+                              loadModels: () -> ModelListing) -> Context {
+        let needsListing = model.map { !$0.hasPrefix("openai-codex/") || catalog.withoutImages?.contains($0) == true } ?? false
+        return context(model: model, trimToolOutput: trimToolOutput, compactAtPercent: compactAtPercent,
+                       visionModel: visionModel, kestrel: needsListing ? loadModels() : ModelListing(models: [], defaultModel: nil),
+                       catalog: catalog, endpointProviders: endpointProviders)
+    }
+
     /// A thread's context options for `model` (`provider/id`): Settings' trimming and Compact at, the window Kestrel's
     /// list (else pi's catalog) gives the model, and, for a model either list says can't view pictures, who describes
     /// them: Settings ▸ Agents ▸ Image reading model, else (Automatic) the first few models Kestrel can run that view

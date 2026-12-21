@@ -297,9 +297,9 @@ extension SessionServer {
         let offer = harnessOffer, catalog = modelCatalog, files = pi.files
         let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
         return await Task.detached {
-            KestrelLaunch.context(model: model, trimToolOutput: settings.trimToolOutput, compactAtPercent: PiCompactionThreshold.written(in: files),
-                                  visionModel: settings.visionModel, kestrel: offer.models(of: harness), catalog: catalog(),
-                                  endpointProviders: endpoints)
+            KestrelLaunch.launchContext(model: model, trimToolOutput: settings.trimToolOutput,
+                                        compactAtPercent: PiCompactionThreshold.written(in: files), visionModel: settings.visionModel,
+                                        catalog: catalog(), endpointProviders: endpoints) { offer.models(of: harness) }
         }.value
     }
 
@@ -369,9 +369,9 @@ extension SessionServer {
         let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
         let vision = features.environment["SHEPHERD_VISION_MODELS"] ?? ""
         DispatchQueue.global(qos: .utility).async { [weak features] in
-            let context = KestrelLaunch.context(model: model, trimToolOutput: false, compactAtPercent: PiCompactionThreshold.written(in: files),
-                                                visionModel: vision, kestrel: offer.models(of: harness), catalog: catalog(),
-                                                endpointProviders: endpoints)
+            let context = KestrelLaunch.launchContext(model: model, trimToolOutput: false,
+                                                      compactAtPercent: PiCompactionThreshold.written(in: files), visionModel: vision,
+                                                      catalog: catalog(), endpointProviders: endpoints) { offer.models(of: harness) }
             features?.queue.async { features?.contextChanged(context) }
         }
     }
