@@ -162,11 +162,12 @@ struct SidebarItem: View, Equatable {
         return Button { navigator.engagePadList(row.id); open(row) } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
-                         subtitle: row.subtitle, fold: fold, unseen: row.section == .done)
+                         subtitle: row.subtitle, fold: fold, unseen: row.section == .done, context: row.context)
                 .equatable()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityValue(row.context?.accessibilityValue ?? "")
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
         .modifier(SentFoldAction(fold: row.fold))
         .contextMenu { PadSidebarRowMenu(row: row) }

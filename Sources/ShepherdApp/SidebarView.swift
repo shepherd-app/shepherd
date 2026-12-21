@@ -188,10 +188,11 @@ private struct SidebarItemView: View, Equatable {
                              accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember,
                              badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.subtitle,
                              fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
-                             unseen: row.section == .done)
+                             unseen: row.section == .done, context: row.context)
                     .help(row.help)
                     .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityValue(row.context?.accessibilityValue ?? "")
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                     .modifier(SentFoldAction(vm: vm, fold: row.fold))
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }

@@ -41,6 +41,7 @@ extension PreviewTests {
         }
         agents[1].waitingOn = "Approve the plan?"
         agents[1].waitingReason = "approve plan"
+        agents[1].engine = .kestrel
         agents[3].checkout = AgentCheckout(branch: "agent/swiftui-previews", changedFiles: 4)
         var (billing, billingTab) = try await workspace.agent("Migrate invoices to v2", in: other, order: 0, status: .idle)
         billing.lastActiveAt = now - 30 * 60_000

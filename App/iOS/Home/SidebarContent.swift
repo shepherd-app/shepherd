@@ -87,10 +87,23 @@ struct SidebarContent: View {
                     .padding(.horizontal, inset)
             }
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(listing.items) { item in
+                ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
                                 cursor: phone ? nil : navigator.padListCursor)
                         .equatable()
+                        .background {
+                            if phone, listing.isThread(at: index) {
+                                let top = listing.isThread(at: index - 1) ? 0 : SH.Radius.xxl
+                                let bottom = listing.isThread(at: index + 1) ? 0 : SH.Radius.xxl
+                                UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                                       bottomTrailingRadius: bottom, topTrailingRadius: top)
+                                    .fill(Color.sh.bgRaised)
+                                    .overlay(alignment: .top) {
+                                        if top == 0 { Divider().padding(.leading, SH.Space.xl) }
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                 }
             }
             .padding(.horizontal, inset)
