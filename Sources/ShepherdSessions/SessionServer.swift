@@ -1629,14 +1629,14 @@ public final class SessionServer: @unchecked Sendable {
 
     public func invalidateHarnessModels(_ id: AgentEngine) { harnessOffer.invalidate(id) }
 
-    #if SHEPHERD_MANAGED_ENGINES
     public func harnessInstallationChanged() {
-        pi.catalog.invalidate()
-        invalidateHarnessModels(.kestrel)
+        if harnessOffer.runtimes != nil {
+            pi.catalog.invalidate()
+            invalidateHarnessModels(.kestrel)
+        }
         invalidateHarnessModels(.muse)
         settingsChanged(.harnessAccounts)
     }
-    #endif
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
@@ -1709,9 +1709,9 @@ public final class SessionServer: @unchecked Sendable {
         if let root = pi.engine.managedRoot {
             let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
             harnesses[.kestrel] = KestrelHarness(.managed(home: home))
-            harnesses[.muse] = MuseHarness(home: root.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true))
         }
         #endif
+        harnesses[.muse] = MuseHarness(home: pi.home.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true))
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
         self.modelCatalog = {
             if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }

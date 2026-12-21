@@ -15,6 +15,9 @@ extension MuseAdapter {
         guard let binary = harness.binary, binary.path == environment["SHEPHERD_MUSE_BINARY"] else {
             throw MuseHarness.Problem(description: "The installed Muse Code version has changed.")
         }
+        // The adapter can be invoked independently. Never release the selected key to
+        // an executable based on its path or an installation pointer alone.
+        try MuseDistribution.verify(binary)
         environment["META_API_KEY"] = nil
         environment.merge(try harness.environment()) { _, selected in selected }
         environment["SHEPHERD_MUSE_REQUIRE_LOGIN"] = "1"
@@ -23,7 +26,7 @@ extension MuseAdapter {
     }
 }
 
-/// Only managed hosts register Muse. The public MSP server owns the subscription credential;
+/// Muse always uses a managed installation. The MSP server owns the subscription credential;
 /// Shepherd supplies a key only for an explicit pay-as-you-go selection.
 struct MuseHarness: AgentHarness {
     let home: URL
@@ -122,7 +125,9 @@ struct MuseHarness: AgentHarness {
     }
 
     func models() -> ModelListing {
-        guard let binary, let env = try? environment(),
+        guard let binary,
+              !MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) || (try? MuseDistribution.verify(binary)) != nil,
+              let env = try? environment(),
               let listing = try? Self.catalog(binary: binary, home: home, environment: env) else {
             return ModelListing(models: [], defaultModel: nil)
         }

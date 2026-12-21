@@ -11,12 +11,21 @@ public struct MuseAccounts: Sendable {
     private let readKey: @Sendable () throws -> String?
     private let writeKey: @Sendable (String?) throws -> Void
 
+    /// Test runners and standalone tools must never access the Mac’s shared login or Keychain.
+    package static func supportsApp(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return [ShepherdEdition.mainBundleIdentifier, ShepherdEdition.nightlyBundleIdentifier,
+                "com.bailycase.shepherd.dev"].contains(identifier)
+    }
+
     public init(home: URL) {
         let root = home.deletingLastPathComponent().appendingPathComponent("harnesses", isDirectory: true)
         let key = MuseKey(home: home)
         self.init(home: home, executable: {
-            guard key.enabled else { return nil }
-            return HarnessRuntimeStore(root: root).active("muse")?.appendingPathComponent("Helpers/muse")
+            guard key.enabled,
+                  let binary = HarnessRuntimeStore(root: root).active("muse")?.appendingPathComponent("Helpers/muse"),
+                  (try? MuseDistribution.verify(binary)) != nil else { return nil }
+            return binary
         }, readKey: { try key.read() }, writeKey: { try key.write($0) })
     }
 
@@ -178,14 +187,11 @@ private struct MuseKey: Sendable {
     private let service: String
 
     init(home: URL) {
-        #if SHEPHERD_MANAGED_ENGINES
-        enabled = Bundle.main.bundleIdentifier == "com.bailycase.shepherd.dev"
-        #else
-        enabled = false
-        #endif
+        let identifier = Bundle.main.bundleIdentifier ?? ""
+        enabled = MuseAccounts.supportsApp(identifier)
         let root = home.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
         let digest = Data(SHA256.hash(data: Data(root.path.utf8))).base64EncodedString()
-        service = "com.bailycase.shepherd.dev.\(digest).muse"
+        service = "\(identifier).\(digest).muse"
     }
 
     private var query: [String: Any] {

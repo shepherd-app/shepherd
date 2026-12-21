@@ -97,13 +97,25 @@ struct HarnessInstallerTests {
         let list = try MuseHarness.catalog(binary: fixture, home: home, environment: env)
         #expect(list.models == ["meta/fixture"])
 
-        #if SHEPHERD_MANAGED_ENGINES
         let root = home.appendingPathComponent("harnesses")
-        let pi = PiSetup(engine: .managed(root: root), home: home.appendingPathComponent("pi"), userHome: home.path)
+        #if SHEPHERD_MANAGED_ENGINES
+        let engine = PiEngine.managed(root: root)
+        #else
+        let engine = PiSetup.app.engine
+        #endif
+        let pi = PiSetup(engine: engine, home: home.appendingPathComponent("pi"), userHome: home.path)
         let host = try ScratchServer(dir: home, pi: pi)
         defer { host.stop() }
         let server = host.server
+        #if SHEPHERD_MANAGED_ENGINES
         #expect(server.offeredModels().enabledHarnesses == [])
+        #else
+        #expect(server.enabledHarnesses == [.pi])
+        #expect(server.offeredModels().models == ScratchServer.standInModels.models)
+        server.setHarnesses(["muse": true])
+        #expect(server.enabledHarnesses == [.pi])
+        server.setHarnesses([:])
+        #endif
         let installation = root.appendingPathComponent("muse")
         let helpers = installation.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
         try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
@@ -112,13 +124,22 @@ struct HarnessInstallerTests {
         try Data(#"{"active":"1.0.0-R100.1"}"#.utf8).write(to: installation.appendingPathComponent("current.json"))
         server.harnessInstallationChanged()
         let offer = server.offeredModels()
+        #if SHEPHERD_MANAGED_ENGINES
         #expect(offer.enabledHarnesses == ["muse"])
         #expect(offer.forNewThreads.defaultModel == "muse:meta/fixture")
+        #else
+        #expect(offer.enabledHarnesses == ["pi", "muse"])
+        #expect(offer.forNewThreads.defaultModel == ScratchServer.standInModels.defaultModel)
+        #expect(offer.forNewThreads.models == ScratchServer.standInModels.models + ["muse:meta/fixture"])
+        #endif
         #expect(try await server.spawnModel("muse:").get() == "muse:meta/fixture")
         server.setHarnesses(["muse": false])
+        #if SHEPHERD_MANAGED_ENGINES
         #expect(server.offeredModels().enabledHarnesses == [])
-        await #expect(throws: AgentStartFailure.self) { try await server.spawnModel("muse:meta/fixture").get() }
+        #else
+        #expect(server.enabledHarnesses == [.pi])
         #endif
+        await #expect(throws: AgentStartFailure.self) { try await server.spawnModel("muse:meta/fixture").get() }
     }
 
     @Test func acceptsDittoProducedRuntime() throws {

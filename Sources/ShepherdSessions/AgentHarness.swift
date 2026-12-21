@@ -229,6 +229,7 @@ final class HarnessOffer: @unchecked Sendable {
     private var generation = 0
     private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
+    private let museRuntime: HarnessRuntimeStore
 
     init(pi: PiSetup) {
         #if SHEPHERD_MANAGED_ENGINES
@@ -236,12 +237,18 @@ final class HarnessOffer: @unchecked Sendable {
         #else
         runtimes = nil
         #endif
+        museRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
+    }
+
+    func runtimeStore(for engine: AgentEngine) -> HarnessRuntimeStore? {
+        engine == .muse ? museRuntime : runtimes
     }
 
     /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
     func isOn(_ engine: AgentEngine) -> Bool {
-        if let runtimes, runtimes.active(engine.rawValue) == nil { return false }
-        return lock.withLock { switched[engine.rawValue] ?? (runtimes != nil || engine == .pi) }
+        let store = runtimeStore(for: engine)
+        if let store, store.active(engine.rawValue) == nil { return false }
+        return lock.withLock { switched[engine.rawValue] ?? (store != nil || engine == .pi) }
     }
 
     func set(_ switched: [String: Bool]) -> Bool {
@@ -262,8 +269,9 @@ final class HarnessOffer: @unchecked Sendable {
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
     func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
-        let runtime = runtimes?.active(harness.id.rawValue)
-        if runtimes != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
+        let store = runtimeStore(for: harness.id)
+        let runtime = store?.active(harness.id.rawValue)
+        if store != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
         let (cached, request) = lock.withLock { (cache[harness.id], generation) }
         if let cached, cached.runtime == runtime, now.timeIntervalSince(cached.at) < 60 { return cached.listing }
         let listing = harness.models()
@@ -303,10 +311,8 @@ public enum AgentHarnesses {
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
     public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
         var harnesses: [any AgentHarness] = [KestrelHarness()]
-        #if SHEPHERD_MANAGED_ENGINES
         let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
         if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
-        #endif
         return rows(harnesses, switched: switched)
     }
 

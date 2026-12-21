@@ -787,6 +787,7 @@ final class AppSettings {
     var harnessRows: [HostSettings.Harness] {
         AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
             guard let harnessManager else { return row.id == "muse" ? nil : row }
+            guard harnessManager.manages(row.id) else { return row }
             let state = harnessManager.state(row.id)
             if row.id == "muse", !harnessManager.directMuse, state.version == nil { return nil }
             var installed = row

@@ -9,7 +9,6 @@ public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 
 public enum ShepherdMuse {
     public static func main() -> Never {
-        #if SHEPHERD_MANAGED_ENGINES
         do {
             try MuseAdapter.runManaged()
             exit(0)
@@ -18,9 +17,6 @@ public enum ShepherdMuse {
             FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(69)
         }
-        #else
-        exit(69)
-        #endif
     }
 }
 

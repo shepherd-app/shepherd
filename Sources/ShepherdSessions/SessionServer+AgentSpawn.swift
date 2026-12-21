@@ -119,7 +119,7 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
-        if let runtimes = harnessOffer.runtimes {
+        if let runtimes = harnessOffer.runtimeStore(for: agent.engine ?? .pi) {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)

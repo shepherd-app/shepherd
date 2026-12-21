@@ -163,7 +163,7 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let pi = AgentEngine(rawValue: "pi")
     /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
-    /// Meta’s Muse Code, installed from the private catalog.
+    /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
 
     /// `model` ("provider/id") as the New thread picker lists it for this harness: pi's bare, as ever; another's led by its id

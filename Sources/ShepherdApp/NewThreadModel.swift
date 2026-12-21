@@ -501,7 +501,7 @@ final class NewThreadState {
                     } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
                         model = choice
                     }
-                    if let manager = vm.settings.harnessManager, available == nil, setupHarness == nil {
+                    if let manager = vm.settings.harnessManager, manager.managesPi, available == nil, setupHarness == nil {
                         let enabled = vm.harnessesOn.map { $0.id.rawValue }
                         let preferred = manager.preferred(in: enabled)
                         let remembered = LastNewThreadModel.recent(host: nil).first
@@ -598,7 +598,7 @@ final class NewThreadState {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
-        if place.host == nil, pickedMac(vm) == nil, vm.settings.harnessManager != nil,
+        if place.host == nil, pickedMac(vm) == nil, vm.settings.harnessManager?.managesPi == true,
            model.isEmpty || !vm.harnessesOn.contains(where: { $0.id == AgentEngine.parse(model).engine }) {
             return "Choose an installed harness and sign in to start a thread."
         }

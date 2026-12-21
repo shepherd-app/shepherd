@@ -64,7 +64,7 @@ struct HarnessAccountSettings: View {
     var body: some View {
         let target = host
         let remote = vm.harnessSettingsHostID != nil
-        let manager = remote ? nil : vm.settings.harnessManager
+        let manager = remote ? nil : vm.settings.harnessManager.flatMap { $0.manages(engine.rawValue) ? $0 : nil }
         let version = manager?.state(engine.rawValue).version
         let showAccounts = preview != nil || remote || version != nil || (manager == nil && engine != .muse)
         let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
