@@ -13,15 +13,20 @@ final class ProjectExecutionController {
     func launch(_ assignment: ProjectExecutionAssignment) async throws -> AgentID {
         let server = hosting.server
         guard hosting.settings.projectsEnabled else { throw LogicalProjectsError("unsupported", "Enable Projects in Settings > Experiments.") }
-        guard let receipt = server.state.projectExecutions.first(where: { $0.key == assignment.key }),
+        // A follow-up restores a particular conversation, not a fresh model pick.
+        let listing: ModelListing? = if assignment.model != nil,
+            server.state.projectExecutions.first(where: { $0.key == assignment.key })?.previousOperationID == nil {
+            await Task.detached { server.projectModelListing() }.value
+        } else { nil }
+        let state = server.state
+        guard hosting.settings.projectsEnabled, let receipt = state.projectExecutions.first(where: { $0.key == assignment.key }),
               receipt.assignment == assignment, receipt.phase == .reserved,
-              let space = server.state.spaces.first(where: { $0.id == assignment.executorSpaceID && !$0.hidden && !$0.holdsDesigns && !$0.holdsProjects }) else {
+              let space = state.spaces.first(where: { $0.id == assignment.executorSpaceID && !$0.hidden && !$0.holdsDesigns && !$0.holdsProjects }) else {
             throw AgentStartFailure(message: "Execution reservation or visible Space is no longer available.")
         }
-        if receipt.previousOperationID == nil, let model = assignment.model, !server.modelListing().models.contains(model) {
+        if receipt.previousOperationID == nil, let model = assignment.model, listing?.models.contains(model) != true {
             throw AgentStartFailure(message: "Selected model is unavailable on this executor.")
         }
-        let state = server.state
         if let operation = receipt.previousOperationID {
             guard let previous = state.projectExecutions.first(where: {
                 $0.key.operationID == operation && $0.key.ownerID == receipt.key.ownerID && $0.key.projectID == receipt.key.projectID

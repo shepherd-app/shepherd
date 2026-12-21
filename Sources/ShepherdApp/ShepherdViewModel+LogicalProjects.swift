@@ -397,13 +397,13 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The pi model ids the owner can use now: its real catalog, never a list this app carries.
+    /// Project settings persist the same qualified ids that the owner's composer offers.
     func ownerModelIDs(of home: LogicalProjectHome) async -> [String] {
         switch projectOwner(home) {
         case .local:
             return []
         case .host(let id):
-            return (try? await remoteHosts.listModels(hostID: id))?.models ?? []
+            return (try? await remoteHosts.listModels(hostID: id))?.everyHarness.models ?? []
         }
     }
 }
