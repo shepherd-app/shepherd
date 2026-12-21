@@ -59,7 +59,26 @@ struct RPCWireTests {
         (.extensionUIResponse(id: "uuid-1", value: "Allow"), nil, #"{"type":"extension_ui_response","id":"uuid-1","value":"Allow"}"#),
         (.extensionUIResponse(id: "uuid-2", confirmed: true), nil, #"{"type":"extension_ui_response","id":"uuid-2","confirmed":true}"#),
         (.extensionUIResponse(id: "uuid-3", cancelled: true), nil, #"{"type":"extension_ui_response","id":"uuid-3","cancelled":true}"#),
+        (.registerTools([RPCHostTool(name: "notify", description: "Tell the user.",
+                                     parameters: .object(["type": .string("object"), "required": .array([.string("title")])]))]), "tools",
+         #"{"id":"tools","type":"register_tools","tools":[{"name":"notify","description":"Tell the user.","parameters":{"type":"object","required":["title"]}}]}"#),
+        // Words alone stay a string, which every harness reads; a picture makes the answer blocks.
+        (.toolResponse(id: "hosttool_1", content: [.text("one"), .text("two")], isError: false), nil,
+         #"{"type":"tool_response","id":"hosttool_1","content":"one\ntwo","isError":false}"#),
+        (.toolResponse(id: "hosttool_2", content: [.text("the window"), .image(data: "AAAA", mimeType: "image/png")], isError: false), nil,
+         #"{"type":"tool_response","id":"hosttool_2","content":[{"type":"text","text":"the window"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false}"#),
+        (.toolResponse(id: "hosttool_3", content: [.text("nope (no_such_terminal)")], isError: true), nil,
+         #"{"type":"tool_response","id":"hosttool_3","content":"nope (no_such_terminal)","isError":true}"#),
     ]
+
+    @Test func aHostToolsRequestAndItsCancelDecode() throws {
+        #expect(try Self.event(#"{"type":"tool_request","id":"hosttool_4","toolName":"terminal_list","arguments":{"all":true}}"#)
+                == .toolRequest(id: "hosttool_4", toolName: "terminal_list", arguments: .object(["all": .bool(true)])))
+        #expect(try Self.event(#"{"type":"tool_request","id":"hosttool_5","toolName":"notify"}"#)
+                == .toolRequest(id: "hosttool_5", toolName: "notify", arguments: nil))
+        #expect(try Self.event(#"{"type":"tool_cancel","id":"hosttool_4","reason":"aborted"}"#) == .toolCancel(id: "hosttool_4", reason: "aborted"))
+        #expect(try Self.event(#"{"type":"tool_cancel","id":7}"#) == .toolCancel(id: "", reason: nil), "an odd field costs the field, not the event")
+    }
 
     @Test(arguments: commands)
     func commandsEncodeAsDocumented(command: RPCCommand, id: String?, expected: String) throws {

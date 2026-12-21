@@ -176,9 +176,9 @@ struct KestrelMCPTests {
         }
     }
 
-    @Test func theLaunchLinePassesEachServerAfterShepherdsOwnAndItsValuesInTheEnvironment() throws {
+    @Test func theLaunchLinePassesEachServerAndItsValuesInTheEnvironmentAndNoToolServer() throws {
         var engine = KestrelEngine(command: ["/fixture/kestrel"], home: try makeScratchDirectory("kestrel-mcp-home"))
-        engine.toolServer = ["/fixture/kestrel", "--tools-mcp"]
+        engine.shepherdTools = true
         var servers = KestrelMCP.Servers()
         servers.arguments = [#"{"env":{"K":"${SHEPHERD_MCP_SECRET_A_K}"},"name":"a","command":["a-mcp"]}"#]
         servers.environment = ["SHEPHERD_MCP_SECRET_A_K": "value-of-k"]
@@ -186,10 +186,10 @@ struct KestrelMCPTests {
         let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: engine, model: "anthropic/claude", thinking: nil,
                                                 instructionsDirectory: engine.home, userHome: "/Users/fixture", socketPath: "/s", mcp: servers)
         let script = command.argv.joined(separator: " ")
-        // Shepherd's own tool server stays its own entry, ahead of the user's servers.
-        let own = try #require(script.range(of: "--tools-mcp\"]' --mcp-timeout 3600"))
-        let user = try #require(script.range(of: " --mcp '" + servers.arguments[0] + "'"))
-        #expect(own.upperBound <= user.lowerBound)
+        // Shepherd's own tools are the host's (`ShepherdHostTools`): the user's server is the only `--mcp`.
+        #expect(!script.contains("--tools-mcp") && !script.contains("--mcp-timeout"))
+        #expect(script.components(separatedBy: " --mcp ").count == 2)
+        #expect(script.contains(" --mcp '" + servers.arguments[0] + "'"))
         #expect(!script.contains("value-of-k"))
         #expect(command.env["SHEPHERD_MCP_SECRET_A_K"] == "value-of-k")
     }

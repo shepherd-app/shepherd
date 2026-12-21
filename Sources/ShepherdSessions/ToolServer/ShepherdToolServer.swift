@@ -146,6 +146,9 @@ struct ToolFailure: Error, CustomStringConvertible {
 
 /// The host's extension socket for one agent: newline-delimited JSON, a request answered by the reply with its id.
 /// It connects at the first request and again after the host restarts.
+///
+/// The tool server (`ShepherdToolServer`) dials the socket's path; the host's own tools for a Kestrel thread
+/// (`ShepherdHostTools`) take each connection from the server, already bound to that thread, and close for good with it.
 final class HostSocket: @unchecked Sendable {
     /// What most requests may take; thread creation and process teardown take `peerTimeout`.
     static let requestTimeout: TimeInterval = 15
@@ -157,27 +160,61 @@ final class HostSocket: @unchecked Sendable {
     let browser: HostSocket?
     /// How many times the host's connection has closed, so a call that waits can tell it lost the host meanwhile.
     var connectionLosses: Int { lock.withLock { losses } }
+    /// The computer use driver this thread's calls run: the process's own in the tool server, one per thread in the host.
+    let computerUse: ComputerUse.Session
     private let path: String
+    /// Makes a connection already bound to the thread, in place of dialing `path`.
+    private let connector: (@Sendable () throws -> Int32)?
     /// What a new connection registers as first.
     private let hello: String
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var nextID = 1
     private var losses = 0
+    /// Closed for good (`close()`): no request connects again.
+    private var closed = false
     private var waiting: [Int: (semaphore: DispatchSemaphore, reply: [String: Any]?)] = [:]
 
     init(path: String, agentID: String) {
         self.path = path
         self.agentID = agentID
         hello = "helloAgent"
-        browser = HostSocket(path: path, agentID: agentID, hello: "helloBrowser")
+        connector = nil
+        computerUse = ComputerUse.session
+        browser = HostSocket(path: path, agentID: agentID, hello: "helloBrowser", connector: nil, computerUse: computerUse)
     }
 
-    private init(path: String, agentID: String, hello: String) {
+    /// The host's own channel for a thread: each connection is one `connect` returns.
+    init(agentID: String, computerUse: ComputerUse.Session, connect: @escaping @Sendable () throws -> Int32) {
+        path = ""
+        self.agentID = agentID
+        hello = "helloAgent"
+        connector = connect
+        self.computerUse = computerUse
+        browser = HostSocket(path: "", agentID: agentID, hello: "helloBrowser", connector: connect, computerUse: computerUse)
+    }
+
+    private init(path: String, agentID: String, hello: String, connector: (@Sendable () throws -> Int32)?, computerUse: ComputerUse.Session) {
         self.path = path
         self.agentID = agentID
         self.hello = hello
+        self.connector = connector
+        self.computerUse = computerUse
         browser = nil
+    }
+
+    /// Connects now, not at the first request: the host reaches the agent on this channel (another thread's message).
+    func open() {
+        lock.withLock { _ = try? connectLocked() }
+    }
+
+    /// Ends both channels for good: what waits on the host fails, and no request connects again.
+    func close() {
+        lock.withLock {
+            closed = true
+            if fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR) }
+        }
+        browser?.close()
     }
 
     /// Sends `payload` with this agent's id and waits for its reply. A reply that is an error, or whose result names a
@@ -187,6 +224,9 @@ final class HostSocket: @unchecked Sendable {
     /// the answer itself (a field of it called `code` is not a failure then).
     func request(_ payload: [String: Any], timeout: TimeInterval = HostSocket.requestTimeout, timeoutMessage: String = "Shepherd request timeout",
                  codedResultsFail: Bool = true) throws -> [String: Any] {
+        // A call the host stopped (`ToolCallCancellation`) stops waiting at once.
+        let cancellation = ToolCallCancellation.current
+        try cancellation?.check()
         let semaphore = DispatchSemaphore(value: 0)
         let id: Int = try lock.withLock {
             try connectLocked()
@@ -202,11 +242,15 @@ final class HostSocket: @unchecked Sendable {
             }
             return id
         }
+        let watch = cancellation?.onCancel { semaphore.signal() }
         let arrived = semaphore.wait(timeout: .now() + timeout) == .success
+        if let watch { cancellation?.remove(watch) }
+        let stopped = cancellation?.isCancelled == true
         let reply = lock.withLock { waiting.removeValue(forKey: id)?.reply }
-        guard arrived, let reply else {
+        guard arrived, let reply, !stopped else {
             // Only an agent's own channel can cancel what it asked.
-            if !arrived && hello == "helloAgent" { post(["type": "cancelAgentRequest", "id": id]) }
+            if (!arrived || stopped) && hello == "helloAgent" { post(["type": "cancelAgentRequest", "id": id]) }
+            try cancellation?.check()
             throw ToolFailure(arrived ? "Shepherd is not reachable." : "\(timeoutMessage) (timeout)", code: arrived ? "disconnected" : "timeout")
         }
         let result = reply["result"] as? [String: Any]
@@ -231,6 +275,15 @@ final class HostSocket: @unchecked Sendable {
 
     private func connectLocked() throws {
         guard fd < 0 else { return }
+        guard !closed else { throw ToolFailure("This thread has stopped.", code: "disconnected") }
+        let descriptor = try connector?() ?? dialLocked()
+        fd = descriptor
+        _ = writeLocked(["type": hello, "agentID": agentID])
+        Thread.detachNewThread { [weak self] in self?.read(descriptor) }
+    }
+
+    /// A new connection to the socket's path.
+    private func dialLocked() throws -> Int32 {
         guard !path.isEmpty, !agentID.isEmpty else { throw ToolFailure("This thread is not running under Shepherd.") }
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
@@ -238,7 +291,7 @@ final class HostSocket: @unchecked Sendable {
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
         guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-            close(descriptor)
+            Darwin.close(descriptor)
             throw ToolFailure("Shepherd's socket path is too long.")
         }
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
@@ -246,14 +299,12 @@ final class HostSocket: @unchecked Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard connected == 0 else {
-            close(descriptor)
+            Darwin.close(descriptor)
             throw ToolFailure("Shepherd is not reachable.", code: "disconnected")
         }
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        fd = descriptor
-        _ = writeLocked(["type": hello, "agentID": agentID])
-        Thread.detachNewThread { [weak self] in self?.read(descriptor) }
+        return descriptor
     }
 
     private func writeLocked(_ object: [String: Any]) -> Bool {
@@ -269,6 +320,27 @@ final class HostSocket: @unchecked Sendable {
         return true
     }
 
+    /// What the host sends an agent's channel unasked (`ExtensionReply.message`, `.agentRequest`).
+    static let pushes: Set<String> = ["message", "agentRequest"]
+
+    /// Answers a push as far as a harness can: another thread's task message is taken, so the host gives it to the thread as
+    /// its next message (`peerMessageReceived`, as the panes extension says it); a report needs pi's context-only message and
+    /// is left; a live request is refused, so the asker is not left to time out.
+    private func pushed(_ type: String, _ push: [String: Any]) {
+        switch type {
+        case "message":
+            let delivery = push["delivery"] as? String
+            guard delivery == nil || delivery == "task", let id = push["id"] as? Int, id > 0 else { return }
+            post(["type": "peerMessageReceived", "deliveryID": id])
+        case "agentRequest":
+            guard let requestID = push["requestID"] as? String else { return }
+            post(["type": "agentResponse", "requestID": requestID,
+                  "result": ["text": "This thread's harness does not take live requests.", "code": "recipient_error"]])
+        default:
+            return
+        }
+    }
+
     /// Reads replies until the host closes, then fails whatever still waits so its tool says so.
     private func read(_ descriptor: Int32) {
         var buffer = Data()
@@ -281,7 +353,13 @@ final class HostSocket: @unchecked Sendable {
             while let newline = buffer.firstIndex(of: 10) {
                 let line = buffer[buffer.startIndex..<newline]
                 buffer.removeSubrange(buffer.startIndex...newline)
-                guard let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = reply["id"] as? Int else { continue }
+                guard let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                // What the host pushes to the agent is no reply, whatever id it carries.
+                if hello == "helloAgent", let type = reply["type"] as? String, Self.pushes.contains(type) {
+                    pushed(type, reply)
+                    continue
+                }
+                guard let id = reply["id"] as? Int else { continue }
                 lock.withLock {
                     guard let waiter = waiting[id] else { return }
                     waiting[id] = (waiter.semaphore, reply)
@@ -292,7 +370,7 @@ final class HostSocket: @unchecked Sendable {
         lock.withLock {
             if fd == descriptor { fd = -1 }
             losses += 1
-            close(descriptor)
+            Darwin.close(descriptor)
             for waiter in waiting.values where waiter.reply == nil { waiter.semaphore.signal() }
         }
     }

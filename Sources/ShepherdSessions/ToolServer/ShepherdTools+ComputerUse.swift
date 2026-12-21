@@ -41,8 +41,9 @@ extension ShepherdTools {
                 name: name,
                 description: ComputerUse.scrub(description) + (computerUseGuided.contains(name) ? " " + computerUseGuidelines : ""),
                 parameters: text
-            ) { arguments, _ in
-                try ComputerUse.result(try ComputerUse.session.call(name, arguments, binary: driver.binary, environment: environment))
+            ) { arguments, host in
+                // The thread's own driver: the tool server's process has one, and the host one per Kestrel thread.
+                try ComputerUse.result(try host.computerUse.call(name, arguments, binary: driver.binary, environment: environment))
             }
         }
     }
@@ -50,10 +51,14 @@ extension ShepherdTools {
 
 /// The driver and what the tools need to run it.
 enum ComputerUse {
+    /// The tool server's: its process serves one thread.
     static let session = Session()
 
-    /// A write to a driver that has gone must fail, not end this process.
-    private static let ignoreBrokenPipes: Void = { signal(SIGPIPE, SIG_IGN) }()
+    /// A write to a driver that has gone must fail, not end this process. Per pipe, never the process's SIGPIPE: the host
+    /// runs these for its Kestrel threads.
+    private static func failWritesQuietly(_ pipe: Pipe) {
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
 
     private static let protocolVersion = "2025-06-18"
     private static let maxReplyBytes = 64 * 1024 * 1024
@@ -162,7 +167,7 @@ enum ComputerUse {
 
         /// Starts the driver and greets it; throws when it will not start or answer.
         init(binary: String, arguments: [String], environment: [String: String]) throws {
-            _ = ComputerUse.ignoreBrokenPipes
+            ComputerUse.failWritesQuietly(input)
             process.executableURL = URL(fileURLWithPath: binary)
             process.arguments = arguments
             process.environment = environment
@@ -196,7 +201,17 @@ enum ComputerUse {
                 return id
             }
             write(["id": id, "method": method, "params": params])
-            guard waiter.semaphore.wait(timeout: .now() + timeout) == .success else {
+            // A host tool call that is stopped (`ToolCallCancellation`) stops waiting, and the driver is told as on a timeout.
+            let cancellation = ToolCallCancellation.current
+            let watch = cancellation?.onCancel { waiter.semaphore.signal() }
+            let answered = waiter.semaphore.wait(timeout: .now() + timeout) == .success
+            if let watch { cancellation?.remove(watch) }
+            if cancellation?.isCancelled == true {
+                lock.withLock { _ = waiting.removeValue(forKey: id) }
+                write(["method": "notifications/cancelled", "params": ["requestId": id, "reason": "cancelled"]])
+                try cancellation?.check()
+            }
+            guard answered else {
                 // The driver is told it is no longer wanted, as the extension tells it.
                 lock.withLock { _ = waiting.removeValue(forKey: id) }
                 write(["method": "notifications/cancelled", "params": ["requestId": id, "reason": "cancelled"]])
@@ -279,7 +294,7 @@ enum ComputerUse {
         var exited: Bool { lock.withLock { done } }
 
         init(binary: String, environment: [String: String]) throws {
-            _ = ComputerUse.ignoreBrokenPipes
+            ComputerUse.failWritesQuietly(input)
             // A short folder: a Unix socket path caps at 104 bytes, and Shepherd's support folder can be long.
             var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("shepherd-cu-XXXXXX").utf8CString)
             guard mkdtemp(&template) != nil else { throw ToolFailure("Computer use could not start") }

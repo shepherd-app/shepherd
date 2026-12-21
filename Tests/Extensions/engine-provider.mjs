@@ -4,6 +4,7 @@
 // last user message, so one pi can be driven through every turn shape:
 //
 //   "tool …"    one bash call (`echo hi`); the turn ends with "tool done" once the result is back
+//   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
@@ -47,6 +48,16 @@ const server = http.createServer(async (req, res) => {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
     return finish("stop");
+  }
+  // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the
+  // tool answered and how many pictures came with it.
+  const previous = body.messages.at(-2);
+  if (last.role === "user" && Array.isArray(last.content) && previous?.role === "tool") {
+    const pictures = last.content.filter(part => part.type === "image_url" && /^data:image\/png;base64,./.test(part.image_url?.url ?? "")).length;
+    if (pictures > 0) {
+      res.write(chunk({ content: `${textOf(previous)} [${pictures} image${pictures === 1 ? "" : "s"}]` }));
+      return finish("stop");
+    }
   }
   // "call <tool> <json>" calls that tool once and says what it answered, or the tools offered when it is not among them.
   const named = /^call ([a-z_]+) (\{.*\})$/s.exec(text);

@@ -239,6 +239,8 @@ final class RPCThreadState {
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
     /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
     var enginesKeepServiceTier = false
+    /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
+    var hostTools: ShepherdHostTools?
     private(set) var stats: NativeThreadStats?
     /// pi's `autoCompactionEnabled` (get_state).
     private(set) var autoCompaction: Bool?
@@ -1146,7 +1148,8 @@ final class RPCThreadState {
             beginDiagnostic("model.response", operation: "model.response")
         case .entryAppended(let entry):
             entryAppended(entry)
-        case .turnEnd, .sessionInfoChanged, .unknown:
+        // A host tool's call is the server's to run (`ShepherdHostTools`); the thread shows it from the tool events.
+        case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .unknown:
             break
         }
         runDueFold()

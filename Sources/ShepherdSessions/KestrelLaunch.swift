@@ -19,8 +19,8 @@ public struct KestrelEngine: Sendable, Equatable {
     public var endpointProviders: Set<String> = []
     /// Added to each launch's environment.
     public var environment: [String: String] = [:]
-    /// What serves Shepherd's tools to a thread as an MCP server (`ShepherdToolServer`); nil offers it none.
-    public var toolServer: [String]?
+    /// Whether a thread gets Shepherd's own tools, which the host serves it over its RPC channel (`ShepherdHostTools`).
+    public var shepherdTools = false
 
     public init(command: [String], home: URL) {
         self.command = command
@@ -31,7 +31,7 @@ public struct KestrelEngine: Sendable, Equatable {
     public static var app: KestrelEngine {
         var engine = KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument],
                       home: ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true))
-        engine.toolServer = [engine.command[0], ShepherdToolServer.argument]
+        engine.shepherdTools = true
         return engine
     }
 
@@ -51,6 +51,11 @@ public struct KestrelEngine: Sendable, Equatable {
 /// An agent's Kestrel launch: the provider and model its `provider/model` id names, the instructions Shepherd
 /// hands it, and its command line. `KestrelLaunchTests` pins each.
 public enum KestrelLaunch {
+    /// In a launch's environment: the host serves the thread Shepherd's tools itself (`ShepherdHostTools`).
+    public static let hostToolsKey = "SHEPHERD_HOST_TOOLS"
+    /// How long Kestrel waits for one of them: a tool may wait on a person or another thread.
+    static let hostToolTimeout = 3600
+
     /// A thread Kestrel can't run, said as the reason its start fails (Thread › Can't start).
     public struct Unsupported: Error, Equatable, CustomStringConvertible {
         public let description: String
@@ -140,10 +145,8 @@ public enum KestrelLaunch {
         if let instructionsFile { script += " --append-system-prompt-file \(PiLaunch.quoted(instructionsFile))" }
         for folder in skillDirectories { script += " --skills \(PiLaunch.quoted(folder.path))" }
         for folder in promptDirectories { script += " --prompts \(PiLaunch.quoted(folder.path))" }
-        // Shepherd's own tools, as an MCP server it starts; a tool may wait on a person or another thread.
-        if let server = engine.toolServer, let words = try? JSONEncoder().encode(server) {
-            script += " --mcp \(PiLaunch.quoted(String(decoding: words, as: UTF8.self))) --mcp-timeout 3600"
-        }
+        // Shepherd's own tools are the host's, registered over the RPC channel (`ShepherdHostTools`), not an MCP server.
+        if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
         // Settings ▸ Tools ▸ MCP servers (`KestrelMCP`): each names its own timeout, and its values by variable only.
         for server in mcpServers { script += " --mcp \(PiLaunch.quoted(server))" }
         return PiLaunch.Line(script: script)
@@ -173,8 +176,8 @@ public enum KestrelLaunch {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         let prompt = [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
-                      engine.toolServer == nil || toolEnvironment["SHEPHERD_PANES"] == "0" ? "" : threadRules,
-                      engine.toolServer != nil && toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil
+                      !engine.shepherdTools || toolEnvironment["SHEPHERD_PANES"] == "0" ? "" : threadRules,
+                      engine.shepherdTools && toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil
                         ? "Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts." : ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         var file: String?
         if !prompt.isEmpty {
@@ -189,9 +192,10 @@ public enum KestrelLaunch {
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
                                          serviceTier: agent.serviceTier, mcpServers: mcp.arguments).argv,
-                              // The tool server Kestrel starts reads these, as pi's extensions do. The MCP servers' values are
-                              // expanded by Kestrel from its environment, never its arguments.
+                              // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
+                              // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
-                                  .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }) { $1 })
+                                  .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }
+                                  .merging(engine.shepherdTools ? [hostToolsKey: "1"] : [:]) { $1 }) { $1 })
     }
 }
