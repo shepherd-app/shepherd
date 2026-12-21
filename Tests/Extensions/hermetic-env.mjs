@@ -15,6 +15,7 @@ import * as path from "node:path";
 export const runnerControls = [
   "PI_PACKAGE_DIR",              // the installed pi package: fixtures/pi-rpc-harness.mjs needs it (CI, pi_engine.py stage)
   "PI_TEST_KEEP_FIXTURES",       // "1" keeps each withPi temp directory for inspection (fixtures/pi-rpc-harness.mjs)
+  "SHEPHERD_TEST_MCP_EXECUTABLE", // isolated test helper supporting --thread-mcp (MCP fixture runner)
   "SHEPHERD_TEST_PI_LAUNCHER",   // the real Shepherd launcher to run pi through (EngineSmokeTests; cli-subprocess*.test.mjs)
   "SHEPHERD_TEST_PI_HOME",       // the home that launcher installed (EngineSmokeTests; cli-subprocess*.test.mjs)
   "SHEPHERD_TEST_SPECKIT_PYTHON", // a Python with upstream specify-cli; unset skips the upstream case (cli-subprocess.pi.test.mjs)

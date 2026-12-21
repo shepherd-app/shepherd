@@ -1490,7 +1490,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const { args, env, command: kestrelCommand } = childLaunch({ run, bridge, inherited: childExtensions, relay });
     // The parent's own engine: the node it runs on and its pi's bundle, never a `pi` from PATH
     // (Shepherd's pi ships both; its launcher pins the rest, which the child inherits). A Kestrel helper runs Kestrel.
-    const script = path.join(getPackageDir(), "dist", "bundle", "cli.js");
+    const script = process.argv[1] && path.basename(process.argv[1]) === "cli.mjs"
+      ? process.argv[1] : path.join(getPackageDir(), "dist", "bundle", "cli.js");
     if (!kestrelCommand && (!/^node(\.exe)?$/i.test(path.basename(process.execPath)) || !fs.existsSync(script))) {
       throw new Error(`Native subagents run on pi's own node and bundle, and this pi has none (${process.execPath}, ${script})`);
     }

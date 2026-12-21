@@ -32,6 +32,8 @@ usage:
                                         prints hit, or miss (and drops a stale or corrupt entry)
   release.py cache-archive <cache> <snapshot.jsonl> <tag> <file>
                                         check a downloaded archive against its release asset, then keep it
+  release.py seed-archive <cache> <tag> <file>
+                                        cache a published Nightly DMG using gh release view JSON on stdin
   release.py prune-archives <cache> <snapshot.jsonl>
                                         drop cached archives of releases no longer in the snapshot
   release.py fix-urls <appcast> <dir>   point a feed's archives at their per-tag release assets
@@ -464,7 +466,21 @@ def cached_archive(cache: str, snapshot: str, tag: str, dest: str) -> bool:
 def cache_archive(cache: str, snapshot: str, tag: str, path: str) -> None:
     """Keep a freshly downloaded archive for later runs. It must already be the release asset
     (size and digest), or this raises and the publisher stops before signing a feed with it."""
-    row = _snapshot_row(snapshot, tag)
+    _store_archive(cache, _snapshot_row(snapshot, tag), path)
+
+
+def seed_archive(cache: str, tag: str, path: str, metadata: dict) -> None:
+    """The package is local, not downloaded: require GitHub's digest before trusting its bytes."""
+    if not NIGHTLY.fullmatch(tag) or metadata.get("tagName") != tag or metadata.get("isDraft") is not False:
+        raise ValueError("expected a published Nightly release")
+    row = archive_input(tag, os.path.basename(path), metadata)
+    if not row["digest"]:
+        raise ValueError("no GitHub digest for the published DMG")
+    _store_archive(cache, row, path)
+
+
+def _store_archive(cache: str, row: dict, path: str) -> None:
+    tag = row["tag"]
     sha256 = _matches_asset(path, row)
     os.makedirs(cache, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".partial-", dir=cache)
@@ -1495,6 +1511,12 @@ def main(argv: list[str]) -> int:
         print("hit" if cached_archive(*args) else "miss")
     elif command == "cache-archive" and len(args) == 4:
         cache_archive(*args)
+    elif command == "seed-archive" and len(args) == 3:
+        try:
+            seed_archive(*args, json.load(sys.stdin))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"Archive cache not seeded: {error}", file=sys.stderr)
+            return 1
     elif command == "prune-archives" and len(args) == 2:
         print("\n".join(prune_archive_cache(*args)))
     elif command == "latest" and len(args) == 1:

@@ -18,13 +18,8 @@ const ARGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search", "-e", extension]
 // The stand-in writes `<dir>/<marker>.pid` when it starts, which `pi.spawned(marker)` reads.
 const server = (dir, marker) => ({ command: process.execPath, args: [stdio], env: { FAKE_MCP_PIDFILE: path.join(dir, `${marker}.pid`) } });
 const mcpFile = (folder, servers) => {
-  // The parent extension uses Shepherd paths; native Pi uses its distribution configDir.
-  // A project's .pi/ is never written here: Shepherd does not read it.
-  const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
-  for (const config of new Set([".shepherd", native])) {
-    fs.mkdirSync(path.join(folder, config), { recursive: true });
-    fs.writeFileSync(path.join(folder, config, "mcp.json"), JSON.stringify({ mcpServers: servers }));
-  }
+  fs.mkdirSync(path.join(folder, ".shepherd"), { recursive: true });
+  fs.writeFileSync(path.join(folder, ".shepherd/mcp.json"), JSON.stringify({ mcpServers: servers }));
 };
 const web = (work) => path.join(work, "apps/web");
 
@@ -63,8 +58,7 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       fs.mkdirSync(here, { recursive: true });
       mcpFile(work, { shared: { ...server(dir, "shared"), exposure: "deferred" }, docs: server(dir, "parent-docs") });
       // Executable branch resources must remain blocked while the owner's MCP is usable.
-      const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
-      for (const config of new Set([".shepherd", native])) {
+      for (const config of [".shepherd", ".pi"]) {
         const folder = path.join(here, config);
         fs.mkdirSync(path.join(folder, "extensions"), { recursive: true });
         fs.writeFileSync(path.join(folder, "extensions/mark.ts"), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(dir, "branch-ran"))}, 'ran'); export default function() {}`);
@@ -223,10 +217,8 @@ test("untrusted worktree-local MCP cannot override an approved owning-space serv
   });
 });
 
-const noCommandValues = fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "dist/core/resolve-config-value.js"), "utf8")
-  .includes("Command configuration values are not supported");
 test("the bundled engine rejects command credentials from global, trusted-local and inherited MCP configs", {
-  timeout: 120000, skip: !noCommandValues && "requires the patched Shepherd engine; config-command-values.test.mjs checks the pinned patch upstream",
+  timeout: 120000,
 }, async (t) => {
   const options = ownedWorktree({ localTrusted: true });
   const files = options.files;
@@ -364,13 +356,12 @@ const prompt = (folder, name, description) => {
 test("a subproject loads its parent's slash commands, its own of the same name winning, and nothing it turned off", { timeout: 60000 }, async (t) => {
   const options = subproject();
   const project = options.project;
-  const native = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
   options.project = (dir, work) => {
     project(dir, work);
     prompt(path.join(work, ".shepherd/prompts"), "ship", "PARENT_SHIP");
     prompt(path.join(work, ".shepherd/prompts"), "triage", "PARENT_TRIAGE");
     prompt(path.join(work, ".shepherd/prompts"), "deploy", "PARENT_DEPLOY");
-    prompt(path.join(web(work), native(), "prompts"), "deploy", "CHILD_DEPLOY");
+    prompt(path.join(web(work), ".shepherd/prompts"), "deploy", "CHILD_DEPLOY");
   };
   const env = options.env;
   options.env = (dir, work) => ({ ...env(dir, work), SHEPHERD_PARENT_EXCLUDE: JSON.stringify({ prompts: ["triage"] }) });

@@ -1,4 +1,4 @@
-// Invoked by EngineSmokeTests against Shepherd's patched, staged engine (not stock npm pi).
+// Invoked by EngineSmokeTests against Shepherd's adapter and the staged Pi SDK.
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -7,6 +7,14 @@ import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { withPi, until, pkg } from "./fixtures/pi-rpc-harness.mjs";
 
+import { createRequire } from "node:module";
+import { packageRoot } from "../../Extensions/shepherd-pi/main.mjs";
+import { watchSkillPaths as watch } from "../../Extensions/shepherd-pi/resource-watch.mjs";
+
+// Direct SDK imports need the same project namespace as child sessions.
+process.env.PI_PACKAGE_DIR = packageRoot(pkg);
+const ignore = createRequire(path.join(pkg, "package.json"))("ignore");
+const watchSkillPaths = (paths, changed, failed) => watch(paths, changed, failed, ignore);
 const skill = (name, description = name, extra = "") => `---\nname: ${name}\ndescription: ${description}\n${extra}---\n${description}\n`;
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
@@ -76,7 +84,7 @@ test("trusted projects load .shepherd prompts and never load a .pi shadow copy",
 });
 
 test(".shepherd projects require approval and respect saved trust denials; a .pi twin never loads", { timeout: 30000 }, async t => {
-  for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) for (const decision of [null, false, true]) {
+  for (const entrypoint of ["dist/index.js", "dist/bundle/index.js"]) for (const decision of [null, false, true]) {
     await withPi(t, {
       entrypoint,
       settings: { extensions: [...OFF, "./probe.ts"] },
@@ -131,15 +139,16 @@ test("Shepherd prompts obey project trust, no-prompt-templates and Shepherd excl
 });
 
 test("project .shepherd config covers settings, relative packages, extensions, skills, themes and system prompts; a .pi twin never loads", { timeout: 30000 }, async t => {
-  for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) await withPi(t, {
+  for (const entrypoint of ["dist/index.js", "dist/bundle/index.js"]) await withPi(t, {
     entrypoint,
     settings: { extensions: [...OFF, "./probe.ts"] },
     files: (_dir, work) => ({
       "trust.json": { [work]: true },
-      "probe.ts": `import { DefaultResourceLoader, SettingsManager, getAgentDir } from "@earendil-works/pi-coding-agent";
+      "probe.ts": `import * as sdk from "@earendil-works/pi-coding-agent";\n        import { createResources } from ${JSON.stringify(new URL("../../Extensions/shepherd-pi/resources.mjs", import.meta.url).pathname)};
         export default function(pi) { pi.registerCommand("inspect-aliases", { handler: async (_, ctx) => {
-          const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
-          const loader = new DefaultResourceLoader({ cwd: ctx.cwd, agentDir: getAgentDir(), settingsManager: settings, noExtensions: true, noContextFiles: true });
+          const { settingsManager: settings, resourceLoader: loader } = createResources(sdk, {
+            cwd: ctx.cwd, agentDir: sdk.getAgentDir(), projectTrusted: ctx.isProjectTrusted(), noExtensions: true, noContextFiles: true
+          });
           await loader.reload();
           ctx.ui.notify(JSON.stringify({ effectiveSystem: ctx.getSystemPrompt(), settings: settings.getProjectSettings(), skills: loader.getSkills().skills,
             themes: loader.getThemes().themes.map(t => t.name), system: loader.getSystemPrompt(), append: loader.getAppendSystemPrompt(),
@@ -474,7 +483,6 @@ test("native events observe absent sources, atomic directory replacement and dan
 });
 
 test("closing native skill observation releases its watchers and suppresses later callbacks", { timeout: 10000 }, async t => {
-  const { watchSkillPaths } = await import(pathToFileURL(path.join(pkg, "dist/core/shepherd-skill-watch.js")));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-watch-close-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let changes = 0;
@@ -483,31 +491,36 @@ test("closing native skill observation releases its watchers and suppresses late
   close();
   close();
   // A separate native watcher proves the filesystem delivered this edit after disposal.
-  const delivered = new Promise(resolve => {
-    const control = fs.watch(directory, () => { control.close(); resolve(); });
-    t.after(() => control.close());
-  });
-  write(path.join(directory, "SKILL.md"), skill("after-close"));
-  await delivered;
+  let delivered = false;
+  const control = fs.watch(directory, () => { delivered = true; });
+  t.after(() => control.close());
+  // The independent directory stream may not yet be registered on macOS.
+  await until("the control watch to receive the edit", () => {
+    if (delivered) return true;
+    write(path.join(directory, "SKILL.md"), skill("after-close"));
+    return false;
+  }, 3000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(changes, 0);
   assert.deepEqual(errors, []);
 });
 
 test("shallow missing-source anchors ignore unrelated repository edits", { timeout: 10000 }, async t => {
-  const { watchSkillPaths } = await import(pathToFileURL(path.join(pkg, "dist/core/shepherd-skill-watch.js")));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-watch-scope-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let changes = 0;
   const errors = [];
   const close = watchSkillPaths([path.join(directory, ".shepherd/skills")], () => { changes++; }, error => errors.push(error));
   t.after(close);
-  const delivered = new Promise(resolve => {
-    const control = fs.watch(directory, () => { control.close(); resolve(); });
-    t.after(() => control.close());
-  });
-  write(path.join(directory, "unrelated.txt"), "not a skill");
-  await delivered;
+  let delivered = false;
+  const control = fs.watch(directory, () => { delivered = true; });
+  t.after(() => control.close());
+  // The independent directory stream may not yet be registered on macOS.
+  await until("the control watch to receive the edit", () => {
+    if (delivered) return true;
+    write(path.join(directory, "unrelated.txt"), "not a skill");
+    return false;
+  }, 3000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(changes, 0);
   write(path.join(directory, ".shepherd/skills/new/SKILL.md"), skill("in-scope"));
@@ -578,7 +591,6 @@ test("explicit nested skill sources still signal edits and removal below an incl
 });
 
 test("reference symlinks below SKILL.md never observe unrelated repository contents", { timeout: 10000 }, async t => {
-  const { watchSkillPaths } = await import(pathToFileURL(path.join(pkg, "dist/core/shepherd-skill-watch.js")));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-reference-scope-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const root = path.join(directory, "skills");
@@ -598,12 +610,15 @@ test("reference symlinks below SKILL.md never observe unrelated repository conte
     return false;
   }, 3000);
   const mark = changes;
-  const delivered = new Promise(resolve => {
-    const control = fs.watch(unrelated, () => { control.close(); resolve(); });
-    t.after(() => control.close());
-  });
-  write(path.join(unrelated, "source.txt"), "not a skill resource");
-  await delivered;
+  let delivered = false;
+  const control = fs.watch(unrelated, () => { delivered = true; });
+  t.after(() => control.close());
+  // The independent directory stream may not yet be registered on macOS.
+  await until("the control watch to receive the edit", () => {
+    if (delivered) return true;
+    write(path.join(unrelated, "source.txt"), "not a skill resource");
+    return false;
+  }, 3000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(changes, mark);
   write(path.join(root, "example/SKILL.md"), skill("updated-example"));
@@ -612,7 +627,6 @@ test("reference symlinks below SKILL.md never observe unrelated repository conte
 });
 
 test("ignored symlinks stay out of observation until an ignore-file edit allows them", { timeout: 10000 }, async t => {
-  const { watchSkillPaths } = await import(pathToFileURL(path.join(pkg, "dist/core/shepherd-skill-watch.js")));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-ignore-scope-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const root = path.join(directory, "skills");
@@ -624,18 +638,21 @@ test("ignored symlinks stay out of observation until an ignore-file edit allows 
   const errors = [];
   const close = watchSkillPaths([root], () => { changes++; }, error => errors.push(error));
   t.after(close);
-  const delivered = new Promise(resolve => {
-    const control = fs.watch(path.join(target, "example"), () => { control.close(); resolve(); });
-    t.after(() => control.close());
-  });
+  let delivered = false;
+  const control = fs.watch(path.join(target, "example"), () => { delivered = true; });
+  t.after(() => control.close());
   // macOS can install the native watches after this turn; flush startup notifications
   // with an observed source event before checking that an ignored edit stays silent.
   await new Promise(resolve => setImmediate(resolve));
   write(path.join(root, "ready"), "watch registration barrier");
   await until("the source watch to be ready", () => changes > 0, 3000);
   const beforeIgnoredEdit = changes;
-  write(path.join(target, "example/SKILL.md"), skill("still-ignored"));
-  await delivered;
+  // The independent directory stream may not yet be registered on macOS.
+  await until("the control watch to receive the edit", () => {
+    if (delivered) return true;
+    write(path.join(target, "example/SKILL.md"), skill("still-ignored"));
+    return false;
+  }, 3000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(changes, beforeIgnoredEdit);
   write(path.join(root, ".gitignore"), "");

@@ -4,6 +4,7 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/service-tier.pi.test.mjs
 // Everything runs in a temporary HOME against a local fake provider (fake-provider.mjs).
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -59,7 +60,7 @@ async function startPi(t, { providers, model, tier = "fast", extensions = [], ti
   const tierFile = path.join(dir, "tier.json");
   const setTier = (value) => fs.writeFileSync(tierFile, typeof value === "string" && value.startsWith("{") ? value : JSON.stringify({ tier: value }));
   if (tier !== null) setTier(tier);
-  const args = [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"), "-ne", "-ns", "-np", "--model", model];
+  const args = [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"), "-ne", "-ns", "-np", "--model", model];
   if (tierFirst) args.push("-e", tierSource);
   for (const source of extensions) args.push("-e", source);
   if (!tierFirst) args.push("-e", tierSource);

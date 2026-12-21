@@ -158,13 +158,13 @@ Start at these files, then follow the code. There is no per-feature doc.
 | Browser | `Extensions/shepherd-browser.ts`, `ShepherdApp/Browser*.swift`, `ShepherdRemote/Browser*.swift` |
 | Design tool | `Extensions/shepherd-design*.ts`, `Extensions/design-skill/`, `ShepherdSessions/Design*Store.swift`, `DesignSurfaceKit` |
 | Skills, instructions, hooks | `ShepherdSessions/Skills*.swift`, `InstructionsStore.swift`, `Hooks/`; matching `Extensions/shepherd-*.ts` |
-| MCP | `Extensions/shepherd-mcp-*`, `ShepherdApp/MCP/`, `ShepherdSessions/ProjectMCP*.swift` |
+| MCP | `ShepherdSessions/MCP/`, `ShepherdApp/MCP/`, `ShepherdSessions/ProjectMCP*.swift`, `Extensions/shepherd-pi/mcp.mjs` |
 | Projects, automations | `ShepherdSessions/SessionServer+*Project*.swift`, `SessionServer+Automations.swift` (runs and triggers), `ShepherdApp/Automation*.swift`; the Project runtime (`ShepherdApp/Project*Controller.swift`) runs where the agents run, in `Shepherd --host` (`RuntimeHosting.headless`) |
 | Goals | `Extensions/shepherd-goal.ts`, `ShepherdProtocol/NativeGoal.swift`, `ShepherdApp/Thread/GoalCard.swift` |
 | Remote listener and iOS client | `ShepherdSessions/Remote*.swift`, `ShepherdRemote/RemoteHostClient.swift`, `App/iOS/`, [remote protocol](docs/remote-protocol.md) |
 | Terminals | `ShepherdSessions/PTYSession.swift`, `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
 | Issues & PRs | `ShepherdSessions/Forge/`, `ShepherdApp/Forge/`; threads' pull request links and close on merge in `ShepherdSessions/PullRequestLinks.swift` |
-| Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, [pi engine](docs/pi-engine.md) |
+| Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, `Extensions/shepherd-pi/`, [Pi engine](docs/pi-engine.md) |
 | Harness choice, launch and handoff | `AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see below |
 | Private runtime installation | `ShepherdApp/HarnessManager.swift`, `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift` |
 
@@ -179,7 +179,8 @@ still work. A paired client uses the catalog and accounts of the Mac running the
 flowchart LR
     UI[Mac or mobile client] --> Host[SessionServer]
     Host --> Session[RPCSession]
-    Session --> Pi[Pi RPC]
+    Session --> Pi[Shepherd Pi adapter]
+    Pi --> SDK[Stock Pi SDK]
     Session --> K[Kestrel RPC]
     Pi --> Ext[Shepherd extensions]
     K --> Native[ShepherdHostTools]
@@ -194,10 +195,10 @@ flowchart LR
   `ShepherdHostTools` runs requests off the server queues on a connection bound to the thread.
   `HostChildren` and `shepherd-children.ts` handle helpers; `SessionServer+HarnessPeers.swift`
   routes messages and reports. A helper's model can select another harness.
-- **MCP.** Configured external servers are distinct from Shepherd's tools. `mcpLaunch`
-  and `KestrelMCP` apply the host's server configuration. `KestrelMCPCredentials` handles
-  shared MCP sign-ins, not model-provider credentials. `Shepherd --tools-mcp` exposes
-  Shepherd tools to an MCP client; Kestrel doesn't need that extra process.
+- **MCP.** For external servers, Pi's adapter talks to `Shepherd --thread-mcp`. `ThreadMCP`
+  uses shared Swift server selection, transports and credentials rather than Pi's MCP client.
+  MCP sign-ins are separate from model-provider accounts. `Shepherd --tools-mcp` goes the
+  other direction: it exposes Shepherd tools to an MCP client.
 - **Packaging.** Standard builds stage Pi and link KestrelRPC. In the private managed Dev
   build, the host resolves versioned executables under `<support>/harnesses`. Activating a
   runtime changes later launches, not already-running processes. Versions are separate from

@@ -6,6 +6,7 @@
 // stdout, one line: {"ok": true, "result": <the tool's result>} or {"ok": false, "code", "message"}.
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
 
 const [pkg, home] = process.argv.slice(2);
 const say = (message) => process.stdout.write(JSON.stringify(message) + "\n");
@@ -39,8 +40,8 @@ try {
     let runtime;
     const providerToken = async (provider) => {
       try {
-        const { ModelRuntime } = await module("core/model-runtime.js");
-        runtime ??= ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath: path.join(home, "models.json"), refreshOnCreate: false });
+        const sdk = await module("core/model-runtime.js");
+        runtime ??= createHelperRuntime(sdk, { agentDir: home, packageDir: pkg });
         return (await (await runtime).getAuth(provider))?.auth.apiKey;
       } catch {
         return undefined;

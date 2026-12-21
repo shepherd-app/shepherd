@@ -8,9 +8,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { until } from "./fixtures/pi-rpc-harness.mjs";
+import { recoveryExtension, recoverySession } from "./fixtures/recovery-session.mjs";
 
 const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified private patched SDK");
+if (!pkg) throw Error("Set PI_PACKAGE_DIR to the upstream Pi SDK");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-recovery-sdk-"));
 for (const key of Object.keys(process.env)) if (!["PATH", "TMPDIR", "NODE_TEST_CONTEXT"].includes(key)) delete process.env[key];
 Object.assign(process.env, { HOME: root, PI_CODING_AGENT_DIR: path.join(root, "home"), PI_OFFLINE: "1", PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
@@ -43,14 +44,15 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: t
   const settings = sdk.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false }, cacheWarming: "off" });
   const loader = new sdk.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings,
     noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
-    extensionFactories: [pi => {
+    extensionFactories: [recoveryExtension, pi => {
       replace = (schema, exposure = "direct") => pi.registerTool({ name: "x", label: "x", description: "FAKE x", exposure,
         parameters: schema, async execute() { executions++; return { content: [{ type: "text", text: "executed" }], details: undefined }; } });
       replace({ type: "object", properties: {} });
     }] });
   await loader.reload();
-  const { session } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, settingsManager: settings,
+  const { session: stock } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, settingsManager: settings,
     sessionManager: sdk.SessionManager.inMemory(dir), modelRuntime: runtime, model, tools: ["x"] });
+  const session = recoverySession(sdk, stock, dir);
   t.after(() => session.dispose());
   await session.bindExtensions({ mode: "rpc", onError: e => assert.fail(JSON.stringify(e)) });
   for (const [schema, exposure] of [
@@ -104,13 +106,14 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
     cacheWarming: "off", retry: { enabled: false }, compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens: 1 } });
   const loader = new sdk.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings,
     noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
-    extensionFactories: [pi => pi.on("before_agent_start", () => forcePrompt ? { systemPrompt: "FAKE ephemeral override" } : undefined)] });
+    extensionFactories: [recoveryExtension, pi => pi.on("before_agent_start", () => forcePrompt ? { systemPrompt: "FAKE ephemeral override" } : undefined)] });
   await loader.reload();
   const sessions = path.join(dir, "sessions");
   let manager = sdk.SessionManager.create(dir, sessions);
   const make = async (sessionManager = manager, cwd = dir) => {
-    const { session } = await sdk.createAgentSession({ cwd, agentDir: dir, settingsManager: settings,
+    const { session: stock } = await sdk.createAgentSession({ cwd, agentDir: dir, settingsManager: settings,
       sessionManager, resourceLoader: loader, modelRuntime: runtime, model, noTools: "all" });
+    const session = recoverySession(sdk, stock, cwd);
     await session.bindExtensions({ mode: "rpc", onError: e => assert.fail(JSON.stringify(e)) });
     return session;
   };

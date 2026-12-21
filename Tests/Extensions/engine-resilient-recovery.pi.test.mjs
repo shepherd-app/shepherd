@@ -8,8 +8,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { until } from "./fixtures/pi-rpc-harness.mjs";
+import { recoveryExtension, recoverySession } from "./fixtures/recovery-session.mjs";
+import { normalizeEmptyCompletion } from "../../Extensions/shepherd-pi/recovery.mjs";
 const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified patched engine");
+if (!pkg) throw Error("Set PI_PACKAGE_DIR to the upstream Pi SDK");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-resilient-"));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 for (const key of Object.keys(process.env)) if (!["PATH", "TMPDIR", "NODE_TEST_CONTEXT"].includes(key)) delete process.env[key];
@@ -41,12 +43,15 @@ async function fixture(t, entry, { answer = () => ({}), guidelines = false, retr
   const settings = sdk.SettingsManager.inMemory({ retry, compaction: { enabled: false }, cacheWarming: "off" });
   const loader = new sdk.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings, noExtensions: true,
     noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true, systemPromptOverride: () => customPrompt,
-    extensionFactories: guidelines ? [pi => pi.on("before_agent_start", event => { event.systemPromptOptions.promptGuidelines.push("FAKE unchanged guideline"); })] : [] });
+    extensionFactories: [recoveryExtension, pi => {
+      if (guidelines) pi.on("before_agent_start", event => { event.systemPromptOptions.promptGuidelines.push("FAKE unchanged guideline"); });
+    }] });
   await loader.reload();
-  const { session } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, settingsManager: settings,
+  const { session: stock } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, settingsManager: settings,
     sessionManager: sdk.SessionManager.inMemory(dir), modelRuntime: runtime, model, tools: ["once"],
     customTools: [{ name: "once", label: "once", description: "FAKE counter", parameters: { type: "object", properties: {} },
       async execute() { executions++; return { content: [{ type: "text", text: "completed once" }], details: undefined }; } }] });
+  const session = recoverySession(sdk, stock, dir);
   t.after(() => session.dispose());
   await session.bindExtensions({ mode: "rpc", onError: error => assert.fail(JSON.stringify(error)) });
   session.subscribe(event => events.push(event));
@@ -117,7 +122,6 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
     assert.equal(f.session.getRecoveryTranscript().find(m => m.stopReason === "error").content[0].id, "unsafe-1");
   });
   test(`${entry}: tool calls and non-thinking output are never classified as empty`, async () => {
-    const { normalizeEmptyCompletion } = await import(pathToFileURL(path.join(pkg, "dist/core/shepherd-checkpoint-recovery.js")));
     for (const stopReason of ["stop", "length"]) for (const part of [{ type: "toolCall", id: "partial-1", name: "once", arguments: {} }, { type: "image", data: "AA==", mimeType: "image/png" }, { type: "text", text: "answer" }]) {
       const message = { role: "assistant", stopReason, content: [part] };
       normalizeEmptyCompletion(message);

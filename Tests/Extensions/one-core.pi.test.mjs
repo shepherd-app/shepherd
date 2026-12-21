@@ -1,4 +1,4 @@
-// Shepherd's extensions run inside pi's bundle (dist/bundle/cli.js, what the app launches) and must share its one core.
+// When exercising Pi's bundled SDK, extensions must share its one core.
 // pi hands an extension the bundle's own modules for `@earendil-works/pi-coding-agent` and friends
 // (dist/core/extensions/virtual-modules.js). Anything an extension loads from pi's modular dist or its node_modules
 // copy of pi's packages is a second core: its SettingsManager, package and skill state would not be the ones pi runs,
@@ -10,9 +10,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { root, startThread } from "./context-harness.mjs";
+import { withPi } from "./fixtures/pi-rpc-harness.mjs";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 const here = path.dirname(fileURLToPath(import.meta.url));
+const record = file => ({ NODE_OPTIONS: `--import=${pathToFileURL(path.join(here, "fixtures", "module-loads.mjs")).href}`, MODULE_LOADS_OUT: file });
+const scripts = file => fs.readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
 
 /** The files under pi's package that are a second copy of pi's code: everything in dist/ but the bundle, and pi's own packages in node_modules. */
 function secondCore(files) {
@@ -25,19 +28,33 @@ function secondCore(files) {
 }
 
 test("a thread's extensions load no second copy of pi's core beside the bundle", { timeout: 120000 }, async (t) => {
-  const loads = path.join(fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "one-core-")), "loads.json");
+  const loads = path.join(fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "one-core-")), "loads.jsonl");
   t.after(() => fs.rmSync(path.dirname(loads), { recursive: true, force: true }));
-  const thread = await startThread({ pkg, env: { NODE_OPTIONS: `--import=${pathToFileURL(path.join(here, "fixtures", "module-loads.mjs")).href}`, MODULE_LOADS_OUT: loads } });
+  const thread = await startThread({ pkg, entrypoint: "dist/bundle/index.js", env: record(loads) });
   try {
     await thread.turn("Hello");
   } finally {
     await thread.stop();
   }
-  const files = JSON.parse(fs.readFileSync(loads, "utf8"));
+  const files = scripts(loads);
   // The recorder saw both loaders, so an empty answer below means something.
-  assert.ok(files.some((file) => file.endsWith(path.join("dist", "bundle", "cli-runtime.js"))), "Node's loader is recorded");
-  assert.ok(files.some((file) => file.endsWith(path.join("Extensions", "shepherd-children.ts"))), "jiti's reads are recorded");
+  assert.ok(files.some((file) => file.endsWith(path.join("dist", "bundle", "index.js"))), "Node's loader is recorded");
+  assert.ok(files.some((file) => file.endsWith(path.join("Extensions", "shepherd-children.ts"))), "jiti's extension scripts are recorded");
   assert.deepEqual(secondCore(files), []);
+});
+
+test("the modular CLI fixture really selects the stock modular SDK, not the bundle", async t => {
+  await withPi(t, {
+    args: ["--no-extensions"],
+    env: dir => record(path.join(dir, "loads.jsonl")),
+  }, async pi => {
+    assert.equal((await pi.request({ type: "get_state" })).success, true);
+    const files = scripts(path.join(pi.dir, "loads.jsonl"));
+    const root = fs.realpathSync(pkg);
+    assert.ok(files.some(file => file.endsWith("/Extensions/shepherd-pi/cli.mjs")), "runs the production CLI");
+    assert.ok(files.includes(path.join(root, "dist/index.js")));
+    assert.ok(!files.includes(path.join(root, "dist/bundle/index.js")));
+  });
 });
 
 // What the run above can't reach: a module an extension imports by path only on some call (shepherd-cli's prompt

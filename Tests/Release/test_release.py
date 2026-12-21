@@ -567,9 +567,9 @@ def make_engine(contents):
     for folder, (name, version) in packages.items():
         manifest = {"name": name, "version": version}
         if not folder:
-            manifest["piConfig"] = {"name": "pi", "configDir": ".shepherd"}
+            manifest["piConfig"] = {"configDir": ".pi"}
         files[f"{engine}/{folder}package.json"] = json.dumps(manifest).encode()
-    for name in (release.pi_engine.ENTRY, "dist/index.js") + release.pi_engine.LICENSES:
+    for name in (release.pi_engine.ENTRY, "dist/index.js", "dist/bundle/cli.js") + release.pi_engine.LICENSES:
         files[f"{engine}/{name}"] = b"x"
     for module, required in release.pi_engine.MODULE_REQUIRED.items():
         for name in required:
@@ -585,10 +585,10 @@ def make_engine(contents):
 
 class VerifyAppTests(unittest.TestCase):
     def setUp(self):
-        # These are synthetic engine files, not pi's bytes. Patch integrity is exercised by
-        # test_pi_engine; keep the app identity/architecture fixture's pin unpatched.
+        # These are synthetic engine files, not pi's bytes. Stock SDK integrity is
+        # exercised by test_pi_engine, separately from app identity/architecture.
         pin = release.pi_engine.load_pin()
-        pin.pop("patch", None)
+        pin.pop("sdkSha256")
         patched = patch.object(release.pi_engine, "load_pin", return_value=pin)
         patched.start()
         self.addCleanup(patched.stop)

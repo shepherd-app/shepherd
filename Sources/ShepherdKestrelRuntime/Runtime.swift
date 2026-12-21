@@ -7,6 +7,9 @@ import ShepherdSessions
 @main
 struct Runtime {
     static func main() async {
+        #if DEBUG
+        if ThreadMCP.requested { ThreadMCP.main() }
+        #endif
         var arguments = Array(CommandLine.arguments.dropFirst())
         // These workers run with an empty environment and must never touch accounts.
         if KestrelServer.isWorkerLaunch(arguments) { await KestrelServer.main(arguments: arguments) }

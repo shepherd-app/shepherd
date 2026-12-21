@@ -1,6 +1,7 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/native-children.pi.test.mjs
 // All child sessions/configuration use a temporary directory and a local fake provider.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -892,7 +893,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       // Hard parent death: a separate owner holds RPC stdin. Killing just that
       // owner must make real Pi observe EOF and stop its in-flight bash descendant.
       const ownerScript = path.join(dir, "owner.mjs");
-      fs.writeFileSync(ownerScript, `import { spawn } from 'node:child_process'; import * as fs from 'node:fs';\nconst child = spawn(process.execPath, ${JSON.stringify([path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", source, "--session", path.join(dir, "hard-death.jsonl"), "--model", "fixture/fixture", "--tools", "bash"])}, { env: { ...process.env, SHEPHERD_CHILD: '1' }, stdio: ['pipe','pipe','pipe'], detached: false });\nfs.writeFileSync(${JSON.stringify(path.join(dir, "rpc-pid"))}, String(child.pid));\nchild.stdout.resume(); child.stderr.resume(); child.stdin.on('error',()=>{});\nchild.stdin.write(JSON.stringify({ type: 'prompt', message: ${JSON.stringify(`SHELL:sleep 30 & echo $! > '${dir}/descendant-pid'; wait`)} })+'\\n');\nsetInterval(()=>{},1000);`);
+      fs.writeFileSync(ownerScript, `import { spawn } from 'node:child_process'; import * as fs from 'node:fs';\nconst child = spawn(process.execPath, ${JSON.stringify([...piCLI(pkg, "dist/index.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", source, "--session", path.join(dir, "hard-death.jsonl"), "--model", "fixture/fixture", "--tools", "bash"])}, { env: { ...process.env, SHEPHERD_CHILD: '1' }, stdio: ['pipe','pipe','pipe'], detached: false });\nfs.writeFileSync(${JSON.stringify(path.join(dir, "rpc-pid"))}, String(child.pid));\nchild.stdout.resume(); child.stderr.resume(); child.stdin.on('error',()=>{});\nchild.stdin.write(JSON.stringify({ type: 'prompt', message: ${JSON.stringify(`SHELL:sleep 30 & echo $! > '${dir}/descendant-pid'; wait`)} })+'\\n');\nsetInterval(()=>{},1000);`);
       const ownerProc = spawn(process.execPath, [ownerScript], { cwd: dir, env: process.env, detached: true, stdio: "ignore" });
       try {
         await until(() => fs.existsSync(path.join(dir, "descendant-pid")));
@@ -914,7 +915,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       // Exercise the real parent's runtime replacement, not just the harness hook.
       const driver = path.join(dir, "parent-driver.ts");
       fs.writeFileSync(driver, `import children from ${JSON.stringify(source)};\nexport default function(pi) { const tools = new Map(); let dropped = false; children(new Proxy(pi, { get(target, key) { if (key === 'sendMessage') return (m, options) => { if (m.customType === 'shepherd-child' && options.triggerTurn && !dropped) { dropped = true; return; } target.sendMessage(m, options); }; if (key === 'registerTool') return (tool) => { tools.set(tool.name, tool); target.registerTool(tool); }; return target[key]; } }));\npi.on('agent_before_settle', (event,ctx) => { if(event.entries.some(e=>e.customType==='shepherd-child')) ctx.ui.notify('fixture-child-boundary'); });\npi.registerCommand('run', {description:'foreign run collision',handler:async()=>{}});\npi.registerCommand('fixture-start', { description:'fixture', handler: async (args, ctx) => { const data = await tools.get('shepherd_child_start').execute('fixture', { task: args, role:'worker' }, undefined, undefined, ctx); ctx.ui.notify(JSON.stringify(data.details)); } });\npi.registerCommand('fixture-reload', { description:'fixture reload', handler: async (_args, ctx) => { await ctx.reload(); } });\n}`);
-      const actual = spawn(process.execPath, [path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", driver, "--session", path.join(dir, "actual-parent.jsonl"), "--model", "fixture/fixture"],
+      const actual = spawn(process.execPath, [...piCLI(pkg, "dist/index.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", driver, "--session", path.join(dir, "actual-parent.jsonl"), "--model", "fixture/fixture"],
         { cwd: dir, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
       const actualEvents = [], actualErrors = [];
       actual.stdout.on("data", mod.jsonLines((e) => actualEvents.push(e), (e) => actualErrors.push(e.message)));

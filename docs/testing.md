@@ -10,7 +10,7 @@ affected suite or test, or a target for broader coverage.
 | --- | --- | --- |
 | **fast** | Every `*UnitTests` target, `Tests/Release` (Python), the Node tests that do not launch pi (`Tests/Extensions/*.test.mjs`), the deterministic iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) | inside the full tier; locally with `ci_plan.py --tier fast`; minutes |
 | **slow** | The integration targets and previews, the Node tests that launch a real pi (`*.pi.test.mjs`), the context-budget report | pull requests into `master`, pushes to `master`, manual runs, a `full-ci` label |
-| **pin canary** | pi's own upstream behaviour at the pinned version (`*.canary.test.mjs`) | only when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or by manual dispatch |
+| **pin canary** | pi's own upstream behaviour at the pinned version (`*.canary.test.mjs`) | only when `scripts/pi-engine-pin.json` or `Extensions/shepherd-pi/` changes, or by manual dispatch |
 
 | Kind | Targets | What belongs there |
 | --- | --- | --- |
@@ -53,6 +53,8 @@ python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'
 ```
 
 Use the staged Node locally: older Node versions may lack the TypeScript transform mode some extension tests need. `scripts/node_tests.py <fast|pi|canary|all>` runs a tier of `Tests/Extensions`.
+CI uses `pi_engine.py stage-sdk` for the stock package. Test Shepherd RPC through the
+[adapter](pi-engine.md#launch-and-ownership); upstream CLI canaries don't exercise it.
 
 `scripts/check.py <TestTarget> [filter]` builds only that test target (its folder under `Tests/`)
 and its dependencies, then runs it with the filter. `swift test --filter` builds every test target
@@ -310,7 +312,7 @@ passes, so the OCR tests run.
 
 - **fast**, which no CI event picks any more (`--tier fast` still plans it): one macOS lane runs the unit targets and the
   deterministic iOS checks (`run.sh --fast`: every check but the pairing handshake, against loopback
-  hosts; not rendered UI), and Ubuntu runs the Python tests and the fast Node tests. A change that no Swift build
+  hosts; not rendered UI), and Ubuntu runs the Python tests and portable fast Node tests. The Mac also runs the Node tests that require Shepherd's native MCP helper, building that helper even on plans without Swift tests. A change that no Swift build
   reads (docs, templates, the Xcode project) runs no Swift.
 - **full** for pull requests into `master`, pushes to `master`, manual runs and the `full-ci` label: the fast tier plus every
   Swift integration suite and preview on four lanes, and the Node tests that
@@ -318,7 +320,7 @@ passes, so the OCR tests run.
   diagnostics dispatch. Previews render light and dark at text scale 1.
 - **larger-text** for a manual run with `larger_text` (`gh workflow run ci.yml --ref <branch> -f larger_text=true`): the full
   tier, with the previews' larger-text pass (text scale 1.3) as well.
-- **pin canary** when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or when a manual
+- **pin canary** when `scripts/pi-engine-pin.json` or `Extensions/shepherd-pi/` changes, or when a manual
   dispatch asks for it: the `*.canary.test.mjs` files against the pinned pi.
 
 The context-budget check (`scripts/context_budget.py --check`) runs in the slow Node job as a step that

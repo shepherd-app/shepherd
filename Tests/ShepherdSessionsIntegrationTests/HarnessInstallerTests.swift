@@ -29,7 +29,7 @@ struct HarnessInstallerTests {
         func publish(_ version: String, id: String = "kestrel", malformed: Bool = false) async throws -> HarnessRelease {
             let name = id == "pi" ? "node" : "kestrel"
             var entries = [TestZip.Entry("Helpers/\(name)", Data(version.utf8), mode: malformed ? 0o100644 : 0o100755)]
-            if id == "pi" { entries.append(.file("Resources/pi-engine/dist/bundle/cli.js", "// cli")) }
+            if id == "pi" { entries.append(.file("Resources/pi-engine/dist/cli.js", "// cli")) }
             let archive = TestZip.make(entries)
             let hash = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
             let payload = try JSONSerialization.data(withJSONObject: ["format": 1, "releases": [[

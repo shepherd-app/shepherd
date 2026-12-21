@@ -1,5 +1,6 @@
 // Owned scratch servers only: MCP close must finish wrappers even when their leader exits first.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -41,7 +42,7 @@ test("process liveness distinguishes Linux zombies from live and unreadable stat
 });
 const pidAt = (file) => { try { const pid = Number(fs.readFileSync(file, "utf8")); return pid > 0 ? pid : undefined; } catch {} };
 
-for (const entry of ["dist/cli.js", "dist/bundle/cli.js"]) for (const initializing of [false, true]) {
+for (const entry of ["dist/index.js", "dist/bundle/index.js"]) for (const initializing of [false, true]) {
   test(`${entry} closes detached MCP descendants on normal shutdown (initializing: ${initializing})`, { timeout: 20000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-mcp-close-"));
     const leaderFile = path.join(dir, "leader.pid"), descendantFile = path.join(dir, "descendant.pid");
@@ -52,7 +53,7 @@ for (const entry of ["dist/cli.js", "dist/bundle/cli.js"]) for (const initializi
       env: { FAKE_MCP_PIDFILE: leaderFile, FAKE_MCP_DESCENDANT: descendantFile,
         ...(initializing ? { FAKE_MCP_HOLD_INITIALIZE: "1", FAKE_MCP_LOG: logFile } : {}) },
     } } }));
-    const pi = spawn(process.execPath, [path.join(pkg, entry), "--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "-e", "builtin:mcp"], {
+    const pi = spawn(process.execPath, [...piCLI(pkg, entry), "--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "-e", "builtin:mcp"], {
       cwd: dir, detached: true, stdio: ["pipe", "pipe", "pipe"],
       env: { HOME: dir, PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
     });

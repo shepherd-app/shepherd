@@ -238,6 +238,7 @@ struct ProjectMCPAuthTests {
         #expect(FileManager.default.fileExists(atPath: tokens.path))
         if !installed {
             #expect(!FileManager.default.fileExists(atPath: pi.home.appendingPathComponent("shepherd-project-mcp-sign-in.mjs").path))
+            #expect(!FileManager.default.fileExists(atPath: pi.home.appendingPathComponent("bin/shepherd-project-mcp-sign-in.mjs").path))
             let state = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: tokens)) as? [String: Any])
             #expect(state.keys.contains("mcp__issues@\(PiHome.canonical(project.path))|\(url)"))
         }
@@ -270,7 +271,7 @@ struct ProjectMCPAuthTests {
         try Data("""
         export const SettingsManager = { inMemory: () => ({}) };
         export const SessionManager = { inMemory: () => ({}) };
-        export const ModelRuntime = { create: async () => ({}) };
+        export const ModelRuntime = { createShepherdRuntime: async () => ({}) };
         export const createMcpExtension = () => () => {};
         export class DefaultResourceLoader { async reload() {} }
         export async function createAgentSession() {

@@ -1,4 +1,5 @@
 // Read-only installed pinned pi, scratch HOME, loopback provider; no external credentials or APIs.
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as http from "node:http";
@@ -57,7 +58,7 @@ export async function realPi(dir, { script = defaultScript, settings = {}, env =
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret",
     models: ["worker", "small"].map((id) => ({ id, name: id, reasoning: false, input: ["text"], contextWindow, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
   } } }));
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", sessions,
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", sessions,
     "-ne", "-ns", "-np", "--model", "fixture/worker", ...[source, ...extensions].flatMap((p) => ["-e", p])], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], env: {
       PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", SHEPHERD_EXT_GOAL: "1", SHEPHERD_GOALS_ENABLED: "1", ...env,
     } });

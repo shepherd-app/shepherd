@@ -1,8 +1,7 @@
 // Where an MCP sign-in's secrets may go, with real pi (`pi mcp login`, `pi mcp list`) in a temporary home against the local
 // OAuth stand-in (fixtures/fake-mcp-oauth.py). Shepherd's own OAuth code once enforced both rules (ceac488eb: a token only for
 // the server it was issued for; c06c149bb: sign-in only over https or to this Mac) and lost its tests when pi took sign-in
-// over (2b7280c00). pi's credential store is keyed by Shepherd's engine patch (`storeKeys`, scripts/pi-engine-patches), so a
-// change there or in pi that hands a token on fails here.
+// over (2b7280c00). Exercise the adapter's credential scoping and Pi's login flow together.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp-sign-in-trust.pi.test.mjs
 import "./hermetic-env.mjs";
 import test from "node:test";
@@ -43,7 +42,7 @@ for (const space of [undefined, "acme-web"]) {
   test(`a token is never handed to another server when the entry's URL moves${space ? ", in a space" : ""}`, { timeout: 120000 }, async (t) => {
     const first = await startOAuthServer(t), second = await startOAuthServer(t);
     const h = home(t, acme(first.url));
-    // A space's server signs in for that space alone (SHEPHERD_MCP_SPACE): the patched key's other branch.
+    // A space's server signs in for that space alone (SHEPHERD_MCP_SPACE).
     const env = space ? { ...h.env, SHEPHERD_MCP_SPACE: space } : h.env;
     const login = await runPiCli(h.home, ["mcp", "login", "acme", "--timeout", "30"], { env });
     assert.equal(login.status, 0, login.stderr);

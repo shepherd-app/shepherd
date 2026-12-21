@@ -38,8 +38,9 @@ struct PiMCPCLI: MCPCLI {
     }
 
     private var needsNativeMCP: Bool {
-        let engine = home.engine
-        return engine.version == nil && engine.packageDirectory != nil
+        // Only an explicit external CLI override owns its MCP operations. Installed
+        // and missing engines use the same host transport and credential store.
+        home.engine.packageDirectory != nil
     }
 
     func logoutRemoved(_ name: String, url: String?, environment: [String: String]) async -> MCPCLIResult {
