@@ -1,0 +1,630 @@
+import Foundation
+import ShepherdProtocol
+import ShepherdRemote
+
+/// Settings ▸ Hooks for a Kestrel thread, as `shepherd-hooks.ts` runs them for pi's: every hook the person hasn't switched
+/// off, from This Mac's and the space's Shepherd, Claude Code and Codex files, runs on the thread's events, and what each
+/// did shows as a `shepherd.hook` row. Kestrel's own gates give the host its say: before and after every tool call
+/// (`set_tool_gate` with results, its own shell, read, edit and write and a Codemode script's calls too), before a prompt
+/// is taken (`input_gate`) and before a run settles (`settle_gate`). A broken hook setup never breaks the thread.
+final class KestrelHooks {
+    static let outputCap = 64 << 10
+    static let contextCap = 10_000
+    static let stopSendBackLimit = 3
+    static let maxTimeout: Double = 600
+    static let proposalMarker = "shepherd.hook.proposal"
+    static let editedChoice = "Added in Settings"
+
+    /// Kestrel's tools under the names hooks match (`HookMatcher.agentTools`): its `shell` is pi's `bash`, `search` its `grep`.
+    static let agentNames = ["shell": "bash", "search": "grep"]
+
+    static let proposeTool = RPCHostTool(
+        name: "hook_propose",
+        description: "Propose a hook (a command Shepherd runs at an agent event, e.g. after edits or on stop) for the person to add. "
+            + "It's tested on a sample event, then they choose. If the request leaves the event open, ask one question first with ask_user.",
+        parameters: .object([
+            "type": .string("object"),
+            "required": .array([.string("name"), .string("event"), .string("command"), .string("scope")]),
+            "properties": .object([
+                "name": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(80)]),
+                "event": .object(["type": .string("string"), "enum": .array(HookEvent.allCases.map { .string($0.rawValue) })]),
+                "matcher": .object(["type": .string("string"), "maxLength": .number(200),
+                                    "description": .string("Regex on the tool name (Edit|Write) or source; omit for all")]),
+                "command": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(4000)]),
+                "statusMessage": .object(["type": .string("string"), "maxLength": .number(120)]),
+                "timeout": .object(["type": .string("number"), "minimum": .number(1), "maximum": .number(maxTimeout)]),
+                "scope": .object(["type": .string("string"), "enum": .array([.string("space"), .string("mac")])]),
+                "sample": .object(["type": .string("object"), "additionalProperties": .bool(true), "description": .string("Event JSON to test with")]),
+            ]),
+        ]))
+
+    private unowned let features: KestrelFeatures
+    private let catalog: HookCatalog
+    private let settings: HookSettingsStore
+    private var ranThisRun: Set<HookEvent> = []
+    private var stopStreak = 0
+    private var working = 0
+
+    init(features: KestrelFeatures, settingsDirectory: URL, home: String) {
+        self.features = features
+        catalog = HookCatalog(home: home, support: settingsDirectory.deletingLastPathComponent())
+        settings = catalog.settingsStore
+    }
+
+    /// `hook_propose` is offered where a person can approve: not an automation's run.
+    var proposes: Bool { !features.unattended && features.environment["SHEPHERD_DESIGN_ID"] == nil }
+
+    private var root: String { catalog.spaceRoot(forCwd: features.cwd) ?? PiHome.canonical(features.cwd) }
+
+    // MARK: - Running hooks
+
+    struct Result {
+        var exit: Int32?
+        var stdout = ""
+        var stderr = ""
+        var milliseconds = 0
+        var timedOut = false
+    }
+
+    /// One handler's result, as the runtime reads it.
+    struct Outcome {
+        var failed = false
+        var block = false
+        var reason = ""
+        var permission: String?
+        var updatedInput: [String: JSONValue]?
+        var contexts: [String] = []
+        var systemMessage: String?
+        var stop = false
+        var stopReason = ""
+    }
+
+    /// What one event's hooks said together, and the rows to show.
+    struct Merged {
+        struct Said { var entry: HookEntry; var reason: String; var meta: String; var detail: String? }
+        var block = false
+        var reasons: [Said] = []
+        var permissions: [(decision: String, said: Said)] = []
+        var updatedInput: [String: JSONValue]?
+        var contexts: [String] = []
+        var stop = false
+        var stopReason = ""
+        var rows: [KestrelRow] = []
+    }
+
+    static func interpret(_ event: HookEvent, _ result: Result) -> Outcome {
+        var out = Outcome()
+        if result.exit == 2 {
+            out.block = true
+            out.reason = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if out.reason.isEmpty { out.reason = "A hook blocked this." }
+            if event == .preToolUse { out.permission = "deny" }
+            return out
+        }
+        guard result.exit == 0 else { out.failed = true; return out }
+        let text = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("{"), let json = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), case .object = json else {
+            if !text.isEmpty, event == .sessionStart || event == .userPromptSubmit { out.contexts.append(text) }
+            return out
+        }
+        let specific = json["hookSpecificOutput"]?.objectFields ?? [:]
+        if json["decision"]?.stringValue == "block" {
+            out.block = true
+            out.reason = json["reason"]?.stringValue ?? "A hook blocked this."
+        }
+        if event == .preToolUse {
+            let legacy = json["decision"]?.stringValue == "approve" ? "allow" : json["decision"]?.stringValue == "block" ? "deny" : nil
+            let given = specific["permissionDecision"]?.stringValue
+            if let decision = ["allow", "deny", "ask"].contains(given ?? "") ? given : legacy {
+                out.permission = decision
+                out.reason = specific["permissionDecisionReason"]?.stringValue ?? json["reason"]?.stringValue ?? out.reason
+            }
+            if case .object(let input)? = specific["updatedInput"] { out.updatedInput = input }
+        }
+        for context in [specific["additionalContext"]?.stringValue, json["additionalContext"]?.stringValue].compactMap({ $0 })
+        where !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            out.contexts.append(context)
+        }
+        if let message = json["systemMessage"]?.stringValue, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            out.systemMessage = message
+        }
+        if json["continue"]?.boolValue == false {
+            out.stop = true
+            out.stopReason = json["stopReason"]?.stringValue ?? ""
+        }
+        return out
+    }
+
+    static func timeout(_ event: HookEvent, _ handler: HookHandler) -> Double {
+        let asked = handler.timeout ?? 0
+        if event == .sessionEnd { return min(asked > 0 ? asked : 1, 3) }
+        return min(asked > 0 ? asked : 60, maxTimeout)
+    }
+
+    static func name(_ handler: HookHandler) -> String {
+        if let status = handler.statusMessage, !status.isEmpty { return status }
+        if handler.type == "mcp_tool" { return mcpName(handler) }
+        return commandWord(handler.command ?? "")
+    }
+
+    static func mcpName(_ handler: HookHandler) -> String {
+        func clean(_ text: String?) -> String { (text ?? "").replacingOccurrences(of: "[^A-Za-z0-9_]", with: "_", options: .regularExpression) }
+        return "mcp__\(clean(handler.server))__\(clean(handler.tool))"
+    }
+
+    /// The command's own first word; a leading shell test guards the command and names nothing.
+    static func commandWord(_ command: String) -> String {
+        let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^(?:\[\[?\s[^\]]*\]\]?|test\s[^&|;]*)\s*(?:&&|\|\||;)\s*"#, with: "", options: .regularExpression)
+        let word = text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        return word.range(of: #"[\p{L}\p{N}]"#, options: .regularExpression) != nil ? word : "hook"
+    }
+
+    static func clip(_ text: String, _ limit: Int = 120) -> String {
+        let flat = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return flat.count > limit ? String(flat.prefix(limit - 1)) + "…" : flat
+    }
+
+    private func row(_ kind: String, _ event: HookEvent, _ entry: HookEntry?, content: String? = nil, detail: String? = nil,
+                     meta: String? = nil, lines: [String]? = nil) -> KestrelRow {
+        let name = entry.map { Self.name($0.handler) } ?? "Hooks"
+        var details: [String: JSONValue] = ["kind": .string(kind), "event": .string(event.rawValue), "name": .string(name)]
+        if let detail { details["detail"] = .string(detail) }
+        if let meta { details["meta"] = .string(meta) }
+        if let lines { details["lines"] = .array(lines.map(JSONValue.string)) }
+        if let entry { details["hash"] = .string(entry.hash); details["file"] = .string(entry.file) }
+        // Shepherd's own rows reach the model only when they carry what the agent should read.
+        let context = kind == "context" || (kind == "sentBack" && event != .postToolUse)
+        return KestrelRow(customType: "shepherd.hook", content: content ?? "\(name) (\(event.rawValue))", details: .object(details), context: context)
+    }
+
+    private func contextText(_ name: String, _ event: HookEvent, _ context: String) -> String {
+        guard context.count > Self.contextCap else { return "Hook context from \(name) (\(event.rawValue)):\n\(context)" }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-hook-context-\(UUID().uuidString).md")
+        try? Data(context.utf8).write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return "Hook context from \(name) (\(event.rawValue)) is \(context.count) characters, saved to \(file.path). Read it."
+    }
+
+    /// The environment a hook runs in: the host's without any agent's identity or secrets, with the thread's PATH.
+    private var hookEnvironment: [String: String] {
+        var environment = PiHome.withoutAgentOnly(ProcessInfo.processInfo.environment)
+        if let path = features.environment["PATH"] ?? Self.loginPath { environment["PATH"] = path }
+        return environment
+    }
+
+    /// The person's login shell PATH, as a thread's shell gets it; read once.
+    private static let loginPath: String? = {
+        guard let result = try? BoundedCommand.run(["/bin/zsh", "-l", "-c", "printf %s \"$PATH\""], input: nil, timeout: 10, outputLimit: 1 << 16),
+              result.status == 0 else { return nil }
+        let path = String(decoding: result.output, as: UTF8.self)
+        return path.isEmpty ? nil : path
+    }()
+
+    /// Runs one command handler: `sh -c` in the space's root, the event on stdin. Blocking; never throws.
+    static func run(_ command: String, root: String, event: HookEvent, input: JSONValue, timeout: Double,
+                    environment: [String: String]) -> Result {
+        let started = DispatchTime.now().uptimeNanoseconds
+        func elapsed() -> Int { Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) }
+        var environment = environment
+        environment["CLAUDE_PROJECT_DIR"] = root
+        environment["SHEPHERD_HOOK_EVENT"] = event.rawValue
+        let data = (try? JSONEncoder().encode(input)) ?? Data("{}".utf8)
+        do {
+            let result = try BoundedCommand.run(["/bin/sh", "-c", command], directory: URL(fileURLWithPath: root),
+                                                environment: environment, input: data, timeout: max(timeout, 0.1), outputLimit: 4 << 20)
+            return Result(exit: result.status, stdout: String(decoding: result.output.prefix(outputCap), as: UTF8.self),
+                          stderr: String(decoding: result.errors.prefix(outputCap), as: UTF8.self), milliseconds: elapsed())
+        } catch BoundedCommand.Failure.timedOut {
+            return Result(exit: nil, milliseconds: elapsed(), timedOut: true)
+        } catch {
+            return Result(exit: nil, stderr: "\(error)", milliseconds: elapsed())
+        }
+    }
+
+    /// Runs the hooks of `event` that match `name`, together, and merges what they say. `completion` comes on the
+    /// session's queue. The files are read afresh each time, as pi's runtime reads them, off the queue.
+    func fire(_ event: HookEvent, _ extra: [String: JSONValue], name: String? = nil, detail: String? = nil,
+              completion: @escaping (Merged) -> Void) {
+        let catalog = self.catalog, root = self.root, environment = hookEnvironment, queue = features.queue
+        var input: [String: JSONValue] = ["session_id": .string(features.sessionID), "transcript_path": .string(""),
+                                          "cwd": .string(features.cwd), "hook_event_name": .string(event.rawValue)]
+        input.merge(extra) { $1 }
+        let payload = JSONValue.object(input)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let entries = catalog.load(spaceRoots: [root]).entries.filter { entry in
+                entry.runs && entry.hookEvent == event && (name.map { HookMatcher.matches(entry.matcher, agentTool: $0) } ?? true)
+            }
+            var awaited: [HookEntry] = []
+            for entry in entries {
+                if entry.handler.type == "command", let command = entry.handler.command, entry.handler.isAsync {
+                    // Runs in the background; nothing waits for it or reads it.
+                    let timeout = Self.timeout(event, entry.handler)
+                    DispatchQueue.global(qos: .utility).async { _ = Self.run(command, root: root, event: event, input: payload, timeout: timeout, environment: environment) }
+                } else {
+                    awaited.append(entry)
+                }
+            }
+            guard !awaited.isEmpty else { queue.async { completion(Merged()) }; return }
+            let status = awaited.lazy.compactMap { $0.handler.statusMessage }.first { !$0.isEmpty }
+            if let status { queue.async { self?.showWorking(status) } }
+            var results = [Result](repeating: Result(), count: awaited.count)
+            let lock = NSLock()
+            DispatchQueue.concurrentPerform(iterations: awaited.count) { index in
+                let handler = awaited[index].handler
+                let result: Result
+                if handler.type == "command", let command = handler.command {
+                    result = Self.run(command, root: root, event: event, input: payload, timeout: Self.timeout(event, handler), environment: environment)
+                } else {
+                    // An mcp_tool hook needs the agent's MCP tools, which the host doesn't hold.
+                    result = Result(exit: nil, stderr: "mcp_tool hooks need the agent's own MCP tools, which this event doesn't offer")
+                }
+                lock.withLock { results[index] = result }
+            }
+            queue.async {
+                guard let self else { completion(Merged()); return }
+                if status != nil { self.doneWorking() }
+                completion(self.merge(event, awaited, results, detail: detail))
+            }
+        }
+    }
+
+    private func showWorking(_ text: String) {
+        working += 1
+        features.ui(RPCExtensionUIRequest(id: "hook-status", method: "setStatus", statusKey: "shepherd.hook", statusText: text))
+    }
+
+    private func doneWorking() {
+        guard working > 0 else { return }
+        working -= 1
+        if working == 0 { features.ui(RPCExtensionUIRequest(id: "hook-status", method: "setStatus", statusKey: "shepherd.hook", statusText: nil)) }
+    }
+
+    private func merge(_ event: HookEvent, _ entries: [HookEntry], _ results: [Result], detail: String?) -> Merged {
+        var merged = Merged()
+        for (entry, result) in zip(entries, results) {
+            let outcome = Self.interpret(event, result)
+            let command = entry.handler.type == "mcp_tool" ? Self.mcpName(entry.handler) : entry.handler.command ?? ""
+            let ended = result.timedOut ? "timed out" : result.exit.map { "exit \($0)" } ?? "didn't start"
+            let meta = "\(Self.clip(command, 80)) · \(ended) · \(result.milliseconds) ms"
+            let parts = [entry.matcher.isEmpty ? nil : entry.matcher, detail].compactMap { $0 }
+            let rowDetail = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            let name = Self.name(entry.handler)
+            if outcome.failed {
+                let said = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+                merged.rows.append(row("failed", event, entry, content: "A hook failed: \(name) (\(event.rawValue))", detail: rowDetail, meta: meta,
+                                       lines: Array(said.split(separator: "\n").suffix(5).map(String.init))))
+                continue
+            }
+            let said = Merged.Said(entry: entry, reason: outcome.reason, meta: meta, detail: rowDetail)
+            if outcome.block { merged.block = true; merged.reasons.append(said) }
+            if let permission = outcome.permission { merged.permissions.append((permission, said)) }
+            if let input = outcome.updatedInput { merged.updatedInput = input }
+            for context in outcome.contexts {
+                merged.contexts.append(context)
+                merged.rows.append(row("context", event, entry, content: contextText(name, event, context), detail: rowDetail, meta: meta,
+                                       lines: Array(context.split(separator: "\n", omittingEmptySubsequences: false).prefix(5).map(String.init))))
+            }
+            if let message = outcome.systemMessage {
+                merged.rows.append(row("systemMessage", event, entry, content: "\(name): \(message)", detail: rowDetail, meta: meta, lines: [message]))
+            }
+            if outcome.stop { merged.stop = true; if !outcome.stopReason.isEmpty { merged.stopReason = outcome.stopReason } }
+            let visible = outcome.block || outcome.permission != nil || outcome.updatedInput != nil || !outcome.contexts.isEmpty
+                || outcome.systemMessage != nil || outcome.stop
+            // Runs with no visible effect collapse into one row per event and agent run.
+            if !visible, ranThisRun.insert(event).inserted {
+                merged.rows.append(row("ran", event, entry, content: "Hook ran: \(name) (\(event.rawValue))", detail: rowDetail, meta: meta))
+            }
+        }
+        if merged.stop {
+            merged.rows.append(row("systemMessage", event, nil, content: "A hook stopped the agent" + (merged.stopReason.isEmpty ? "." : ": \(merged.stopReason)"),
+                                   lines: merged.stopReason.isEmpty ? [] : [merged.stopReason]))
+        }
+        return merged
+    }
+
+    // MARK: - Events
+
+    func sessionStart() {
+        fire(.sessionStart, ["source": .string("startup")], name: "startup") { [weak self] merged in self?.features.post(merged.rows) }
+    }
+
+    func sessionEnd() {
+        // The thread is gone: what the hooks say goes nowhere, but they run.
+        fire(.sessionEnd, ["reason": .string("other")], name: nil) { _ in }
+    }
+
+    /// `UserPromptSubmit`: the rows go before the message; `handled` when a hook blocked it or stopped the agent.
+    func prompt(_ text: String, completion: @escaping ([KestrelRow], Bool) -> Void) {
+        stopStreak = 0
+        fire(.userPromptSubmit, ["prompt": .string(text)]) { [weak self] merged in
+            guard let self else { completion([], false); return }
+            if merged.block, let said = merged.reasons.first {
+                completion(merged.rows.filter { !$0.isContext } + [self.row("denied", .userPromptSubmit, said.entry,
+                    content: "A hook blocked this message: \(said.reason)", detail: Self.clip(text, 80), meta: said.meta, lines: [said.reason])], true)
+                return
+            }
+            completion(merged.stop ? merged.rows.filter { !$0.isContext } : merged.rows, merged.stop)
+        }
+    }
+
+    struct Verdict {
+        var allowed = true
+        var reason: String?
+        var arguments: JSONValue?
+        var stop = false
+    }
+
+    static func agentName(_ tool: String) -> String { agentNames[tool] ?? tool }
+
+    /// Claude Code's names for a call's input: `file_path` beside `path`.
+    static func claudeInput(_ arguments: JSONValue) -> JSONValue {
+        guard case .object(var fields) = arguments, case .string? = fields["path"], fields["file_path"] == nil else { return arguments }
+        fields["file_path"] = fields["path"]
+        return .object(fields)
+    }
+
+    static func callText(_ tool: String, _ arguments: JSONValue) -> String {
+        let subject = arguments["path"]?.stringValue ?? arguments["file_path"]?.stringValue ?? arguments["command"]?.stringValue
+            ?? arguments["pattern"]?.stringValue ?? arguments["script"]?.stringValue ?? ""
+        return "\(tool) \(subject)".trimmingCharacters(in: .whitespaces)
+    }
+
+    /// `PreToolUse`: allowed, denied (the model reads why), or asked of the person; a hook may change the input.
+    func beforeTool(name tool: String, callID: String, arguments: JSONValue, completion: @escaping (Verdict) -> Void) {
+        let agent = Self.agentName(tool)
+        let call = Self.callText(agent, arguments)
+        let detail = Self.clip(call, 80)
+        fire(.preToolUse, ["tool_name": .string(HookMatcher.claudeName(forAgentTool: agent)), "tool_input": Self.claudeInput(arguments),
+                           "tool_use_id": .string(callID)], name: agent, detail: detail) { [weak self] merged in
+            guard let self else { completion(Verdict()); return }
+            self.permit(merged, detail: detail, call: call) { blocked in
+                var verdict = Verdict()
+                if let blocked { verdict.allowed = false; verdict.reason = blocked; completion(verdict); return }
+                if let updated = merged.updatedInput, case .object(var fields) = arguments {
+                    // Merged over the call's input; a Claude Code `file_path` goes back to the agent's `path`.
+                    var next = updated
+                    if fields["path"] != nil, fields["file_path"] == nil, let path = next["file_path"] {
+                        if path != fields["path"] { next["path"] = path }
+                        next["file_path"] = nil
+                    }
+                    fields.merge(next) { $1 }
+                    verdict.arguments = .object(fields)
+                }
+                if merged.stop {
+                    verdict = Verdict(allowed: false, reason: merged.stopReason.isEmpty ? "A hook stopped the agent." : merged.stopReason, stop: true)
+                }
+                completion(verdict)
+            }
+        }
+    }
+
+    /// One verdict from what the hooks said: any deny blocks; an ask asks the person (no one to answer: deny). Posts the rows.
+    private func permit(_ merged: Merged, detail: String, call: String, completion: @escaping (String?) -> Void) {
+        let decisions = merged.permissions.map(\.decision)
+        if decisions.contains("deny"), let deny = merged.permissions.first(where: { $0.decision == "deny" })?.said {
+            features.post(merged.rows + [row("denied", .preToolUse, deny.entry, content: "A hook denied \(detail): \(deny.reason.isEmpty ? "no reason given" : deny.reason)",
+                                             detail: deny.detail, meta: deny.meta, lines: deny.reason.isEmpty ? [] : [deny.reason])])
+            completion(deny.reason.isEmpty ? "A PreToolUse hook denied this call." : deny.reason)
+            return
+        }
+        guard decisions.contains("ask"), let ask = merged.permissions.first(where: { $0.decision == "ask" })?.said else {
+            features.post(merged.rows)
+            completion(nil)
+            return
+        }
+        let canAsk = !features.unattended
+        let finish: (Bool) -> Void = { [weak self] allowed in
+            guard let self else { return }
+            self.features.post(merged.rows + [self.row("asked", .preToolUse, ask.entry, content: "A hook asked before \(detail): \(allowed ? "allowed once" : "denied")",
+                                                       detail: ask.detail, meta: ask.meta, lines: ask.reason.isEmpty ? [] : [ask.reason])])
+            completion(allowed ? nil : canAsk ? "The person denied this call after a hook asked." : "A hook asked for the person's approval and no one can answer here.")
+        }
+        guard canAsk else { finish(false); return }
+        // The whole call, never clipped: the person sees what they allow.
+        let reason = (ask.reason.isEmpty ? "No reason given." : ask.reason).replacingOccurrences(of: #"\n\s*\n"#, with: "\n", options: .regularExpression)
+        features.openDialog(id: "hook-ask-\(UUID().uuidString)", method: "select", title: "A hook asks before this runs\n\n\(call)\n\n\(reason)\n\n\(ask.entry.file)",
+                            options: ["Deny", "Allow once"]) { answer in finish(answer == .value("Allow once")) }
+    }
+
+    /// `PostToolUse`: a block sends its reason back to the model with the result (`content`); `stop` ends the run.
+    func afterTool(name tool: String, callID: String, arguments: JSONValue, content: String, isError: Bool,
+                   completion: @escaping (String?, Bool) -> Void) {
+        let agent = Self.agentName(tool)
+        let detail = Self.clip(Self.callText(agent, arguments), 80)
+        fire(.postToolUse, ["tool_name": .string(HookMatcher.claudeName(forAgentTool: agent)), "tool_input": Self.claudeInput(arguments),
+                            "tool_response": .object(["content": .string(content), "isError": .bool(isError)]), "tool_use_id": .string(callID)],
+             name: agent, detail: detail) { [weak self] merged in
+            guard let self else { completion(nil, false); return }
+            var rows = merged.rows
+            var replaced: String?
+            if merged.block {
+                let feedback = merged.reasons.map { "PostToolUse hook \(Self.name($0.entry.handler)): \($0.reason)" }.joined(separator: "\n")
+                for said in merged.reasons {
+                    rows.append(self.row("sentBack", .postToolUse, said.entry, content: "A hook sent feedback on \(detail): \(said.reason)",
+                                         detail: said.detail, meta: said.meta, lines: [said.reason]))
+                }
+                replaced = content + "\n\n" + feedback
+            }
+            self.features.post(rows)
+            completion(replaced, merged.stop)
+        }
+    }
+
+    /// `Stop`: a block sends the agent back with its reason, at most three times in a row.
+    func stop(outcome: String, completion: @escaping ([KestrelRow], Bool) -> Void) {
+        guard outcome == "completed" else { completion([], false); return }
+        if stopStreak >= Self.stopSendBackLimit {
+            stopStreak = 0
+            completion([row("systemMessage", .stop, nil, content: "Stop hooks sent the agent back \(Self.stopSendBackLimit) times in a row; it stops here.")], false)
+            return
+        }
+        fire(.stop, ["stop_hook_active": .bool(stopStreak > 0)]) { [weak self] merged in
+            guard let self else { completion([], false); return }
+            guard merged.block, !merged.stop else {
+                self.stopStreak = 0
+                completion(merged.rows, false)
+                return
+            }
+            self.stopStreak += 1
+            let sent = merged.reasons.map { said in
+                self.row("sentBack", .stop, said.entry, content: "A Stop hook (\(Self.name(said.entry.handler))) sent you back:\n\(said.reason)",
+                         meta: said.meta, lines: [said.reason])
+            }
+            completion(merged.rows + sent, true)
+        }
+    }
+
+    /// `Notification`: the agent needs the person (a question, a failed run, a sign-in).
+    func notify(reason: String, message: String) {
+        fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
+            self?.features.post(merged.rows)
+        }
+    }
+
+    func observe(_ event: RPCEvent) {
+        switch event {
+        case .agentStart:
+            ranThisRun = []
+        case .agentEnd(let messages, _):
+            guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }
+            let error = last.errorMessage ?? ""
+            let signedOut = error.range(of: #"\b(401|unauthori[sz]ed|sign(ed)? ?(in|out)|log ?in|oauth|api key|credential|expired token)\b"#,
+                                        options: [.regularExpression, .caseInsensitive]) != nil
+            notify(reason: signedOut ? "signed_out" : "failed", message: Self.clip(error, 200))
+        case .compactionStart(let reason):
+            let trigger = reason == "manual" ? "manual" : "auto"
+            fire(.preCompact, ["trigger": .string(trigger), "custom_instructions": .string("")], name: trigger) { [weak self] merged in self?.features.post(merged.rows) }
+        case .compactionEnd(let reason, let result, _, _, _):
+            guard result != nil else { return }
+            let trigger = reason == "manual" ? "manual" : "auto"
+            fire(.postCompact, ["trigger": .string(trigger)], name: trigger) { [weak self] merged in
+                self?.features.post(merged.rows)
+                self?.fire(.sessionStart, ["source": .string("compact")], name: "compact") { [weak self] merged in self?.features.post(merged.rows) }
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Proposals
+
+    private func damaged() -> String? {
+        do { _ = try settings.read(); return nil } catch { return error.localizedDescription }
+    }
+
+    /// `hook_propose`: tests the hook on a sample event (as the agent's own bash call, which the person's PreToolUse hooks
+    /// see first), then asks the person where to add it.
+    func propose(id: String, arguments: JSONValue, answer: @escaping (String, Bool) -> Void) {
+        let event = arguments["event"]?.stringValue.flatMap(HookEvent.init(rawValue:))
+        let command = arguments["command"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
+        guard !features.unattended else { answer("No one can approve a hook here.", true); return }
+        if let damaged = damaged() {
+            answer("Hook settings are damaged, so no hook was tested or added. \(damaged). Restore the file from a backup or fix its JSON.", true)
+            return
+        }
+        let matcher = arguments["matcher"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let statusMessage = arguments["statusMessage"]?.stringValue.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let timeout = arguments["timeout"]?.doubleValue.flatMap { $0.isFinite && $0 > 0 ? min($0.rounded(), Self.maxTimeout) : nil }
+        let root = self.root
+        let spaceFile = catalog.spaceRoot(forCwd: features.cwd).map { $0 + "/.shepherd/hooks.json" }
+        let macFile = catalog.home + "/.shepherd/hooks.json"
+        beforeTool(name: "bash", callID: id, arguments: .object(["command": .string(command)])) { [weak self] verdict in
+            guard let self else { return }
+            let finishTest: ([String: JSONValue]) -> Void = { test in
+                self.choose(event: event, matcher: matcher, command: command, statusMessage: statusMessage, timeout: timeout,
+                            name: arguments["name"]?.stringValue ?? "", scope: arguments["scope"]?.stringValue == "space" && spaceFile != nil ? "space" : "mac",
+                            spaceFile: spaceFile, macFile: macFile, test: test, id: id, answer: answer)
+            }
+            guard verdict.allowed else {
+                finishTest(["ok": .bool(false), "blocked": .bool(true), "summary": .string("blocked by a PreToolUse hook: \(Self.clip(verdict.reason ?? ""))"),
+                            "exit": .null, "ms": .number(0)])
+                return
+            }
+            if let damaged = self.damaged() {
+                answer("Hook settings are damaged, so no hook was tested or added. \(damaged). Restore the file from a backup or fix its JSON.", true)
+                return
+            }
+            let sample = Self.sample(event, matcher: matcher, given: arguments["sample"], cwd: self.features.cwd, session: self.features.sessionID)
+            let environment = self.hookEnvironment
+            self.features.offQueue({
+                Self.run(command, root: root, event: event, input: sample, timeout: min(timeout ?? 60, 60), environment: environment)
+            }, then: { result in
+                let ok = !result.timedOut && (result.exit == 0 || result.exit == 2)
+                let said = ((result.exit == 2 ? result.stderr : result.stdout.isEmpty ? result.stderr : result.stdout)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first).map(String.init) ?? ""
+                let summary = result.timedOut ? "timed out" : result.exit == nil ? "didn't start: \(Self.clip(result.stderr))"
+                    : "exit \(result.exit!)\(result.exit == 2 ? " (blocks)" : "")\(said.isEmpty ? ", no output" : ": \(Self.clip(said))")"
+                finishTest(["ok": .bool(ok), "summary": .string(summary), "exit": result.exit.map { .number(Double($0)) } ?? .null,
+                            "ms": .number(Double(result.milliseconds))])
+            })
+        }
+    }
+
+    private func choose(event: HookEvent, matcher: String, command: String, statusMessage: String?, timeout: Double?, name: String,
+                        scope: String, spaceFile: String?, macFile: String, test: [String: JSONValue], id: String,
+                        answer: @escaping (String, Bool) -> Void) {
+        let card: JSONValue = .object([
+            "name": .string(name), "event": .string(event.rawValue), "matcher": .string(matcher), "command": .string(command),
+            "statusMessage": statusMessage.map(JSONValue.string) ?? .null, "timeout": timeout.map(JSONValue.number) ?? .null,
+            "scopes": .object(["space": spaceFile.map(JSONValue.string) ?? .null, "mac": .string(macFile)]),
+            "scope": .string(scope), "test": .object(test),
+        ])
+        let options = (spaceFile == nil ? [] : ["Add to this space"]) + ["Add to this Mac", "Not now", Self.editedChoice]
+        let handler = HookHandler.command(command, timeout: timeout, statusMessage: statusMessage)
+        let summary = test["summary"]?.stringValue ?? ""
+        let title = Self.proposalMarker + "\n" + (String(data: (try? JSONEncoder().encode(card)) ?? Data(), encoding: .utf8) ?? "{}")
+        let dialogID = "hook-proposal-" + id
+        features.onCancel(id) { [weak features] in features?.withdrawDialog(id: dialogID) }
+        features.openDialog(id: dialogID, method: "select", title: title, options: options) { [weak self] reply in
+            guard let self else { return }
+            guard case .value(let choice) = reply else { answer("The person didn't add the hook (test: \(summary)).", false); return }
+            if choice == Self.editedChoice {
+                self.features.post([self.row("added", event, nil, content: "Hook added: \(Self.name(handler)) (\(event.rawValue)), edited in Settings",
+                                             detail: "edited in Settings", meta: Self.clip(command, 80))])
+                answer("The person added an edited version of the hook in Settings; it may differ from your proposal (event, matcher or command).", false)
+                return
+            }
+            guard choice == "Add to this space" || choice == "Add to this Mac" else { answer("The person didn't add the hook (test: \(summary)).", false); return }
+            if let damaged = self.damaged() {
+                answer("Hook settings are damaged, so no hook was tested or added. \(damaged). Restore the file from a backup or fix its JSON.", true)
+                return
+            }
+            let file = choice == "Add to this space" ? spaceFile ?? macFile : macFile
+            let writer = HookFileWriter(settings: self.settings)
+            let added: String
+            do { added = try writer.add(HookDraft(event: event.rawValue, matcher: matcher, handler: handler), to: file) } catch {
+                answer("Couldn't add the hook to \(file): \(error)", true)
+                return
+            }
+            var details: [String: JSONValue] = ["kind": .string("added"), "event": .string(event.rawValue), "name": .string(Self.name(handler)),
+                                                "hash": .string(added), "file": .string(file), "meta": .string(Self.clip(command, 80))]
+            if !matcher.isEmpty { details["detail"] = .string(matcher) }
+            self.features.post([KestrelRow(customType: "shepherd.hook", content: "Hook added: \(Self.name(handler)) (\(event.rawValue)) in \(file)",
+                                           details: .object(details), context: false)])
+            let off = (try? self.settings.read().off.contains(added)) == true
+            answer("Added to \(file) for \(event.rawValue)\(matcher.isEmpty ? "" : " (matcher: \(matcher))")."
+                   + (off ? " It is switched off: the person turned this exact hook off earlier, so it won't run until they turn it on in Settings > Hooks." : ""), false)
+        }
+    }
+
+    /// The event a proposal is tested on: the model's sample, else Settings' own (`HookTester.sampleEvent`).
+    static func sample(_ event: HookEvent, matcher: String, given: JSONValue?, cwd: String, session: String) -> JSONValue {
+        var base: [String: JSONValue] = ["session_id": .string(session), "transcript_path": .string(""), "cwd": .string(cwd),
+                                         "hook_event_name": .string(event.rawValue)]
+        if case .object(let fields)? = given {
+            base.merge(fields) { $1 }
+            return .object(base)
+        }
+        let sample = HookTester.sampleEvent(event, cwd: cwd, matcher: matcher)
+        if let data = sample.canonical.data(using: .utf8), case .object(let fields)? = try? JSONDecoder().decode(JSONValue.self, from: data) {
+            base.merge(fields) { $1 }
+        }
+        return .object(base)
+    }
+}
+
+extension KestrelRow {
+    var isContext: Bool { details?["kind"]?.stringValue == "context" }
+}

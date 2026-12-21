@@ -12,6 +12,8 @@
 //   "work N …"  N bash calls (`sleep 1`), one a turn, then "worked": a long first run
 //   propose_title  the namer's request: "Worked fixture title" once it lists the agent's
 //               tool calls (<work>), else "Quick fixture title"
+//   goal continuation  a goal's hidden "Continue work on the entire current goal…" calls goal_finish (met, "all done")
+//               when it is offered
 //   compaction  pi's summarization request (its prompt wraps the conversation in <conversation>)
 //               is answered with a fixed summary
 //   otherwise   "ok"
@@ -43,6 +45,12 @@ const server = http.createServer(async (req, res) => {
     const title = text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
     res.write(chunk({ tool_calls: [{ index: 0, id: "call_title", type: "function",
       function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
+    return finish("tool_calls");
+  }
+  if (text.startsWith("Continue work on the entire current goal") && last.role === "user"
+    && body.tools?.some((tool) => tool.function?.name === "goal_finish")) {
+    res.write(chunk({ tool_calls: [{ index: 0, id: "call_goal_finish", type: "function",
+      function: { name: "goal_finish", arguments: JSON.stringify({ outcome: "met", summary: "all done" }) } }] }));
     return finish("tool_calls");
   }
   if (text.startsWith("composer probe")) {

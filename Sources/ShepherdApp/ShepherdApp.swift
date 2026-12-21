@@ -280,8 +280,9 @@ extension ShepherdHost {
         server.setDesignsServed(settings.designToolEnabled)
         settings.onDesignToolChange = { [weak server] in server?.setDesignsServed($0) }
         let pi = server.pi
-        let compact = { (percent: Int?) in
+        let compact = { [weak server] (percent: Int?) in
             Task.detached(priority: .utility) { try? pi.applyCompactionThreshold(percent: percent) }
+            server?.setCompactionThreshold(percent)
         }
         compact(settings.compactAtPercent)
         settings.onCompactAtChange = { compact($0) }

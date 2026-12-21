@@ -24,6 +24,8 @@ public struct AgentHarnessLaunch: Sendable {
     /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
     /// tools are not among them.
     public var mcp = KestrelMCP.Servers()
+    /// Trimming, compaction, the model's window and who describes pictures (`KestrelLaunch.Context`).
+    public var context = KestrelLaunch.Context()
 
     /// Resolve access in the host. Native tools need the same policy as Pi, but no extension scripts.
     static func tools(for agent: Agent, settings: AgentLaunchSettings, isAutomation: Bool,
@@ -44,6 +46,21 @@ public struct AgentHarnessLaunch: Sendable {
         if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
+        // where a person watches, the goal controller, and a title while the thread's name is open.
+        // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't.
+        let sideChat = agent.sideChatOf != nil
+        if !isAutomation, !sideChat { env[AskExtension.environmentKey] = "1" }
+        env[GoalExtension.environmentKey] = sideChat ? "" : "1"
+        // Settings ▸ Agents ▸ Load rarely used tools on demand (`KestrelDeferred`); a design's agent works from all of them.
+        if settings.deferTools, agent.designID == nil { env["SHEPHERD_DEFER_TOOLS"] = "1" }
+        // Settings ▸ Agents ▸ Image reading model, for when the thread switches to a model that can't view pictures.
+        if !settings.visionModel.isEmpty { env["SHEPHERD_VISION_MODELS"] = settings.visionModel }
+        env["SHEPHERD_GOALS_ENABLED"] = settings.goals && !sideChat ? "1" : "0"
+        if !agent.nameIsFinal {
+            env["SHEPHERD_NEEDS_NAME"] = "1"
+            if !settings.textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = settings.textGenerationModel }
+        }
         if let origin = agent.automationOrigin, let step = origin.loopStep {
             env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
         }
@@ -153,7 +170,7 @@ public struct KestrelHarness: AgentHarness {
                                   instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
                                   socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
                                   promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads,
-                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp)
+                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp, context: launch.context)
     }
 }
 

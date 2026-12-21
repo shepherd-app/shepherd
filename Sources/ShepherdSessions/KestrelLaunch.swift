@@ -133,10 +133,64 @@ public enum KestrelLaunch {
 
     /// Kestrel serving `sessionID` in `cwd`, from a login shell so its tools get the person's PATH and it gets their
     /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
+    /// What a thread's context gets, as pi's context and vision extensions and its compaction setting give it: old tool
+    /// output trimmed (Settings ▸ Agents ▸ Trim old tool output), when it compacts (Compact at), the model's window when
+    /// Shepherd's catalog knows it, and who describes pictures for a model that can't view them (Image reading model).
+    public struct Context: Equatable, Sendable {
+        public var trimToolOutput = false
+        public var compactAtPercent: Int?
+        public var contextWindow: Int?
+        /// `<kestrel provider>:<model>` each, tried in order; empty when the model views pictures itself.
+        public var describers: [String] = []
+        /// A side chat (`/btw`): it reads and searches the thread's folder and changes nothing.
+        public var readOnly = false
+        public init() {}
+    }
+
+    /// A thread's context options for `model` (`provider/id`): Settings' trimming and Compact at, the window Kestrel's
+    /// list (else pi's catalog) gives the model, and, for a model either list says can't view pictures, who describes
+    /// them: Settings ▸ Agents ▸ Image reading model, else (Automatic) the first few models Kestrel can run that view
+    /// them, the small fast ones first.
+    public static func context(model: String?, trimToolOutput: Bool, compactAtPercent: Int?, visionModel: String,
+                               kestrel: ModelListing, catalog: ModelListing, endpointProviders: Set<String> = []) -> Context {
+        var context = Context()
+        context.trimToolOutput = trimToolOutput
+        context.compactAtPercent = compactAtPercent
+        guard let model else { return context }
+        context.contextWindow = (kestrel.contexts?[model] ?? catalog.contexts?[model]).flatMap(window)
+        let blind = kestrel.withoutImages?.contains(model) == true || catalog.withoutImages?.contains(model) == true
+        guard blind else { return context }
+        func describer(_ id: String) -> String? {
+            guard let parsed = try? self.model(id, endpointProviders: endpointProviders) else { return nil }
+            return "\(parsed.provider):\(parsed.id)"
+        }
+        let picked = visionModel.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !picked.isEmpty {
+            context.describers = picked.compactMap(describer)
+            return context
+        }
+        let seeing = kestrel.models.filter { $0 != model && kestrel.withoutImages?.contains($0) != true }
+        let small = ["haiku", "mini", "flash", "nano", "lite"]
+        let ordered = seeing.filter { id in small.contains { id.lowercased().contains($0) } } + seeing.filter { id in !small.contains { id.lowercased().contains($0) } }
+        context.describers = Array(ordered.compactMap(describer).prefix(3))
+        return context
+    }
+
+    /// "200K" or "1M", as model lists write a window, in tokens.
+    static func window(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces).uppercased()
+        guard let last = trimmed.last, let number = Double(trimmed.dropLast()) else { return Int(trimmed) }
+        switch last {
+        case "K": return Int(number * 1000)
+        case "M": return Int(number * 1_000_000)
+        default: return Int(trimmed)
+        }
+    }
+
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
                             instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
-                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], readOnly: Bool = false,
-                            coordinator: Bool = false) -> PiLaunch.Line {
+                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], coordinator: Bool = false,
+                            context: Context = Context()) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -151,15 +205,25 @@ public enum KestrelLaunch {
         for folder in skillDirectories { script += " --skills \(PiLaunch.quoted(folder.path))" }
         for folder in promptDirectories { script += " --prompts \(PiLaunch.quoted(folder.path))" }
         // A side chat (`/btw`) reads and searches, and nothing else: no shell, edits, MCP servers or Shepherd's tools.
-        if readOnly { script += " --read-only" } else {
+        if context.readOnly { script += " --read-only" } else {
             // A Project's coordinator works only through the Project's typed tools, which are the host's (`--no-builtin-tools`).
             if coordinator { script += " --no-builtin-tools" }
             // Shepherd's own tools are the host's, registered over the RPC channel (`ShepherdHostTools`), not an MCP server.
             if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
         }
         // Settings ▸ Tools ▸ MCP servers (`KestrelMCP`): each names its own timeout, and its values by variable only.
-        for server in mcpServers where !readOnly { script += " --mcp \(PiLaunch.quoted(server))" }
+        for server in mcpServers where !context.readOnly { script += " --mcp \(PiLaunch.quoted(server))" }
+        if context.trimToolOutput { script += " --trim-context" }
+        if let window = context.contextWindow { script += " --context-window \(window)" }
+        if let percent = context.compactAtPercent { script += " --compact-at \(percent)" }
+        for describer in context.describers { script += " --describe-images \(PiLaunch.quoted(describer))" }
         return PiLaunch.Line(script: script)
+    }
+
+    static func sideChat(_ context: Context, _ agent: Agent) -> Context {
+        var context = context
+        context.readOnly = agent.sideChatOf != nil
+        return context
     }
 
     /// What a thread is told about Shepherd itself, as the panes extension tells pi's (`shepherd-panes.ts`).
@@ -182,7 +246,7 @@ public enum KestrelLaunch {
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
                                threadsStartThreads: Bool = false, toolEnvironment: [String: String] = [:],
-                               mcp: KestrelMCP.Servers = KestrelMCP.Servers()) throws -> SessionCommand {
+                               mcp: KestrelMCP.Servers = KestrelMCP.Servers(), context: Context = Context()) throws -> SessionCommand {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         // A side chat (`/btw`) is read-only, as pi's (`PiLaunch.agent`'s `readOnly`).
@@ -207,8 +271,8 @@ public enum KestrelLaunch {
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
-                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, readOnly: readOnly,
-                                         coordinator: coordinator).argv,
+                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, coordinator: coordinator,
+                                         context: sideChat(context, agent)).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]

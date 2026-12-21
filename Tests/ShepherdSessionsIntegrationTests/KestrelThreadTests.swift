@@ -467,7 +467,8 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
-    static func launch(pi: PiSetup = .app, environment: [String: String] = [:]) async throws -> KestrelHost {
+    static func launch(pi: PiSetup = .app, environment: [String: String] = [:],
+                       catalog: ModelListing = ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture")) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -492,7 +493,7 @@ struct KestrelHost {
                               // Kestrel keeps tool output and looks for accounts under the home folder: a scratch one.
                               "CFFIXED_USER_HOME": directory.appendingPathComponent("home", isDirectory: true).path,
                               "HOME": directory.appendingPathComponent("home", isDirectory: true).path].merging(environment) { $1 }
-        let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
+        let host = try ScratchServer(dir: directory, modelCatalog: { catalog }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
         return KestrelHost(host: host, engine: engine, project: project, provider: provider, providerInput: input)
@@ -509,8 +510,8 @@ struct KestrelHost {
         NewAgentConfig(spaceID: host.server.state.spaces[0].id, workingDirectory: project.path, model: model, thinking: .off)
     }
 
-    func startThread(model: String = "kestrel:fixture/fixture") async throws -> KestrelThread {
-        let id = try await host.server.startNewAgent(config(model: model), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+    func startThread(model: String = "kestrel:fixture/fixture", launch: AgentLaunchSettings = AgentLaunchSettings()) async throws -> KestrelThread {
+        let id = try await host.server.startNewAgent(config(model: model), launch: launch, defaultServiceTier: .standard)
         return try thread(id)
     }
 
@@ -561,8 +562,8 @@ struct KestrelThread {
 
     func request(_ request: NativeThreadRequest) async throws -> NativeThreadResult { try await pi.request(request) }
 
-    func send(_ text: String, from snapshot: NativeThreadSnapshot) async throws -> NativeThreadResult {
-        try await pi.send(text, from: snapshot)
+    func send(_ text: String, images: [NativeImage]? = nil, from snapshot: NativeThreadSnapshot) async throws -> NativeThreadResult {
+        try await pi.send(text, images: images, from: snapshot)
     }
 
     func snapshot(_ what: String, where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {

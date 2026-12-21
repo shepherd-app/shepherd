@@ -64,6 +64,10 @@ final class RPCSession: @unchecked Sendable {
     var onExit: ((Int32?) -> Void)?
     /// One-shot retry when stdin's queued bytes drain; never called from `send`.
     var onInputDrained: (() -> Void)?
+    /// A harness whose Shepherd features the host runs itself (Kestrel's: `KestrelFeatures`) takes the commands meant for
+    /// them before they are written: true when it took one, which is then never sent. `answer` answers a request's id as
+    /// the harness would, on the session queue.
+    var interceptCommand: ((RPCCommand, _ answer: @escaping (RPCResponse) -> Void) -> Bool)?
 
     /// Same bound as the PTY input queue. Rejected writes are all-or-none.
     static let outputQueueLimit = PTYSession.inputQueueLimit
@@ -328,6 +332,12 @@ final class RPCSession: @unchecked Sendable {
         let interval = Self.signposter.beginInterval("RPC dispatch", id: Self.signposter.makeSignpostID())
         defer { Self.signposter.endInterval("RPC dispatch", interval) }
         guard isAlive, !stdinClosed else { return false }
+        if let intercept = interceptCommand, intercept(command, { [weak self] response in
+            guard let self, let id else { return }
+            var answered = response
+            answered.id = id
+            self.queue.async { self.dispatch(.response(answered)) }
+        }) { return true }
         let line: Data
         do {
             line = try NDJSON.encode(RPCCommandFrame(id: id, command: command))
