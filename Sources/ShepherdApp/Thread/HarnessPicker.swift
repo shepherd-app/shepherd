@@ -108,7 +108,11 @@ final class HarnessPickerState {
     }
 
     /// The picker opens: a new search, on the current model's harness.
+    // A refresh can briefly publish an empty or partial catalog while the popover is open.
+    @ObservationIgnored private var requestedTab: HarnessModelPicker.Tab?
+
     func open(_ picker: HarnessModelPicker?, recent: [String], current: String?) {
+        requestedTab = nil
         self.picker = picker
         self.recent = recent
         self.current = current.flatMap { $0.isEmpty ? nil : $0 }
@@ -121,12 +125,18 @@ final class HarnessPickerState {
         let opening = self.picker == nil
         self.picker = picker
         self.current = current.flatMap { $0.isEmpty ? nil : $0 }
-        if opening || !(picker?.tabs.contains(tab) ?? false) { tab = picker?.openingTab(current: self.current) ?? .harness(.pi) }
+        if let requestedTab, picker?.tabs.contains(requestedTab) == true {
+            tab = requestedTab
+        } else if opening || !(picker?.tabs.contains(tab) ?? false) {
+            tab = picker?.openingTab(current: self.current) ?? .harness(.pi)
+        }
         rebuild()
     }
 
     func choose(tab id: String) {
-        guard let next = Self.tab(id), next != tab || !query.isEmpty else { return }
+        guard let next = Self.tab(id) else { return }
+        requestedTab = next
+        guard next != tab || !query.isEmpty else { return }
         tab = next
         if query.isEmpty { rebuild() } else { query = "" }
     }

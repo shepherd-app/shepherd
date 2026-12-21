@@ -197,6 +197,20 @@ struct ModelPickerTests {
         #expect(state.signIn == HarnessModelPicker.signInRow)
     }
 
+    @MainActor @Test func anEarlyClickSurvivesCatalogReplacementUntilDismissed() {
+        let both = HarnessModelPicker(entries: [.init(id: "a/m"), .init(id: "kestrel:a/m")])
+        let state = HarnessPickerState()
+        state.open(both, recent: [], current: "a/m")
+        state.choose(tab: "harness:kestrel")
+        state.update(nil, current: "a/m")
+        state.update(HarnessModelPicker(entries: [.init(id: "a/m")]), current: "a/m")
+        #expect(state.tab == .harness(.pi))
+        state.update(both, current: "a/m")
+        #expect(state.tab == .harness(.kestrel))
+        state.open(both, recent: [], current: "a/m")
+        #expect(state.tab == .harness(.pi))
+    }
+
     @MainActor @Test func typingRederivesTheListAcrossHarnesses() {
         let state = HarnessPickerState(Self.harnesses, recent: [], current: nil)
         state.query = "gpt"
