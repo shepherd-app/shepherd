@@ -451,6 +451,23 @@ extension SessionServer {
         }
         executionSending.insert(receipt.key)
         let generation = thread.generation
+        let picked = assignment.model.map(AgentEngine.parse)
+        if let picked, let agent = store.state.agents.first(where: { $0.id == agentID }) {
+            let change = NativeThreadRequest.setModel(expectedSessionID: session, generation: generation,
+                operationID: UUID(), model: picked.engine.rawValue + ":" + picked.model)
+            guard routeHarnessChange(change, agent: agent, projectReplay: true, reply: { result in
+                self.executionSending.remove(receipt.key)
+                if case .failure(_, let message) = result {
+                    self.executionEvent(receipt.key) { r in
+                        guard r.phase == .reserved else { return }
+                        r.phase = .failed; r.outcome = Self.executionText(message)
+                    }
+                } else {
+                    // Only the new generation may reserve a send, and it must independently prove the predecessor.
+                    self.executionReady(agentID: agentID)
+                }
+            }) != nil else { return }
+        }
         saveExecution(receipt.key, change: { current in
             guard var r = current, r.phase == .reserved else { throw LogicalProjectsError("execution_cancelled", "Reservation revoked.") }
             r.phase = .sendReserved; r.sessionID = session; r.generation = generation
@@ -499,7 +516,7 @@ extension SessionServer {
                     }
                 } else { send() }
             }
-            if let model = assignment.model, model != thread.model {
+            if let model = picked?.model, model != thread.model {
                 thread.handle(.setModel(expectedSessionID: session, generation: generation, operationID: UUID(), model: model)) { result in
                     if case .accepted = result { withThinking() } else { failConfiguration(result) }
                 }
@@ -630,6 +647,7 @@ extension SessionServer {
 
     func executionExited(agentID: AgentID, stopped: Bool = true) {
         for receipt in store.state.projectExecutions where receipt.assignment?.reservedWorkerID == agentID && receipt.phase.active {
+            if handingOff.contains(agentID), receipt.phase == .reserved, executionSending.contains(receipt.key) { continue }
             executionEvent(receipt.key) { r in
                 let helpersUnknown = self.projectChildScope(r).map { self.projectChildAdmitted.contains($0) && !self.projectChildStopped.contains($0) } ?? false
                 r.phase = r.phase == .interruptPending && stopped && !helpersUnknown ? .cancelled : .unknown

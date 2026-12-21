@@ -3405,6 +3405,10 @@ public final class SessionServer: @unchecked Sendable {
             thread.pushRunArmed = true
             thread.pushAwaitingStart = !thread.running
         }
+        // Same-harness native picks also belong to the Project. Internal preference replay bypasses this entry point.
+        let projectPick: ProjectModelPick?
+        if case .setModel(_, _, _, let model) = request { projectPick = projectModelPick(agentID, model: (agent.engine ?? .pi).qualified(model)) }
+        else { projectPick = nil }
         // A person's send while pi starts is held by the thread and goes once pi serves (`RPCThreadState.holdSend`).
         thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs, holdsSendsWhileStarting: true,
                       recoveryBinding: CheckpointRecoveryBinding(agentID: agentID, spaceID: agent.spaceID, tabID: agent.tabID, paneID: paneID),
@@ -3428,6 +3432,17 @@ public final class SessionServer: @unchecked Sendable {
                 self?.pushToBrowserOwner(agentID, .handBack(agentID: agentID))
             }
             if case .retry = request, case .accepted = result { self?.noteAgentSend(agentID) }
+            if let self, let projectPick, case .accepted = result {
+                Task {
+                    do {
+                        try await self.saveProjectModelPick(projectPick)
+                        self.queue.async { completion(.result(result)) }
+                    } catch {
+                        self.queue.async { completion(.result(.failure(code: "project_model", message: "Could not save the Project's model: \(error)"))) }
+                    }
+                }
+                return
+            }
             completion(.result(result))
             if case .queue = request, case .accepted = result { self?.projectRuntimeReady(agentID: agentID) }
         }
@@ -6791,6 +6806,8 @@ public final class SessionServer: @unchecked Sendable {
                 let result: Result<Project, Error>
                 do { result = .success(try await self.projectTool(agentID: agentID, projectID: projectID, expectedRevision: revision, request: request, responseGrant: responseGrant)) }
                 catch { result = .failure(error) }
+                // Catalog discovery may launch a process. Keep it off the queue, before revalidating the reply.
+                let models = (try? result.get().coordinatorAgentID) == agentID ? self.projectModelListing().models : []
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
                     switch result {
@@ -6804,8 +6821,6 @@ public final class SessionServer: @unchecked Sendable {
                         // Coordinators can discover owner-local Spaces before linking them. Workers only see linked Spaces.
                         let discovery = project.coordinatorAgentID == agentID && request == .read
                         let spaces = self.store.state.spaces.filter { space in !space.hidden && (discovery || project.linkedSpaces.contains { $0.spaceID == space.id && $0.destination == .local }) }
-                        // Only the coordinator chooses a task's model, so only its replies carry the owner's model list.
-                        let models = project.coordinatorAgentID == agentID ? self.modelListing().models : []
                         // The other Macs it may place work on, as the owner's app reaches them now: their exact references and Spaces
                         // are what assign admits, so the coordinator copies them and never infers a host or maps a path.
                         let hosts = discovery ? self.appExecutors.filter { $0.reference != .local
@@ -6894,7 +6909,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             client.childrenAgentID = agentID
             client.projectChildScopes = projectScopes == true
-            if client.projectChildScopes, let thread = rpcThread(forAgent: agentID), !thread.piBusy,
+            if client.projectChildScopes, !handingOff.contains(agentID), let thread = rpcThread(forAgent: agentID), !thread.piBusy,
                currentProjectChildScope[agentID] != nil {
                 // Reconnecting reads controller completion, never restarts work or retries Stop.
                 projectWorkerSettled(agentID: agentID)
@@ -12089,7 +12104,8 @@ public final class SessionServer: @unchecked Sendable {
                 sendPush(agentID: agent, kind: .error,
                     preview: thread.pushAwaitingStart ? nil : thread.turnFailure?.message)
             }
-            projectRuntimeExited(agentID: agent)
+            // A planned engine replacement is not a worker failure or an uncertain coordinator delivery.
+            if !handingOff.contains(agent) { projectRuntimeExited(agentID: agent) }
             executionExited(agentID: agent)
             designMergeAgentExited(agentID: agent)
             changes.agentEnded(agent)
@@ -12659,7 +12675,8 @@ public final class SessionServer: @unchecked Sendable {
         guard let id = recoveryAgentID(sessionID: sessionID) else { return }
         do {
             guard allowsAgentRecovery(id, thread: thread), var checkpoint = thread.recoveryAtLaunch,
-                  checkpoint.sessionID == thread.piSessionID else {
+                  checkpoint.sessionID == thread.piSessionID,
+                  !handingOff.contains(id) || admitProjectHandOff(id, thread: thread) else {
                 try agentRecovery.save(nil, for: id)
                 restored = true
                 return
