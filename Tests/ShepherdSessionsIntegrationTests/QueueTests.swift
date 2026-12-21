@@ -224,6 +224,41 @@ struct QueueTests {
         #expect(pi.stdin("prompt").count == 5)
     }
 
+    @Test func onlyWithdrawingTheLastMessageReleasesTheParentWait() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let first = UUID(), second = UUID()
+        _ = try await pi.send("first", operationID: first, from: running)
+        let children = try ExtensionClient(path: h.socketPath)
+        try children.send(.helloChildren(agentID: pi.agent.id))
+        #expect(try await children.reply() == .parentInput())
+        _ = try await pi.send("second", operationID: second, from: running)
+        #expect(try await children.reply() == .parentInput())
+        #expect(try await pi.queue(.delete(id: first), from: running).failureCode == nil)
+        _ = try await pi.send("third", from: running)
+        #expect(try await children.reply() == .parentInput(), "the partial deletion must not send false")
+        #expect(try await pi.queue(.clear, from: running).failureCode == nil)
+        #expect(try await children.reply() == .parentInput(waiting: false))
+        #expect(try await pi.queue(.restore(ids: [second], index: 0), from: running).failureCode == nil)
+        #expect(try await children.reply() == .parentInput())
+        children.closeConnection()
+        #expect(try await pi.queue(.delete(id: second), from: running).failureCode == nil)
+        let reconnected = try ExtensionClient(path: h.socketPath)
+        try reconnected.send(.helloChildren(agentID: pi.agent.id))
+        #expect(try await reconnected.reply() == .parentInput(waiting: false))
+
+        _ = try await pi.send("tools:1 next turn", from: running)
+        #expect(try await reconnected.reply() == .parentInput())
+        pi.finishTool(1)
+        let next = try await pi.snapshot("the queued turn to run") {
+            $0.running && $0.queue?.items.isEmpty == true && $0.provisional.contains { $0.toolCallID == "call_q2" && $0.status == "running" }
+        }
+        _ = try await pi.send("another follow-up", from: next)
+        #expect(try await reconnected.reply() == .parentInput(), "dispatch must not send a withdrawal first")
+    }
+
     @Test func queuedSubagentStartsWithoutInterruptingTheParentAndKeepsImages() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -255,6 +290,7 @@ struct QueueTests {
             try children.send(.childCommandResult(id: id, error: nil))
             #expect(try await result == .accepted(operationID: operation))
         }
+        #expect(try await children.reply() == .parentInput(waiting: false))
         #expect(try await pi.request(request) == .accepted(operationID: operation))
         let launched = try await pi.snapshot { $0.queue?.items.isEmpty == true }
         #expect(launched.running && prompts(pi) == ["tools:1 build"] && pi.stdin("abort").isEmpty)
@@ -317,6 +353,7 @@ struct QueueTests {
         try reconnected.send(.helloChildren(agentID: pi.agent.id))
         try reconnected.send(.setAgentChildren(agentID: pi.agent.id, children: [ChildRun(runID: "reconnected", label: "Ready", state: "complete")]))
         _ = try await pi.snapshot { $0.subagents?.first?.runID == "reconnected" }
+        #expect(try await reconnected.reply() == .parentInput())
         do {
             async let result = pi.queue(.subagent(id: queuedID), from: running)
             guard case .childStart(let id, let requestID, _, _) = try await reconnected.reply() else { Issue.record("expected retry"); return }
@@ -1229,6 +1266,7 @@ struct QueueStoreTests {
         try children.send(.helloChildren(agentID: pi.agent.id))
         try children.send(.setAgentChildren(agentID: pi.agent.id, children: [ChildRun(runID: "ready", label: "Ready", state: "complete")]))
         try await remoteSnapshot(pi, children: true)
+        #expect(try await children.reply() == .parentInput())
         let launch = Task { await store.runQueuedInSubagent(queued) }
         guard case .childStart(let id, let requestID, _, _) = try await children.reply() else { Issue.record("expected remote childStart"); return }
         #expect(requestID == queued.uuidString && store.queue.map(\.id) == [queued])

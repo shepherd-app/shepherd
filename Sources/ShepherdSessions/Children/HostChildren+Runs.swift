@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 extension HostChildren {
     // MARK: - Records
@@ -185,7 +186,7 @@ extension HostChildren {
     /// The helpers this parent's conversation started before, as the pi runtime restores them at session start: settled
     /// ones as they were, and one that was running when the host last stopped as stopped, to be resumed explicitly.
     func restore() {
-        guard let data = FileManager.default.contents(atPath: index.path) else { return }
+        let data = FileManager.default.contents(atPath: index.path) ?? Data()
         let entries = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         lock.withLock {
             for entry in entries where entry["kind"] as? String == "dropped" {
@@ -209,6 +210,7 @@ extension HostChildren {
                 run.skills = data["skills"] as? [String] ?? []
                 run.extensions = data["extensions"] as? [String] ?? []
                 run.workflowID = data["workflowId"] as? String
+                run.queueRequestID = data["queueRequestID"] as? String
                 run.toolCallID = data["toolCallID"] as? String
                 run.stepIndex = data["stepIndex"] as? Int
                 run.projectScope = (data["projectScope"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
@@ -251,6 +253,7 @@ extension HostChildren {
                     save(run)
                 }
             }
+            restoreNotices()
         }
         publish()
     }
@@ -277,20 +280,27 @@ extension HostChildren {
             throw Failure("Child has an interrupted writer lease at \(lease.path). Verify the old process has exited before removing that lease directory; automatic crash recovery is disabled.")
         }
         run.token = UUID().uuidString.lowercased()
-        writeLease(run, pid: getpid())
+        do { try writeLease(run, pid: getpid()) }
+        catch {
+            run.token = nil
+            rmdir(lease.path)
+            throw error
+        }
     }
 
-    func writeLease(_ run: Run, pid: Int32) {
-        let data = (try? JSONSerialization.data(withJSONObject: ["pid": Int(pid), "token": run.token ?? ""])) ?? Data()
-        try? PiHome.write(data, to: run.dir.appendingPathComponent("writer/owner.json"), mode: 0o600)
+    func writeLease(_ run: Run, pid: Int32) throws {
+        guard let token = run.token else { throw Failure("No writer lease") }
+        let data = try JSONSerialization.data(withJSONObject: ["pid": Int(pid), "token": token])
+        try PiHome.write(data, to: run.dir.appendingPathComponent("writer/owner.json"), mode: 0o600)
     }
 
     func releaseWriter(_ run: Run) {
         let lease = run.dir.appendingPathComponent("writer/owner.json")
-        if let data = FileManager.default.contents(atPath: lease.path) {
-            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object["token"] as? String == run.token else { return }
-            unlink(lease.path)
-        }
+        guard let token = run.token else { return }
+        run.token = nil
+        guard let data = FileManager.default.contents(atPath: lease.path),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              object["token"] as? String == token, unlink(lease.path) == 0 else { return }
         rmdir(run.dir.appendingPathComponent("writer").path)
     }
 
@@ -298,23 +308,31 @@ extension HostChildren {
 
     /// One command to the helper, answered by its `response`; throws its error, or a timeout.
     @discardableResult
-    func command(_ run: Run, _ type: String, _ fields: [String: Any] = [:], timeout: TimeInterval = 10) throws -> [String: Any]? {
+    func command(_ run: Run, _ type: String, _ fields: [String: Any] = [:], timeout: TimeInterval = 10, expected: ChildGate? = nil,
+                 resuming question: String? = nil) throws -> [String: Any]? {
         let id = UUID().uuidString.lowercased()
         let gate = ChildGate()
         let process: ChildProcess = try lock.withLock {
-            guard let process = run.process, !run.exited else { throw Failure("Child is not running") }
+            guard expected == nil || run.closed === expected, let process = run.process, !run.exited,
+                  !run.cancelled || type == "clear_queue" || type == "abort" else { throw Failure("Child is not running") }
             guard run.waiting.count < 20 else { throw Failure("Child command queue is full") }
+            if let question {
+                try checkQuestion(run, question)
+                run.resumePrompt = (id, question)
+            }
             run.waiting[id] = (gate, nil)
             return process
         }
         var frame = fields
         frame["id"] = id
         frame["type"] = type
-        guard process.send(frame) else {
+        let deadline = DispatchTime.now() + timeout
+        guard process.send(frame, timeout: min(timeout, 2)) else {
             lock.withLock { run.waiting[id] = nil }
             throw Failure("Child is not running")
         }
-        let arrived = gate.wait(timeout: timeout)
+        let remaining = Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)
+        let arrived = gate.wait(timeout: max(0, remaining / 1e9))
         let result = lock.withLock { run.waiting.removeValue(forKey: id)?.result }
         guard arrived, let result else { throw Failure("Child \(type) acknowledgement timed out") }
         switch result {
@@ -326,31 +344,33 @@ extension HostChildren {
     func cancel(_ run: Run, reason: String = "Cancelled") { stop(run, reason: reason, sweep: true) }
 
     /// Stops the helper's process (asking first, then signals) and waits for it to close.
-    func stop(_ run: Run, reason: String = "Cancelled", sweep: Bool = false) {
+    func stop(_ run: Run, reason: String = "Cancelled", sweep: Bool = false, expected: ChildGate? = nil) {
         let gate: ChildGate? = lock.withLock {
+            let closed = run.closed
+            guard expected == nil || expected === closed else { return nil }
             if let stopping = run.stopping { return stopping }
-            guard run.process != nil else {
-                if run.preparing { run.cancelled = true }
-                return nil
+            if run.preparing {
+                run.cancelled = true; run.error = reason
+                return closed
             }
+            guard let process = run.process else { return nil }
             run.cancelled = true; run.paused = false; run.error = reason; run.state = "running"
             let gate = ChildGate()
             run.stopping = gate
             let attempt = run.attempt
             Thread.detachNewThread { [weak self] in
                 guard let self else { return }
-                _ = try? self.command(run, "clear_queue", timeout: 0.5)
-                _ = try? self.command(run, "abort", timeout: 1)
-                let process = self.lock.withLock { run.exited ? nil : run.process }
-                if let process {
+                _ = try? self.command(run, "clear_queue", timeout: 0.5, expected: closed)
+                _ = try? self.command(run, "abort", timeout: 1, expected: closed)
+                if process.process.isRunning {
                     for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
                     process.signal(SIGTERM)
-                    if !run.closed.wait(timeout: 0.5) {
+                    if !closed.wait(timeout: 0.5), process.process.isRunning {
                         for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
                         process.signal(SIGKILL)
                     }
                 }
-                run.closed.wait()
+                closed.wait()
                 if sweep, let attempt { self.host.sweep(attempt) }
                 gate.open()
             }
@@ -365,6 +385,7 @@ extension HostChildren {
             guard run.process == nil, run.needsReply else { return }
             if sweep, !run.cancelled, let attempt = run.attempt { host.sweep(attempt) }
             run.needsReply = false; run.questionID = nil; run.questionText = nil; run.questionShort = nil; run.questionOptions = nil
+            run.pendingAnswer = nil; run.questionNotified = false
             run.state = "stopped"; run.error = "Cancelled"; run.endedAt = run.endedAt ?? Self.now()
             dropNotice(run.id)
             save(run)
@@ -383,9 +404,9 @@ extension HostChildren {
         return idle ? "\(body)\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named." : body
     }
 
-    func finish(_ run: Run, code: Int32?, signal: Int32?) {
+    func finish(_ run: Run, code: Int32?, signal: Int32?, expected: ChildGate? = nil) {
         lock.withLock {
-            guard !run.exited else { return }
+            guard !run.exited, expected == nil || run.closed === expected else { return }
             run.exited = true
             run.drainTimer?.cancel()
             run.exitCode = code
@@ -402,47 +423,61 @@ extension HostChildren {
                 run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited")))
                 waiter.gate.open()
             }
-            run.endedAt = Self.now(); run.currentTool = nil; run.paused = false
+            run.endedAt = Self.now(); run.currentTool = nil; run.runningTools = []; run.paused = false
+            let unconsumed = run.pendingAnswer != nil || run.resumePrompt != nil
+            run.pendingAnswer = nil; run.resumePrompt = nil
             if run.lastActivity?["kind"] as? String == "running" { run.lastActivity?["kind"] = "tool" }
-            releaseWriter(run)
             run.process = nil
             for call in run.relays.values { call.cancel() }
             run.relays = [:]
             save(run)
+            releaseWriter(run)
             run.closed.open()
-            let notice = "\(run.state)\n\(noticeBody(run))\nSession: \(run.sessionFile)"
-            if run.state == "complete" && run.needsReply && run.questionNotified { return }
-            notify(run, notice)
+            if run.needsReply {
+                // A failure must not replace the question with a result. A steer the harness never
+                // consumed needs another invitation to answer, even if the parent saw the first one.
+                if unconsumed || !run.questionNotified { notifyQuestion(run) }
+                return
+            }
+            notify(run, "\(run.state)\n\(noticeBody(run))\nSession: \(run.sessionFile)")
         }
     }
 
     /// One frame from a helper (the pi runtime's `receive`).
-    func receive(_ run: Run, _ event: [String: Any]) {
+    func receive(_ run: Run, _ event: [String: Any], expected: ChildGate? = nil) {
         lock.withLock {
-            guard !run.exited else { return }
+            let closed = run.closed
+            guard !run.exited, expected == nil || expected === closed else { return }
             run.lastOutputAt = Self.now()
             switch event["type"] as? String {
             case "response":
                 guard let id = event["id"] as? String, let waiter = run.waiting[id] else { return }
                 let result: Result<[String: Any]?, Failure> = event["success"] as? Bool == true
                     ? .success(event["data"] as? [String: Any]) : .failure(Failure(Self.clip(event["error"] as? String ?? "failed")))
+                if let prompt = run.resumePrompt, prompt.command == id {
+                    run.resumePrompt = nil
+                    if case .success = result { clearQuestion(run, matching: prompt.question) }
+                }
                 run.waiting[id] = (waiter.gate, result)
                 waiter.gate.open()
             case "tool_execution_start":
                 let name = Self.clip(event["toolName"] as? String, 160)
                 run.currentTool = name; run.latestTool = name
                 let args = event["args"] as? [String: Any]
-                if let id = event["toolCallId"] as? String { run.toolArgs[id] = args ?? [:] }
+                let id = event["toolCallId"] as? String ?? ""
                 var activity: [String: Any] = ["kind": "running", "tool": Self.clip(event["toolName"] as? String, 80), "at": Self.now()]
                 activity["preview"] = Self.toolPreview(args)
+                if !id.isEmpty { run.runningTools.removeAll { $0.id == id } }
+                run.runningTools.append((id, name, args ?? [:], activity))
                 run.lastActivity = activity
                 saveSoon(run)
             case "tool_execution_end":
-                run.currentTool = nil
                 run.toolCalls += 1
                 let id = event["toolCallId"] as? String ?? ""
-                let args = run.toolArgs.removeValue(forKey: id)
                 let name = event["toolName"] as? String ?? ""
+                let index = run.runningTools.firstIndex { $0.id == id && (!id.isEmpty || $0.name == name) }
+                let args = index.map { run.runningTools.remove(at: $0).args }
+                run.currentTool = run.runningTools.last?.name
                 let result = event["result"] as? [String: Any]
                 let text = (result?["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
                 let isError = event["isError"] as? Bool == true
@@ -458,28 +493,34 @@ extension HostChildren {
                 var activity: [String: Any] = ["kind": "tool", "tool": Self.clip(name, 80), "at": Self.now()]
                 activity["preview"] = Self.toolPreview(args, text)
                 if let diff { activity["diff"] = ["added": diff.added, "removed": diff.removed] }
-                run.lastActivity = activity
-                if name == "shepherd_parent_message" {
+                run.lastActivity = run.runningTools.last?.activity ?? activity
+                if name == "shepherd_parent_message", !isError, !run.cancelled {
                     // pi carries the record as the result's details; a harness that has none, as its text.
                     let details = (result?["details"] as? [String: Any])
                         ?? (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
                     if let message = details?["shepherdParentMessage"] as? String {
-                        run.needsReply = details?["needsReply"] as? Bool == true
-                        run.questionID = run.needsReply ? "\(run.attempt ?? "")/\(id)" : nil
-                        run.questionOptions = run.needsReply ? (details?["options"] as? [Any])?.compactMap { $0 as? String }.prefix(6).map { $0 } : nil
                         run.output = Self.clip(message)
-                        run.questionText = run.needsReply ? Self.clip(run.output, 600) : nil
-                        run.questionShort = run.needsReply ? Self.shortReason(details?["short"]) : nil
-                        if run.needsReply {
+                        if details?["needsReply"] as? Bool == true {
+                            run.needsReply = true
+                            run.pendingAnswer = nil
+                            run.questionID = "\(run.attempt ?? "")/\(id.isEmpty ? UUID().uuidString : id)"
+                            run.questionOptions = (details?["options"] as? [Any])?.compactMap { $0 as? String }.prefix(6).map { $0 }
+                            run.questionText = Self.clip(run.output, 600)
+                            run.questionShort = Self.shortReason(details?["short"])
                             run.questionNotified = true
                             notifyQuestion(run)
                         }
                     }
                     save(run)
                 } else { saveSoon(run) }
-            case "message_end":
-                guard let message = event["message"] as? [String: Any], message["role"] as? String == "assistant" else { return }
-                let text = (message["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+            case "message_start", "message_end":
+                guard let message = event["message"] as? [String: Any] else { return }
+                let text = message["content"] as? String ?? (message["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                if message["role"] as? String == "user", let answer = run.pendingAnswer, answer.message == text {
+                    clearQuestion(run, matching: answer.question)
+                    return
+                }
+                guard event["type"] as? String == "message_end", message["role"] as? String == "assistant" else { return }
                 let stop = message["stopReason"] as? String
                 if !text.isEmpty || !["error", "aborted"].contains(stop ?? "") { run.output = Self.clip(text) }
                 if !run.cancelled {
@@ -490,10 +531,13 @@ extension HostChildren {
                 if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Double { run.tokens += Int(total) }
                 else if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Int { run.tokens += total }
                 Thread.detachNewThread { [weak self] in
-                    guard let self, let stats = try? self.command(run, "get_session_stats", timeout: 2),
+                    guard let self, let stats = try? self.command(run, "get_session_stats", timeout: 2, expected: closed),
                           let percent = (stats["contextUsage"] as? [String: Any])?["percent"] as? Double, percent.isFinite else { return }
-                    self.lock.withLock { run.contextPercent = percent }
-                    self.saveSoon(run)
+                    self.lock.withLock {
+                        guard run.closed === closed, !run.exited else { return }
+                        run.contextPercent = percent
+                        self.saveSoon(run)
+                    }
                 }
                 save(run)
             case "extension_ui_request":
@@ -508,10 +552,11 @@ extension HostChildren {
                     // A design tool its profile listed, relayed through this parent (`HostChildren+DesignRelay`).
                     serveRelay(run, event)
                 } else if ["select", "confirm", "input", "editor"].contains(method ?? "") {
-                    run.process?.send(["type": "extension_ui_response", "id": event["id"] ?? "", "cancelled": true])
                     let title = Self.clip(event["title"] as? String, 200)
-                    Thread.detachNewThread { [weak self] in
-                        self?.stop(run, reason: "Child requested unsupported human interaction (\(method!)): \(title). \(Self.uiRefusal)")
+                    let id = event["id"] as? String ?? ""
+                    Thread.detachNewThread { [weak self, weak process = run.process] in
+                        process?.send(["type": "extension_ui_response", "id": id, "cancelled": true], timeout: 0.25)
+                        self?.stop(run, reason: "Child requested unsupported human interaction (\(method!)): \(title). \(Self.uiRefusal)", expected: closed)
                     }
                 }
             case "tool_request":
@@ -527,7 +572,7 @@ extension HostChildren {
                 // EOF shuts RPC down and flushes its session. Resume only after it exits.
                 run.process?.closeInput()
                 let drain = DispatchWorkItem { [weak self] in
-                    Thread.detachNewThread { self?.stop(run, reason: "Child did not exit after settlement") }
+                    Thread.detachNewThread { self?.stop(run, reason: "Child did not exit after settlement", expected: closed) }
                 }
                 run.drainTimer = drain
                 DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: drain)
@@ -539,7 +584,13 @@ extension HostChildren {
 
     /// A busy helper's tool starts and ends save at most every 250 ms; transitions and questions save at once.
     func saveSoon(_ run: Run) {
-        ticks.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.save(run) }
+        let closed = run.closed
+        ticks.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.lock.withLock {
+                guard run.closed === closed, !run.exited else { return }
+                self?.save(run)
+            }
+        }
     }
 
     // MARK: - Notices to the parent
@@ -560,33 +611,126 @@ extension HostChildren {
 
     func enqueueNotice(_ id: String, _ content: String, wake: Bool = true, question: Bool = false) {
         lock.withLock {
+            guard active else { return }
             if pending[id] == nil { pendingOrder.append(id) }
-            pending[id] = Notice(content: content, wake: wake, question: question)
+            pending[id] = Notice(id: id, token: UUID(), attempt: runs[id]?.attempt, queuedAt: Self.now(),
+                                 content: content, wake: wake, question: question)
+            checkpointNotices()
         }
         ticks.async { [weak self] in self?.flushNotices() }
     }
 
     func dropNotice(_ id: String) {
         lock.withLock {
-            pending.removeValue(forKey: id)
+            guard pending.removeValue(forKey: id) != nil else { return }
             pendingOrder.removeAll { $0 == id }
+            checkpointNotices()
         }
     }
 
-    /// Everything waiting, delivered together while the parent is idle, the instructions for its questions said once.
-    func flushNotices() {
-        let delivery: (String, Bool)? = lock.withLock {
-            guard active, !parentWorking, !parentInterrupted, !pending.isEmpty else { return nil }
-            let notices = pendingOrder.compactMap { pending[$0] }
-            let content = notices.map(\.content).joined(separator: "\n\n") + (notices.contains { $0.question } ? "\n\n\(Self.parentQuestionGuide)" : "")
-            let trigger = !userInputWaiting && notices.contains { $0.wake }
-            if trigger { noteContinuation(pendingOrder.filter { pending[$0]?.wake == true }) }
-            pending.removeAll(); pendingOrder.removeAll()
-            if trigger { parentWorking = true }
-            return (content, trigger)
+    static func compose(_ notices: [Notice]) -> String {
+        notices.map(\.content).joined(separator: "\n\n") + (notices.contains { $0.question } ? "\n\n\(parentQuestionGuide)" : "")
+    }
+
+    func continuationNotices(forNewInput: Bool = false) -> [Notice] {
+        lock.withLock {
+            guard active, !sending, forNewInput || (parentWorking && !parentInterrupted && !userInputWaiting) else { return [] }
+            return pendingOrder.compactMap { pending[$0] }.filter { !$0.uncertain }
         }
-        guard let (content, trigger) = delivery else { return }
-        if !host.deliver(content, trigger) { lock.withLock { if trigger { parentWorking = false } } }
+    }
+
+    private func acceptedAtBoundary(_ message: RPCMessage) {
+        guard case .array(let receipts) = message.details?["childReceipts"] else { return }
+        let tokens = Set(receipts.compactMap(\.stringValue))
+        lock.withLock {
+            let accepted = pendingOrder.filter { id in
+                guard let notice = pending[id] else { return false }
+                return tokens.contains(notice.token.uuidString)
+            }
+            guard !accepted.isEmpty else { return }
+            noteContinuation(accepted)
+            for id in accepted { pending[id] = nil }
+            pendingOrder.removeAll { pending[$0] == nil }
+            checkpointNotices()
+        }
+    }
+
+    /// A session-local outbox. Serialize replacements off the server queue; never revive a Project activation.
+    private var noticesFile: URL { configuration.root.appendingPathComponent("host-\(configuration.owner).notices.json") }
+
+    private func checkpointNotices() {
+        guard active, !configuration.projectWorker else { return }
+        let notices = pendingOrder.compactMap { pending[$0] }
+        if let replacement = Self.runtime(for: configuration.agentID.rawValue), replacement !== self { return }
+        Self.noticeIO.async { [self] in
+            do {
+                // An empty workflow can post before the first helper creates its directory.
+                try FileManager.default.createDirectory(at: configuration.root, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                try PiHome.write(JSONEncoder().encode(notices), to: noticesFile, mode: 0o600)
+            } catch {
+                ShepherdLog.warning("Cannot persist \(notices.count) pending child notices")
+            }
+        }
+    }
+
+    private func restoreNotices() {
+        guard active, !configuration.projectWorker, let data = try? Data(contentsOf: noticesFile),
+              let notices = try? JSONDecoder().decode([Notice].self, from: data) else { return }
+        for var notice in notices where pending[notice.id] == nil {
+            if let attempt = notice.attempt {
+                guard let run = runs[notice.id], run.attempt == attempt, !notice.question || run.needsReply else { continue }
+            }
+            // Recovery supplies context only. Never restart a turn or repeat side effects on launch.
+            notice.wake = false
+            notice.uncertain = false
+            pendingOrder.append(notice.id)
+            pending[notice.id] = notice
+        }
+        if !pending.isEmpty { ticks.async { [weak self] in self?.flushNotices() } }
+    }
+
+    /// One batch in flight. A new attempt or a question can replace an entry before its acknowledgement arrives.
+    func flushNotices() {
+        let batch: ([Notice], Int)? = lock.withLock {
+            guard active, !sending, !parentWorking, !parentCompacting, !parentInterrupted, !userInputWaiting else { return nil }
+            let notices = pendingOrder.compactMap { pending[$0] }.filter { !$0.uncertain }
+            guard !notices.isEmpty else { return nil }
+            sending = true
+            return (notices, parentGeneration)
+        }
+        guard let (notices, generation) = batch else { return }
+        let content = Self.compose(notices)
+        let trigger = notices.contains { $0.wake }
+        host.deliver(content, trigger) { [weak self] result in
+            guard let self else { return }
+            self.lock.withLock {
+                self.sending = false
+                guard self.active else { return }
+                if case .rejected = result {
+                    let delay = self.retryDelay
+                    self.retryDelay = min(5, delay * 2)
+                    self.ticks.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flushNotices() }
+                    return
+                }
+                self.retryDelay = 0.1
+                if case .accepted = result, trigger, generation == self.parentGeneration {
+                    self.noteContinuation(notices.filter(\.wake).map(\.id))
+                    self.parentWorking = true
+                }
+                for notice in notices where self.pending[notice.id]?.token == notice.token {
+                    if case .unknown = result {
+                        // A missing acknowledgement is not proof of rejection. Keep for inspection, not automatic retry.
+                        self.pending[notice.id]?.uncertain = true
+                    } else {
+                        self.pending[notice.id] = nil
+                    }
+                }
+                self.pendingOrder.removeAll { self.pending[$0] == nil }
+                self.checkpointNotices()
+                self.ticks.async { [weak self] in self?.flushNotices() }
+            }
+        }
     }
 
     // MARK: - The parent's run
@@ -595,13 +739,24 @@ extension HostChildren {
     func parentEvent(_ event: RPCEvent) {
         switch event {
         case .agentStart:
-            lock.withLock { parentWorking = true; parentInterrupted = false; userInputWaiting = false }
+            lock.withLock {
+                parentGeneration += 1
+                parentWorking = true; parentInterrupted = false; userInputWaiting = false; lastParentStop = nil
+            }
+        case .compactionStart:
+            lock.withLock { parentCompacting = true }
+        case .compactionEnd:
+            lock.withLock { parentCompacting = false }
+            ticks.async { [weak self] in self?.flushNotices() }
         case .messageStart(let message) where message.role == "user":
             noteUserMessage(message.timestamp)
+        case .messageEnd(let message) where message.customType == "shepherd-child":
+            acceptedAtBoundary(message)
         case .messageEnd(let message) where message.role == "assistant":
             lock.withLock { lastParentStop = message.stopReason }
         case .agentSettled:
             lock.withLock {
+                parentGeneration += 1
                 parentWorking = false
                 if lastParentStop == "aborted" { parentInterrupted = true }
             }
@@ -613,18 +768,23 @@ extension HostChildren {
     }
 
     /// The person wrote while the parent works: a waiting `workflow` yields to it.
-    func parentInput() {
-        lock.withLock { parentInputVersion += 1; userInputWaiting = true }
+    func parentInput(waiting: Bool = true) {
+        lock.withLock {
+            if waiting { parentInputVersion += 1 }
+            userInputWaiting = waiting
+        }
+        if !waiting { ticks.async { [weak self] in self?.flushNotices() } }
     }
 
     /// Stop on the parent's thread stops the helpers its running tool calls started.
     func parentStopped(explicit: Bool) {
         guard explicit else { return }
-        let (live, flows): ([Run], [Workflow]) = lock.withLock {
-            (order.compactMap { runs[$0] }.filter { $0.toolCallID != nil && $0.workflowID == nil && $0.starting?.isOpen == false },
-             workflowOrder.compactMap { workflows[$0] }.filter { !$0.async })
+        let (live, flows): ([(Run, ChildGate)], [Workflow]) = lock.withLock {
+            parentInterrupted = true
+            let starting = order.compactMap { runs[$0] }.filter { $0.toolCallID != nil && $0.workflowID == nil && $0.starting?.isOpen == false }
+            return (starting.map { ($0, $0.closed) }, workflowOrder.compactMap { workflows[$0] }.filter { !$0.async })
         }
-        for run in live { Thread.detachNewThread { [weak self] in self?.cancel(run) } }
+        for (run, closed) in live { Thread.detachNewThread { [weak self] in self?.stop(run, sweep: true, expected: closed) } }
         for workflow in flows { cancelWorkflow(workflow) }
     }
 
@@ -653,11 +813,14 @@ extension HostChildren {
         let snapshot: [Run] = lock.withLock { order.compactMap { runs[$0] } }
         let now = Self.now()
         for run in snapshot {
-            let limit = lock.withLock { queuedLimit(run, now: now) }
-            let stalled = limit == nil ? lock.withLock { stalledReason(run, now: now) } : nil
-            if stalled != nil { lock.withLock { run.stalled = true } }
-            if let reason = limit ?? stalled {
-                Thread.detachNewThread { [weak self] in self?.stop(run, reason: reason) }
+            let (closed, reason) = lock.withLock {
+                let limit = queuedLimit(run, now: now)
+                let stalled = limit == nil ? stalledReason(run, now: now) : nil
+                if stalled != nil { run.stalled = true }
+                return (run.closed, limit ?? stalled)
+            }
+            if let reason {
+                Thread.detachNewThread { [weak self] in self?.stop(run, reason: reason, expected: closed) }
             } else { controls(run) }
         }
         publish()

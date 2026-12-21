@@ -37,7 +37,7 @@ extension View {
         navigationDestination(for: MobileRoute.self) { route in
             Group {
                 switch route {
-                case .designs(.design), .settings(.host), .projects(.project), .projects(.task):
+                case .designs(.design), .settings(.host), .projects(.project), .projects(.task), .subagents:
                     // These screens use the system title, which still needs its top inset beside Duo's rail.
                     route.destination
                 default:

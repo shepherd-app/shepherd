@@ -79,6 +79,23 @@ test("a running helper silent past the stall bound is stuck unless a tool runs, 
   }
 });
 
+test("overlapping child tools keep the remaining preview and stall exemption in either completion order", () => {
+  for (const first of ["bash", "edit"]) {
+    const run = { toolArgs: new Map(), state: "running", proc: {}, lastOutputAt: 0 };
+    for (const tool of ["bash", "edit"]) mod.trackChildTool(run, { type: "tool_execution_start", toolName: tool, toolCallId: tool, args: { path: tool } });
+    const remaining = first === "bash" ? "edit" : "bash";
+    const end = (tool) => mod.trackChildTool(run, { type: "tool_execution_end", toolName: tool, toolCallId: tool });
+    assert.deepEqual(end(first), { path: first });
+    assert.equal(run.currentTool, remaining);
+    assert.equal(run.lastActivity.tool, remaining);
+    assert.equal(run.lastActivity.kind, "running");
+    assert.equal(mod.stalledChild(run, 10000, 1000), undefined);
+    assert.deepEqual(end(remaining), { path: remaining });
+    assert.equal(run.currentTool, undefined);
+    assert.match(mod.stalledChild(run, 10000, 1000), /No response/);
+  }
+});
+
 test("fork extracts selected branch, omits incomplete tool batch, preserves parent identity and bytes", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-fork-"));
   try {
@@ -184,7 +201,7 @@ async function harness(dir, entries = [], timers) {
     sessionManager: { getSessionId: () => "parent-fixture", getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
   ctx.isProjectTrusted = () => true;
   mod.default(pi, timers); await events.get("session_start")({}, ctx);
-  return { tools, commands, events, messages, projections, entries, ctx, activeTools,
+  return { pi, tools, commands, events, messages, projections, entries, ctx, activeTools,
     call: async (name, p, signal) => (await tools.get(`shepherd_child_${name}`).execute("call", p, signal, undefined, ctx)).details,
     // Observe settlement in the fixture, then read the completed result once.
     settled: async (id) => {
@@ -555,6 +572,28 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(h.events.get("agent_before_settle")({ entries: [], outcome: "completed" }), undefined);
       h.events.get("agent_settled")();
     });
+    await stage("withdrawal after settle releases one held wake and a throwing idle send retries it", async () => {
+      h.events.get("agent_start")();
+      control.sockets.at(-1).write('{"type":"parentInput","waiting":true}\n');
+      const child = await h.call("start", { task: "hold for withdrawal", role: "scout" });
+      await until(() => stateOf(child.id) === "complete");
+      assert.equal(h.events.get("agent_before_settle")({ entries: [], outcome: "completed" }), undefined);
+      h.events.get("agent_settled")();
+      const send = h.pi.sendMessage;
+      let calls = 0;
+      h.pi.sendMessage = (...args) => {
+        if (++calls === 1) throw Error("temporary rejection");
+        return send(...args);
+      };
+      try {
+        control.sockets.at(-1).write('{"type":"parentInput","waiting":false}\n');
+        await until(() => h.messages.some((m) => m.message.content.includes(child.id)));
+        assert.equal(calls, 2);
+        assert.equal(h.messages.at(-1).options.triggerTurn, true);
+        assert.equal(h.projections.at(-1).noticeHandled, true);
+        assert.equal(h.projections.at(-1).noticePending, false);
+      } finally { h.pi.sendMessage = send; }
+    });
     await stage("reports reach context without waking an idle parent or cancelling a child", async () => {
       // Reports reach context without waking an idle parent. Queued user input does not
       // cancel a background child or trigger a receipt-only continuation.
@@ -566,9 +605,11 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       control.sockets.at(-1).write(JSON.stringify({ type: "parentInput" }) + "\n");
       await until(() => stateOf(background.id) === "complete");
       const queuedInput = h.events.get("agent_before_settle")({ entries: [], outcome: "completed" });
-      assert.equal(queuedInput.continue, false);
-      assert(queuedInput.entries[0].content.includes(background.id));
+      assert.equal(queuedInput, undefined, "don't consume the wake for input that can still be withdrawn");
       h.events.get("agent_settled")();
+      const actualInput = h.events.get("before_agent_start")({ messageType: "user" });
+      assert(actualInput.message.content.includes(background.id));
+      assert.equal(h.messages.some((m) => m.message.content.includes(background.id)), false);
       h.events.get("agent_start")();
       const workflowWait = h.tools.get("shepherd_workflow").execute("workflow", { async: false,
         workflowScript: 'return runs.run("background", {agent:"scout", task:"SLOW workflow during chat"});' }, undefined, undefined, h.ctx);
@@ -613,12 +654,20 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.deepEqual(askCard.question, { text: "Need a decision", options: ["Replace everywhere", "Rename new ones"], short: "token names?" });
       assert.equal(askCard.lastActivity.tool, "shepherd_parent_message"); assert.equal(askCard.toolCalls, 1);
       assert(Number.isFinite(askCard.lastActivity.at));
+      h.events.get("agent_start")();
+      const unread = await h.call("start", { task: "not delivered before restart", role: "scout" });
+      await until(() => stateOf(unread.id) === "complete");
       await h.shutdown();
       assert.equal(ticks.active.size, 0);
       assert(watches.every((watch) => watch.closed), "parent shutdown closes all control watches");
       ticks = intervalSpy();
       h = await harness(dir, h.entries, ticks.timers);
       assert.equal(ticks.active.size, 0, "restored runs are settled");
+      assert.equal(h.messages.length, 0, "a restart is not permission to start a turn");
+      const restoredNotice = h.events.get("before_agent_start")({ messageType: "user" });
+      assert(restoredNotice.message.content.includes(unread.id));
+      assert(!restoredNotice.message.content.includes(ask.id), "an already delivered question is not replayed");
+      assert.equal(h.events.get("before_agent_start")({ messageType: "user" }), undefined);
       const restoredQuestion = await h.call("result", { id: ask.id });
       assert.equal(restoredQuestion.needsReply, true); assert.equal(restoredQuestion.stopReason, "stop");
       assert.equal((await h.call("result", { id: limited.id })).stopReason, "length");
@@ -864,7 +913,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
     await stage("a replaced parent runtime adopts and restores its children", async () => {
       // Exercise the real parent's runtime replacement, not just the harness hook.
       const driver = path.join(dir, "parent-driver.ts");
-      fs.writeFileSync(driver, `import children from ${JSON.stringify(source)};\nexport default function(pi) { const tools = new Map(); children(new Proxy(pi, { get(target, key) { if (key === 'registerTool') return (tool) => { tools.set(tool.name, tool); target.registerTool(tool); }; return target[key]; } }));\npi.on('agent_before_settle', (event,ctx) => { if(event.entries.some(e=>e.customType==='shepherd-child')) ctx.ui.notify('fixture-child-boundary'); });\npi.registerCommand('run', {description:'foreign run collision',handler:async()=>{}});\npi.registerCommand('fixture-start', { description:'fixture', handler: async (args, ctx) => { const data = await tools.get('shepherd_child_start').execute('fixture', { task: args, role:'worker' }, undefined, undefined, ctx); ctx.ui.notify(JSON.stringify(data.details)); } });\npi.registerCommand('fixture-reload', { description:'fixture reload', handler: async (_args, ctx) => { await ctx.reload(); } });\n}`);
+      fs.writeFileSync(driver, `import children from ${JSON.stringify(source)};\nexport default function(pi) { const tools = new Map(); let dropped = false; children(new Proxy(pi, { get(target, key) { if (key === 'sendMessage') return (m, options) => { if (m.customType === 'shepherd-child' && options.triggerTurn && !dropped) { dropped = true; return; } target.sendMessage(m, options); }; if (key === 'registerTool') return (tool) => { tools.set(tool.name, tool); target.registerTool(tool); }; return target[key]; } }));\npi.on('agent_before_settle', (event,ctx) => { if(event.entries.some(e=>e.customType==='shepherd-child')) ctx.ui.notify('fixture-child-boundary'); });\npi.registerCommand('run', {description:'foreign run collision',handler:async()=>{}});\npi.registerCommand('fixture-start', { description:'fixture', handler: async (args, ctx) => { const data = await tools.get('shepherd_child_start').execute('fixture', { task: args, role:'worker' }, undefined, undefined, ctx); ctx.ui.notify(JSON.stringify(data.details)); } });\npi.registerCommand('fixture-reload', { description:'fixture reload', handler: async (_args, ctx) => { await ctx.reload(); } });\n}`);
       const actual = spawn(process.execPath, [path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", driver, "--session", path.join(dir, "actual-parent.jsonl"), "--model", "fixture/fixture"],
         { cwd: dir, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
       const actualEvents = [], actualErrors = [];
@@ -911,6 +960,14 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
           "completion must use the real actionable boundary while the parent works");
         assert(requests.slice(prior).some((r) => JSON.stringify(r.messages.at(-1)).includes("Use this result to continue")),
           "the provider receives the result continuation, not just a saved record");
+        // sendMessage returns void even on a preflight rejection. A delivery is only real once the
+        // next run sees it. Suppress the first idle request in the driver above, then observe the retry.
+        const beforeIdle = requests.length;
+        await rpc("prompt", { message: "/fixture-start IDLE_RETRY" });
+        await until(() => requests.slice(beforeIdle).some((r) => JSON.stringify(r.messages.at(-1)).includes("Use this result to continue")));
+        await until(async () => !(await rpc("get_state")).isStreaming);
+        const afterIdle = (await rpc("get_messages")).messages.filter((m) => m.customType === "shepherd-child");
+        assert.equal(afterIdle.length, 2, "one boundary and exactly one retried idle result");
         await rpc("prompt", { message: `/fixture-start SHELL:sleep 30 >/dev/null 2>&1 & echo $! > '${dir}/chat-child'; wait` });
         await until(() => fs.existsSync(path.join(dir, "chat-child")));
         const chatChild = Number(fs.readFileSync(path.join(dir, "chat-child")));

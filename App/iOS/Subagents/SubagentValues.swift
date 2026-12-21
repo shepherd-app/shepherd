@@ -36,14 +36,14 @@ enum SubagentValues {
 
     /// The agent's name leads, "worker" (MobileSteer, MobileSubagents, iPadSteer, iPadSubagents),
     /// and the task it was given shows as its goal; a run with no role keeps its label.
-    static func card(_ summary: NativeRunSummary) -> SHRunCardValue {
+    static func card(_ summary: NativeRunSummary, includeQuestion: Bool = true) -> SHRunCardValue {
         let agent = summary.role
         let tags = agent == nil ? summary.tags : summary.tags.map { $0.components(separatedBy: " · ").dropFirst().joined(separator: " · ") }
         return SHRunCardValue(
             id: summary.id, name: agent ?? summary.name, tags: tags?.isEmpty == true ? nil : tags, state: AgentState(summary.phase),
             stateLabel: [.paused, .asked].contains(summary.phase) ? nativeRunPhaseLabel(summary.phase) : nil, detail: summary.detail,
             step: summary.step, progress: summary.progress, progressLabel: summary.progress == nil ? nil : "Context window used",
-            tokens: summary.tokens, question: summary.question, options: summary.options,
+            tokens: summary.tokens, question: includeQuestion ? summary.question : nil, options: summary.options,
             since: date(summary.startedAt), until: date(summary.endedAt), waitingSince: date(summary.askedAt),
             added: summary.added, removed: summary.removed)
     }

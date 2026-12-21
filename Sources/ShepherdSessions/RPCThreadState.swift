@@ -922,9 +922,10 @@ final class RPCThreadState {
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
             onRunState?(true)
+            parentInputWaiting = nil
             if !items.isEmpty {
                 yieldGoalToQueue()
-                onUserInputWhileRunning?()
+                signalParentInput(waiting: true)
             }
         case .agentEnd(let messages, _):
             pushFinalText = nil
@@ -1427,8 +1428,14 @@ final class RPCThreadState {
         return (design ?? "") + (browser ?? "")
     }
 
-    /// An accepted new user send during a running turn. Idempotent operation replay never fires it.
-    var onUserInputWhileRunning: (() -> Void)?
+    /// Last host signal for a reconnecting children extension. A new turn starts with no signal.
+    var parentInputWaiting: Bool?
+    var onParentInput: ((Bool) -> Void)?
+
+    func signalParentInput(waiting: Bool) {
+        parentInputWaiting = waiting
+        onParentInput?(waiting)
+    }
 
     /// Whether the latest message handed to pi came from a person (a client's send), or from another agent: a peer's task, a Fleet
     /// result or message, a design's brief. Nil before any since this pi started: its opening prompt says (`SessionServer.spawnByPerson`).
@@ -1477,7 +1484,7 @@ final class RPCThreadState {
                  alone: alone || !(designReferences ?? []).isEmpty || !elements.isEmpty, context: context,
                  designPayloads: (designReferences ?? []).compactMap(\.payloadID),
                  elements: elements.map(\.withoutHTML), authorization: inputAuthorization) { [weak self] result in
-                if interruptsBackgroundWait, case .accepted = result { self?.onUserInputWhileRunning?() }
+                if interruptsBackgroundWait, case .accepted = result { self?.signalParentInput(waiting: true) }
                 completion(result)
             }
         case .abort:
@@ -2823,6 +2830,7 @@ final class RPCThreadState {
         recoveryAttempts = 0
         recoveryAtLaunch = nil
         restoringRecovery = false
+        parentInputWaiting = nil
         resetQueueForNewSession()
         signature = 0
         bumpRevision()

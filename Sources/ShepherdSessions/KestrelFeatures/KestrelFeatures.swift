@@ -39,6 +39,7 @@ final class KestrelFeatures {
     let asks: Bool
     private(set) var hooks: KestrelHooks?
     private(set) var goal: KestrelGoal?
+    weak var children: HostChildren?
     private(set) var namer: KestrelNamer?
 
     /// Kestrel is running a turn (`agent_start` … `agent_settled`).
@@ -252,11 +253,11 @@ final class KestrelFeatures {
             // As pi's extensions run in order: the goal first; a hook's Stop only when the goal didn't carry the run on.
             let decision = goal?.beforeSettle(outcome: outcome) ?? KestrelGoal.Settle()
             guard !decision.continues, let hooks else {
-                respond("settle_gate", id: id, ["messages": .array(decision.messages.map(\.json)), "continue": .bool(decision.continues)])
+                settle(id, messages: decision.messages, continues: decision.continues)
                 return
             }
             hooks.stop(outcome: outcome) { [weak self] messages, continues in
-                self?.respond("settle_gate", id: id, ["messages": .array((decision.messages + messages).map(\.json)), "continue": .bool(continues)])
+                self?.settle(id, messages: decision.messages + messages, continues: continues)
             }
         case "input_gate":
             let text = fields["text"]?.stringValue ?? ""
@@ -265,7 +266,13 @@ final class KestrelFeatures {
                 guard let self else { return }
                 self.goal?.userMessage(text, streaming: streaming)
                 self.namer?.opening(text)
-                self.respond("input_gate", id: id, ["action": .string("continue"), "messages": .array(rows.map(\.json))])
+                // If the queued prompt really runs, include held results with it instead of waking again later.
+                let batch = streaming ? [] : self.children?.continuationNotices(forNewInput: true) ?? []
+                let input = self.withNotices(batch, before: rows)
+                let fields: [String: JSONValue] = ["action": .string("continue"), "messages": .array(input.map(\.json))]
+                if self.session?.send(.harness(type: "input_gate_response", fields: fields), id: id) != true, !batch.isEmpty {
+                    self.respond("input_gate", id: id, ["action": .string("continue"), "messages": .array(rows.map(\.json))])
+                }
             }
             guard let hooks else { carryOn([]); return }
             hooks.prompt(text) { [weak self] rows, handled in
@@ -285,6 +292,30 @@ final class KestrelFeatures {
             }
         default:
             respond(kind, id: id, [:])
+        }
+    }
+
+    private func withNotices(_ batch: [HostChildren.Notice], before messages: [KestrelRow]) -> [KestrelRow] {
+        var rows = messages
+        if !batch.isEmpty {
+            rows.insert(KestrelRow(customType: "shepherd-child", content: HostChildren.compose(batch), display: false,
+                                   details: .object(["backgroundReport": .bool(true),
+                                                     "childReceipts": .array(batch.map { .string($0.token.uuidString) })])), at: 0)
+        }
+        return rows
+    }
+
+    /// A goal or Stop hook can keep the same run alive for many passes, without agent_settled.
+    /// Give that pass the pending results rather than starting a competing turn.
+    private func settle(_ id: String, messages: [KestrelRow], continues: Bool) {
+        let batch = continues ? children?.continuationNotices() ?? [] : []
+        let rows = withNotices(batch, before: messages)
+        let fields: [String: JSONValue] = ["messages": .array(rows.map(\.json)), "continue": .bool(continues)]
+        // A successful pipe write is not a receipt. Kestrel emits the custom message
+        // on its run stream once it has actually joined the conversation.
+        if session?.send(.harness(type: "settle_gate_response", fields: fields), id: id) != true, !batch.isEmpty {
+            // The combined frame was too large. Leave the notices queued and let this run settle.
+            respond("settle_gate", id: id, ["messages": .array([]), "continue": .bool(false)])
         }
     }
 

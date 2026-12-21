@@ -67,7 +67,8 @@ const server = http.createServer(async (req, res) => {
   if (text.startsWith("Continue work on the entire current goal") && last.role === "user"
     && body.tools?.some((tool) => tool.function?.name === "goal_finish")) {
     res.write(chunk({ tool_calls: [{ index: 0, id: "call_goal_finish", type: "function",
-      function: { name: "goal_finish", arguments: JSON.stringify({ outcome: "met", summary: "all done" }) } }] }));
+      function: { name: "goal_finish", arguments: JSON.stringify({ outcome: "met",
+        summary: users.filter((m) => textOf(m) === "goal handoff marker").length === 1 ? "saw one handoff" : "all done" }) } }] }));
     return finish("tool_calls");
   }
   if (text.startsWith("Context for this image:\nvision probe")) {

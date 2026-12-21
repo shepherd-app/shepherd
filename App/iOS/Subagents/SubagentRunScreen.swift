@@ -67,6 +67,7 @@ struct SubagentRunView: View {
     let runID: String
     /// iPhone: the goal box heads the transcript. The iPad inspector heads it with the run's card.
     let compact: Bool
+    @Environment(MobileNavigator.self) private var navigator
     @State private var transcript = SubagentTranscriptModel()
     @State private var draft = ""
     @State private var follower = NativeScrollFollower()
@@ -86,25 +87,23 @@ struct SubagentRunView: View {
     var body: some View {
         let run = store.subagents.first { $0.runID == runID }
         let summary = run.map(nativeRunSummary)
+        // Duo's keyboard leaves little of the transcript visible. Keep the question at its
+        // followed end, just above Reply, so even long questions and options can scroll.
+        let questionAtEnd = navigator.hingeClosed != nil
         let commands = SubagentCommands(store: store, enabled: store.takesSubagentCommands)
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                     SubagentHostNotice(ref: ref, subject: "run")
                     if let summary {
-                        // The inspector heads the run with its card, which carries its question.
                         if !compact {
-                            SHRunCard(SubagentValues.card(summary), isEnabled: commands.enabled, open: nil)
+                            SHRunCard(SubagentValues.card(summary, includeQuestion: !questionAtEnd), isEnabled: commands.enabled, open: nil)
                                 .equatable()
                         }
                         SHRunGoal(goal: summary.goal, label: compact ? "Goal · from the parent" : "Goal",
                                   note: run.flatMap(Self.goalNote), result: summary.result,
                                   resultState: AgentState(summary.phase))
-                        if compact, let question = summary.question {
-                            SHRunQuestion(question, options: summary.options)
-                                .padding(SH.Space.l)
-                                .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: MobileLayout.cardRadius))
-                        }
+                        if compact && !questionAtEnd { questionCard(summary) }
                     } else {
                         Text("This run is no longer listed.").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     }
@@ -121,6 +120,7 @@ struct SubagentRunView: View {
                                            emptyText: run == nil ? "This run is no longer listed." : "No transcript yet.",
                                            showsTask: !compact)
                     footer(run)
+                    if questionAtEnd, let summary { questionCard(summary) }
                     Color.clear.frame(height: 1).id("run-bottom")
                 }
                 .padding(MobileLayout.gutter)
@@ -207,6 +207,14 @@ struct SubagentRunView: View {
         if let step = run.step { parts.append("Step \(step.index) of \(step.total)") }
         if let percent = run.contextPercent { parts.append(nativeContextPercentText(percent)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func questionCard(_ summary: NativeRunSummary) -> some View {
+        if let question = summary.question {
+            SHRunQuestion(question, options: summary.options)
+                .padding(SH.Space.l)
+                .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: MobileLayout.cardRadius))
+        }
     }
 
     @ViewBuilder private func footer(_ run: NativeSubagent?) -> some View {

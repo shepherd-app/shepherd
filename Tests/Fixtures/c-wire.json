@@ -139,7 +139,8 @@
         "{\"id\":3,\"panes\":[{\"cwd\":\"/tmp\",\"id\":\"p1\",\"isAgentPane\":false,\"isAlive\":true,\"isFocused\":true}],\"type\":\"panes\"}\n"
       ],
       "parentInput": [
-        "{\"type\":\"parentInput\"}\n"
+        "{\"type\":\"parentInput\"}\n",
+        "{\"type\":\"parentInput\",\"waiting\":false}\n"
       ],
       "projectChildren": [
         "{\"action\":\"stop\",\"id\":79,\"scope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"worker\"},\"type\":\"projectChildren\"}\n"

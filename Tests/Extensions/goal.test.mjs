@@ -20,7 +20,7 @@ function fixture({ entries = [], env = {} } = {}) {
   const saved = Object.fromEntries(Object.keys(options).map((k) => [k, process.env[k]]));
   Object.assign(process.env, options);
   try {
-    install({ on: (name, fn) => handlers.set(name, fn), events: { on: () => {} },
+    install({ on: (name, fn) => handlers.set(name, fn), events: { on: (name, fn) => handlers.set(name, fn) },
       registerCommand: (name, value) => commands.set(name, value.handler), registerTool: (tool) => tools.set(tool.name, tool),
       getActiveTools: () => active, setActiveTools: (names) => { active = names; },
       appendEntry: (customType, data) => stored.push({ id: `entry${++index}`, type: "custom", customType, data: structuredClone(data) }),
@@ -89,6 +89,21 @@ test("a yielded settle does not continue, and unyield on an idle goal kicks it o
   const prompts = f.prompts.length;
   await f.action({ action: "unyield" }); await f.action({ action: "unyield" });
   assert.equal(f.prompts.length, prompts + 1);
+});
+
+test("a pending child delivery owns the wake; only an accepted quiet report needs a goal kickoff", async () => {
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  const prompts = f.prompts.length;
+  const child = (state, extra = {}) => f.emit("shepherd:children:v1", { owner: "s", children: [{ runID: "one", state }], ...extra });
+  child("running"); child("complete", { noticePending: true });
+  assert.equal(f.prompts.length, prompts, "no kickoff ahead of delivery or its retries");
+  child("complete", { noticeHandled: true }); child("complete");
+  assert.equal(f.prompts.length, prompts, "pi may still look idle when a child follow-up starts");
+  child("running"); child("complete", { noticePending: true });
+  assert.equal(f.prompts.length, prompts);
+  child("complete"); child("complete");
+  assert.equal(f.prompts.length, prompts + 1, "the quiet report is already in context");
 });
 
 test("a question stops the goal on the user and the answer resumes it", async () => {

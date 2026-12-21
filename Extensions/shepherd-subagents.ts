@@ -10,7 +10,7 @@ const MAX_CHILDREN = 20;
 const TERMINAL = new Set(["complete", "failed", "stopped", "paused", "rejected"]);
 const keptWithoutRefresh = (row: any) => TERMINAL.has(row?.state) && row?.needsAttention !== true && row?.sessionFile != null;
 
-export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterval, clearInterval }) {
+export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterval, clearInterval }, connect = net.createConnection) {
   const agentID = process.env.SHEPHERD_AGENT_ID ?? "";
   const socketPath = process.env.SHEPHERD_SOCKET ?? "";
   if (!agentID || !socketPath) return;
@@ -23,10 +23,14 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   let pendingReport: unknown[] | undefined;
   let reporting = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
 
   // Coalesce full replacements while preserving socket delivery order.
   function report(rows: unknown[]) {
     pendingReport = rows;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = undefined;
     if (reporting) return;
     reporting = true;
     const flush = () => {
@@ -36,20 +40,32 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
         return;
       }
       pendingReport = undefined;
+      // Terminal rows have no heartbeat. Retry a failed write, never an older snapshot
+      // over a newer one. A session change queues its clear behind any in-flight write.
+      const failed = () => {
+        if (pendingReport) { flush(); return; }
+        reporting = false;
+        if (!rootSession) return;
+        retryTimer = setTimeout(() => report(next), Math.min(250 * 2 ** failures++, REFRESH_MS));
+        retryTimer.unref?.();
+      };
       try {
-        const socket = net.createConnection(socketPath, () => {
+        let error = false;
+        const socket = connect(socketPath, () => {
           try {
             socket.end(JSON.stringify({ type: "setAgentChildren", agentID, children: next }) + "\n");
           } catch {
-            socket.destroy();
+            error = true; socket.destroy();
           }
         });
-        socket.on("error", () => {});
-        socket.on("close", flush);
+        socket.on("error", () => { error = true; });
+        socket.on("close", (hadError) => {
+          if (error || hadError || !socket.writableFinished) { failed(); return; }
+          failures = 0; flush();
+        });
+        socket.setTimeout(REFRESH_MS, () => { error = true; socket.destroy(); });
         socket.unref();
-      } catch {
-        reporting = false;
-      }
+      } catch { failed(); }
     };
     flush();
   }
@@ -89,6 +105,9 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
   function clear() {
     children = [];
     childrenKey = "[]";
+    failures = 0;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = undefined;
     if (publishTimer) clearTimeout(publishTimer);
     if (refreshTimer) timers.clearInterval(refreshTimer);
     publishTimer = undefined;
