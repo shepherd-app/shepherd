@@ -462,8 +462,8 @@ struct KestrelHost {
         NewAgentConfig(spaceID: host.server.state.spaces[0].id, workingDirectory: project.path, model: model, thinking: .off)
     }
 
-    func startThread(model: String = "kestrel:fixture/fixture") async throws -> KestrelThread {
-        let id = try await host.server.startNewAgent(config(model: model), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+    func startThread(model: String = "kestrel:fixture/fixture", launch: AgentLaunchSettings = AgentLaunchSettings()) async throws -> KestrelThread {
+        let id = try await host.server.startNewAgent(config(model: model), launch: launch, defaultServiceTier: .standard)
         return try thread(id)
     }
 

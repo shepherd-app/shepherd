@@ -188,6 +188,11 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
+    /// A note of the host's own in the conversation (`customType`), which the model reads as the user's and the thread shows
+    /// only when `display`: with `triggerTurn` it gets a reply (`deliverAs` while a run is in flight), else it only joins the
+    /// context. What pi's extensions say with `sendMessage`, for a harness that has no extensions (Kestrel's `add_message`).
+    case addMessage(message: String, customType: String, display: Bool = false, triggerTurn: Bool, deliverAs: RPCStreamingBehavior? = nil,
+                    details: JSONValue? = nil)
 
     /// The wire `type` field.
     public var type: String {
@@ -216,11 +221,13 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
+        case .addMessage: return "add_message"
         }
     }
 
     enum CodingKeys: String, CodingKey {
         case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError
+        case customType, display, triggerTurn, deliverAs, details
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -279,6 +286,13 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
+        case .addMessage(let message, let customType, let display, let triggerTurn, let deliverAs, let details):
+            try c.encode(message, forKey: .message)
+            try c.encode(customType, forKey: .customType)
+            try c.encode(display, forKey: .display)
+            try c.encode(triggerTurn, forKey: .triggerTurn)
+            try c.encodeIfPresent(deliverAs, forKey: .deliverAs)
+            try c.encodeIfPresent(details, forKey: .details)
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }
@@ -926,7 +940,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case entryAppended(entry: RPCSessionEntry)
     /// A harness asks the host to run a tool it registered (`RPCCommand.registerTools`); the host answers with
     /// `RPCCommand.toolResponse` under the same id.
-    case toolRequest(id: String, toolName: String, arguments: JSONValue?)
+    /// `toolCallId` is the model's call it answers, when the harness says (`ShepherdHostTools` ties a helper it starts to it).
+    case toolRequest(id: String, toolName: String, arguments: JSONValue?, toolCallId: String? = nil)
     /// The harness no longer waits for that call's answer (the run was stopped, or it timed out): `reason` is
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
@@ -1043,7 +1058,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_request":
             self = .toolRequest(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                 toolName: (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? "",
-                                arguments: try? c.decodeIfPresent(JSONValue.self, forKey: .arguments))
+                                arguments: try? c.decodeIfPresent(JSONValue.self, forKey: .arguments),
+                                toolCallId: try? c.decodeIfPresent(String.self, forKey: .toolCallId))
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))

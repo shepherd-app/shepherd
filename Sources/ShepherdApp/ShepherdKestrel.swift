@@ -17,6 +17,8 @@ public enum ShepherdKestrel {
 
     public static func main() -> Never {
         let arguments = arguments.first == KestrelEngine.argument ? Array(arguments.dropFirst()) : arguments
+        // A helper workflow's script, which the host's child runtime runs through this engine's command (`WorkflowWorker`).
+        if arguments == [WorkflowWorker.argument] { WorkflowWorker.run() }
         Task.detached {
             let keys = KestrelAccountStore.engineKeys(arguments: arguments, store: KestrelAccountStore.keychain())
             await KestrelServer.main(arguments: arguments, apiKeys: keys)

@@ -1,0 +1,59 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// The host's child runtime for a thread whose harness has none of its own (`HostChildren`): what it asks of this server.
+extension SessionServer {
+    /// In a harness thread's launch: the conversation its records belong to (`KestrelLaunch` passes the session id).
+    static let harnessSessionKey = "SHEPHERD_HARNESS_SESSION"
+
+    /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
+    func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue) -> HostChildren? {
+        guard env[HostChildren.environmentKey] == "1", env["SHEPHERD_NATIVE_CHILDREN"] == "1",
+              let owner = env[Self.harnessSessionKey], !owner.isEmpty else { return nil }
+        let defaults: ChildProfiles.Defaults
+        do { defaults = try ChildProfiles.defaults(env) }
+        catch {
+            ShepherdLog.warning("agent \(agentID) has no helpers: \(error)")
+            return nil
+        }
+        let kestrel = (harnesses[.kestrel] as? KestrelHarness)?.engine
+        let pi = self.pi
+        var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel, userHome: pi.userHome)
+        launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
+        let space = URL(fileURLWithPath: cwd, isDirectory: true)
+        var configuration = HostChildren.Configuration(
+            agentID: agentID, parentEngine: .kestrel, owner: owner, cwd: cwd,
+            root: URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("children", isDirectory: true),
+            subagents: pi.files.sharedSubagents, defaults: defaults, userHome: pi.userHome,
+            skillDirectories: [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"), pi.files.sharedSkills],
+            display: env["SHEPHERD_SUBAGENT_DISPLAY"] != "0", launcher: launcher)
+        if let kestrel { configuration.workflowWorker = kestrel.command + [WorkflowWorker.argument] }
+        if let bound = childStallBound { configuration.stallBound = bound }
+        let transcript = kestrel.map { $0.sessionFile(sessionID: owner, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript") }
+        let catalog = modelCatalog
+        let runtime = HostChildren(configuration: configuration, host: HostChildren.Host(
+            parentModel: { [weak self] in
+                guard let self else { return (nil, nil) }
+                return self.queue.sync {
+                    guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else { return (nil, nil) }
+                    return (agent.model.map { (agent.engine ?? .pi).qualified($0) }, agent.thinkingLevel?.rawValue)
+                }
+            },
+            piModels: { catalog().models },
+            parentMessages: { transcript.map(ChildFork.transcript) ?? [] },
+            publish: { [weak self] rows in self?.queue.async { self?.applyAgentChildren(agentID: agentID, children: rows) } },
+            deliver: { [weak session] content, trigger in
+                guard let session, session.isAlive else { return false }
+                sessionQueue.async {
+                    session.send(.addMessage(message: content, customType: "shepherd-child", display: false, triggerTurn: trigger,
+                                             deliverAs: .followUp, details: .object(["backgroundReport": .bool(true)])))
+                }
+                return true
+            }))
+        HostChildren.register(runtime)
+        DispatchQueue.global(qos: .utility).async { runtime.restore() }
+        return runtime
+    }
+}

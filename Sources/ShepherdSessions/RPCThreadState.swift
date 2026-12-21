@@ -1752,7 +1752,15 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
+        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript")
         for line in data.split(separator: UInt8(ascii: "\n")) {
+            if bare {
+                guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }
+                if message.role == "custom" && message.display != true { continue }
+                entries.append(("k\(Int(message.timestamp ?? Double(entries.count)))", message))
+                continue
+            }
             guard let entry = try? decoder.decode(Entry.self, from: line), entry.type == "message", let id = entry.id, let message = entry.message else { continue }
             if message.role == "custom" && message.display != true { continue }
             entries.append((id, message))

@@ -6,6 +6,7 @@ import * as net from "node:net";
 import { described, managedBash, registerDescribed } from "./shepherd-bash.mjs";
 import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
+import * as os from "node:os";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
@@ -76,14 +77,19 @@ export function toolPreview(args, resultText) {
     ?? first((resultText ?? "").split("\n").find((line) => line.trim()));
 }
 // Multiset line difference per edit, so moved lines cancel (mirrors NativeDiffStat).
+// pi's edit names its texts oldText/newText; Kestrel's, old_string/new_string.
+const editPair = (edit) => typeof edit?.oldText === "string" && typeof edit?.newText === "string" ? [edit.oldText, edit.newText]
+  : typeof edit?.old_string === "string" && typeof edit?.new_string === "string" ? [edit.old_string, edit.new_string] : undefined;
 export function editDiff(args) {
-  const edits = Array.isArray(args?.edits) ? args.edits : typeof args?.oldText === "string" && typeof args?.newText === "string" ? [args] : [];
+  const edits = Array.isArray(args?.edits) ? args.edits : editPair(args) ? [args] : [];
   let added = 0, removed = 0;
   for (const edit of edits) {
-    if (typeof edit?.oldText !== "string" || typeof edit?.newText !== "string") continue;
+    const pair = editPair(edit);
+    if (!pair) continue;
+    const [oldText, newText] = pair;
     const counts = new Map();
-    for (const line of edit.oldText ? edit.oldText.split("\n") : []) counts.set(line, (counts.get(line) ?? 0) + 1);
-    for (const line of edit.newText ? edit.newText.split("\n") : []) counts.set(line, (counts.get(line) ?? 0) - 1);
+    for (const line of oldText ? oldText.split("\n") : []) counts.set(line, (counts.get(line) ?? 0) + 1);
+    for (const line of newText ? newText.split("\n") : []) counts.set(line, (counts.get(line) ?? 0) - 1);
     for (const value of counts.values()) { if (value > 0) removed += value; else added -= value; }
   }
   return edits.length ? { added, removed } : undefined;
@@ -207,6 +213,7 @@ const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 // SHEPHERD_* variables a helper gets. `inherited` are the user's enabled extensions, `relay` the
 // design tools its bridge proxies to the parent (relaySpecs).
 export function childLaunch({ run, bridge, inherited = [], parentEnv = process.env, relay = [] }) {
+  if (run.engine === "kestrel") return kestrelChildLaunch({ run, parentEnv });
   const env = { ...parentEnv };
   // The parent's agent id, socket, design, session and model are its own. Only its process
   // ownership marker crosses into the child, with a fresh scope for this launch attempt.
@@ -246,6 +253,95 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
   for (const extension of new Set([...inherited, ...(run.extensions ?? [])])) load(extension);
   for (const name of run.localToolExtensions ?? []) args.push("-e", `builtin:${name}`);
   return { args, env };
+}
+
+
+// ---- Helpers on Kestrel (a `kestrel:provider/id` model) ----
+//
+// Shepherd hands a pi thread how it starts Kestrel (SHEPHERD_KESTREL_CHILD: the command, Kestrel's provider for each
+// catalog provider, the endpoint providers and the environment a launch adds). Kestrel runs the helper natively in its
+// child mode (`--child`): shepherd_parent_message, wait, pause, the profile's tools by the same names, on the same wire.
+export const KESTREL_PREFIX = "kestrel:";
+export function kestrelSetup(env = process.env) {
+  try { const value = JSON.parse(env.SHEPHERD_KESTREL_CHILD ?? ""); return Array.isArray(value?.command) && value.command.length ? value : undefined; }
+  catch { return undefined; }
+}
+// The Kestrel provider and model a catalog id names, or why Kestrel can't run it.
+export function kestrelModel(id, setup = kestrelSetup()) {
+  if (!setup) throw Error("Kestrel is off in Settings ▸ Harnesses, so a kestrel: model can't run a helper. Turn Kestrel on, or pass a Pi model.");
+  const slash = id.indexOf("/");
+  if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as provider/id, not "${id}".`);
+  const label = id.slice(0, slash), provider = setup.providers?.[label] ?? ((setup.endpointProviders ?? []).includes(label) ? label : undefined);
+  if (!provider) throw Error(`Kestrel can't use ${label} models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, or pick a Pi model.`);
+  return { provider, label, id: id.slice(slash + 1) };
+}
+// What a Kestrel thread reads that pi reads itself: Settings ▸ Instructions' AGENTS.md, then each folder's AGENTS.md (or
+// CLAUDE.md) from the outermost down to cwd, then APPEND_SYSTEM.md (KestrelLaunch.instructions).
+export function kestrelInstructions(cwd, dir = process.env.SHEPHERD_INSTRUCTIONS_DIR, home = os.homedir()) {
+  const read = (file) => { try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; } };
+  const sections = [], root = dir ? read(path.join(dir, "AGENTS.md")) : "";
+  if (root) sections.push(`## Your instructions\n\n${root}`);
+  const folders = [];
+  let folder = (() => { try { return fs.realpathSync(cwd); } catch { return cwd; } })();
+  const stop = (() => { try { return fs.realpathSync(home); } catch { return home; } })();
+  while (folder !== "/" && folder !== stop && folders.length < 64) { folders.push(folder); folder = path.dirname(folder); }
+  for (const each of folders.reverse()) {
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const text = read(path.join(each, name));
+      if (!text || text === root) continue;
+      sections.push(`## ${path.join(each, name)}\n\n${text}`);
+      break;
+    }
+  }
+  let prompt = sections.length ? "# Project context\n\nInstructions for working here. More specific files come later and win.\n\n" + sections.join("\n\n") : "";
+  const append = dir ? read(path.join(dir, "APPEND_SYSTEM.md")) : "";
+  if (append) prompt += (prompt ? "\n\n" : "") + append;
+  return prompt;
+}
+export function kestrelChildLaunch({ run, parentEnv = process.env, setup = kestrelSetup(parentEnv) }) {
+  const model = kestrelModel(run.model.slice(KESTREL_PREFIX.length), setup);
+  const env = { ...parentEnv };
+  for (const key of Object.keys(env)) if (key.startsWith("SHEPHERD_") || key.startsWith("PI_")) delete env[key];
+  Object.assign(env, setup.environment ?? {});
+  env.SHEPHERD_CHILD = "1";
+  const own = ["shepherd_parent_message", ...(run.tools.includes("bash") ? [WAIT_TOOL] : [])];
+  let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
+  if (run.inheritProjectContext !== false) { const context = kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR); if (context) prompt += `\n\n${context}`; }
+  const promptFile = path.join(run.dir, "kestrel-prompt.md");
+  fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
+  const [command, ...lead] = setup.command;
+  const args = [...lead, "--provider", model.provider, "--provider-label", model.label, "--model", model.id,
+    "--session-dir", run.dir, "--session-id", "session", "--cwd", run.cwd, "--max-turns", "100000",
+    "--child", "--tools", [...run.tools, ...own].join(","),
+    run.systemPromptMode === "replace" ? "--system-prompt-file" : "--append-system-prompt-file", promptFile];
+  if (run.thinking && run.thinking !== "off") args.push("--thinking", run.thinking);
+  if (run.seed) args.push("--seed-messages", run.seed);
+  if (run.skills?.length) {
+    // Kestrel reads folders of skills: one holding just the helper's.
+    const folder = path.join(run.dir, "skills");
+    fs.rmSync(folder, { recursive: true, force: true }); fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    for (const skill of run.skills) { const dir = path.basename(skill) === "SKILL.md" ? path.dirname(skill) : skill; try { fs.symlinkSync(dir, path.join(folder, path.basename(dir))); } catch {} }
+    args.push("--skills", folder);
+  }
+  return { command, args, env };
+}
+// The parent's branch as wire messages (what `get_messages` carries), cut before its first call without a result, for a
+// Kestrel helper's `--seed-messages`.
+export function forkMessages(manager) {
+  const branch = (manager as any).getHydratedBranch?.() ?? manager.getBranch();
+  const messages = [];
+  for (const entry of branch) {
+    if (entry.type === "message" && ["user", "assistant", "toolResult"].includes(entry.message?.role)) messages.push(entry.message);
+    else if (entry.type === "custom_message") messages.push({ role: "custom", customType: entry.customType, content: entry.content, display: entry.display === true });
+    else if (entry.type === "compaction") messages.push({ role: "compactionSummary", summary: entry.summary });
+  }
+  const pending = new Map();
+  messages.forEach((message, index) => {
+    if (message.role === "assistant") for (const item of message.content ?? []) { if (item.type === "toolCall") pending.set(item.id, index); }
+    else if (message.role === "toolResult") pending.delete(message.toolCallId);
+  });
+  const cut = pending.size ? Math.min(...pending.values()) : messages.length;
+  return { messages: messages.slice(0, cut), omittedInFlight: messages.length - cut };
 }
 
 // ---- Errors that say what to do ----
@@ -1213,7 +1309,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       }
       run.lastActivity = { kind: "tool", tool: clip(event.toolName, 80), preview: toolPreview(args, text), diff, at: Date.now() };
       if (event.toolName === "shepherd_parent_message") {
-        const details = event.result?.details;
+        // pi carries the record as the result's details; a harness without details (Kestrel), as its text.
+        let details = event.result?.details;
+        if (details === undefined) try { details = JSON.parse(text); } catch {}
         if (typeof details?.shepherdParentMessage === "string") {
           run.needsReply = details.needsReply === true;
           run.questionID = run.needsReply ? `${run.attempt}/${event.toolCallId}` : undefined;
@@ -1299,11 +1397,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // Relayed tools and their hooks execute in the parent. Loading their extension a second
     // time in the child would register duplicate tools and lose host-owned credentials.
     const childExtensions = cli ? inherited.filter(file => !cli.toolExtensions.has(fs.realpathSync(file))) : inherited;
-    const { args, env } = childLaunch({ run, bridge, inherited: childExtensions, relay });
+    const { args, env, command: kestrelCommand } = childLaunch({ run, bridge, inherited: childExtensions, relay });
     // The parent's own engine: the node it runs on and its pi's bundle, never a `pi` from PATH
-    // (Shepherd's pi ships both; its launcher pins the rest, which the child inherits).
+    // (Shepherd's pi ships both; its launcher pins the rest, which the child inherits). A Kestrel helper runs Kestrel.
     const script = path.join(getPackageDir(), "dist", "bundle", "cli.js");
-    if (!/^node(\.exe)?$/i.test(path.basename(process.execPath)) || !fs.existsSync(script)) {
+    if (!kestrelCommand && (!/^node(\.exe)?$/i.test(path.basename(process.execPath)) || !fs.existsSync(script))) {
       throw new Error(`Native subagents run on pi's own node and bundle, and this pi has none (${process.execPath}, ${script})`);
     }
     const leaseDir = path.join(run.dir, "writer");
@@ -1318,7 +1416,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     try {
       if (!current(run) || runs.get(run.id) !== run || signal?.aborted) throw Error("Parent session ended or dispatch cancelled");
       atomic(path.join(leaseDir, "owner.json"), { pid: process.pid, token: run.token });
-      run.proc = spawn(process.execPath, [script, ...args], { cwd: run.cwd, env, detached: false, stdio: ["pipe", "pipe", "pipe"] });
+      run.proc = kestrelCommand ? spawn(kestrelCommand, args, { cwd: run.cwd, env, detached: false, stdio: ["pipe", "pipe", "pipe"] })
+        : spawn(process.execPath, [script, ...args], { cwd: run.cwd, env, detached: false, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) { releaseWriter(run); throw error; }
     if (run.proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: run.proc.pid, token: run.token });
     const proc = run.proc;
@@ -1342,12 +1441,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     try {
       const state = await command(run, "get_state", {}, 20_000);
       const catalog = await command(run, "get_available_models");
+      const harness = run.engine === "kestrel" ? "Kestrel" : "Pi";
+      const expected = run.engine === "kestrel" ? run.model.slice(KESTREL_PREFIX.length) : run.model;
       const missingTools = run.tools.filter((name) => !run.availableTools?.includes(name));
-      if (missingTools.length) throw Error(`Tools unavailable in child Pi: ${missingTools.join(", ")}. Supply their explicit local extension providers.`);
-      if (!state?.model || `${state.model.provider}/${state.model.id}` !== run.model
-        || !catalog?.models?.some((model) => `${model.provider}/${model.id}` === run.model)) {
-        // The parent could resolve it; the helper's own Pi can't. Its catalog is what names the providers it has.
-        throw new Error(`Model ${run.model} is unavailable in isolated Pi. ${modelNotFound(run.model, catalog?.models ?? [], { where: "the helper's Pi" })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
+      if (missingTools.length) throw Error(`Tools unavailable in child ${harness}: ${missingTools.join(", ")}. Supply their explicit local extension providers.`);
+      if (!state?.model || `${state.model.provider}/${state.model.id}` !== expected
+        || !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected)) {
+        // The parent could resolve it; the helper's own harness can't. Its catalog is what names the providers it has.
+        throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
       }
       if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
@@ -1561,7 +1662,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         if (interrupted) {
           try { const lease = JSON.parse(fs.readFileSync(path.join(dir, "writer", "owner.json"), "utf8")); if (alive(lease.pid)) interrupted = false; } catch {}
         }
-        runs.set(data.id, { ...data, dir, sessionFile: path.join(dir, "session.jsonl"), output: clip(status.output), error: status.error,
+        runs.set(data.id, { ...data, dir, sessionFile: path.join(dir, data.engine === "kestrel" ? "session.harness-transcript" : "session.jsonl"), output: clip(status.output), error: status.error,
           needsReply: status.needsReply === true, lastStop: status.stopReason,
           turns: status.turns, toolCalls: status.toolCalls, tokens: status.tokens, contextPercent: status.contextPercent, added: status.added, removed: status.removed,
           files: new Map((Array.isArray(status.files) ? status.files : []).map((f) => typeof f === "string" ? [f, { added: 0, removed: 0 }] : [f.path, { added: f.added ?? 0, removed: f.removed ?? 0 }])), lastActivity: status.lastActivity?.kind === "running" ? { ...status.lastActivity, kind: "tool" } : status.lastActivity, questionOptions: status.questionOptions, questionText: status.questionText, questionShort: shortReason(status.questionShort), attempt: status.attempt, questionID: status.questionID, exitCode: status.exitCode,
@@ -1601,6 +1702,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   function checked(schema, params) { return validateToolArguments({ name: "shepherd", parameters: schema }, { id: "check", name: "shepherd", arguments: params }); }
   function resolveModel(profile, ctx, explicit) {
     const requestedModel = explicit ?? profile.model ?? defaults.model ?? "inherit";
+    // A Kestrel model runs the helper on Kestrel, which checks it can (KestrelLaunch.model) as it starts.
+    if (requestedModel.startsWith(KESTREL_PREFIX)) {
+      const named = requestedModel.slice(KESTREL_PREFIX.length).replace(THINKING_SUFFIX, "");
+      try { kestrelModel(named); }
+      catch (error) {
+        const origin = explicit ? "The model argument" : profile.model ? `Agent profile ${profile.name}` : "Shepherd's native-subagent model default";
+        throw Error(`${origin} names ${requestedModel}, but ${error.message}`);
+      }
+      const slash = named.indexOf("/");
+      return { engine: "kestrel", model: { provider: named.slice(0, slash), id: named.slice(slash + 1) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
+    }
     const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: requestedModel,
       modelRuntime: { getModels: () => ctx.modelRegistry.getAll(), hasConfiguredAuth: (provider) => ctx.modelRegistry.getAll().some((m) => m.provider === provider && ctx.modelRegistry.hasConfiguredAuth?.(m)) } });
     if (requestedModel === "inherit" && !resolved.model) throw Error("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.");
@@ -1673,7 +1785,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const unknownTools = requestedTools.filter((name) => !ROLES.worker.tools.includes(name) && name !== "shepherd_parent_message" && !DESIGN_TOOLS.includes(name));
       if (unknownTools.length && !cli && !profile.extensions?.length) throw Error(`Agent profile ${role} lists tools no helper can load: ${unknownTools.join(", ")}. Remove them from tools: in ${profile.filePath ?? "its file"}, or add extensions: files that provide them.`);
       const resolved = resolveModel(profile, ctx, params.model);
-      const model = `${resolved.model.provider}/${resolved.model.id}`;
+      const engine = resolved.engine ?? "pi";
+      const model = `${engine === "kestrel" ? KESTREL_PREFIX : ""}${resolved.model.provider}/${resolved.model.id}`;
+      if (engine === "kestrel" && profile.extensions?.length) throw Error(`Agent profile ${role} loads pi extensions (${profile.extensions.join(", ")}), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from ${profile.filePath ?? "its file"}.`);
       if (!bridge) throw new Error("Shepherd child extension path is missing");
       const skills = await childSkills(profile, targetContext);
       signal?.throwIfAborted();
@@ -1682,19 +1796,24 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       retained(true);
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
-      const run = { id, dir, owner, projectScope, role, name: label, model, cwd, thinking: params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off", task: params.task,
+      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off", task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,
         tools: requestedTools.filter((name) => cli ? ctx.tools.some(tool => tool.name === name) : parentAllows(name, parentReach())),
-        ...(cli ? { cliCommand: params.task, localToolExtensions: requestedTools.filter(name => ["codemode", "tool_search"].includes(name)).map(name => name === "tool_search" ? "tool-search" : name) } : {}), state: "queued", startedAt: Date.now(), sessionFile: path.join(dir, "session.jsonl"), output: "",
+        ...(cli ? { cliCommand: params.task, localToolExtensions: requestedTools.filter(name => ["codemode", "tool_search"].includes(name)).map(name => name === "tool_search" ? "tool-search" : name) } : {}), state: "queued", startedAt: Date.now(), sessionFile: path.join(dir, engine === "kestrel" ? "session.harness-transcript" : "session.jsonl"), output: "",
         queueRequestID: queueInput?.requestID,
         toolCallID: typeof toolCallID === "string" ? toolCallID : undefined, stepIndex, turns: 0, toolCalls: 0, tokens: 0, added: 0, removed: 0, files: new Map() };
       runs.set(id, run);
       if (cli) { cliRuns.set(id, cli); cli.run = run; }
       try {
-        if (run.context === "fork") Object.assign(run, forkSession(ctx.sessionManager, cwd, run.sessionFile));
-        else {
+        if (run.context === "fork" && engine === "kestrel") {
+          // Kestrel starts from the parent's messages as the wire carries them.
+          const { messages, omittedInFlight } = forkMessages(ctx.sessionManager);
+          run.seed = path.join(dir, "fork.jsonl"); run.omittedInFlight = omittedInFlight;
+          fs.writeFileSync(run.seed, messages.map((m) => JSON.stringify(m)).join("\n") + (messages.length ? "\n" : ""), { mode: 0o600 });
+        } else if (run.context === "fork") Object.assign(run, forkSession(ctx.sessionManager, cwd, run.sessionFile));
+        else if (engine !== "kestrel") {
           const sm = SessionManager.inMemory(cwd);
           fs.writeFileSync(run.sessionFile, JSON.stringify(sm.getHeader()) + "\n", { mode: 0o600 });
         }

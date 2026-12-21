@@ -1257,6 +1257,8 @@ public final class SessionServer: @unchecked Sendable {
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
     var threadStallBound = RPCThreadState.defaultStallBound
+    /// How long a helper the host runs may write nothing before it is stopped (`HostChildren.stallBound`); tests shorten it.
+    var childStallBound: TimeInterval?
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
     /// Past a helper's own stall bound (`CHILD_STALL_MS`, shepherd-children.ts), so a stuck helper ends inside one wait.
     var projectChildDrainBound: TimeInterval = 615
@@ -3495,6 +3497,16 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
+            // A thread whose harness has no child runtime of its own: the host runs its helpers.
+            if let runtime = HostChildren.runtime(for: agentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.appCommand(runID: runID, action: action, text: text, mode: mode) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { completion(failure) }
+                }
+                return
+            }
             completion("Native subagents are unavailable for this agent (children extension not connected).")
             return
         }
@@ -3523,6 +3535,15 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
+            if let runtime = HostChildren.runtime(for: agentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.queueStart(requestID: requestID.uuidString, text: text, images: images) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { completion(failure) }
+                }
+                return
+            }
             completion("Native subagents are unavailable for this agent (children extension not connected).")
             return
         }
@@ -6747,19 +6768,7 @@ public final class SessionServer: @unchecked Sendable {
         case .setAgentSession(let agentID, let piSessionID):
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children):
-            // Rows feed both the thread snapshot (cards) and the sidebar (onAgentChildren).
-            let active = { (rows: [ChildRun]) in rows.contains { !$0.isTerminal && $0.paused != true } }
-            let before = rpcThread(forAgent: agentID)?.subagents ?? []
-            let wasActive = active(before)
-            // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
-            changes.noteChildren(agentID: agentID, runs: children)
-            rpcThread(forAgent: agentID)?.setSubagents(children)
-            if wasActive, !active(children) { noteChildrenSettled(agentID) }
-            let touchedFiles = CheckoutMonitor.childrenTouchedFiles(from: before, to: children)
-            hopToMain { [weak self] in
-                self?.onAgentChildren?(agentID, children)
-                if touchedFiles { self?.onAgentChildrenTouchedFiles?(agentID) }
-            }
+            applyAgentChildren(agentID: agentID, children: children)
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
@@ -8388,6 +8397,23 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: a done agent's last child settled. The sidebar showed it working while they
     /// ran, so their end is a completion of its own (`Agent.completedAt`), unseen on every device.
+    /// Server queue. A parent's child rows, from pi's children extension or the host's own runtime (`HostChildren`): full
+    /// replacement. Rows feed both the thread snapshot (cards) and the sidebar (onAgentChildren).
+    func applyAgentChildren(agentID: AgentID, children: [ChildRun]) {
+        let active = { (rows: [ChildRun]) in rows.contains { !$0.isTerminal && $0.paused != true } }
+        let before = rpcThread(forAgent: agentID)?.subagents ?? []
+        let wasActive = active(before)
+        // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
+        changes.noteChildren(agentID: agentID, runs: children)
+        rpcThread(forAgent: agentID)?.setSubagents(children)
+        if wasActive, !active(children) { noteChildrenSettled(agentID) }
+        let touchedFiles = CheckoutMonitor.childrenTouchedFiles(from: before, to: children)
+        hopToMain { [weak self] in
+            self?.onAgentChildren?(agentID, children)
+            if touchedFiles { self?.onAgentChildrenTouchedFiles?(agentID) }
+        }
+    }
+
     private func noteChildrenSettled(_ agentID: AgentID) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
               store.state.agents[index].status == .done else { return }
@@ -11193,6 +11219,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             thread.onUserInputWhileRunning = { [weak serverWeak] in
+                if let agentID = serverWeak?.agentID(forSession: sid) { HostChildren.runtime(for: agentID.rawValue)?.parentInput() }
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) else { return }
                 // Host-queued input has not reached pi's input hook. Yield its child wait now.
@@ -11208,6 +11235,7 @@ public final class SessionServer: @unchecked Sendable {
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
             thread.onStopRequested = { [weak serverWeak] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
                     server.reply(.stopManagedBash(sweepChildren: explicit ? true : nil), to: children)
                 }
@@ -11302,7 +11330,8 @@ public final class SessionServer: @unchecked Sendable {
                 server.hopToMain { [weak server] in server?.onAgentToolFinished?(agentID, name) }
             }
             // A Kestrel thread's Shepherd tools are the host's own: it registers them before anything else is asked of the
-            // thread, and runs each call off the queues (`ShepherdHostTools`).
+            // thread, and runs each call off the queues (`ShepherdHostTools`). So is its child runtime (`HostChildren`).
+            var hostChildren: HostChildren?
             if params.env?[KestrelLaunch.hostToolsKey] == "1", let agent = session.launchAgentID {
                 thread.hostTools = ShepherdHostTools(agentID: agent.rawValue, connect: { [weak serverWeak] in
                     guard let server = serverWeak else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
@@ -11315,11 +11344,13 @@ public final class SessionServer: @unchecked Sendable {
                         session.send(.toolResponse(id: id, content: [.text("The tool's answer was too large to send.")], isError: true))
                     }
                 })
+                hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue)
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
+                hostChildren?.parentEvent(event)
                 switch event {
-                case .toolRequest(let id, let name, let arguments):
-                    thread?.hostTools?.call(id: id, name: name, arguments: arguments)
+                case .toolRequest(let id, let name, let arguments, let toolCallID):
+                    thread?.hostTools?.call(id: id, name: name, arguments: arguments, toolCallID: toolCallID)
                     return
                 case .toolCancel(let id, _):
                     thread?.hostTools?.cancel(id: id)
@@ -11393,6 +11424,10 @@ public final class SessionServer: @unchecked Sendable {
             session.onExit = { [weak serverWeak, weak thread] code in
                 thread?.cancelPreparingPrompts()
                 thread?.hostTools?.end()
+                if let hostChildren {
+                    HostChildren.unregister(hostChildren)
+                    Thread.detachNewThread { hostChildren.shutdown() }
+                }
                 // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)

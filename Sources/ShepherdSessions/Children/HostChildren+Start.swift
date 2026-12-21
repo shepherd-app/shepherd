@@ -1,0 +1,616 @@
+import Darwin
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+extension HostChildren {
+    static let startFields = ["task", "delivery", "agent", "name", "context", "cwd", "model", "thinking"]
+    static let thinkingSuffix = #/:(off|minimal|low|medium|high|xhigh|max)$/#
+
+    // MARK: - Limits
+
+    func capacity() throws {
+        try lock.withLock {
+            let live = runs.values.filter(\.live).count
+            if live >= configuration.defaults.concurrency {
+                let count = configuration.defaults.concurrency == 4 ? "Four" : String(configuration.defaults.concurrency)
+                throw Failure("\(count) helpers are already running. Wait for one to finish or cancel one (shepherd_child_cancel), then try again.", code: "capacity")
+            }
+        }
+    }
+
+    /// At the limit, the oldest finished helper whose result the parent has taken makes room.
+    func retained(make: Bool = false) throws {
+        try lock.withLock {
+            guard runs.count >= Self.maxRuns else { return }
+            let finished = runs.values.filter { ["complete", "failed", "stopped"].contains($0.state) && $0.process == nil && !$0.needsReply && pending[$0.id] == nil }
+            guard let victim = finished.min(by: { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }) else {
+                throw Failure("This thread already keeps \(Self.maxRuns) helpers and every one is still running or waiting on you. Cancel a running helper (shepherd_child_cancel) or wait for one to finish, then try again.")
+            }
+            if make { dropRun(victim) }
+        }
+    }
+
+    func dropRun(_ run: Run) {
+        lock.withLock {
+            runs.removeValue(forKey: run.id)
+            order.removeAll { $0 == run.id }
+            noteDropped(run.id, sessionFile: run.sessionFile)
+            watchers.removeValue(forKey: run.id)?.cancel()
+            appendIndex(["kind": "dropped", "owner": configuration.owner, "id": run.id, "sessionFile": run.sessionFile])
+        }
+        publish()
+    }
+
+    func droppedNote(_ id: String) -> String {
+        "Child \(id) finished and was dropped from this thread to make room for newer helpers. Its full conversation is in \(dropped[id] ?? "")."
+    }
+
+    func get(_ id: String) throws -> Run {
+        try lock.withLock {
+            guard let run = runs[id] else {
+                throw Failure(dropped[id] != nil ? droppedNote(id) : "Unknown child id in this parent session")
+            }
+            return run
+        }
+    }
+
+    // MARK: - Models
+
+    /// The harness, model and thinking level a helper runs with: the call's, else its profile's, else Settings', else the
+    /// parent's. A name the harness that would run it doesn't have is refused here, saying who named it.
+    func resolveModel(profile: ChildProfiles.Profile?, explicit: String?) throws -> (engine: AgentEngine, model: String, thinking: String?) {
+        let requested = explicit ?? profile?.model ?? configuration.defaults.model ?? "inherit"
+        if requested == "inherit" {
+            guard let parent = host.parentModel().model, !parent.isEmpty else {
+                throw Failure("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.")
+            }
+            let (engine, model) = AgentEngine.parse(parent)
+            return (engine, model, nil)
+        }
+        var name = requested, thinking: String?
+        if let match = requested.firstMatch(of: Self.thinkingSuffix) {
+            thinking = String(match.output.1)
+            name = String(requested[..<match.range.lowerBound])
+        }
+        let (engine, model) = AgentEngine.parse(name)
+        let origin = explicit != nil ? "The model argument" : profile?.model != nil ? "Agent profile \(profile!.name)" : "Shepherd's native-subagent model default"
+        let fix = explicit != nil ? "Pass model as one of those, or omit model to use the thread's."
+            : profile?.model != nil ? "Fix model: in the profile, or pass model as one of those." : "Pass model as one of those."
+        switch engine {
+        case .kestrel:
+            guard let kestrel = configuration.launcher.kestrel else {
+                throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Harnesses, or pass a Pi model.")
+            }
+            do { _ = try KestrelLaunch.model(model, endpointProviders: kestrel.endpointProviders) }
+            catch { throw Failure("\(origin) names \(name), but \(error)") }
+        case .pi:
+            let models = host.piModels()
+            guard models.contains(model) else {
+                throw Failure("Model \(name) isn't loaded. \(Self.modelNotFound(requested, models: models, origin: origin, where: "this Pi")) \(fix)")
+            }
+        default:
+            throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): helpers run on Pi or Kestrel.")
+        }
+        return (engine, model, thinking)
+    }
+
+    /// A model the harness that would run it can't see: which providers it does have, and where the same id is.
+    static func modelNotFound(_ requested: String, models: [String], origin: String? = nil, where place: String = "this Pi") -> String {
+        let named = requested.replacing(thinkingSuffix, with: "")
+        let providers = Array(Set(models.compactMap { $0.split(separator: "/", maxSplits: 1).first.map(String.init) })).sorted()
+        let slash = named.firstIndex(of: "/")
+        let provider = slash.map { String(named[..<$0]) }, id = slash.map { String(named[named.index(after: $0)...]) } ?? named
+        let shown = providers.count > 24 ? "\(providers.prefix(24).joined(separator: ", ")) and \(providers.count - 24) more" : providers.isEmpty ? "none" : providers.joined(separator: ", ")
+        func said(_ problem: String) -> String { origin.map { "\($0) names \(requested), but \(problem)." } ?? "\(problem.prefix(1).uppercased())\(problem.dropFirst())." }
+        var parts: [String] = []
+        if let provider, !providers.contains(provider) {
+            parts.append(said("provider \"\(provider)\" isn't loaded in \(place)"))
+            let elsewhere = models.filter { $0.hasSuffix("/" + id) }.prefix(3)
+            if !elsewhere.isEmpty { parts.append("Did you mean \(elsewhere.joined(separator: " or "))?") }
+        } else if let provider {
+            let first = id.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).first.map(String.init) ?? ""
+            let similar = models.filter { $0.hasPrefix(provider + "/") && !first.isEmpty && $0.lowercased().dropFirst(provider.count + 1).contains(first) }
+                .map { String($0.dropFirst(provider.count + 1)) }.prefix(5)
+            parts.append(said("provider \"\(provider)\" has no model \"\(id)\" in \(place)"))
+            if !similar.isEmpty { parts.append("Its models that look like it: \(similar.joined(separator: ", ")).") }
+        } else {
+            parts.append(said("no provider of \(place) lists \"\(requested)\"; name a model as provider/id"))
+        }
+        parts.append("Providers \(place) has: \(shown).")
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: - Arguments
+
+    /// The start parameters as the pi runtime's schema checks them.
+    func checkStart(_ params: [String: Any]) throws -> [String: Any] {
+        let stray = params.keys.filter { !(Self.startFields + ["role"]).contains($0) }.sorted()
+        if !stray.isEmpty {
+            throw Failure("Unknown parameter\(stray.count > 1 ? "s" : "") \(stray.map { "\"\($0)\"" }.joined(separator: ", ")) for shepherd_child_start. Its parameters are \(Self.startFields.joined(separator: ", ")); name labels the helper and agent picks its profile.")
+        }
+        func text(_ key: String, _ range: ClosedRange<Int>, bytes: Bool = false) throws {
+            guard let value = params[key] else { return }
+            guard let string = value as? String else { throw Failure("Validation failed for tool \"shepherd\":\n  - \(key): must be string") }
+            let length = bytes ? string.utf8.count : string.count
+            if length < range.lowerBound { throw Failure("Validation failed for tool \"shepherd\":\n  - \(key): must NOT have fewer than \(range.lowerBound) characters") }
+            if length > range.upperBound { throw Failure("Validation failed for tool \"shepherd\":\n  - \(key): must NOT have more than \(range.upperBound) characters") }
+        }
+        func one(_ key: String, _ values: [String]) throws {
+            guard let value = params[key] else { return }
+            guard let string = value as? String, values.contains(string) else {
+                throw Failure("Validation failed for tool \"shepherd\":\n  - \(key): must be equal to one of the allowed values (\(values.joined(separator: ", ")))")
+            }
+        }
+        guard params["task"] != nil else { throw Failure("Validation failed for tool \"shepherd\":\n  - task: must have required property 'task'") }
+        try text("task", 1...Self.maxText)
+        try one("delivery", ["report", "continue"])
+        try text("agent", 1...80); try text("name", 1...80); try text("role", 1...80)
+        try one("context", ["fresh", "fork"])
+        try text("cwd", 0...4096); try text("model", 0...256)
+        try one("thinking", ChildProfiles.thinkingLevels)
+        return params
+    }
+
+    // MARK: - Starting a helper
+
+    /// `shepherd_child_start`, a workflow's `runs.run`, and the app's Run in subagent. Returns the record (`brief`).
+    func start(_ raw: [String: Any], cancellation: ToolCallCancellation?, workflowID: String? = nil, toolCallID: String? = nil,
+               stepIndex: Int? = nil, queueInput: (text: String, images: [[String: Any]], requestID: String)? = nil) throws -> [String: Any] {
+        let params = try checkStart(raw)
+        guard lock.withLock({ active }) else { throw Failure("No active parent session") }
+        try cancellation?.check()
+        try capacity()
+        try retained()
+        let asked = URL(fileURLWithPath: params["cwd"] as? String ?? ".", relativeTo: URL(fileURLWithPath: configuration.cwd, isDirectory: true)).standardizedFileURL.path
+        guard let resolved = realpath(asked, nil) else {
+            throw Failure("cwd \(asked) doesn't exist. Pass cwd as an existing directory, or omit it to use this thread's.")
+        }
+        let cwd = String(cString: resolved)
+        free(resolved)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw Failure("cwd \(asked) is a file, not a directory. Pass its folder as cwd, or omit cwd.")
+        }
+        let catalog = ChildProfiles.discover(shared: configuration.subagents, cwd: cwd, userHome: configuration.userHome)
+        func find(_ wanted: String) -> [ChildProfiles.Profile] {
+            let exact = catalog.agents.filter { $0.name == wanted }
+            return exact.isEmpty ? catalog.agents.filter { $0.aliases.contains(wanted) } : exact
+        }
+        let agent = params["agent"] as? String, role = params["role"] as? String
+        var wanted = agent ?? role ?? "worker"
+        var label = (params["name"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var startNote: String?
+        if let agent, let role, agent != role {
+            let byAgent = find(agent), byRole = find(role)
+            if label != nil || byAgent.count + byRole.count != 1 {
+                throw Failure("agent \"\(agent)\" and role \"\(role)\" disagree. Pass only agent, set to the profile to run (role is an alias of agent), and put a label in name.")
+            }
+            (wanted, label) = byAgent.isEmpty ? (role, agent) : (agent, role)
+        }
+        var matches = find(wanted)
+        let fallback = find("worker")
+        if matches.isEmpty, label == nil, ChildProfiles.close(wanted, among: catalog.agents).isEmpty, fallback.count == 1 {
+            label = wanted; wanted = "worker"; matches = fallback
+            startNote = "No agent profile \"\(label!)\"; started a worker named \(label!). agent picks a profile (shepherd_child_agents lists them); name is the label."
+        }
+        guard matches.count == 1 else { throw Failure(ChildProfiles.unknownAgentMessage(wanted, agents: catalog.agents, matches: matches)) }
+        let profile = matches[0], roleName = profile.name
+        if let error = profile.error {
+            throw Failure("Agent profile \(roleName) can't run. Its file is invalid: \(error). Fix \(profile.filePath ?? "it"), or pass another agent.")
+        }
+        if profile.disabled { throw Failure("Agent profile \(roleName) is disabled. Remove disabled: true from \(profile.filePath ?? "its file"), or pass another agent.") }
+        let requestedTools = profile.tools ?? ["read", "bash", "edit", "write"]
+        let design = requestedTools.filter(ChildProfiles.designTools.contains)
+        if !design.isEmpty {
+            throw Failure("Agent profile \(roleName) lists design tools it can't use here. \(design.joined(separator: ", ")): design tools are relayed only to the helpers of a design agent, and this session draws no design. Drop them from the profile's tools.")
+        }
+        if requestedTools.contains(where: { $0.hasPrefix("shepherd_child_") || $0.hasPrefix("shepherd_workflow") || $0 == "subagent" }) {
+            throw Failure("Agent profile \(roleName) lists delegation tools, and helpers can't delegate. Remove shepherd_child_*, shepherd_workflow and subagent from tools: in \(profile.filePath ?? "its file").")
+        }
+        let unknown = requestedTools.filter { !ChildProfiles.workerTools.contains($0) && $0 != "shepherd_parent_message" && !ChildProfiles.designTools.contains($0) }
+        if !unknown.isEmpty, profile.extensions.isEmpty {
+            throw Failure("Agent profile \(roleName) lists tools no helper can load: \(unknown.joined(separator: ", ")). Remove them from tools: in \(profile.filePath ?? "its file"), or add extensions: files that provide them.")
+        }
+        let model = try resolveModel(profile: profile, explicit: params["model"] as? String)
+        if model.engine == .kestrel, !profile.extensions.isEmpty {
+            throw Failure("Agent profile \(roleName) loads pi extensions (\(profile.extensions.joined(separator: ", "))), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from \(profile.filePath ?? "its file").")
+        }
+        let skills = try childSkills(profile, cwd: cwd)
+        try cancellation?.check()
+        try capacity()
+        try retained(make: true)
+
+        let id = "native-\(UUID().uuidString.lowercased())"
+        let dir = configuration.root.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("control/steer-requests"), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let parent = host.parentModel()
+        let thinking = (params["thinking"] as? String) ?? model.thinking ?? profile.thinking ?? configuration.defaults.thinking ?? parent.thinking ?? "off"
+        let run = Run(id: id, dir: dir, owner: configuration.owner, role: roleName, name: label, model: model.engine.qualified(model.model),
+                      engine: model.engine, cwd: cwd, thinking: thinking, task: params["task"] as? String ?? "",
+                      context: params["context"] as? String ?? profile.context ?? configuration.defaults.context,
+                      delivery: params["delivery"] as? String ?? "continue",
+                      tools: requestedTools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) },
+                      sessionFile: ChildLauncher.sessionFile(dir: dir, engine: model.engine).path)
+        run.profileSource = profile.source; run.systemPromptMode = profile.systemPromptMode; run.inheritProjectContext = profile.inheritProjectContext
+        run.extensions = profile.extensions; run.skills = skills; run.workflowID = workflowID; run.queueRequestID = queueInput?.requestID
+        run.toolCallID = toolCallID; run.stepIndex = stepIndex
+        run.exited = true
+        lock.withLock {
+            runs[id] = run
+            order.append(id)
+        }
+        do {
+            var seed: URL?
+            if run.context == "fork" {
+                let (kept, omitted) = ChildFork.complete(ChildFork.context(host.parentMessages()))
+                run.omittedInFlight = omitted
+                if run.engine == .kestrel {
+                    seed = dir.appendingPathComponent("fork.jsonl")
+                    try ChildFork.writeSeed(kept, to: seed!)
+                } else {
+                    try ChildFork.writePiSession(kept, cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
+                }
+            } else if run.engine == .pi {
+                try ChildFork.writePiSession([], cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
+            }
+            let wait = run.tools.contains("bash") ? " \(Self.waitRule)" : ""
+            let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(Self.askRule)\n"
+            try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
+            appendIndex(["kind": "child", "child": descriptor(run)])
+            var receipt = try launch(run, message: queueInput?.text ?? run.task, cancellation: cancellation, seed: seed,
+                                     images: queueInput?.images ?? [], parentTool: queueInput == nil && workflowID == nil && cancellation != nil)
+            if let startNote { receipt["note"] = startNote }
+            return receipt
+        } catch {
+            lock.withLock {
+                if run.process == nil {
+                    run.state = "failed"; run.endedAt = Self.now(); run.error = Self.clip(String(describing: error))
+                    save(run)
+                }
+            }
+            throw error
+        }
+    }
+
+    /// The skills a profile names, from the folders a thread here reads and its own paths.
+    func childSkills(_ profile: ChildProfiles.Profile, cwd: String) throws -> [String] {
+        guard profile.inheritSkills || !profile.skills.isEmpty || !profile.skillPaths.isEmpty else { return [] }
+        var found: [(name: String, file: String)] = []
+        func scan(_ folder: URL) {
+            let manifest = folder.appendingPathComponent("SKILL.md")
+            if FileManager.default.fileExists(atPath: manifest.path) {
+                found.append((Self.skillName(manifest) ?? folder.lastPathComponent, manifest.path))
+                return
+            }
+            for entry in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] {
+                let file = entry.appendingPathComponent("SKILL.md")
+                if FileManager.default.fileExists(atPath: file.path) { found.append((Self.skillName(file) ?? entry.lastPathComponent, file.path)) }
+            }
+        }
+        let explicit = profile.skillPaths.map { URL(fileURLWithPath: $0) }
+        let space = URL(fileURLWithPath: cwd, isDirectory: true)
+        for folder in explicit + [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills")] + configuration.skillDirectories {
+            scan(folder)
+        }
+        var seen = Set<String>()
+        let unique = found.filter { seen.insert($0.name).inserted }
+        let explicitFiles = Set(explicit.flatMap { folder -> [String] in
+            let before = found.count; scan(folder); defer { found.removeLast(found.count - before) }
+            return found[before...].map(\.file)
+        })
+        let chosen = profile.inheritSkills ? unique : unique.filter { profile.skills.contains($0.name) || explicitFiles.contains($0.file) }
+        for name in profile.skills where !chosen.contains(where: { $0.name == name }) { throw Failure("Unknown or unavailable skill: \(name)") }
+        return chosen.map(\.file)
+    }
+
+    private static func skillName(_ manifest: URL) -> String? {
+        guard let text = try? String(contentsOf: manifest, encoding: .utf8), let (fields, _) = try? Frontmatter.split(text) else { return nil }
+        return fields["name"]?.string
+    }
+
+    /// Starts (or resumes) the helper's process and hands it `message`. Returns its record once it took the prompt.
+    func launch(_ run: Run, message: String, cancellation: ToolCallCancellation?, seed: URL? = nil, images: [[String: Any]] = [],
+                parentTool: Bool = false) throws -> [String: Any] {
+        let starting = ChildGate()
+        defer { starting.open() }
+        let line: ChildLauncher.Command = try lock.withLock {
+            run.cancelled = false; run.preparing = true
+            try cancellation?.check()
+            guard current(run), runs[run.id] === run, !run.cancelled else { throw Failure("Parent session ended or dispatch cancelled") }
+            run.preparing = false
+            run.starting = starting
+            run.waiting = [:]; run.exited = false; run.settled = false; run.paused = false; run.stopping = nil
+            run.output = ""; run.error = nil; run.stderr = ""; run.lastStop = nil; run.availableTools = nil
+            dropNotice(run.id)
+            run.questionNotified = false; run.attempt = UUID().uuidString.lowercased(); run.questionID = nil
+            run.needsReply = false; run.questionOptions = nil; run.questionText = nil; run.questionShort = nil
+            run.exitCode = nil; run.endedAt = nil; run.startedAt = Self.now(); run.state = "running"
+            run.stalled = false; run.lastOutputAt = run.startedAt
+            run.toolArgs = [:]; run.launchCounts = (run.toolCalls, run.turns)
+            run.closed = ChildGate()
+            let plan = ChildLauncher.Run(id: run.id, dir: run.dir, cwd: run.cwd, engine: run.engine,
+                                         model: AgentEngine.parse(run.model).model, thinking: run.thinking, tools: run.tools,
+                                         systemPromptMode: run.systemPromptMode, inheritProjectContext: run.inheritProjectContext,
+                                         skills: run.skills, extensions: run.extensions, attempt: run.attempt, seed: seed,
+                                         ownedThread: configuration.ownedThread)
+            do { return try configuration.launcher.command(plan) }
+            catch { run.exited = true; run.closed.open(); throw error }
+        }
+        let process: ChildProcess
+        do {
+            try takeWriter(run)
+            process = ChildProcess(argv: line.argv, environment: line.environment, cwd: run.cwd)
+            process.onFrame = { [weak self] frame in self?.receive(run, frame) }
+            process.onProtocolError = { [weak self] reason in
+                Thread.detachNewThread { self?.stop(run, reason: Self.clip(reason)) }
+            }
+            process.onOutput = { [weak self] in self?.lock.withLock { run.lastOutputAt = Self.now() } }
+            process.onClose = { [weak self] code, signal in self?.finish(run, code: code, signal: signal) }
+            try lock.withLock {
+                guard current(run), cancellation?.isCancelled != true else { throw Failure("Parent session ended or dispatch cancelled") }
+                run.process = process
+                try process.start()
+            }
+            writeLease(run, pid: process.pid)
+        } catch {
+            lock.withLock {
+                run.process = nil; run.exited = true
+                releaseWriter(run)
+                run.closed.open()
+            }
+            throw error
+        }
+        let watch = cancellation?.onCancel { [weak self] in Thread.detachNewThread { self?.stop(run) } }
+        defer { if let watch { cancellation?.remove(watch) } }
+        save(run)
+        do {
+            let state = try command(run, "get_state", timeout: 20)
+            let catalog = try command(run, "get_available_models")
+            let (missing, expected): ([String], String) = lock.withLock {
+                (run.tools.filter { !(run.availableTools ?? []).contains($0) }, AgentEngine.parse(run.model).model)
+            }
+            if !missing.isEmpty {
+                throw Failure("Tools unavailable in child \(run.engine == .kestrel ? "Kestrel" : "Pi"): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
+            }
+            let stateModel = state?["model"] as? [String: Any]
+            let listed = (catalog?["models"] as? [[String: Any]] ?? []).compactMap { model -> String? in
+                guard let provider = model["provider"] as? String, let id = model["id"] as? String else { return nil }
+                return "\(provider)/\(id)"
+            }
+            let reported = stateModel.flatMap { model in (model["provider"] as? String).flatMap { p in (model["id"] as? String).map { "\(p)/\($0)" } } }
+            if reported != expected || !listed.contains(expected) {
+                let place = run.engine == .kestrel ? "the helper's Kestrel" : "the helper's Pi"
+                throw Failure("Model \(expected) is unavailable in isolated \(run.engine == .kestrel ? "Kestrel" : "Pi"). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
+            }
+            guard lock.withLock({ current(run) }), cancellation?.isCancelled != true else { throw Failure("Parent session ended or dispatch cancelled") }
+            var fields: [String: Any] = ["message": message]
+            if !images.isEmpty { fields["images"] = images }
+            try command(run, "prompt", fields)
+        } catch {
+            var failure = Self.clip(String(describing: error))
+            if failure.contains("not found"), failure.contains("Model \""), run.engine == .pi {
+                failure += " \(run.model) resolves in this Pi, so its provider is one the helper doesn't load: a helper loads the user's enabled extensions and a profile's own extensions, not a project's or another CLI-only one."
+            }
+            stop(run, reason: failure)
+            throw Failure(failure)
+        }
+        _ = parentTool
+        return lock.withLock { brief(run) }
+    }
+
+    // MARK: - Messages, answers and resumes
+
+    func send(_ run: Run, _ message: String, mode: String = "steer") throws -> [String: Any] {
+        let question: String? = try lock.withLock {
+            guard run.process != nil, !run.exited, !run.cancelled, !run.settled else {
+                throw Failure("Child is not accepting messages; use shepherd_child_resume after it exits")
+            }
+            return run.questionID
+        }
+        try command(run, "prompt", ["message": message, "streamingBehavior": mode])
+        lock.withLock {
+            if let question, run.questionID == question {
+                run.needsReply = false; run.questionID = nil; run.questionText = nil; run.questionShort = nil; run.questionOptions = nil
+                dropNotice(run.id)
+                save(run)
+            }
+        }
+        return ["id": run.id, "delivery": "accepted or queued", "mode": mode]
+    }
+
+    func resume(_ run: Run, _ message: String, cancellation: ToolCallCancellation?) throws -> [String: Any] {
+        try lock.withLock {
+            guard active else { throw Failure("No active parent session") }
+            if let workflow = run.workflowID.flatMap({ workflows[$0] }), !workflow.cleaned { throw Failure("Child is still owned by an active workflow") }
+        }
+        if lock.withLock({ run.settled && run.process != nil }) { run.closed.wait() }
+        try lock.withLock {
+            if run.process != nil || run.live { throw Failure("Child already active") }
+        }
+        try capacity()
+        try cancellation?.check()
+        let transcript = run.engine == .kestrel ? run.dir.appendingPathComponent("session.harness-session").path : run.sessionFile
+        guard FileManager.default.fileExists(atPath: transcript) else { throw Failure("Child transcript is missing") }
+        lock.withLock {
+            run.workflowID = nil
+            run.tools = run.tools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) }
+            run.state = "queued"
+        }
+        do { return try launch(run, message: message, cancellation: cancellation, parentTool: cancellation != nil) }
+        catch {
+            lock.withLock {
+                if run.process == nil { run.state = "failed"; run.endedAt = Self.now(); run.error = Self.clip(String(describing: error)); save(run) }
+            }
+            throw error
+        }
+    }
+
+    /// The parent's answer to a helper's question: it waits for the helper to finish the turn it asked in, then resumes
+    /// it with the answer; one still working after the wait is steered.
+    func answer(_ run: Run, _ message: String, mode: String?, cancellation: ToolCallCancellation?) throws -> [String: Any] {
+        let question = lock.withLock { run.questionID }
+        func changed() throws {
+            try lock.withLock {
+                guard run.needsReply, let question, run.questionID == question else {
+                    throw Failure("Child question changed; read its current result before answering")
+                }
+            }
+        }
+        try changed()
+        let working = { self.lock.withLock { run.process != nil && !run.exited && !run.settled && !run.cancelled } }
+        if working() {
+            run.closed.wait(timeout: Self.answerWait, cancellation: cancellation)
+            try cancellation?.check()
+            try changed()
+        }
+        if working() { return try send(run, message, mode: mode ?? "steer") }
+        return try resume(run, message, cancellation: cancellation)
+    }
+
+    /// A person's message from the app's card or inspector: recorded beside the session first, so the inspector captions
+    /// only the parent's messages "from parent"; a settled helper is resumed with it.
+    func messageChild(_ run: Run, _ message: String, mode: String) throws -> [String: Any] {
+        let record = (try? JSONSerialization.data(withJSONObject: ["text": message, "at": Self.now()])) ?? Data()
+        let fd = open(run.dir.appendingPathComponent("user-messages.jsonl").path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+        if fd >= 0 { let line = record + Data([10]); _ = line.withUnsafeBytes { write(fd, $0.baseAddress, line.count) }; close(fd) }
+        if lock.withLock({ run.settled || run.process == nil || run.exited }) {
+            _ = try resume(run, message, cancellation: nil)
+            return ["id": run.id, "delivery": "accepted or queued", "mode": "reply"]
+        }
+        return try send(run, message, mode: mode)
+    }
+
+    // MARK: - The app's controls
+
+    /// The thread's subagent card: stop, resume, pause, continue or a message, never through the parent's model.
+    func appCommand(runID: String, action: NativeSubagentAction, text: String?, mode: NativeThreadDelivery?) throws {
+        let run = try get(runID)
+        switch action {
+        case .cancel:
+            cancel(run)
+            dismissQuestion(run)
+        case .resume:
+            _ = try resume(run, run.task, cancellation: nil)
+        case .pause, .continue:
+            guard lock.withLock({ run.process != nil && !run.exited && !run.settled && !run.cancelled }) else { throw Failure("Child is not running") }
+            try command(run, "prompt", ["message": "/shepherd-child-\(action == .pause ? "pause" : "continue")", "streamingBehavior": "steer"])
+            lock.withLock {
+                if !run.exited && !run.settled { run.paused = action == .pause; save(run) }
+            }
+        case .message:
+            let text = text ?? ""
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= Self.maxText else { throw Failure("Invalid child message") }
+            _ = try messageChild(run, text, mode: mode == .followUp ? "followUp" : "steer")
+        }
+    }
+
+    /// The app's Run in subagent: a queued message becomes a helper forked from the thread, reporting back.
+    func queueStart(requestID: String, text: String, images: [NativeImage]) throws {
+        guard text.utf8.count <= 64 * 1024, images.count <= 4 else { throw Failure("Invalid queued subagent request") }
+        if let existing = lock.withLock({ runs.values.first { $0.queueRequestID == requestID && $0.owner == configuration.owner } }) {
+            if let starting = existing.starting, !starting.isOpen { starting.wait() }
+            else if existing.state == "failed" || existing.state == "stopped" {
+                throw Failure(existing.error ?? "Previous queued launch stopped; inspect its subagent before retrying.")
+            }
+            return
+        }
+        if let gate = lock.withLock({ queueStarts[requestID] }) { gate.wait(); return }
+        let gate = ChildGate()
+        lock.withLock { queueStarts[requestID] = gate }
+        defer { lock.withLock { queueStarts[requestID] = nil }; gate.open() }
+        let pictures = images.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data] as [String: Any] }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pictures.isEmpty else { throw Failure("Invalid queued message") }
+        let task = text.isEmpty ? "Inspect the attached images." : Self.clip(text)
+        _ = try start(["task": task, "context": "fork", "delivery": "report", "model": "inherit"], cancellation: nil,
+                      queueInput: (text, pictures, requestID))
+    }
+
+    // MARK: - The inspector's requests
+
+    func watchControls(_ run: Run) {
+        let folder = run.dir.appendingPathComponent("control", isDirectory: true)
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .rename], queue: ticks)
+        source.setEventHandler { [weak self] in self?.controls(run) }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watchers[run.id] = source
+        // The steer inbox inside it raises no event of its own on the folder.
+        let inbox = folder.appendingPathComponent("steer-requests").path
+        let inner = open(inbox, O_EVTONLY)
+        if inner >= 0 {
+            let nested = DispatchSource.makeFileSystemObjectSource(fileDescriptor: inner, eventMask: [.write, .extend, .rename], queue: ticks)
+            nested.setEventHandler { [weak self] in self?.controls(run) }
+            nested.setCancelHandler { close(inner) }
+            nested.resume()
+            watchers[run.id + "/steer"] = nested
+        }
+        ticks.async { [weak self] in self?.controls(run) }
+    }
+
+    /// The inspector's Stop (`control/stop.json`) and messages (`control/steer-requests/*.json`).
+    func controls(_ run: Run) {
+        let proceed: Bool = lock.withLock {
+            guard current(run) else { return false }
+            if run.controlBusy { run.controlsPending = true; return false }
+            run.controlBusy = true
+            return true
+        }
+        guard proceed else { return }
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
+            defer {
+                let again = self.lock.withLock { () -> Bool in
+                    run.controlBusy = false
+                    defer { run.controlsPending = false }
+                    return run.controlsPending
+                }
+                if again { self.controls(run) }
+            }
+            let stop = run.dir.appendingPathComponent("control/stop.json")
+            if FileManager.default.fileExists(atPath: stop.path) {
+                var requestID: String?
+                do {
+                    let data = FileManager.default.contents(atPath: stop.path) ?? Data()
+                    guard data.count <= 1024 else { throw Failure("Control request too large") }
+                    let request = (try JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    if let id = request?["id"] as? String, id.wholeMatch(of: #/[\w-]{1,80}/#) != nil { requestID = id }
+                    unlink(stop.path)
+                    self.cancel(run)
+                    self.dismissQuestion(run)
+                    self.lock.withLock { run.controlNotice = "stop accepted · \(run.state)" }
+                } catch {
+                    unlink(stop.path)
+                    self.lock.withLock { run.controlNotice = "control failed: \(Self.clip(String(describing: error)))" }
+                }
+                self.lock.withLock { run.controlRequestID = requestID }
+                self.save(run)
+                return
+            }
+            let inbox = run.dir.appendingPathComponent("control/steer-requests")
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: inbox.path)) ?? [])
+                .filter { $0.wholeMatch(of: #/[\w-]+\.json/#) != nil }.sorted().prefix(20)
+            for name in names {
+                let file = inbox.appendingPathComponent(name)
+                do {
+                    let data = FileManager.default.contents(atPath: file.path) ?? Data()
+                    guard data.count <= Self.maxText + 1024 else { throw Failure("Control request too large") }
+                    let request = (try JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    unlink(file.path)
+                    guard let message = request?["message"] as? String, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          message.count <= Self.maxText else { throw Failure("Invalid control message") }
+                    let receipt = try self.messageChild(run, message, mode: "steer")
+                    self.lock.withLock { run.controlNotice = "\(receipt["mode"] as? String == "reply" ? "reply" : "message") accepted or queued" }
+                } catch {
+                    unlink(file.path)
+                    self.lock.withLock { run.controlNotice = "control failed: \(Self.clip(String(describing: error)))" }
+                }
+                self.lock.withLock { run.controlRequestID = String(name.dropLast(5)) }
+                self.save(run)
+            }
+        }
+    }
+}

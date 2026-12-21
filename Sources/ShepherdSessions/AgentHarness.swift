@@ -44,6 +44,14 @@ public struct AgentHarnessLaunch: Sendable {
         if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        // Settings ▸ Agents ▸ Subagents: the host runs this thread's helpers (`HostChildren`), as pi's children extension does a
+        // pi thread's, with the same switches and defaults.
+        if agent.coordinatorFor == nil {
+            env[HostChildren.environmentKey] = "1"
+            env["SHEPHERD_NATIVE_CHILDREN"] = settings.nativeSubagents ? "1" : "0"
+            env["SHEPHERD_SUBAGENT_DISPLAY"] = settings.subagentDisplay ? "1" : "0"
+            env.merge(settings.childEnvironment) { $1 }
+        }
         if let origin = agent.automationOrigin, let step = origin.loopStep {
             env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
         }

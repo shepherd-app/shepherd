@@ -214,6 +214,9 @@ test("card helpers: tool preview follows the desktop rule and edit diffs cancel 
   assert.deepEqual(mod.editDiff({ edits: [{ oldText: "a", newText: "a\nb\nc" }, { oldText: "x\ny", newText: "" }] }), { added: 2, removed: 2 });
   assert.deepEqual(mod.editDiff({ oldText: "one\ntwo\nthree", newText: "one\n2\nthree\nfour" }), { added: 2, removed: 1 });
   assert.equal(mod.editDiff({ command: "ls" }), undefined);
+  // A Kestrel helper's edit names its texts old_string/new_string.
+  assert.deepEqual(mod.editDiff({ path: "a", old_string: "a", new_string: "a\nb" }), { added: 1, removed: 0 });
+  assert.deepEqual(mod.editDiff({ path: "a", edits: [{ old_string: "x\ny", new_string: "" }] }), { added: 0, removed: 2 });
   // Ledger/RESULT summary: first two sentences, whitespace flattened, 240-char cap with an ellipsis.
   assert.equal(mod.summarize("Restyled the thread.\nAll 14 pass on macOS. Third sentence."), "Restyled the thread. All 14 pass on macOS.");
   assert.equal(mod.summarize("no punctuation"), "no punctuation");
@@ -1210,6 +1213,43 @@ test("a helper launch keeps only the parent's thread marker, with a fresh attemp
     SHEPHERD_OWNED_THREAD: "thread-marker", SHEPHERD_OWNED_BASH: "attempt-2",
     SHEPHERD_CHILD: "1", PI_OFFLINE: "1", SHEPHERD_CHILD_TOOLS: JSON.stringify(["read", "shepherd_parent_message"]),
   });
+});
+
+test("a helper on Kestrel starts Kestrel's child mode with the profile's tools, its instructions and the parent's messages", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-child-"));
+  try {
+    fs.writeFileSync(path.join(dir, "prompt.md"), "You are a Shepherd child.");
+    const instructions = path.join(dir, "instructions");
+    fs.mkdirSync(instructions);
+    fs.writeFileSync(path.join(instructions, "AGENTS.md"), "Be brief.");
+    const setup = { command: ["/bin/shepherd", "--kestrel-rpc"], providers: { anthropic: "anthropic", "openai-codex": "openai" }, endpointProviders: ["fixture"],
+      environment: { HARNESS_BASE_URL: "http://127.0.0.1:1/v1" } };
+    const run = { model: "kestrel:fixture/fixture", engine: "kestrel", tools: ["read", "bash"], cwd: dir, dir, thinking: "high", seed: path.join(dir, "fork.jsonl") };
+    const parentEnv = { PATH: "/usr/bin", SHEPHERD_AGENT_ID: "parent", SHEPHERD_INSTRUCTIONS_DIR: instructions, PI_OFFLINE: "1",
+      SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) };
+    const { command, args, env } = mod.childLaunch({ run, bridge: source, parentEnv });
+    assert.equal(command, "/bin/shepherd");
+    assert.deepEqual(args.slice(0, 7), ["--kestrel-rpc", "--provider", "fixture", "--provider-label", "fixture", "--model", "fixture"]);
+    assert.ok(args.join(" ").includes("--child --tools read,bash,shepherd_parent_message,wait"));
+    assert.deepEqual(args.slice(-4), ["--thinking", "high", "--seed-messages", run.seed]);
+    assert.deepEqual(env, { PATH: "/usr/bin", HARNESS_BASE_URL: "http://127.0.0.1:1/v1", SHEPHERD_CHILD: "1" });
+    const prompt = fs.readFileSync(path.join(dir, "kestrel-prompt.md"), "utf8");
+    assert.ok(prompt.startsWith("You are a Shepherd child.\n\n# Project context") && prompt.includes("Be brief."), prompt);
+    assert.deepEqual(mod.kestrelModel("openai-codex/gpt-5", setup), { provider: "openai", label: "openai-codex", id: "gpt-5" });
+    assert.throws(() => mod.kestrelModel("github-copilot/x", setup), /Kestrel can't use github-copilot models yet/);
+    assert.throws(() => mod.kestrelModel("fixture/fixture", undefined), /Kestrel is off/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a fork for a Kestrel helper is the parent's branch as wire messages, without the call in flight", () => {
+  const branch = [
+    { type: "message", message: { role: "user", content: [{ type: "text", text: "hi" }] } },
+    { type: "custom_message", customType: "note", content: "a note", display: false },
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "shepherd_child_start", arguments: {} }] } },
+  ];
+  const { messages, omittedInFlight } = mod.forkMessages({ getBranch: () => branch });
+  assert.deepEqual(messages.map((m) => m.role), ["user", "custom"]);
+  assert.equal(omittedInFlight, 1);
 });
 
 test("host stop frames sweep a live child attempt only with sweepChildren true", { timeout: 60000 }, async () => {
