@@ -266,8 +266,22 @@ private struct InstructionsPadPage: View {
         let hosts = store.hosts
         let snapshot = model.edited(in: hosts).flatMap { model.files(of: $0).snapshot }
         VStack(spacing: 0) {
-            PadColumnBar(title: file == .agents ? "Instructions" : "Pi", subtitle: InstructionsCopy.padNote, inset: MobileLayout.settingsPadPageInset) {
-                actions(model, hosts: hosts, historyAvailable: snapshot != nil && snapshot?.historyProblem == nil)
+            let title = file == .agents ? "Instructions" : "Pi"
+            let buttons = actions(model, hosts: hosts, historyAvailable: snapshot != nil && snapshot?.historyProblem == nil)
+            ViewThatFits(in: .horizontal) {
+                PadColumnBar(title: title, subtitle: InstructionsCopy.padNote, inset: MobileLayout.settingsPadPageInset) {
+                    buttons
+                }
+                VStack(alignment: .leading, spacing: SH.Space.s) {
+                    PadColumnBar(title, inset: 0)
+                    Text(InstructionsCopy.padNote)
+                        .shText(.caption)
+                        .foregroundStyle(Color.sh.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    buttons.buttonBorderShape(.capsule)
+                }
+                .padding(.horizontal, MobileLayout.settingsPadPageInset)
+                .padding(.bottom, SH.Space.s)
             }
         VStack(alignment: .leading, spacing: MobileLayout.instructionsPadSpacing) {
             if let problem = snapshot?.historyProblem {
