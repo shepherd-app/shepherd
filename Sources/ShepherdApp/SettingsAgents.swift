@@ -91,18 +91,17 @@ struct AgentModelGroups: View {
     }
 }
 
+/// Settings ▸ Agents (SplitAgents): how Shepherd runs agents on every harness. The queue, the threads a thread starts, and
+/// the subagent profiles. How many subagents run and what they start with are pi's own, on Settings ▸ Pi.
 struct AgentSettings: View {
-    /// This Mac's pi: its catalog names the subagent model choices.
-    let pi: PiSetup
     @Bindable private var settings: AppSettings
     /// The profiles' names, for Profiles' hint; empty until the list is read.
     var profiles: [String] = []
-    /// Opens Settings ▸ Subagents (the profiles).
+    /// Opens Settings ▸ Agents ▸ Profiles.
     let editProfiles: () -> Void
 
     /// Tests and previews may supply isolated settings.
-    init(pi: PiSetup, settings: AppSettings? = nil, profiles: [String] = [], editProfiles: @escaping () -> Void = {}) {
-        self.pi = pi
+    init(settings: AppSettings? = nil, profiles: [String] = [], editProfiles: @escaping () -> Void = {}) {
         self.settings = settings ?? .shared
         self.profiles = profiles
         self.editProfiles = editProfiles
@@ -125,27 +124,13 @@ struct AgentSettings: View {
                                       options: [(SpawnPlace.checkout, "Same checkout"), (.worktree, "New worktree")])
                 }
             }
-            SettingsGroup(title: "Context", footnote: "Changes reach running agents when they next start.") {
-                SettingsRow(title: "Compact at") {
-                    SHPopupMenu(Self.compactAtTitle(settings.compactAtPercent, defaultLabel: "Default"), minWidth: 0) {
-                        Button(Self.compactAtTitle(nil, defaultLabel: "Default")) { settings.compactAtPercent = nil }
-                        ForEach(PiCompactionThreshold.choices, id: \.self) { percent in
-                            Button(Self.compactAtTitle(percent)) { settings.compactAtPercent = percent }
-                        }
-                    }
-                    .accessibilityLabel("Compact at")
-                }
-                SettingsRow(title: "Trim old tool output") {
-                    SettingsSwitch(label: "Trim old tool output from the model's context", isOn: $settings.trimToolOutput)
-                }
-                SettingsRow(title: "Load rarely used tools on demand") {
-                    SettingsSwitch(label: "Defer rarely used tools", isOn: $settings.deferTools)
-                }
-                SettingsRow(title: "Codemode", subtitle: "Batch tool calls in one script") {
-                    SettingsSwitch(label: "Codemode", isOn: $settings.codemode)
+            SettingsGroup(title: "Subagents", footnote: "How many run at once, their model and context are set in Pi.") {
+                SettingsDrillRow(title: "Profiles", subtitle: profiles.isEmpty ? nil : profiles.joined(separator: ", "),
+                                 accessibilityName: HarnessSupport.note(.subagentProfiles, among: settings.harnessRows).map { "Profiles, \($0)" },
+                                 action: editProfiles) {
+                    HarnessGapNote(feature: .subagentProfiles, harnesses: settings.harnessRows)
                 }
             }
-            NativeSubagentSettings(pi: pi, settings: settings, profiles: profiles, editProfiles: editProfiles)
         }
     }
 

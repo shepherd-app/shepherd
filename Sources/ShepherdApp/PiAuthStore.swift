@@ -37,7 +37,7 @@ final class PiAuthStore {
     internal(set) var providers: [PiSignInProvider]?
     private(set) var providersProblem: String?
     /// What each switched-on extension registered, by its copy (`YourPiCopy.destination`), as the
-    /// last provider listing loaded it (Settings ▸ Tools' Adds and support).
+    /// last provider listing loaded it (Settings ▸ Pi ▸ Extensions' Adds and support).
     internal(set) var extensionInventory: [String: [PiExtensionInventory]] = [:]
     /// The extension copy each provider came from, by provider id (Sign-in's "from acme-login").
     internal(set) var providerOwners: [String: YourPiCopy] = [:]
@@ -58,7 +58,7 @@ final class PiAuthStore {
     @ObservationIgnored let pi: PiSetup
     /// A bridge run; `usage` loads Shepherd's own usage extension beside the home's (only a usage read asks).
     @ObservationIgnored let bridge: @MainActor (_ usage: Bool) throws -> PiSignInBridge
-    /// Whether Settings ▸ Tools ▸ Built in has Shepherd's Anthropic and Codex usage on.
+    /// Whether Settings ▸ Pi ▸ Subscriptions has Shepherd's Anthropic and Codex usage on.
     @ObservationIgnored var bundledUsage: @MainActor () -> Bool = { true }
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored var copy: (String) -> Void = { text in

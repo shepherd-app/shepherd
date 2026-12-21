@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 
-/// The stores Settings ▸ MCP, Subagents, Sign-in and Tools ▸ Extensions read and change, served to remote clients
+/// The stores Settings ▸ MCP, Subagents, Sign-in and Pi ▸ Extensions read and change, served to remote clients
 /// (`RemoteRequest.hostInventory` and `.hostConfig`) by the app or by the headless host.
 @MainActor
 struct HostStores {
@@ -89,7 +89,7 @@ struct HostStores {
         }
     }
 
-    /// Settings ▸ Tools ▸ Extensions' rows, read afresh, as a client sees them.
+    /// Settings ▸ Pi ▸ Extensions' rows, read afresh, as a client sees them.
     func hostExtensions() async -> [HostExtension] {
         await yourPi.refresh()
         await piAuth.refreshProviders()

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ShepherdUI
+import ShepherdProtocol
 
 // MARK: Page chrome
 
@@ -9,13 +10,16 @@ struct SettingsPage<Content: View, Accessory: View>: View {
     let title: String
     /// A caption beside the title ("Synced 2 min ago", a space's path).
     var subtitle: String?
+    /// What a harness that is on doesn't run yet, from `HarnessSupport.note`: a quiet note beside the title (Hooks).
+    var gap: String?
     /// Trailing the header, bottom-aligned (Models' Re-import from your pi).
     let accessory: Accessory
     let content: Content
 
-    init(title: String, subtitle: String? = nil, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
+    init(title: String, subtitle: String? = nil, gap: String? = nil, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
         self.title = title
         self.subtitle = subtitle
+        self.gap = gap
         self.accessory = accessory()
         self.content = content()
     }
@@ -23,8 +27,11 @@ struct SettingsPage<Content: View, Accessory: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.xl) {
-                SettingsHeader(title: title, subtitle: subtitle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
+                    SettingsHeader(title: title, subtitle: subtitle)
+                    if let gap { QuietNote(text: gap) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 accessory.fixedSize()
             }
             // The board pulls the first group 8pt up under the title.
@@ -36,8 +43,8 @@ struct SettingsPage<Content: View, Accessory: View>: View {
 }
 
 extension SettingsPage where Accessory == EmptyView {
-    init(title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, subtitle: subtitle, accessory: { EmptyView() }, content: content)
+    init(title: String, subtitle: String? = nil, gap: String? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title: title, subtitle: subtitle, gap: gap, accessory: { EmptyView() }, content: content)
     }
 }
 
@@ -292,6 +299,30 @@ struct SettingsValue: View {
         case .bad: Color.sh.failed
         case .note: Color.sh.lanternText
         }
+    }
+}
+
+/// A Shepherd feature a harness that is on doesn't run yet ("Not on Kestrel yet"), quietly, in a row's control spot or
+/// beside a page's title. Its words come from `HarnessSupport`; nothing while every harness that is on runs it.
+struct HarnessGapNote: View {
+    let feature: HarnessFeature
+    let harnesses: [HostSettings.Harness]
+
+    var body: some View {
+        if let note = HarnessSupport.note(feature, among: harnesses) { QuietNote(text: note) }
+    }
+}
+
+/// Geist 12 in `textTertiary`, on one line: a note that stays out of the way.
+struct QuietNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.shSans(AppLayout.settingsQuietNoteSize))
+            .foregroundStyle(Color.sh.textTertiary)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 

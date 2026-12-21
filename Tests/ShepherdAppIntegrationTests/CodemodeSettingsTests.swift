@@ -26,7 +26,7 @@ struct CodemodeSettingsTests {
         let settings = app.settings
         #expect(settings.codemode)
         let window = OffscreenWindow(size: CGSize(width: 1200, height: 1400), dark: true,
-                                     AgentSettings(pi: app.server.pi, settings: settings))
+                                     PiContextSettings(settings: settings))
         defer { window.close() }
         for expected in [true, false, true] {
             if settings.codemode != expected {

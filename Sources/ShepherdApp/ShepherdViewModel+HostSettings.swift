@@ -16,9 +16,9 @@ enum HostSettingsMapping {
         ("mcp", "MCP servers", \.piMCPExtension),
         ("browser", "Browser tools", \.piBrowserExtension),
         ("usage", "Subscription usage", \.piUsageExtension),
-        // Settings ▸ Extensions shows it only while the Design tool is on; a client lists it always.
+        // Settings ▸ Tools shows it only while the Design tool is on; a client lists it always.
         ("designReferences", "Design references", \.piDesignReferences),
-        // Settings ▸ Agents ▸ Context on the Mac; a client lists it with the other switches.
+        // Settings ▸ Pi ▸ Context and tools on the Mac; a client lists it with the other switches.
         ("context", "Trim old tool output from the model's context", \.trimToolOutput),
         ("deferTools", "Defer rarely used tools", \.deferTools),
         ("codemode", "Codemode", \.codemode),

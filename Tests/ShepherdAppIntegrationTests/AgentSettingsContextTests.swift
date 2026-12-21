@@ -43,7 +43,7 @@ struct AgentSettingsContextTests {
 
     @MainActor
     private static func page(_ settings: AppSettings) -> OffscreenWindow {
-        OffscreenWindow(size: CGSize(width: 900, height: 900), dark: true, AgentSettings(pi: PiSetup.app, settings: settings))
+        OffscreenWindow(size: CGSize(width: 900, height: 900), dark: true, PiContextSettings(settings: settings))
     }
 
     /// The switch keeps its 30×18 drawing and has a 24pt pointer hit target.

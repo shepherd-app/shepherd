@@ -55,6 +55,9 @@ struct KestrelSettings: View {
             } else {
                 SHInlineProblem("Waiting for Shepherd’s background service…")
             }
+            if let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
+                SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
+            }
         }
         .task(id: target?.serves(RemoteProtocol.harnessAccountsCapability)) {
             guard preview == nil, let target else { return }

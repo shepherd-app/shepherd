@@ -9,6 +9,8 @@ import ShepherdUI
 
 struct HooksSettings: View {
     @Bindable var model: HooksModel
+    /// Settings ▸ Harnesses' rows: the page notes a harness that is on and runs no hooks yet.
+    var harnesses: [HostSettings.Harness] = []
 
     static let explanation = "Commands that run at set points in a thread, in the format Claude Code and Codex use. Shepherd also reads the hooks you already have there. Every hook that matches runs."
 
@@ -18,7 +20,7 @@ struct HooksSettings: View {
     }
 
     private var page: some View {
-        SettingsPage(title: "Hooks") {
+        SettingsPage(title: "Hooks", gap: HarnessSupport.note(.hooks, among: harnesses)) {
             if let problem = model.snapshot?.settingsProblem ?? model.problem {
                 SettingsGroup(title: "") { SettingsRow(title: "", problem: problem) { EmptyView() } }
             }
