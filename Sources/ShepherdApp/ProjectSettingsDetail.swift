@@ -20,7 +20,7 @@ struct ProjectSettingsDetail: View {
     /// One drill-in of the overview: its row, what it opens, and the Shepherd feature a harness may lack.
     private struct Drill {
         let label: String
-        let hint: String
+        var hint: String?
         var value: String? = nil
         var kind: ProjectResource.Kind? = nil
         let action: ProjectsModel.Pending
@@ -31,19 +31,19 @@ struct ProjectSettingsDetail: View {
     private var shepherdDrills: [Drill] {
         var list = [
             Drill(label: "Skills", hint: count(files(.skills), "skill"), kind: .skill, action: .category(.skills)),
-            Drill(label: Self.title(.prompt), hint: "Templates in the / menu", kind: .prompt, action: .category(.skills)),
+            Drill(label: Self.title(.prompt), hint: "In the / menu", kind: .prompt, action: .category(.skills)),
             Drill(label: "MCP servers", hint: count(model.context.mcpServers, "server"), action: .category(.mcp)),
-            Drill(label: Self.title(.agent), hint: "Profiles for this space’s threads", kind: .agent, action: .category(.skills),
+            Drill(label: Self.title(.agent), kind: .agent, action: .category(.skills),
                   feature: .subagentProfiles),
-            Drill(label: "Browser", hint: "Cookies and sites this space’s threads can use", action: .browser),
+            Drill(label: "Browser", hint: "Site cookies", action: .browser),
         ]
-        if hooks != nil { list.append(Drill(label: "Hooks", hint: "Hooks that run in this space", action: .hooks, feature: .hooks)) }
+        if hooks != nil { list.append(Drill(label: "Hooks", action: .hooks, feature: .hooks)) }
         return list
     }
 
     /// Pi (SplitSpace): what only pi threads in the space read.
     private var piDrills: [Drill] {
-        [Drill(label: "Settings", hint: "Codemode, compaction and tools", value: ".shepherd/settings.json", action: .category(.pi)),
+        [Drill(label: "Context and tools", hint: "Codemode and compaction", value: ".shepherd/settings.json", action: .category(.pi)),
          Drill(label: Self.title(.extension), hint: count(files(.extensions), "extension"), kind: .extension, action: .category(.skills))]
     }
 
@@ -70,7 +70,7 @@ struct ProjectSettingsDetail: View {
         if model.showingHooks { return "Hooks" }
         if model.showingBrowser { return "Browser" }
         switch model.category {
-        case .pi: return "Settings"
+        case .pi: return "Context and tools"
         case .skills: return Self.title(model.resources.kind)
         case .mcp: return "MCP servers"
         default: return "Instructions"
@@ -160,7 +160,7 @@ struct ProjectSettingsDetail: View {
                 SettingsGroup(title: "Skills and tools") {
                     ForEach(shepherdDrills, id: \.label) { drillRow($0) }
                 }
-                SettingsGroup(title: "Pi", footnote: "Only Pi threads in this space read these.") {
+                SettingsGroup(title: "Harness settings") {
                     ForEach(piDrills, id: \.label) { drillRow($0) }
                 }
                 if rename != nil || remove != nil {
@@ -338,7 +338,7 @@ struct ProjectSettingsDetail: View {
             if model.category == .instructions {
                 readingCard
                 hostsCard
-                Text("For Pi only, APPEND_SYSTEM.md adds to the system prompt and SYSTEM.md replaces it. Both live in the space's .shepherd or .pi folder.")
+                Text("SYSTEM.md replaces the system prompt. APPEND_SYSTEM.md adds to it.")
                     .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.settingsMuted)
                     .lineSpacing(AppLayout.projectSideLineExtra).fixedSize(horizontal: false, vertical: true)
             } else { hostsCard }
@@ -349,7 +349,7 @@ struct ProjectSettingsDetail: View {
 
     private var readingCard: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text("WHAT PI READS HERE").font(.shMono(SHTextStyle.micro.size))
+            Text("CONTEXT FILES").font(.shMono(SHTextStyle.micro.size))
                 .tracking(SHTextStyle.micro.size * AppLayout.projectReadingTracking).foregroundStyle(Color.sh.settingsMuted)
             VStack(spacing: 0) {
                 ForEach(model.readRows) { row in
@@ -367,9 +367,6 @@ struct ProjectSettingsDetail: View {
                 }
             }.clipShape(RoundedRectangle(cornerRadius: SHCardRowMetrics.settingsCardRadius))
                 .shBorder(Color.sh.projectDivider, radius: SHCardRowMetrics.settingsCardRadius)
-            Text("Pi loads every context file from the folder up to the root. Kestrel reads only the global AGENTS.md and the one at the repo root.")
-                .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.settingsMuted)
-                .lineSpacing(AppLayout.projectSideLineExtra).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -377,18 +374,12 @@ struct ProjectSettingsDetail: View {
     private var hostsCard: some View {
         SpaceSection("Hosts") {
             if model.peers.isEmpty {
-                SpaceRow(title: "Only on \(project.host.name)", hint: hostsDescription) { EmptyView() }
+                SpaceRow(title: "Only on \(project.host.name)") { EmptyView() }
             }
             ForEach(model.peers) { peer in
-                SpaceRow(title: peer.status, hint: hostsDescription) { EmptyView() }
+                SpaceRow(title: peer.status, hint: peer.note) { EmptyView() }
                     .accessibilityLabel("\(peer.host), \(peer.status)")
             }
         }
-    }
-
-    private var hostsDescription: String {
-        guard let peer = model.peers.first else { return "This is the copy on \(project.host.name). No other host has this space." }
-        if peer.status == "In sync" { return "This is the copy on \(project.host.name). \(peer.host) has its own checkout of \(project.project.name), and its \(model.selectedFile?.path ?? "file") matches." }
-        return peer.note
     }
 }

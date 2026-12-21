@@ -43,7 +43,7 @@ struct PiSettings: View {
                 SettingsDrillRow(title: "Commands in the / menu", subtitle: slashSummary, value: "Manage", action: manageSlashCommands)
             }
             .settingsScrollTarget(Self.slashCommandsID)
-            SettingsGroup(title: "Instructions", footnote: "Only Pi reads this file. Synced to every Mac in your fleet.") {
+            SettingsGroup(title: "System prompt addendum", footnote: "Shared across Macs") {
                 InstructionFileRow(model: instructions, file: .appendSystem)
             }
             .settingsScrollTarget(Self.instructionsID)
@@ -68,7 +68,7 @@ struct PiContextSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Context and tools", footnote: "Changes reach running agents when they next start.") {
+        SettingsGroup(title: "Context and tools", footnote: "Applies on next launch.") {
             SettingsRow(title: "Compact at") {
                 SHPopupMenu(AgentSettings.compactAtTitle(settings.compactAtPercent, defaultLabel: "Default"), minWidth: 0) {
                     Button(AgentSettings.compactAtTitle(nil, defaultLabel: "Default")) { settings.compactAtPercent = nil }
@@ -165,8 +165,8 @@ struct NativeSubagentSettings: View {
     @State private var modelOptions: [String] = []
 
     var body: some View {
-        SettingsGroup(title: "Subagents", footnote: "Explicit call, then profile, then these, then the parent. Profiles are in Agents.") {
-            SettingsRow(title: "Native subagents", subtitle: "Helpers, agent files and workflows") {
+        SettingsGroup(title: "Subagents", footnote: "Explicit settings and profile values override these defaults.") {
+            SettingsRow(title: "Native subagents") {
                 SettingsSwitch(label: "Native subagents", isOn: $settings.piNativeSubagents)
             }
             SettingsRow(title: "Show subagent runs") {

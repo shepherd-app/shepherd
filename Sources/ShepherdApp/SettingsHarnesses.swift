@@ -12,8 +12,8 @@ struct HarnessSwitchGroup: View {
 
     var body: some View {
         if let row = settings.harnessRows.first(where: { $0.id == id }) {
-            SettingsGroup(title: "", footnote: "Turning it off hides its models. Threads already on it keep working.") {
-                SettingsRow(title: row.name, subtitle: [version, "Included with Shepherd"].compactMap { $0 }.joined(separator: " · ")) {
+            SettingsGroup(title: "", footnote: "Existing threads keep working when disabled.") {
+                SettingsRow(title: row.name, subtitle: version) {
                     SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { settings.harnesses[id] = $0 }))
                 }
             }
@@ -68,7 +68,7 @@ struct HarnessAccountSettings: View {
                 let problem = remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…"
                 SHInlineProblem(problem).accessibilityLabel(Text(problem))
             }
-            if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
+            if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.gapSentence(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
             }
         }

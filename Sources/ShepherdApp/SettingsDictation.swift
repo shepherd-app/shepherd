@@ -21,14 +21,14 @@ struct DictationSettingsPage: View {
         @Bindable var preferences = preferences
         SettingsPage(title: "Dictation") {
             SettingsGroup(title: "") {
-                SettingsRow(title: "Dictation", subtitle: "Talk into the composer on this Mac, iPhone and iPad. Only inside Shepherd") {
+                SettingsRow(title: "Dictation", subtitle: "Only in Shepherd on this Mac, iPhone and iPad") {
                     SettingsSwitch(label: "Dictation", isOn: $preferences.settings.enabled)
                 }
                 SettingsRow(title: "Shortcut",
-                            subtitle: "Hold to talk, let go to stop. Double-press to keep listening. Works while Shepherd is in front") {
+                            subtitle: "With Shepherd in front, hold to talk or double-press to keep listening") {
                     shortcut
                 }
-                SettingsRow(title: "When you stop", subtitle: "What happens to the words") {
+                SettingsRow(title: "When you stop") {
                     SHPopupMenu(settings.whenStopped.title, minWidth: 0) {
                         ForEach(DictationStopAction.allCases, id: \.self) { action in
                             Button(action.title) { preferences.settings.whenStopped = action }
@@ -49,7 +49,7 @@ struct DictationSettingsPage: View {
             }
             SettingsGroup(title: "Words to know", footnote: footnote) {
                 vocabularyRow
-                SettingsRow(title: "Names from the thread", subtitle: "Also listen for file, branch and symbol names the thread has touched") {
+                SettingsRow(title: "Names from the thread", subtitle: "Files, branches and symbols used in this thread") {
                     SettingsSwitch(label: "Names from the thread", isOn: $preferences.settings.threadNames)
                 }
             }
@@ -95,17 +95,17 @@ struct DictationSettingsPage: View {
         if settings.engine == .apple {
             switch apple.state {
             case .downloadable?:
-                return "Dictation needs Apple's speech model for this language on this Mac before it can listen. Download it here, or pick Parakeet."
-            case .downloading?: return "Downloading Apple's speech model. Dictation works as soon as it finishes; you can close Settings."
-            case .unsupported?: return "Apple Speech doesn't transcribe this language. Pick another language, or Parakeet."
+                return "Download Apple’s model for this language or choose Parakeet."
+            case .downloading?: return "Downloading Apple’s speech model. You can close Settings."
+            case .unsupported?: return "Apple Speech doesn’t support this language. Choose another language or Parakeet."
             default: return nil
             }
         }
         switch parakeet.state {
         case .notDownloaded, .failed:
-            return "Dictation needs Parakeet on this Mac before it can listen. Download it here, or pick Apple Speech to start now."
+            return "Download Parakeet or choose Apple Speech."
         case .downloading:
-            return "Downloading Parakeet. Dictation works as soon as it finishes; you can close Settings."
+            return "Downloading Parakeet. You can close Settings."
         case .installed:
             return nil
         }
@@ -113,7 +113,7 @@ struct DictationSettingsPage: View {
 
     private var parakeetRow: some View {
         DictationEngineRow(title: DictationEngineChoice.parakeet.title,
-                           subtitle: "Fastest and most accurate here. 25 European languages, and it hears which one you speak",
+                           subtitle: "Supports 25 European languages",
                            chosen: settings.engine == .parakeet, choose: { preferences.settings.engine = .parakeet }) {
             if case .downloading(let done, let total, let left) = parakeet.state {
                 HStack(spacing: SH.Space.l) {
@@ -147,8 +147,8 @@ struct DictationSettingsPage: View {
         let state = apple.state
         return DictationEngineRow(title: DictationEngineChoice.apple.title,
                                   subtitle: state == .downloadable || state == .downloading
-                                      ? "Built in. Apple's model for this language downloads first. Weaker on code names"
-                                      : "Built in, nothing to download. Weaker on code names",
+                                      ? "Requires a language download. Less accurate with code names"
+                                      : "Built in. Less accurate with code names",
                                   chosen: settings.engine == .apple, choose: { preferences.settings.engine = .apple }) {
             if let problem = apple.problem {
                 Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.failed).fixedSize(horizontal: false, vertical: true)
@@ -170,7 +170,7 @@ struct DictationSettingsPage: View {
     private var languageRow: some View {
         let chosen = settings.language.map { SpeechLanguage(Locale(identifier: $0)).name } ?? "Automatic"
         return SettingsRow(title: "Language",
-                           subtitle: settings.engine == .parakeet ? "Parakeet hears it by itself" : "Apple Speech listens in this Mac's language") {
+                           subtitle: settings.engine == .parakeet ? "Automatic: detect spoken language" : "Automatic: use this Mac’s language") {
             SHPopupMenu(chosen, minWidth: 0) {
                 Button("Automatic") { preferences.settings.language = nil }
                 ForEach(languages) { language in
@@ -187,7 +187,7 @@ struct DictationSettingsPage: View {
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 Text("Vocabulary").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                 if words.isEmpty {
-                    Text("Names and terms to spell right, like the ones in your code").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                    Text("Custom spellings for names and terms").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
                 } else {
                     DictationWordChips(words: words)
                 }
@@ -201,8 +201,8 @@ struct DictationSettingsPage: View {
     }
 
     private var footnote: String {
-        "Speech is turned into text on this Mac and never leaves it. Screen capture uses the same model. "
-            + "The vocabulary is shared with the iPhones and iPads connected to this Mac. Parakeet listens for words of three letters or more."
+        "Audio stays on this Mac. Screen capture uses the same model. "
+            + "Connected iPhones and iPads share this vocabulary. Parakeet uses vocabulary entries of three letters or more."
     }
 }
 
@@ -304,7 +304,7 @@ struct DictationWordsSheet: View {
             },
         ]) {
             VStack(alignment: .leading, spacing: SH.Space.l) {
-                Text("Names and terms dictation should spell the way you do. One word or phrase each.")
+                Text("Enter one word or phrase at a time.")
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 TextField("Add a word", text: $adding, prompt: Text("Add a word, then ↩").foregroundStyle(Color.sh.textTertiary))

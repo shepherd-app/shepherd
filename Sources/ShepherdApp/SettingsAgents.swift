@@ -115,8 +115,8 @@ struct AgentSettings: View {
                                       options: [(NativeQueueMode.oneAtATime, "One per turn"), (.all, "All at once")])
                 }
             }
-            SettingsGroup(title: "Threads a thread starts") {
-                SettingsRow(title: "Threads can start threads", subtitle: "Three deep at most") {
+            SettingsGroup(title: "Child threads") {
+                SettingsRow(title: "Threads can start threads", subtitle: "Up to three levels") {
                     SettingsSwitch(label: "Threads can start threads", isOn: $settings.threadsStartThreads)
                 }
                 SettingsRow(title: "Where they work") {
@@ -124,7 +124,7 @@ struct AgentSettings: View {
                                       options: [(SpawnPlace.checkout, "Same checkout"), (.worktree, "New worktree")])
                 }
             }
-            SettingsGroup(title: "Subagents", footnote: "How many run at once, their model and context are set in Pi.") {
+            SettingsGroup(title: "Subagents") {
                 SettingsDrillRow(title: "Profiles", subtitle: profiles.isEmpty ? nil : profiles.joined(separator: ", "),
                                  accessibilityName: HarnessSupport.note(.subagentProfiles, among: settings.harnessRows).map { "Profiles, \($0)" },
                                  action: editProfiles) {

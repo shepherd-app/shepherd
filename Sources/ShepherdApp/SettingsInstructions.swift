@@ -19,7 +19,7 @@ struct InstructionsSettings: View {
             if let problem = model.local?.historyProblem {
                 SHInlineProblem(problem)
             }
-            SettingsGroup(title: "Every agent reads", footnote: "Synced to every Mac in your fleet. Kestrel reads only this file and the repo’s root AGENTS.md.") {
+            SettingsGroup(title: "Shared across Macs") {
                 InstructionFileRow(model: model, file: .agents)
             }
         }
@@ -38,8 +38,7 @@ struct InstructionFileRow: View {
     let file: InstructionFile
 
     var body: some View {
-        let purpose = file == .agents ? "how you work" : "adds to Pi’s system prompt"
-        SettingsRow(title: file.fileName, subtitle: "\(Self.size(model.text(file))) · \(purpose)") {
+        SettingsRow(title: file.fileName, subtitle: Self.size(model.text(file))) {
             HStack(spacing: AppLayout.settingsControlsSpacing) {
                 SettingsOpenIn(text: Binding(get: { model.text(file) }, set: { model.setText($0, file: file) }), name: file.fileName)
                 Button("Edit") {
@@ -69,9 +68,7 @@ struct InstructionsMainColumn: View {
             if let copy = model.adoptable(model.file) {
                 // Pi already reads this copy from its own home.
                 SHNoteCard(glyph: "square.and.arrow.down", link: "Use it here", action: { model.adoptImported(model.file) }) {
-                    (Text("Your pi’s \(copy.name)").fontWeight(.semibold).foregroundColor(Color.sh.textPrimary)
-                        + Text(" came over into Shepherd’s pi (\((copy.path as NSString).abbreviatingWithTildeInPath)), where Pi already reads it. ")
-                        + Text("Shepherd’s own \(model.file.fileName) is empty; use the copy here to edit it as Shepherd’s, without doubling it."))
+                    Text("Import \(copy.name) into this empty file?")
                         .shText(size: SHPiSignInMetrics.noteProseSize, lineHeight: SHPiSignInMetrics.proseLeading)
                         .foregroundStyle(Color.sh.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -147,7 +144,7 @@ private struct InstructionsEditorCard: View {
             .id(file)
         } else {
             VStack(spacing: SH.Space.m) {
-                Text("Reading This Mac's files…")
+                Text("Loading…")
                     .font(.sh(.caption))
                     .shShimmer(active: true)
             }

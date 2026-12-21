@@ -22,7 +22,7 @@ struct SpaceSettingsFormView: View {
                 Button("Open in editor") { Task { await model.openInEditor() } }.buttonStyle(SpaceLinkStyle())
                     .disabled(model.selectedFile?.exists != true || !project.host.supportsDetails || project.unavailable != nil || model.openingEditor)
             }
-            SpacePageStatus(text: statusText, alert: statusAlert)
+            if let statusText { SpacePageStatus(text: statusText, alert: statusAlert) }
             if let parent = model.context.parentName { inheritance(parent) }
             if model.fileLoaded, model.formSettings == nil {
                 SHEmptyState(Text("This settings file isn’t a JSON object"),
@@ -53,18 +53,18 @@ struct SpaceSettingsFormView: View {
                                       disabled: model.saving)
     }
 
-    private var statusText: String {
+    private var statusText: String? {
         if project.unavailable != nil { return "Host offline. Reconnect to edit or save." }
         if model.conflict { return "Space settings changed elsewhere. Reload latest before saving." }
         if let error = model.fileError { return model.fileLoaded ? "Save failed. Your changes are still here." : error }
         if model.notice != nil, !model.dirty { return "Space settings saved." }
-        return "Global defaults remain unchanged. Reset removes only the space override."
+        return nil
     }
 
     private var statusAlert: Bool { project.unavailable != nil || model.conflict || model.fileError != nil }
 
     private func section(_ group: SpaceSettingsForm.Group) -> some View {
-        SpaceSection(group.title, note: group.note) {
+        SpaceSection(group.title) {
             ForEach(group.rows) { row in
                 if group.tools && row.key == "defaultTools" {
                     VStack(spacing: 0) { rowView(row); tools }
@@ -105,8 +105,8 @@ struct SpaceSettingsFormView: View {
     /// not a line of the settings file this form drafts.
     private var parentSection: some View {
         let problem = model.parentProblem
-        let note = problem ?? "Lists this space under another on \(project.host.name). A folder inside the parent’s also inherits its settings and resources. No files move."
-        return SpaceSection("Organization", note: "Where this space sits in the Spaces list.") {
+        let note = problem ?? "Only nested folders inherit settings and resources. Changing the parent doesn’t move files."
+        return SpaceSection("Organization") {
             SpaceRow(title: "Parent space", hint: note, problem: model.parentError) {
                 SpaceMenu(label: "Parent space", value: model.parentSpaceName ?? "None · root space") {
                     Button("None · root space") { Task { await model.setParent(nil) } }
@@ -128,8 +128,8 @@ struct SpaceSettingsFormView: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, AppLayout.spaceRowSides).padding(.top, SH.Space.l - SH.Space.xxs).padding(.bottom, SH.Space.xs)
                 .disabled(locked || follows).accessibilityElement(children: .contain).accessibilityLabel("Built-in tools")
-            Text(follows ? "Inherited tool selection. Switch to Space selection to change tools."
-                         : "Explicit space selection. Unchecked tools are unavailable; an empty selection enables none.")
+            Text(follows ? "Choose Space selection to edit tools."
+                         : "Leaving all tools unchecked disables them all.")
                 .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 .padding(.horizontal, AppLayout.spaceRowSides).padding(.bottom, SH.Space.l)
         }
@@ -137,8 +137,7 @@ struct SpaceSettingsFormView: View {
 
     /// Codemode, kept from the editor this form replaces: the board has no row for it.
     private var codemodeSection: some View {
-        SpaceSection("Codemode", note: "Overrides this host’s global setting for this space.",
-                     footnote: model.formGroups.isEmpty ? nil : "Space defaults apply to new threads.") {
+        SpaceSection("Codemode") {
             SpaceRow(title: "Codemode", hint: model.codemodeProblem ?? "Lets the agent call tools from scripts.",
                      problem: nil) {
                 SHSegmentedPicker("Space codemode", selection: $model.projectCodemode,
@@ -222,7 +221,7 @@ struct SpaceInheritanceBanner: View {
     var open: (label: String, action: () -> Void)? = nil
     var disabled = false
 
-    static func childMessage(_ space: String) -> String { "Local overrides win. Reset removes only \(space)’s override." }
+    static func childMessage(_ space: String) -> String { "Reset removes only \(space)’s override." }
 
     var body: some View {
         HStack(spacing: AppLayout.spaceControlGap) {

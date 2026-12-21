@@ -107,13 +107,13 @@ final class ProjectsModel {
     }
     var selectedFile: ProjectFile?
     var savedNotice: String {
-        if category == .mcp { return "Saved to the space folder. MCP changes apply to new threads." }
+        if category == .mcp { return "Saved. Changes apply to new threads." }
         if selectedFile?.category == .pi {
             return selectedFile?.exists == true
-                ? "Saved to the space folder. Start or restart the agent to apply Pi settings."
+                ? "Saved. Start or restart the agent to apply changes."
                 : "Save space settings, then start or restart the agent to apply them."
         }
-        return "Saved to the space folder. It takes effect in new turns."
+        return "Saved. Changes apply on the next turn."
     }
     var draft = "" { didSet {
         tokenText = InstructionsText.sizeNote(draft)
@@ -141,7 +141,7 @@ final class ProjectsModel {
     private func codemodeSettings() throws -> [String: Any] {
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, selectedFile?.exists == false { return [:] }
         guard let settings = try JSONSerialization.jsonObject(with: Data(draft.utf8)) as? [String: Any] else {
-            throw ProjectFileError("invalid_json", "Pi settings must be a JSON object.")
+            throw ProjectFileError("invalid_json", "Space settings must be a JSON object.")
         }
         return settings
     }
@@ -477,14 +477,14 @@ final class ProjectsModel {
         var seen = Set<String>()
         for row in rows where row.host.id != selected.host.id && row.project.name == selected.project.name {
             guard seen.count < 8, seen.insert(row.host.id).inserted else { continue }
-            var peer = Peer(id: row.id, host: row.host.name, note: "This is the copy on \(selected.host.name). \(row.host.name) has its own checkout of \(selected.project.name).", status: "Not compared", tone: .quiet)
+            var peer = Peer(id: row.id, host: row.host.name, note: "Separate checkout on \(row.host.name).", status: "Not compared", tone: .quiet)
             if row.unavailable != nil { peer.status = "Host unavailable" }
             else {
                 do {
                     if case .text(let other) = try await request(row.host, .read(directory: row.project.directory, file: file.path)) {
                         let name = URL(fileURLWithPath: file.path).lastPathComponent
                         let matches = other.text == text && text != nil
-                        peer.note = "This is the copy on \(selected.host.name). \(row.host.name) has its own checkout of \(selected.project.name), and its \(name) \(matches ? "matches." : "differs.")"
+                        peer.note = "\(name) \(matches ? "matches" : "differs from") the copy on \(row.host.name)."
                         peer.status = matches ? "In sync" : "Differs"; peer.tone = matches ? .done : .attention
                     }
                 } catch { peer.status = "Could not compare" }

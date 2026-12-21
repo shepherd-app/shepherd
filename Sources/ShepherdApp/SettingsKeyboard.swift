@@ -38,7 +38,6 @@ struct KeyboardSettings: View {
         SettingsPage(title: "Keyboard") {
             ForEach(groups, id: \.title) { group in
                 SettingsGroup(title: group.title,
-                              footnote: group.title == groups.last?.title ? "Click a shortcut to record a new one. Changes apply everywhere at once." : nil,
                               links: group.title == "Agents" ? [SettingsLink("Reset all") {
                                   keys.resetAll()
                                   vm.rebuildSurfaces()
@@ -55,7 +54,7 @@ struct KeyboardSettings: View {
         .shAnimation(.disclosure, value: errorText)
     }
 
-    /// While pi works: the one key that can be rebound, the alternate send that steers now.
+    /// Only the alternate send shortcut can be rebound while an agent works.
     private var whileWorking: some View {
         SettingsGroup(title: "While the agent is working") {
             shortcutRow(.alternateSend, title: "Send and steer now")

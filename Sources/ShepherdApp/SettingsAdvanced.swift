@@ -15,7 +15,7 @@ struct AdvancedSettings: View {
     private var skippedSummary: String {
         let names = SkippableConfirmation.allCases.filter { vm.settings.skipped($0) != nil }.map(\.title)
             + (vm.settings.worktreeDeleteAction == .ask ? [] : ["Delete worktree agent"])
-        return names.isEmpty ? "Every confirmation asks first" : names.formatted(.list(type: .and))
+        return names.isEmpty ? "None" : names.formatted(.list(type: .and))
     }
 
     var body: some View {
@@ -70,7 +70,7 @@ struct GeneralSettings: View {
             // Only while it needs you: otherwise the row has nothing to change.
             if vm.backgroundServiceStatus == .requiresApproval {
                 SettingsGroup(title: "When you quit") {
-                    SettingsRow(title: "Keep agents running", subtitle: "Turn on Shepherd in Login Items to keep them running") {
+                    SettingsRow(title: "Keep agents running", subtitle: "Enable Shepherd in Login Items") {
                         Button("Open Login Items") { vm.backgroundService?.openLoginItems() }
                             .buttonStyle(.sh(.secondary, size: .s))
                     }
@@ -124,7 +124,7 @@ struct EditorSettings: View {
 
     var body: some View {
         SettingsGroup(title: "Files") {
-            SettingsRow(title: "Open files in", subtitle: "File links, reviewed files and space files") {
+            SettingsRow(title: "Open files in", subtitle: "Links, reviews and space files") {
                 SHPopupMenu(title, minWidth: AppLayout.settingsPopupWidth) {
                     Button("System default") { settings.editor = nil }
                     Divider()
@@ -177,8 +177,8 @@ struct DiagnosticsSettings: View {
     /// What turning it on or off does, when the build can report at all.
     private var status: String? {
         guard configured else { return nil }
-        guard settings.shareDiagnostics else { return "Off. Turning on takes effect after you quit and reopen Shepherd." }
-        return active ? nil : "Not active yet. Quit and reopen Shepherd to start reporting."
+        guard settings.shareDiagnostics else { return "Quit and reopen Shepherd after enabling diagnostics." }
+        return active ? nil : "Quit and reopen Shepherd to start reporting."
     }
 
     var body: some View {

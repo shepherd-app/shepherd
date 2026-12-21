@@ -22,12 +22,12 @@ struct WorktreeSettings: View {
                     SHSegmentedPicker("Base branch", selection: $settings.worktreeBaseMode,
                                       options: [(WorktreeBaseMode.fresh, "Remote default"), (.head, "Current branch")])
                 }
-                SettingsRow(title: "Fetch first", subtitle: "So remote default is the latest") {
+                SettingsRow(title: "Fetch first") {
                     SettingsSwitch(label: "Fetch before creating", isOn: $settings.worktreeFetchBeforeCreate)
                 }
             }
             SettingsGroup(title: "When work is done") {
-                SettingsRow(title: "Draft commit messages", subtitle: "Off writes them from the file list") {
+                SettingsRow(title: "Draft commit messages", subtitle: "When off, use the file list") {
                     SettingsSwitch(label: "Draft commit messages", isOn: $settings.worktreeGeneratePRDescription)
                 }
                 SettingsRow(title: "Close the thread when its PR merges", subtitle: "Deletes its worktree and branch") {
@@ -35,7 +35,7 @@ struct WorktreeSettings: View {
                 }
             }
             SettingsGroup(title: "Deleting a worktree agent") {
-                SettingsRow(title: "Worktree", subtitle: "Ask still asks when work isn’t saved") {
+                SettingsRow(title: "Worktree", subtitle: "Remove still warns about unsaved work") {
                     SHSegmentedPicker("Deleting a worktree agent", selection: $settings.worktreeDeleteAction,
                                       options: [(WorktreeDeleteAction.ask, "Ask"), (.keepWorktree, "Keep"), (.removeWorktree, "Remove")])
                 }

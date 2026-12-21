@@ -46,6 +46,9 @@ struct SettingsSearchTests {
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
         ("concurrency", .pi, ["Run at most"]),
         ("tool_search", .pi, ["Load rarely used tools on demand"]),
+        ("claude code", .hooks, [".claude/settings.json"]),
+        ("config.toml", .hooks, [".codex/hooks.json"]),
+        ("where they live", .subagents, ["Folder"]),
     ] as [(String, SettingsSection, [String])])
     func rowsMatchByKeyword(query: String, section: SettingsSection, rows: [String]) {
         #expect(section.matches(for: query) == rows)

@@ -36,7 +36,7 @@ struct SubagentEditForm: View {
             }
             SettingsGroup(title: "") {
                 if model.original == nil {
-                    SettingsRow(title: "File name", subtitle: "pi/agents/") {
+                    SettingsRow(title: "File name", subtitle: "agents/") {
                         TextField("Subagent filename", text: $model.filename)
                             .textFieldStyle(.sh(mono: true))
                             .frame(width: AppLayout.subagentEditFieldWidth)
@@ -94,7 +94,7 @@ struct SubagentEditForm: View {
                 SettingsRow(title: "Use the thread's skills", subtitle: flag("inheritSkills", default: false).wrappedValue ? "On" : "Off by default") {
                     SettingsSwitch(label: "Use the thread's skills", isOn: flag("inheritSkills", default: false))
                 }
-                SettingsRow(title: "Disabled", subtitle: "It will refuse to launch") {
+                SettingsRow(title: "Disabled") {
                     SettingsSwitch(label: "Disabled", isOn: flag("disabled", default: false))
                 }
             }

@@ -29,14 +29,10 @@ extension FleetUncommittedChanges {
 }
 
 extension FleetSettings {
-    static let codeFootnote = "Work runs in a new worktree on its Mac and comes back as a pushed branch. Nothing is applied to your checkout on its own."
-    /// FleetSettings' row, reworded: ignored files travel (Q8), only build caches that break when moved stay home.
-    static let ignoredFilesDetail = "Files git ignores, like .env and node_modules, travel with the work. Build caches that break when moved stay home. A space can change that."
-
     /// The Code group: the two rows that exist (the clone row waits for cloning).
     @ViewBuilder var codeGroup: some View {
         if let code {
-            SettingsGroup(title: "Code", footnote: "Work runs in a new worktree on its Mac and comes back as a pushed branch.") {
+            SettingsGroup(title: "Code", footnote: "Remote Macs use a new worktree and push a branch.") {
                 SettingsRow(title: "Uncommitted changes") {
                     SHPopupMenu(code.uncommitted.title, minWidth: 0) {
                         ForEach(FleetUncommittedChanges.allCases, id: \.self) { choice in

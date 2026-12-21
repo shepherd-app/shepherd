@@ -28,13 +28,7 @@ struct FleetSettings: View {
     @State private var addingFromClient: FleetNotInFleetMac?
     @State private var revoking: FleetDeviceRow?
 
-    static let explanation = "Your Macs work as one. Settings, instructions, skills, extensions, MCP servers and sign-ins are the same on every Mac, and any Mac can take a thread. Changes sync on their own, including each save in a linked extension folder."
-    /// FleetSettings' footer, reworded: Shepherd adds no TLS, so the fleet runs over the person's own network.
-    static let footnote = "Macs pair once, with a code shown on the other Mac. Shepherd doesn't encrypt fleet traffic, so keep the fleet on a network you trust."
-    static let devicesFootnote = "iPhones, iPads and Mac apps connect to every Mac in the fleet with a token of their own. They hold no sign-ins and can't pair or remove Macs. Any Mac can revoke one."
-    /// Serve this Mac's footnote: nothing listens on a fresh Mac, so the switch says when it does.
-    static let serveFootnote = "This Mac starts listening on its own once another Mac or a device is paired, or while a code is showing. Turn this on to listen all the time. Your own network is the transport."
-    static let stopsAtQuit = "The background service is off, so Fleet stops when you quit Shepherd. Turn it on in System Settings ▸ General ▸ Login Items."
+    static let stopsAtQuit = "Fleet stops when you quit Shepherd. Enable the background service in System Settings ▸ General ▸ Login Items."
 
     var body: some View {
         SettingsPage(title: "Fleet", subtitle: model.syncLine.map { [$0.lead, $0.tail].compactMap { $0 }.joined(separator: " · ") }) {
@@ -75,7 +69,7 @@ struct FleetSettings: View {
         .sheet(item: $revoking) { row in
             DialogSheet(
                 title: "Revoke \(row.title)?",
-                subtitle: "Every Mac in the fleet refuses it and ends its connection now. Pair it again with a code to bring it back.",
+                subtitle: "This device immediately loses access to every Mac in the fleet. Use a new code to pair it again.",
                 actions: [
                     DialogAction("Cancel", kind: .cancel) { revoking = nil },
                     DialogAction("Revoke", kind: .destructive) {
@@ -87,7 +81,7 @@ struct FleetSettings: View {
         .sheet(item: $removing) { row in
             DialogSheet(
                 title: "Remove \(row.title) from the fleet?",
-                subtitle: "Every Mac in the fleet drops it. It keeps what it already has here. Pair it again with a code to bring it back.",
+                subtitle: "The removed Mac loses fleet access but keeps its local data. Use a new code to pair it again.",
                 actions: [
                     DialogAction("Cancel", kind: .cancel) { removing = nil },
                     DialogAction("Remove", kind: .destructive) {
@@ -172,7 +166,7 @@ extension FleetSettings {
     /// This Mac's listener, which a Mac or a device connects to: it opens on its own once one is paired or a code shows, and this keeps it open.
     @ViewBuilder fileprivate var serving: some View {
         if let serve {
-            SettingsGroup(title: "Serve this Mac", footnote: "Your own network is the transport.") {
+            SettingsGroup(title: "Serve this Mac", footnote: "Shepherd doesn’t encrypt fleet traffic. Use a trusted network.") {
                 SettingsRow(title: "Listener", subtitle: serve.status, problem: serve.problem, problemHelp: serve.problemDetail) {
                     SettingsSwitch(label: "Listener", isOn: serve.isOn)
                 }
@@ -185,7 +179,7 @@ extension FleetSettings {
         SettingsGroup(title: "Phones and tablets", links: model.devicesReady && model.snapshot.port != nil
                       ? [SettingsLink("Add a device") { addingDevice = true }] : []) {
             if model.deviceRows.isEmpty {
-                SettingsRow(title: "No devices", subtitle: "Add an iPhone or iPad. It reads and sends on every Mac in the fleet.") { EmptyView() }
+                SettingsRow(title: "No devices", subtitle: "Paired devices can read and send on every Mac in the fleet.") { EmptyView() }
                     .shTransition(.list)
             }
             ForEach(model.deviceRows) { row in

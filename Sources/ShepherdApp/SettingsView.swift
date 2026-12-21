@@ -536,14 +536,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .models: ["Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Profiles"]
         case .worktrees: ["Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
-        case .subagents: ["New profile", "Restore defaults", "Where they live"]
+        case .subagents: ["New profile", "Restore defaults", "Folder"]
         case .projects: ["Add space", "Instructions", "Skills", "Prompt templates", "MCP servers", "Subagent profiles",
-                         "Pi settings", "Extensions"]
+                         "Harness settings", "Extensions"]
         case .tools: ["Add server", "Import…", "Also use a repo’s .mcp.json",
                       "Terminals and agent tools", "Diff review", "Browser", "Design references"]
         case .piSlashCommands: ["Off", "Extensions", "Prompt templates", "Skills"]
         case .apps: ["Add app", "On this Mac", "Run", "Quick action"]
-        case .hooks: ["Add hook", "Yours", "Claude Code", "Codex"]
+        case .hooks: ["Add hook", "Yours", ".claude/settings.json", ".codex/hooks.json"]
         case .instructions: ["AGENTS.md", "History"]
         case .skills: ["Installed", "Browse skills.sh", "Add from repo", "Show in the / menu", "Update automatically"]
         case .fleet: ["Auto", "Threads can send work to other Macs", "At most per thread", "On battery", "Uncommitted changes",
@@ -599,9 +599,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                           "Draft commit messages": ["pr description", "commit"],
                           "Close the thread when its PR merges": ["merged", "auto-close", "delete branch", "github", "pull request"],
                           "Worktree": ["deleting", "keep", "remove", "ask", "delete"]]
-        case .subagents: ["New profile": ["children", "helpers", "profiles", "agents", "Markdown"], "Restore defaults": ["scout", "reviewer", "planner", "worker"]]
+        case .subagents: ["New profile": ["children", "helpers", "profiles", "agents", "Markdown"], "Folder": ["where they live", "directory"], "Restore defaults": ["scout", "reviewer", "planner", "worker"]]
         case .projects: ["Add space": ["folders", "directory", "space settings"], "Instructions": ["AGENTS.md", "APPEND_SYSTEM.md"],
-                         "Prompt templates": ["slash", "commands", ".shepherd/prompts"], "Pi settings": [".shepherd", "settings.json", "codemode"]]
+                         "Prompt templates": ["slash", "commands", ".shepherd/prompts"], "Harness settings": [".shepherd", "settings.json", "codemode", "context and tools"]]
         case .tools: ["Add server": ["remote", "local", "url", "command", "stdio", "http", "sse", "mcp", "servers", "connectors"],
                       "Import…": ["claude desktop", "cursor", "vs code", "paste json", "mcpServers"],
                       "Also use a repo’s .mcp.json": ["project", "repository", ".mcp.json"],
@@ -615,10 +615,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .apps: ["Add app": ["dev server", "storybook", "simulator", "command", "apps.json", "package.json", "script"],
                      "Run": ["stop", "running", "start", "localhost", "port"]]
         case .hooks: ["Add hook": ["PreToolUse", "PostToolUse", "Stop", "SessionStart", "UserPromptSubmit", "matcher", "command", "hooks.json"],
-                      "Claude Code": ["claude", "settings.json", ".claude", "read hooks"], "Codex": ["codex", "config.toml", ".codex", "read hooks"]]
+                      ".claude/settings.json": ["claude code", "read hooks"], ".codex/hooks.json": ["config.toml", "read hooks"]]
         case .instructions: ["AGENTS.md": ["system prompt", "how you work", "context"],
                              "History": ["restore", "undo"]]
-        case .skills: ["Installed": ["SKILL.md", ".agents", "agent skills", "from your pi", "copied", ".pi", ".shepherd"],
+        case .skills: ["Installed": ["SKILL.md", ".agents", "agent skills", "imported", "copied", ".shepherd"],
                        "Browse skills.sh": ["directory", "search", "install"],
                        "Add from repo": ["github", "git", "folder"], "Show in the / menu": ["slash", "command", "composer"],
                        "Update automatically": ["update", "upgrade"]]

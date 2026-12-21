@@ -11,8 +11,6 @@ struct AppsSettings: View {
     let vm: ShepherdViewModel
     @Bindable var model: AppsModel
 
-    static let explanation = "Things you run while you work, such as a dev server, Storybook or the Simulator. Add them to a space and they show up as quick actions in that space’s threads. Their output goes to the terminal panel, and web apps open in the browser pane."
-
     var body: some View {
         SettingsPage(title: "Apps") {
             if let problem = model.problem { SHInlineProblem(problem) }
@@ -53,8 +51,8 @@ private struct AppsGroupView: View {
     }
 
     private var footnote: String {
-        guard group.root != nil else { return "Saved in ~/\(AppsFile.relativePath). These are in every space." }
-        return "Saved in \(AppsFile.relativePath) in the space, so everyone who opens it gets them. Quick actions show in the thread header while you are in \(group.title)."
+        guard group.root != nil else { return "All spaces · ~/\(AppsFile.relativePath)" }
+        return "Shared with everyone in this space · \(AppsFile.relativePath)"
     }
 }
 
@@ -299,7 +297,7 @@ struct AppEditSheet: View {
             HStack(alignment: .center, spacing: SH.Space.xl) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     Text("Show as a quick action").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                    HookHelp("A Run button in the thread header and on New thread while you are in this space.")
+                    HookHelp("Show Run in the thread header and on New thread.")
                 }
                 Spacer(minLength: 0)
                 SettingsSwitch(label: "Show as a quick action", isOn: $editor.quickAction)
@@ -307,8 +305,8 @@ struct AppEditSheet: View {
             HStack(alignment: .center, spacing: SH.Space.xl) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     Text("Agents can start it and read its output").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                    HookHelp(editor.spaceName == nil ? "An agent in any space can run it to check its work. It never edits the command."
-                             : "An agent in this space can run it to check its work. It never edits the command.")
+                    HookHelp(editor.spaceName == nil ? "Applies to all spaces. Agents can’t edit the command."
+                             : "Only in this space. Agents can’t edit the command.")
                 }
                 Spacer(minLength: 0)
                 SettingsSwitch(label: "Agents can start it and read its output", isOn: $editor.agents)

@@ -23,14 +23,14 @@ struct ShepherdToolsSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Shepherd tools", footnote: "Every harness gets these. Pi’s extensions and / menu are in Pi.") {
+        SettingsGroup(title: "Shepherd tools") {
             SettingsRow(title: "Terminals and agent tools", subtitle: "Panes, notifications, automations") {
                 SettingsSwitch(label: "Terminals and agent tools", isOn: $settings.piPanesExtension)
             }
             SettingsRow(title: "Diff review") {
                 SettingsSwitch(label: "Diff review tool", isOn: $settings.piReviewExtension)
             }
-            SettingsRow(title: "Browser", subtitle: "Screenshots and clicks") {
+            SettingsRow(title: "Browser") {
                 SettingsSwitch(label: "Browser tools", isOn: $settings.piBrowserExtension)
             }
             if settings.designToolEnabled {

@@ -113,8 +113,7 @@ struct ExperimentsSettings: View {
             }
             if model.settings.enabled || !model.snapshot.waiting.isEmpty {
                 let waiting = model.snapshot.waiting.count
-                SettingsDrillRow(title: "Waiting", subtitle: waiting == 0 ? "Nothing to review" : "\(waiting) line\(waiting == 1 ? "" : "s") to review",
-                                 value: waiting == 0 ? nil : "\(waiting)", action: { page = .waiting })
+                SettingsDrillRow(title: "Waiting", value: "\(waiting)", action: { page = .waiting })
             }
             if model.settings.enabled {
                 SettingsRow(title: "Learn from") {
@@ -126,7 +125,7 @@ struct ExperimentsSettings: View {
                     }
                     .accessibilityLabel("Learn from")
                 }
-                SettingsRow(title: "Can suggest for", subtitle: "Only Pi reads APPEND_SYSTEM.md") {
+                SettingsRow(title: "Can suggest for") {
                     SHPopupMenu(InstructionFile.allCases.filter { model.settings.files.contains($0) }.map(\.fileName).joined(separator: ", ").nonEmpty ?? "Nothing",
                                 mono: true, minWidth: 0) {
                         ForEach(InstructionFile.allCases, id: \.self) { file in
@@ -136,7 +135,7 @@ struct ExperimentsSettings: View {
                     }
                     .accessibilityLabel("Can suggest for")
                 }
-                SettingsRow(title: "Where lines go", subtitle: "AGENTS.md in Instructions, APPEND_SYSTEM.md in Pi") {
+                SettingsRow(title: "Where lines go", subtitle: "Both files sync across Macs.") {
                     Button("Open Instructions", action: openInstructions).buttonStyle(.sh(.secondary, size: .s))
                 }
             }
@@ -154,7 +153,7 @@ struct ExperimentsSettings: View {
             } else {
                 suggestionsGroup
             }
-            SettingsGroup(title: "", footnote: "Experiments can change or go away.") {
+            SettingsGroup(title: "") {
                 SettingsRow(title: "Design tool", subtitle: "Boards and design systems") {
                     SettingsSwitch(label: "Design tool", isOn: $bindable.designToolEnabled)
                 }
@@ -172,7 +171,7 @@ struct ExperimentsSettings: View {
                             .accessibilityHint(orchestrators.problem ?? "")
                     }
                 }
-                SettingsRow(title: "Thread groups", subtitle: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") {
+                SettingsRow(title: "Thread groups", subtitle: "You and your agents can group threads in the sidebar") {
                     SettingsSwitch(label: "Thread groups", isOn: $bindable.threadGroupsEnabled)
                 }
                 SettingsRow(title: "Computer use", subtitle: "Threads can click and type in your apps") {
@@ -182,9 +181,9 @@ struct ExperimentsSettings: View {
                     SettingsDrillRow(title: "Allowed apps", subtitle: "Accessibility and Screen Recording", value: "Needs you",
                                      action: { page = .apps })
                 }
-                SettingsDrillRow(title: "Screen capture", subtitle: "Show a thread what you see in any app",
+                SettingsDrillRow(title: "Screen capture",
                                  value: settings.screenCaptureEnabled ? "On" : "Off", action: { page = .screenCapture })
-                SettingsDrillRow(title: "Dictation", subtitle: "Talk into the composer, turned into text on this Mac",
+                SettingsDrillRow(title: "Dictation",
                                  value: DictationPreferences.shared.settings.enabled ? "On" : "Off", action: { page = .dictation })
             }
         }
@@ -228,11 +227,11 @@ struct ScreenCaptureSettings: View {
                 SettingsRow(title: "Screen capture", subtitle: "Record any app while you talk and draw, then send it to a thread") {
                     SettingsSwitch(label: "Screen capture", isOn: $settings.screenCaptureEnabled)
                 }
-                SettingsRow(title: "Shortcut", subtitle: "Starts and finishes a capture from any app. Change it in Keyboard") {
+                SettingsRow(title: "Shortcut", subtitle: "Works in any app. Change it in Keyboard") {
                     SettingsValue(text: keys.display(.screenCapture))
                         .accessibilityLabel("Shortcut: \(keys.display(.screenCapture))")
                 }
-                SettingsRow(title: "Send to", subtitle: "The thread a finished capture offers first") {
+                SettingsRow(title: "Send to", subtitle: "Default thread for each capture") {
                     SHPopupMenu(settings.captureSendTo.title, minWidth: 0) {
                         ForEach(CaptureSendTo.allCases, id: \.self) { rule in
                             Button(rule.title) { settings.captureSendTo = rule }
@@ -241,8 +240,8 @@ struct ScreenCaptureSettings: View {
                     .accessibilityLabel("Send to")
                 }
             }
-            SettingsGroup(title: "macOS permissions", footnote: "Granted in System Settings ▸ Privacy & Security. Screen Recording is shared with Computer use.") {
-                SettingsRow(title: "Screen Recording", subtitle: "Needed to take the picture") {
+            SettingsGroup(title: "macOS permissions", footnote: "Manage permissions, including Microphone, in System Settings ▸ Privacy & Security. Computer use shares Screen Recording access.") {
+                SettingsRow(title: "Screen Recording") {
                     if permissions.screenRecording {
                         SettingsValue(text: "Allowed")
                     } else {
@@ -251,7 +250,7 @@ struct ScreenCaptureSettings: View {
                             .accessibilityLabel("Allow Screen Recording")
                     }
                 }
-                SettingsRow(title: "Accessibility", subtitle: "Optional. So ⌘Z and esc work while you record") {
+                SettingsRow(title: "Accessibility", subtitle: "Enables ⌘Z and Esc while recording (optional)") {
                     if permissions.accessibility {
                         SettingsValue(text: "Allowed")
                     } else {
@@ -261,13 +260,12 @@ struct ScreenCaptureSettings: View {
                     }
                 }
             }
-            SettingsGroup(title: "Voice",
-                          footnote: "Microphone is granted in System Settings ▸ Privacy & Security. Screen Recording is already allowed for Computer use.") {
+            SettingsGroup(title: "Voice") {
                 microphoneRow
                 languageRow
             }
             SettingsGroup(title: "Keep") {
-                SettingsRow(title: "Video and audio", subtitle: "For looking closer later. Images a thread was sent stay in it") {
+                SettingsRow(title: "Video and audio", subtitle: "Threads keep any images you send") {
                     SHPopupMenu(settings.captureKeepVideo.title, minWidth: 0) {
                         ForEach(CaptureKeep.allCases, id: \.self) { keep in
                             Button(keep.title) { settings.captureKeepVideo = keep }
@@ -329,7 +327,7 @@ extension ScreenCaptureSettings {
                 }
             }
         } else {
-            SettingsRow(title: "Microphone", subtitle: "Not allowed yet. Without it, captures have frames and clicks but no words") {
+            SettingsRow(title: "Microphone", subtitle: "Without access, captures include frames and clicks but no speech") {
                 Button("Allow…", action: permissions.requestMicrophone)
                     .buttonStyle(.sh(.ghost, size: .s))
                     .accessibilityLabel("Allow the microphone")
@@ -549,8 +547,7 @@ private struct SuggestedInstructionsCard: View {
                                 .shTransition(.disclosure)
                         }
                     }
-                    Text("When an agent learns something the hard way (a re-run, a failed check, a correction from you) it "
-                         + "drafts one line for your root instructions. Nothing is written until you add it.")
+                    Text("Agents suggest rules after corrections or failed checks. Nothing is written until you approve it.")
                         .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
                         .foregroundStyle(sh.textSecondary)
                         .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)
@@ -571,13 +568,13 @@ private struct SuggestedInstructionsCard: View {
                         checkbox("Automations", on: model.settings.sources.contains(.automation)) { await model.setLearns(from: .automation, $0) }
                     }
                     ExperimentOptionRow(title: "Can suggest for",
-                                        note: "Only Pi reads APPEND_SYSTEM.md. Suggestions for it are off by default.") {
+                                        note: "APPEND_SYSTEM.md is in harness settings.") {
                         ForEach(InstructionFile.allCases, id: \.self) { file in
                             checkbox(file.fileName, on: model.settings.files.contains(file)) { await model.setSuggests(for: file, $0) }
                         }
                     }
                     ExperimentOptionRow(title: "Hosts",
-                                        note: "Find AGENTS.md in Instructions and APPEND_SYSTEM.md in Pi. Both sync across your fleet.") {
+                                        note: "Both files sync across your fleet.") {
                         Button("Open Instructions", action: openInstructions)
                             .buttonStyle(.shLink(font: .shSans(AppLayout.experimentOptionNoteSize)))
                     }
@@ -650,7 +647,7 @@ private struct WaitingSuggestions: View {
                     .padding(.horizontal, SH.Space.xxs)
             }
             if waiting.isEmpty {
-                Text("Nothing is waiting. When an agent learns something the hard way, its line shows up here.")
+                Text("No suggestions to review.")
                     .shText(size: SHTextStyle.caption.size, lineHeight: AppLayout.settingsFootnoteLineHeight)
                     .foregroundStyle(Color.sh.textSecondary)
                     .padding(.horizontal, SH.Space.xxs)
@@ -877,7 +874,7 @@ private struct ExperimentsSideColumn: View {
             }
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 SHSectionHeader("About experiments", style: .settings).padding(.horizontal, SH.Space.xxs)
-                SettingsNote(text: "Experiments can change or go away. Turning this one off keeps the lines you added and drops what's waiting.")
+                SettingsNote(text: "Turning off suggestions discards pending lines but keeps those you added.")
                     .padding(.horizontal, SH.Space.xxs)
                 Button { openURL(ExperimentsSettings.feedbackURL) } label: {
                     Label("Send feedback", systemImage: "bubble.left")
