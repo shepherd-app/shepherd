@@ -141,6 +141,7 @@ struct KestrelLaunchTests {
         #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
         let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
         #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
+        #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
     }
 
     @Test func instructionsAreYoursThenEachFoldersDownToTheThreadsThenTheOverride() throws {
@@ -235,7 +236,7 @@ struct KestrelLaunchTests {
     }
 
     /// A side chat (`/btw`) reads and searches: Kestrel's `--read-only`, with no Shepherd tools, MCP servers or thread rules.
-    @Test func aSideChatIsReadOnly() throws {
+    @Test func aSideChatHasNoServersOrThreadRules() throws {
         var engine = engine
         engine.shepherdTools = true
         let home = try makeScratchDirectory("kestrel-side-chat")
