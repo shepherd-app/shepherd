@@ -30,25 +30,29 @@ extension HostChildren {
     static let pictureWithheld = "This helper's model can't view images, so the picture is not attached. Read the board's markup instead."
 
     /// The words pi's design extension gives each relayed tool beside its description (`promptSnippet`), which a pi helper
-    /// is handed with it.
-    static let relayedSnippets = [
-        "design_read": "Read the design's canvas.json, or one board's .dc.html source",
-        "board_write": "Write one board's whole .dc.html source; the answer reports tags, root, size, diff and tokens",
-        "board_edit": "Change one board with find-and-replace edits; boards_edit for many boards, board_write for a rewrite",
-        "boards_edit": "Apply the same find-and-replace edits to many boards as one change, each reported (atomic, dry_run, checkpoint)",
-        "board_search": "Search boards for text, elements (tag, attribute, class) or the usages of a piece",
-        "board_render": "Render a board to an image to check how it looks",
-        "board_interact": "Exercise board controls with click/type steps and inspect the resulting render",
-        "design_export": "Export design boards as HTML, PNG, PDF or ZIP",
-        "board_extract": "Extract an element into a shared piece board and import it back (copies in other boards too)",
-        "checkpoint_create": "Save a named checkpoint of every board and the canvas",
-        "checkpoint_list": "List the design's checkpoints",
-        "canvas_update": "Place, retitle or remove boards in canvas.json with a JSON merge patch",
-        "design_check": "Check boards for colors and sizes the project's design tokens don't name; snap fixes one board",
-        "comment_list": "List the viewer's comments pinned to the design's boards",
-        "system_read": "List the design systems, or read one system's tokens, components and README",
-        "system_write": "Write a design system built from the project, or install one in this design",
-    ]
+    /// is handed with it: read from the `shepherd-design.ts` this Shepherd ships, so they are never a copy that drifts.
+    static let relayedSnippets = promptSnippets(in: DesignExtension.extensionSource, tools: ChildProfiles.designRelayedTools)
+
+    /// Each of `tools`' `promptSnippet` in a pi extension's source, where a tool is written as pi's design extension writes
+    /// one: its `name: "<tool>",` line, then before the next tool's name a `promptSnippet: "<words>",` line, the words one
+    /// string literal. A tool written otherwise has none here (`DesignRelayWordsTests` and `design-relay.test.mjs` hold
+    /// every relayed tool to that form).
+    static func promptSnippets(in source: String, tools: [String]) -> [String: String] {
+        let wanted = Set(tools)
+        var snippets: [String: String] = [:]
+        var current: String?
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let name = trimmed.wholeMatch(of: #/name: "([a-z_]+)",/#)?.1 {
+                current = String(name)
+            } else if let current, wanted.contains(current), snippets[current] == nil,
+                      let literal = trimmed.wholeMatch(of: #/promptSnippet: ("(?:[^"\\]|\\.)*"),?/#)?.1,
+                      let words = try? JSONDecoder().decode(String.self, from: Data(literal.utf8)) {
+                snippets[current] = words
+            }
+        }
+        return snippets
+    }
 
     /// A relayed result for a helper on `model` (`provider/id`, as Kestrel's list names it): pi's `pictureForModel`. A
     /// picture is for a model that can view one; a model `listing` says can't gets the words alone and why. A model the
