@@ -204,9 +204,11 @@ extension HostChildren {
         }
         if profile.disabled { throw Failure("Agent profile \(roleName) is disabled. Remove disabled: true from \(profile.filePath ?? "its file"), or pass another agent.") }
         let requestedTools = profile.tools ?? ["read", "bash", "edit", "write"]
+        // A design agent's helpers get its design tools through it (`HostChildren+DesignRelay`); a profile's `extensions` can't
+        // supply them.
         let design = requestedTools.filter(ChildProfiles.designTools.contains)
-        if !design.isEmpty {
-            throw Failure("Agent profile \(roleName) lists design tools it can't use here. \(design.joined(separator: ", ")): design tools are relayed only to the helpers of a design agent, and this session draws no design. Drop them from the profile's tools.")
+        if !design.isEmpty, let problem = designToolsProblem(design) {
+            throw Failure("Agent profile \(roleName) lists design tools it can't use here. \(problem)")
         }
         if requestedTools.contains(where: { $0.hasPrefix("shepherd_child_") || $0.hasPrefix("shepherd_workflow") || $0 == "subagent" }) {
             throw Failure("Agent profile \(roleName) lists delegation tools, and helpers can't delegate. Remove shepherd_child_*, shepherd_workflow and subagent from tools: in \(profile.filePath ?? "its file").")
@@ -318,6 +320,11 @@ extension HostChildren {
                 parentTool: Bool = false) throws -> [String: Any] {
         let starting = ChildGate()
         defer { starting.open() }
+        // A design agent's helper gets a proxy for each design tool its profile listed (the parent's tools already narrowed
+        // run.tools), run by the parent (`HostChildren+DesignRelay`).
+        let relayTools = lock.withLock { run.tools }.filter(ChildProfiles.designRelayedTools.contains)
+        if !relayTools.isEmpty, let problem = designToolsProblem(relayTools) { throw Failure(problem) }
+        let relaySpecs = relayTools.isEmpty ? [] : self.relaySpecs(relayTools)
         let line: ChildLauncher.Command = try lock.withLock {
             run.cancelled = false; run.preparing = true
             try cancellation?.check()
@@ -333,11 +340,15 @@ extension HostChildren {
             run.stalled = false; run.lastOutputAt = run.startedAt
             run.toolArgs = [:]; run.launchCounts = (run.toolCalls, run.turns)
             run.closed = ChildGate()
-            let plan = ChildLauncher.Run(id: run.id, dir: run.dir, cwd: run.cwd, engine: run.engine,
+            run.relayTools = relayTools; run.relays = [:]
+            var plan = ChildLauncher.Run(id: run.id, dir: run.dir, cwd: run.cwd, engine: run.engine,
                                          model: AgentEngine.parse(run.model).model, thinking: run.thinking, tools: run.tools,
                                          systemPromptMode: run.systemPromptMode, inheritProjectContext: run.inheritProjectContext,
                                          skills: run.skills, extensions: run.extensions, attempt: run.attempt, seed: seed,
                                          ownedThread: configuration.ownedThread)
+            if run.engine == .pi, !relaySpecs.isEmpty {
+                plan.relay = (try? JSONSerialization.data(withJSONObject: relaySpecs, options: [.withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
+            }
             do { return try configuration.launcher.command(plan) }
             catch { run.exited = true; run.closed.open(); throw error }
         }
@@ -369,10 +380,16 @@ extension HostChildren {
         defer { if let watch { cancellation?.remove(watch) } }
         save(run)
         do {
+            // A Kestrel helper is offered its relayed design tools as host tools, which the parent answers.
+            var registered: [String] = []
+            if run.engine == .kestrel, !relayTools.isEmpty {
+                _ = try command(run, "register_tools", ["tools": relayDefinitions(relayTools)])
+                registered = relayTools
+            }
             let state = try command(run, "get_state", timeout: 20)
             let catalog = try command(run, "get_available_models")
             let (missing, expected): ([String], String) = lock.withLock {
-                (run.tools.filter { !(run.availableTools ?? []).contains($0) }, AgentEngine.parse(run.model).model)
+                (run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
             if !missing.isEmpty {
                 throw Failure("Tools unavailable in child \(run.engine == .kestrel ? "Kestrel" : "Pi"): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")

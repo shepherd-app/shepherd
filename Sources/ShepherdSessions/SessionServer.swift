@@ -1214,6 +1214,8 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor var switchingHarness = Set<AgentID>()
     /// Main actor: another harness's conversation for an agent's next start (`AgentHarnessLaunch.seedHistory`).
     @MainActor var pendingSeeds: [AgentID: URL] = [:]
+    /// Any thread: the remote MCP servers the host signs each Kestrel thread in to (`KestrelMCPCredentials`).
+    let kestrelSignIns = KestrelMCPCredentials.Registry()
     /// Main actor: what the host starts threads with (`serveThreads`), for the engine a hand-off starts.
     @MainActor var harnessSwitchHosting: ThreadHosting?
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
@@ -11457,9 +11459,17 @@ public final class SessionServer: @unchecked Sendable {
                     serverWeak?.store.state.agents.filter { $0.id != agent }.map(\.name) ?? []
                 }
                 thread.kestrelFeatures = features
+                // Its remote MCP servers' sign-ins are pi's, answered from pi's store and renewed as pi renews them.
+                let signIns = kestrelSignIns.signIns(for: agent)
+                if !signIns.isEmpty {
+                    let piHome = pi.home, renew = KestrelMCPCredentials.renewal(pi)
+                    features.mcpCredential = { request in
+                        await KestrelMCPCredentials.answer(request, signIns: signIns, piHome: piHome, renew: renew)
+                    }
+                }
                 session.interceptCommand = { [weak features] command, answer in features?.intercept(command, answer: answer) ?? false }
                 hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue,
-                                                 threadMarker: threadMarker)
+                                                 threadMarker: threadMarker, hostTools: thread.hostTools)
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
                 hostChildren?.parentEvent(event)
@@ -11566,13 +11576,23 @@ public final class SessionServer: @unchecked Sendable {
                         sessionQueue.async(execute: completion)
                     }
                 }
-                // A Project's thread on a harness other than pi hears its Project's live context before the run, as pi's
-                // project extension tells pi's (`ProjectLiveContext`).
-                server.projectLiveContext(agentID: agentID) { block in
-                    guard let block else { capture(); return }
+                // A thread on a harness other than pi hears its Project's live context before the run, as pi's project extension
+                // tells pi's (`ProjectLiveContext`), and a design's agent its design's facts, as pi's design extension tells pi's
+                // (`DesignLiveContext`). Each is its own section of the thread's instructions.
+                func instruct(_ block: String?, section: String, then next: @escaping () -> Void) {
+                    guard let block else { next(); return }
                     sessionQueue.async {
-                        guard let thread else { capture(); return }
-                        thread.session.request(.setInstructions(text: block, section: ProjectLiveContext.instructionsSection), timeout: 10) { _ in capture() }
+                        guard let thread else { next(); return }
+                        thread.session.request(.setInstructions(text: block, section: section), timeout: 10) { _ in next() }
+                    }
+                }
+                server.projectLiveContext(agentID: agentID) { project in
+                    instruct(project, section: ProjectLiveContext.instructionsSection) {
+                        server.queue.async {
+                            server.designLiveContext(agentID: agentID) { design in
+                                instruct(design, section: DesignLiveContext.instructionsSection, then: capture)
+                            }
+                        }
                     }
                 }
             }

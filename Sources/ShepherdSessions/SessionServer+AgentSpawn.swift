@@ -239,8 +239,9 @@ extension SessionServer {
                 if launch.toolEnvironment["SHEPHERD_PANES"] == "1", let skill = try? PanesExtension.installedSkillFolder() {
                     launch.skillDirectories.append(skill)
                 }
-                if launch.toolEnvironment["SHEPHERD_DESIGN_TOOLS"] == "1" {
-                    launch.skillDirectories.append(URL(fileURLWithPath: try DesignExtension.installedSkillDirectory()))
+                // The design skill, as pi's design extension hands it a design's agent and a thread that may target designs.
+                if launch.toolEnvironment["SHEPHERD_DESIGN_ID"] != nil || launch.toolEnvironment["SHEPHERD_DESIGN_TOOLS"] == "1" {
+                    launch.skillDirectories.append(try DesignExtension.installedSkillFolder())
                 }
                 let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
                 launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = agent.coordinatorFor == nil ? files.map(\.fileName).joined(separator: ",") : ""
@@ -274,6 +275,7 @@ extension SessionServer {
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
+                kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
                 command = try harness.command(for: agent, cwd: cwd, launch: launch)
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])

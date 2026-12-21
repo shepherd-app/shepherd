@@ -144,8 +144,10 @@ struct NewDesignPage: View {
             Spacer(minLength: SH.Space.m)
             if draft.host == nil {
                 Button { openModels() } label: {
-                    SHModelSettingsLabel(model: NewThreadRules.shortModel(draft.model),
-                                         thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title)
+                    // The harness leads the chip on its own ("Kestrel gpt-6"), as on New thread: the name is the model as its harness knows it.
+                    SHModelSettingsLabel(model: NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
+                                         thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title,
+                                         harness: draft.harnessName)
                 }
                 .buttonStyle(.shComposerChip(active: menu == .settings))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
@@ -173,7 +175,8 @@ struct NewDesignPage: View {
     // MARK: Menus
 
     /// The model picker, under the card as on New thread: its top-trailing corner 8pt below the card's bottom-trailing one,
-    /// over the cards beneath, as tall as the room there allows (`PickerRoom`). A design runs on pi: the picker offers pi's models.
+    /// over the cards beneath, as tall as the room there allows (`PickerRoom`). It offers what New thread does, every harness that
+    /// is on: a design's agent runs on any.
     private var menus: some View {
         ZStack(alignment: .topTrailing) {
             if menu == .settings {
@@ -203,22 +206,20 @@ struct NewDesignPage: View {
         .background { ComposerMenuRegion(dismissal: dismissal) }
         .pickerPlacement(pickerRoom)
         .shAnimation(.overlay, value: menu)
-        .onChange(of: draft.catalog?.models) { _, _ in
-            if menu == .settings { picker.update(pickerModels, current: draft.model) }
+        .onChange(of: draft.harnessPicker) { _, _ in
+            if menu == .settings { picker.update(draft.harnessPicker, current: draft.model) }
         }
     }
 
-    /// pi's models, as the picker lists them: a design's agent runs on pi.
-    private var pickerModels: HarnessModelPicker? {
-        draft.catalog.map { catalog in
-            HarnessModelPicker(entries: catalog.models.map { HarnessModelPicker.Entry(id: $0.id, context: $0.context, fast: $0.fast) })
-        }
-    }
-
+    /// The chip: the picker opens on the current model's harness, every harness's models read again as it opens.
     private func openModels() {
         guard menu != .settings else { menu = nil; return }
-        picker.open(pickerModels, recent: RecentModels.load().map(\.id), current: draft.model)
+        picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
         menu = .settings
+        Task {
+            await draft.refreshModels(vm)
+            picker.update(draft.harnessPicker, current: draft.model)
+        }
     }
 
     // MARK: Starting points

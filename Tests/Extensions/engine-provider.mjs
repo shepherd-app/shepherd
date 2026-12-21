@@ -6,6 +6,7 @@
 //   "tool …"    one bash call (`echo hi`); the turn ends with "tool done" once the result is back
 //   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
 //   "recall …"  each earlier user message it was sent, as "read: a | b"
+//   "system a | b"  whether the system prompt holds each of a and b, as "yes,no"
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
@@ -63,6 +64,14 @@ const server = http.createServer(async (req, res) => {
   if (/^recall/.test(text)) {
     const earlier = body.messages.filter(message => message.role === "user").slice(0, -1).map(textOf);
     res.write(chunk({ content: `read: ${earlier.join(" | ")}` }));
+    return finish("stop");
+  }
+  // "system a | b" says whether the system prompt holds each of a and b ("yes,no"), so a test sees what the harness told the
+  // model before the run.
+  const asked = /^system (.+)$/s.exec(text);
+  if (asked && last.role === "user") {
+    const prompt = body.messages.filter(message => message.role === "system" || message.role === "developer").map(textOf).join("\n");
+    res.write(chunk({ content: asked[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
     return finish("stop");
   }
   // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the

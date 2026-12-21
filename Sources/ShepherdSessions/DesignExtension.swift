@@ -27,6 +27,22 @@ public enum DesignExtension {
         return directory.path
     }
 
+    /// A folder whose one skill is the design skill (`<support>/design-skills/shepherd-design/`: `SKILL.md` and `format.md`),
+    /// for a harness that reads folders of skills (Kestrel's `--skills`), as pi is handed `installedSkillDirectory`.
+    public static func installedSkillFolder() throws -> URL {
+        let folder = skillFolder
+        let directory = folder.appendingPathComponent(skillName, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try writeIfChanged(skillSource, to: directory.appendingPathComponent("SKILL.md"))
+        try writeIfChanged(formatSource, to: directory.appendingPathComponent("format.md"))
+        return folder
+    }
+
+    /// Where `installedSkillFolder` puts the skill, without writing it.
+    static var skillFolder: URL { ShepherdPaths.supportDirectory().appendingPathComponent("design-skills", isDirectory: true) }
+    /// The skill's name, as its `SKILL.md` names it.
+    static let skillName = "shepherd-design"
+
     private static func writeIfChanged(_ text: String, to url: URL) throws {
         let data = Data(text.utf8)
         if (try? Data(contentsOf: url)) != data {

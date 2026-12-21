@@ -300,14 +300,16 @@ public enum MCPPiConfig {
     /// Without a reference in the words they are `zsh`'s own arguments (`exec "$@"`); with one
     /// they are zsh words that expand it first (`a=('uvx' 'tool' '--token='"${X}")`), and only
     /// then are the variables unset. What the server's own `env` asked for was expanded by pi into
-    /// other variables, so it keeps those.
-    public static func shellWrapper(words: [String], home: String, expands: Bool) -> [String] {
+    /// other variables, so it keeps those. `folder`, which may name variables too, is where the server starts: the shell
+    /// expands it and goes there first, and a folder it can't enter stops the server.
+    public static func shellWrapper(words: [String], home: String, expands: Bool, folder: String? = nil) -> [String] {
         let unset = "unset -m '\(secretPrefix)*'"
-        guard expands else {
+        guard expands || folder != nil else {
             return ["-f", "-c", unset + "; exec \"$@\"", "shepherd-mcp"] + words.map { expandingHome($0, home: home) }
         }
         let list = words.map(shellWord).joined(separator: " ")
-        return ["-f", "-c", "a=(\(list)); \(unset); exec \"${a[@]}\""]
+        let enter = folder.map { "cd -- \(shellWord($0)) || exit 1; " } ?? ""
+        return ["-f", "-c", "\(enter)a=(\(list)); \(unset); exec \"${a[@]}\""]
     }
 
     private static func expandingHome(_ word: String, home: String) -> String {

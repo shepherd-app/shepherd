@@ -313,6 +313,34 @@ test("a helper is handed plain schemas: no function, no symbol, and what it is t
   });
 });
 
+// The host hands a Kestrel design agent's pi helpers these summaries too, read from this file's source line by line
+// (HostChildren.promptSnippets): each tool's `name: "<tool>",` line, then a `promptSnippet: "<words>",` line before the
+// next tool's name. Read the same way here, they must be what the extension registers.
+function snippetsAsTheHostReadsThem(source) {
+  const snippets = {};
+  let current;
+  for (const line of source.split("\n")) {
+    const trimmed = line.trim();
+    const name = /^name: "([a-z_]+)",$/.exec(trimmed);
+    const snippet = /^promptSnippet: ("(?:[^"\\]|\\.)*"),?$/.exec(trimmed);
+    if (name) current = name[1];
+    else if (snippet && current && !(current in snippets)) snippets[current] = JSON.parse(snippet[1]);
+  }
+  return snippets;
+}
+
+test("each relayed tool's one-line summary is written where the host reads it, word for word", async () => {
+  const source = fs.readFileSync(path.join(root, "Extensions/shepherd-design.ts"), "utf8");
+  const read = snippetsAsTheHostReadsThem(source);
+  await withRelay(() => null, async ({ relay }) => {
+    for (const name of RELAYED) {
+      const registered = relay.tools.get(name).promptSnippet;
+      assert.equal(typeof registered, "string", `${name} has a summary`);
+      assert.equal(read[name], registered, `${name}: what the host reads is what pi is given`);
+    }
+  });
+});
+
 // ---- the helper's side ----
 
 /** A stand-in `ctx.ui` for a helper: `input` answers with `reply(title, placeholder, opts)`; notices are recorded. */

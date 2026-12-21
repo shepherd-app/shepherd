@@ -57,6 +57,11 @@ final class HostChildren: @unchecked Sendable {
         var sweep: (_ attempt: String) -> Void = { _ in }
         /// A notice into the parent's conversation, starting its turn when `triggerTurn`. False when it wasn't taken.
         var deliver: (_ content: String, _ triggerTurn: Bool) -> Bool
+        /// The parent design agent's relayed design tools (`HostChildren+DesignRelay`); nil for a parent that draws no design.
+        var designRelay: () -> DesignRelay? = { nil }
+        /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
+        /// view a relayed picture. Blocking: asked on a relayed call's own thread.
+        var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
     }
 
     static let maxRuns = 64
@@ -330,6 +335,9 @@ extension HostChildren {
         var sessionID: String?
         var drainTimer: DispatchWorkItem?
         var projectScope: ProjectChildScope?
+        /// The design tools its profile listed that its design agent runs for it, and those calls in flight (`HostChildren+DesignRelay`).
+        var relayTools: [String] = []
+        var relays: [String: ToolCallCancellation] = [:]
 
         init(id: String, dir: URL, owner: String, role: String, name: String?, model: String, engine: AgentEngine, cwd: String,
              thinking: String, task: String, context: String, delivery: String, tools: [String], sessionFile: String) {

@@ -92,6 +92,19 @@ final class ShepherdHostTools: @unchecked Sendable {
         thread.start()
     }
 
+    /// A design agent's tools its helpers may use through it (`ChildProfiles.designRelayedTools`), as it is offered them, and how
+    /// one runs as this thread's agent on its connections, on the calling thread (`HostChildren+DesignRelay`). Nil once the
+    /// thread's process ended, or for a thread that draws no design.
+    func designRelay() -> HostChildren.DesignRelay? {
+        let relayed: [String: ShepherdTool] = lock.withLock {
+            guard !ended else { return [:] }
+            return tools.filter { ChildProfiles.designRelayedTools.contains($0.key) }
+        }
+        guard !relayed.isEmpty else { return nil }
+        let host = self.host
+        return HostChildren.DesignRelay(tools: relayed) { tool, arguments in try tool.call(arguments, host) }
+    }
+
     /// Kestrel no longer waits for `id`: what it waits on ends, and its answer is dropped.
     func cancel(id: String) {
         lock.withLock { calls.removeValue(forKey: id) }?.cancel()

@@ -406,6 +406,8 @@ extension HostChildren {
             if run.lastActivity?["kind"] as? String == "running" { run.lastActivity?["kind"] = "tool" }
             releaseWriter(run)
             run.process = nil
+            for call in run.relays.values { call.cancel() }
+            run.relays = [:]
             save(run)
             run.closed.open()
             let notice = "\(run.state)\n\(noticeBody(run))\nSession: \(run.sessionFile)"
@@ -497,9 +499,14 @@ extension HostChildren {
             case "extension_ui_request":
                 let method = event["method"] as? String
                 if method == "notify" {
-                    if let message = event["message"] as? String,
-                       let data = (try? JSONSerialization.jsonObject(with: Data(message.utf8))) as? [String: Any],
-                       let tools = data["shepherdChildTools"] as? [String] { run.availableTools = tools }
+                    if let message = event["message"] as? String {
+                        if relayCancel(run, message) { return }
+                        if let data = (try? JSONSerialization.jsonObject(with: Data(message.utf8))) as? [String: Any],
+                           let tools = data["shepherdChildTools"] as? [String] { run.availableTools = tools }
+                    }
+                } else if method == "input", (event["title"] as? String)?.hasPrefix(Self.relayTitle) == true {
+                    // A design tool its profile listed, relayed through this parent (`HostChildren+DesignRelay`).
+                    serveRelay(run, event)
                 } else if ["select", "confirm", "input", "editor"].contains(method ?? "") {
                     run.process?.send(["type": "extension_ui_response", "id": event["id"] ?? "", "cancelled": true])
                     let title = Self.clip(event["title"] as? String, 200)
@@ -507,6 +514,11 @@ extension HostChildren {
                         self?.stop(run, reason: "Child requested unsupported human interaction (\(method!)): \(title). \(Self.uiRefusal)")
                     }
                 }
+            case "tool_request":
+                // A Kestrel helper's relayed design tool (`HostChildren+DesignRelay`).
+                serveRelayedTool(run, event)
+            case "tool_cancel":
+                cancelRelayedTool(run, event)
             case "agent_settled":
                 guard !run.cancelled, !run.settled else { return }
                 run.settled = true

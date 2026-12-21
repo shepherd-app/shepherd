@@ -16,6 +16,9 @@ Prints its port on the first line of stdout, then serves until stdin closes:
                                                 refresh_token (rotating; a used one is
                                                 invalid_grant)
   GET  /log                                     every request as JSON, for assertions
+  POST /test/expire                             every access token stops working (they expired)
+  POST /test/revoke                             every access and refresh token stops working
+  POST /test/grant  "<access> <refresh> <scope>"   a sign-in made elsewhere: both tokens valid
   FAKE_OAUTH_AUTH_BASE="http://host:%d"         where the metadata says the authorization server is (issuer and
                                                 endpoints; %d is the port), for a test whose pi reaches that host
                                                 through this server as its HTTP proxy; the MCP server stays here
@@ -132,6 +135,17 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.body()
         self.record(raw)
         url = urllib.parse.urlparse(self.path)
+        if url.path in ("/test/expire", "/test/revoke", "/test/grant"):
+            with LOCK:
+                if url.path == "/test/grant":
+                    access, refresh, scope = raw.split(" ", 2)
+                    STATE["access"][access] = scope
+                    STATE["refresh"][refresh] = scope
+                else:
+                    STATE["access"].clear()
+                    if url.path == "/test/revoke":
+                        STATE["refresh"].clear()
+            return self.send(204)
         if url.path == "/auth/register":
             meta = json.loads(raw or "{}")
             with LOCK:
