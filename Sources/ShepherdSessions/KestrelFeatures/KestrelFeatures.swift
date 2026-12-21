@@ -81,7 +81,9 @@ final class KestrelFeatures {
         return tools
     }
 
-    func handlesTool(_ name: String) -> Bool { tools.contains { $0.name == name } }
+    func handlesTool(_ name: String) -> Bool {
+        tools.contains { $0.name == name } || (name == KestrelDeferred.describeTool.name && !deferred.isEmpty)
+    }
 
     /// Runs one of its tools; the answer goes back under `id` unless the call is cancelled first.
     func call(id: String, name: String, arguments: JSONValue?) {
@@ -94,6 +96,9 @@ final class KestrelFeatures {
         switch name {
         case KestrelAsk.tool.name: KestrelAsk.call(id: id, arguments: arguments, features: self, answer: answer)
         case KestrelHooks.proposeTool.name: hooks?.propose(id: id, arguments: arguments, answer: answer)
+        case KestrelDeferred.describeTool.name:
+            let (text, isError) = describe(arguments)
+            answer(text, isError)
         default:
             if let goal, let result = goal.callTool(name, arguments: arguments) { answer(result.text, result.isError) }
             else { answer("Unknown tool: \(name)", true) }
@@ -111,6 +116,77 @@ final class KestrelFeatures {
         calls[id] = stop
     }
 
+    // MARK: - Deferred tools and what the model is told
+
+    /// Settings ▸ Agents ▸ Load rarely used tools on demand: Shepherd's tools of these families stay out of every request
+    /// and are called from Codemode scripts instead, as pi's are with codemode on.
+    private(set) var deferred: [String: KestrelDeferred.Family] = [:]
+    private var deferredDefinitions: [String: RPCHostTool] = [:]
+    private var goalToolsShown = false
+    private var goalReminder = ""
+    private var sentHidden: Set<String>?
+    private var sentInstructions: String?
+
+    /// Shepherd's tools as Kestrel is offered them: deferred ones marked for Codemode (`SHEPHERD_DEFER_TOOLS`), with the
+    /// tool that tells a script a deferred tool's arguments.
+    func offered(_ list: [RPCHostTool]) -> [RPCHostTool] {
+        guard environment["SHEPHERD_DEFER_TOOLS"] == "1" else { return list }
+        var out: [RPCHostTool] = []
+        // Computer use's tools are its driver's own: the ones the list has beyond what the environment alone offers.
+        let own = Set(tools.map(\.name))
+        let baseline = Set(ShepherdTools.available(environment: environment, computerUseTools: []).map(\.name))
+        for var tool in list {
+            let computer = environment["SHEPHERD_COMPUTER_USE"] != nil && !baseline.contains(tool.name) && !own.contains(tool.name)
+            if let family = computer ? KestrelDeferred.computer : KestrelDeferred.family(of: tool.name, environment: environment),
+               KestrelDeferred.scriptable(tool.name) {
+                deferred[tool.name] = family
+                deferredDefinitions[tool.name] = tool
+                tool.codemode = true
+            }
+            out.append(tool)
+        }
+        if !deferred.isEmpty { out.append(KestrelDeferred.describeTool) }
+        return out
+    }
+
+    /// What the model is not offered now: the deferred tools, and a goal's tools while no goal runs.
+    private func publishTools() {
+        var hidden = Set(deferred.keys)
+        if !deferred.isEmpty { hidden.insert(KestrelDeferred.describeTool.name) }
+        if goal != nil, !goalToolsShown { hidden.formUnion(KestrelGoal.tools.map(\.name)) }
+        guard hidden != sentHidden else { return }
+        sentHidden = hidden
+        send("set_hidden_tools", ["names": .array(hidden.sorted().map(JSONValue.string))])
+    }
+
+    /// The goal's tools are offered while a goal runs.
+    func showGoalTools(_ shown: Bool) {
+        goalToolsShown = shown
+        publishTools()
+    }
+
+    /// The running goal, as the model reads it in its instructions; "" for none.
+    func setGoalReminder(_ text: String) {
+        goalReminder = text
+        publishInstructions()
+    }
+
+    private func publishInstructions() {
+        let text = [KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard text != sentInstructions else { return }
+        sentInstructions = text
+        send("set_instructions", ["text": .string(text)])
+    }
+
+    /// `describe_tool`: a deferred tool's description and arguments, for a script about to call it.
+    private func describe(_ arguments: JSONValue) -> (String, Bool) {
+        guard let name = arguments["name"]?.stringValue, let tool = deferredDefinitions[name] else {
+            return ("No deferred tool by that name. Deferred tools: \(deferred.keys.sorted().joined(separator: ", ")).", true)
+        }
+        let schema = (try? JSONEncoder().encode(tool.parameters)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return ("\(tool.name): \(tool.description)\nArguments (JSON Schema): \(schema)\nCall it from a script: await tools.\(tool.name)({...})", false)
+    }
+
     // MARK: - Starting and ending
 
     /// Before the thread's first prompt: Kestrel's gates and the commands the host runs, then what a thread's start runs.
@@ -120,6 +196,8 @@ final class KestrelFeatures {
                 .object(["name": .string("goal"), "description": .string(KestrelGoal.commandDescription)]),
             ])])
         }
+        publishTools()
+        publishInstructions()
         send("set_settle_gate", ["enabled": .bool(true)])
         send("set_input_gate", ["enabled": .bool(true)])
         if hooks != nil { send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true)]) }
@@ -228,6 +306,28 @@ final class KestrelFeatures {
         default:
             return false
         }
+    }
+
+    // MARK: - Context
+
+    private var contextWindow: Int?
+
+    /// The thread's model changed: describe its pictures or not, and compact against its window.
+    func contextChanged(_ context: KestrelLaunch.Context) {
+        contextWindow = context.contextWindow
+        send("set_image_describer", ["candidates": .array(context.describers.compactMap { entry in
+            guard let colon = entry.firstIndex(of: ":") else { return nil }
+            return .object(["provider": .string(String(entry[..<colon])), "model": .string(String(entry[entry.index(after: colon)...]))])
+        })])
+        compactAt(context.compactAtPercent)
+    }
+
+    /// Settings ▸ Agents ▸ Compact at, from the next run; nil is Kestrel's own share.
+    func compactAt(_ percent: Int?) {
+        var fields: [String: JSONValue] = [:]
+        if let percent { fields["percent"] = .number(Double(percent)) }
+        if let contextWindow { fields["contextWindow"] = .number(Double(contextWindow)) }
+        send("set_compaction", fields)
     }
 
     // MARK: - Talking to Kestrel and the thread

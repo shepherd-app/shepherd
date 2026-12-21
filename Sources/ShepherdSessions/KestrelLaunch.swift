@@ -42,6 +42,22 @@ public struct KestrelEngine: Sendable, Equatable {
         return home.appendingPathComponent("sessions", isDirectory: true).appendingPathComponent(name, isDirectory: true)
     }
 
+    /// A copy of the conversation `sessionID` keeps in `cwd`'s folder, under a new session id there, as a side chat starts
+    /// from it (`--copy-session`); nil when it has written nothing yet. Blocking: off the main actor and the server queue.
+    public func fork(sessionID: String, cwd: String) throws -> String? {
+        let source = sessionFile(sessionID: sessionID, cwd: cwd)
+        guard FileManager.default.fileExists(atPath: source.path) else { return nil }
+        let id = UUID().uuidString.lowercased()
+        let result = try BoundedCommand.run(command + ["--copy-session", source.path, "--to", sessionDirectory(forCwd: cwd).path,
+                                                       "--id", id, "--cwd", cwd],
+                                            environment: ProcessInfo.processInfo.environment.merging(environment) { $1 }, timeout: 60)
+        guard result.status == 0 else {
+            throw KestrelLaunch.Unsupported(description: "Kestrel couldn't copy the conversation: "
+                                            + String(decoding: result.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return id
+    }
+
     /// The session file Kestrel keeps for `sessionID` in `cwd`'s folder.
     public func sessionFile(sessionID: String, cwd: String) -> URL {
         sessionDirectory(forCwd: cwd).appendingPathComponent(sessionID).appendingPathExtension("harness-session")
@@ -91,8 +107,9 @@ public enum KestrelLaunch {
     /// Project's coordinator, a side chat and an automation's run need tools only pi's extensions give them, and one
     /// that resumes or was moved here continues a pi conversation.
     public static func runs(_ config: NewAgentConfig) -> Bool {
-        config.designID == nil && config.coordinatorFor == nil && config.sideChatOf == nil && !config.isAutomation
-            && config.automationOrigin == nil && config.piSessionID == nil && config.movedFrom == nil
+        // A side chat continues a copy of its Kestrel thread's conversation, which the host made (`KestrelEngine.fork`).
+        config.designID == nil && config.coordinatorFor == nil && !config.isAutomation
+            && config.automationOrigin == nil && (config.piSessionID == nil || config.sideChatOf != nil) && config.movedFrom == nil
     }
 
     /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
@@ -129,9 +146,63 @@ public enum KestrelLaunch {
 
     /// Kestrel serving `sessionID` in `cwd`, from a login shell so its tools get the person's PATH and it gets their
     /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
+    /// What a thread's context gets, as pi's context and vision extensions and its compaction setting give it: old tool
+    /// output trimmed (Settings ▸ Agents ▸ Trim old tool output), when it compacts (Compact at), the model's window when
+    /// Shepherd's catalog knows it, and who describes pictures for a model that can't view them (Image reading model).
+    public struct Context: Equatable, Sendable {
+        public var trimToolOutput = false
+        public var compactAtPercent: Int?
+        public var contextWindow: Int?
+        /// `<kestrel provider>:<model>` each, tried in order; empty when the model views pictures itself.
+        public var describers: [String] = []
+        /// A side chat (`/btw`): it reads and searches the thread's folder and changes nothing.
+        public var readOnly = false
+        public init() {}
+    }
+
+    /// A thread's context options for `model` (`provider/id`): Settings' trimming and Compact at, the window Kestrel's
+    /// list (else pi's catalog) gives the model, and, for a model either list says can't view pictures, who describes
+    /// them: Settings ▸ Agents ▸ Image reading model, else (Automatic) the first few models Kestrel can run that view
+    /// them, the small fast ones first.
+    public static func context(model: String?, trimToolOutput: Bool, compactAtPercent: Int?, visionModel: String,
+                               kestrel: ModelListing, catalog: ModelListing, endpointProviders: Set<String> = []) -> Context {
+        var context = Context()
+        context.trimToolOutput = trimToolOutput
+        context.compactAtPercent = compactAtPercent
+        guard let model else { return context }
+        context.contextWindow = (kestrel.contexts?[model] ?? catalog.contexts?[model]).flatMap(window)
+        let blind = kestrel.withoutImages?.contains(model) == true || catalog.withoutImages?.contains(model) == true
+        guard blind else { return context }
+        func describer(_ id: String) -> String? {
+            guard let parsed = try? self.model(id, endpointProviders: endpointProviders) else { return nil }
+            return "\(parsed.provider):\(parsed.id)"
+        }
+        let picked = visionModel.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !picked.isEmpty {
+            context.describers = picked.compactMap(describer)
+            return context
+        }
+        let seeing = kestrel.models.filter { $0 != model && kestrel.withoutImages?.contains($0) != true }
+        let small = ["haiku", "mini", "flash", "nano", "lite"]
+        let ordered = seeing.filter { id in small.contains { id.lowercased().contains($0) } } + seeing.filter { id in !small.contains { id.lowercased().contains($0) } }
+        context.describers = Array(ordered.compactMap(describer).prefix(3))
+        return context
+    }
+
+    /// "200K" or "1M", as model lists write a window, in tokens.
+    static func window(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces).uppercased()
+        guard let last = trimmed.last, let number = Double(trimmed.dropLast()) else { return Int(trimmed) }
+        switch last {
+        case "K": return Int(number * 1000)
+        case "M": return Int(number * 1_000_000)
+        default: return Int(trimmed)
+        }
+    }
+
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
                             instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
-                            serviceTier: ServiceTier = .standard, mcpServers: [String] = []) -> PiLaunch.Line {
+                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], context: Context = Context()) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -149,7 +220,18 @@ public enum KestrelLaunch {
         if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
         // Settings ▸ Tools ▸ MCP servers (`KestrelMCP`): each names its own timeout, and its values by variable only.
         for server in mcpServers { script += " --mcp \(PiLaunch.quoted(server))" }
+        if context.readOnly { script += " --read-only" }
+        if context.trimToolOutput { script += " --trim-context" }
+        if let window = context.contextWindow { script += " --context-window \(window)" }
+        if let percent = context.compactAtPercent { script += " --compact-at \(percent)" }
+        for describer in context.describers { script += " --describe-images \(PiLaunch.quoted(describer))" }
         return PiLaunch.Line(script: script)
+    }
+
+    static func sideChat(_ context: Context, _ agent: Agent) -> Context {
+        var context = context
+        context.readOnly = agent.sideChatOf != nil
+        return context
     }
 
     /// What a thread is told about Shepherd itself, as the panes extension tells pi's (`shepherd-panes.ts`).
@@ -172,7 +254,7 @@ public enum KestrelLaunch {
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
                                threadsStartThreads: Bool = false, toolEnvironment: [String: String] = [:],
-                               mcp: KestrelMCP.Servers = KestrelMCP.Servers()) throws -> SessionCommand {
+                               mcp: KestrelMCP.Servers = KestrelMCP.Servers(), context: Context = Context()) throws -> SessionCommand {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         let prompt = [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
@@ -191,11 +273,11 @@ public enum KestrelLaunch {
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
-                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments).argv,
+                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, context: sideChat(context, agent)).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
                                   .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }
-                                  .merging(engine.shepherdTools ? [hostToolsKey: "1"] : [:]) { $1 }) { $1 })
+                                  .merging(engine.shepherdTools && agent.sideChatOf == nil ? [hostToolsKey: "1"] : [:]) { $1 }) { $1 })
     }
 }

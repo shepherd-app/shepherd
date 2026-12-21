@@ -277,14 +277,6 @@ struct KestrelThreadTests {
         #expect(server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/second")
 
         let agent = try #require(server.state.agents.first { $0.id == thread.agent.id })
-        var refusal: String?
-        do {
-            let hosting = ThreadHosting(defaults: {
-                ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
-            _ = try await server.startSideChat(of: agent.id, question: "why?", hosting: hosting)
-        } catch { refusal = "\(error)" }
-        #expect(refusal?.contains("Side chats work in Pi threads only for now.") == true)
         // Its conversation is kept by its folder: Locate Folder refuses before it stops or moves anything.
         var moved: String?
         do {
@@ -420,7 +412,8 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
-    static func launch(pi: PiSetup = .app, environment: [String: String] = [:]) async throws -> KestrelHost {
+    static func launch(pi: PiSetup = .app, environment: [String: String] = [:],
+                       catalog: ModelListing = ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture")) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -445,7 +438,7 @@ struct KestrelHost {
                               // Kestrel keeps tool output and looks for accounts under the home folder: a scratch one.
                               "CFFIXED_USER_HOME": directory.appendingPathComponent("home", isDirectory: true).path,
                               "HOME": directory.appendingPathComponent("home", isDirectory: true).path].merging(environment) { $1 }
-        let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
+        let host = try ScratchServer(dir: directory, modelCatalog: { catalog }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
         return KestrelHost(host: host, engine: engine, project: project, provider: provider, providerInput: input)
@@ -514,8 +507,8 @@ struct KestrelThread {
 
     func request(_ request: NativeThreadRequest) async throws -> NativeThreadResult { try await pi.request(request) }
 
-    func send(_ text: String, from snapshot: NativeThreadSnapshot) async throws -> NativeThreadResult {
-        try await pi.send(text, from: snapshot)
+    func send(_ text: String, images: [NativeImage]? = nil, from snapshot: NativeThreadSnapshot) async throws -> NativeThreadResult {
+        try await pi.send(text, images: images, from: snapshot)
     }
 
     func snapshot(_ what: String, where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {

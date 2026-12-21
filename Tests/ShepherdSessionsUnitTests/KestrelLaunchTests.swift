@@ -105,6 +105,44 @@ struct KestrelLaunchTests {
         #expect(line.script.contains(" --speed 'fast'") == sent)
     }
 
+    /// Trim old tool output, Compact at and the model's window reach Kestrel as its own flags; a model either list says
+    /// can't view pictures gets Settings' image reading model, else the small fast ones Kestrel can run.
+    @Test func aThreadsContextOptionsBecomeKestrelsFlags() throws {
+        let kestrel = ModelListing(models: ["deepseek/flash", "anthropic/claude-haiku-5", "openai-codex/gpt-6"], defaultModel: nil,
+                                   contexts: ["deepseek/flash": "128K"], withoutImages: ["deepseek/flash"])
+        let catalog = ModelListing(models: [], defaultModel: nil, contexts: ["anthropic/claude-haiku-5": "1M"])
+        var context = KestrelLaunch.context(model: "deepseek/flash", trimToolOutput: true, compactAtPercent: 70, visionModel: "",
+                                            kestrel: kestrel, catalog: catalog)
+        #expect(context.contextWindow == 128_000)
+        #expect(context.describers == ["anthropic:claude-haiku-5", "openai:gpt-6"])
+        let line = KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s", model: try KestrelLaunch.model("deepseek/flash"),
+                                      thinking: nil, instructionsFile: nil, context: context)
+        #expect(line.script.contains(" --trim-context --context-window 128000 --compact-at 70 --describe-images 'anthropic:claude-haiku-5'"))
+        context = KestrelLaunch.context(model: "deepseek/flash", trimToolOutput: false, compactAtPercent: nil, visionModel: "openai-codex/gpt-6",
+                                        kestrel: kestrel, catalog: catalog)
+        #expect(context.describers == ["openai:gpt-6"], "Settings' pick is the whole list")
+        context = KestrelLaunch.context(model: "anthropic/claude-haiku-5", trimToolOutput: false, compactAtPercent: nil, visionModel: "",
+                                        kestrel: kestrel, catalog: catalog)
+        #expect(context.describers.isEmpty && context.contextWindow == 1_000_000, "a model that sees needs no describer")
+    }
+
+    /// A side chat reads and searches and changes nothing, with none of Shepherd's tools or features.
+    @Test func aSideChatIsReadOnly() throws {
+        var agent = Agent(name: "Side chat", spaceID: SpaceID(), tabID: TabID())
+        agent.sideChatOf = AgentID()
+        var tools = engine
+        tools.shepherdTools = true
+        tools.home = try makeScratchDirectory("kestrel-side-chat")
+        defer { try? FileManager.default.removeItem(at: tools.home) }
+        let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: tools, model: "deepseek/flash", thinking: nil,
+                                                instructionsDirectory: URL(fileURLWithPath: "/nowhere"), userHome: "/Users/someone",
+                                                socketPath: "/tmp/s.sock")
+        #expect(command.argv.joined(separator: " ").contains(" --read-only"))
+        #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
+        let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
+        #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
+    }
+
     @Test func instructionsAreYoursThenEachFoldersDownToTheThreadsThenTheOverride() throws {
         let root = try makeScratchDirectory("kestrel-instructions")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -170,7 +208,9 @@ struct KestrelLaunchTests {
         var design = plain; design.designID = DesignID()
         var automation = plain; automation.isAutomation = true
         var resumed = plain; resumed.piSessionID = "saved"
-        var sideChat = plain; sideChat.sideChatOf = AgentID()
-        for other in [design, automation, resumed, sideChat] { #expect(!KestrelLaunch.runs(other)) }
+        for other in [design, automation, resumed] { #expect(!KestrelLaunch.runs(other)) }
+        // A side chat continues a copy of its Kestrel thread's conversation.
+        var sideChat = resumed; sideChat.sideChatOf = AgentID()
+        #expect(KestrelLaunch.runs(sideChat))
     }
 }

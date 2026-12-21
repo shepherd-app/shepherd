@@ -244,11 +244,13 @@ extension SessionServer {
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 launch.toolEnvironment.merge(harnessEnvironment) { $1 }
                 // Settings ▸ Hooks, which the host runs on the thread's events (`KestrelHooks`); a coordinator runs none.
-                if agent.coordinatorFor == nil {
+                if agent.coordinatorFor == nil, agent.sideChatOf == nil {
                     launch.toolEnvironment[HooksExtension.environmentKey] = pi.home.deletingLastPathComponent()
                         .appendingPathComponent("hooks", isDirectory: true).path
                 }
                 if let model { launch.toolEnvironment["SHEPHERD_MODEL"] = model }
+                // What pi's context and vision extensions and its Compact at setting give a thread, in Kestrel's own terms.
+                launch.context = await kestrelContext(model: model, harness: harness, settings: spawn.settings)
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
@@ -264,6 +266,18 @@ extension SessionServer {
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+    }
+
+    /// A Kestrel thread's context options (`KestrelLaunch.context`): the model lists are read off the main actor.
+    @MainActor
+    func kestrelContext(model: String?, harness: any AgentHarness, settings: AgentLaunchSettings) async -> KestrelLaunch.Context {
+        let offer = harnessOffer, catalog = modelCatalog, files = pi.files
+        let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
+        return await Task.detached {
+            KestrelLaunch.context(model: model, trimToolOutput: settings.trimToolOutput, compactAtPercent: PiCompactionThreshold.written(in: files),
+                                  visionModel: settings.visionModel, kestrel: offer.models(of: harness), catalog: catalog(),
+                                  endpointProviders: endpoints)
+        }.value
     }
 
     /// Settings ▸ Harnesses as a thread starts: agent_spawn offers these, and the host checks again when one is asked for.
@@ -313,10 +327,26 @@ extension SessionServer {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
         let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
         guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        if let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }
             if let level { state.agents[index].thinkingLevel = level }
+        }
+    }
+
+    /// Server queue. A Kestrel thread switched models: whether its pictures are described, and its window for compaction,
+    /// follow the new one, as pi's vision extension and compaction read the model each request.
+    func kestrelModelChanged(agentID: AgentID, model: String) {
+        guard let harness = harnesses[.kestrel], let features = rpcThread(forAgent: agentID)?.kestrelFeatures else { return }
+        let offer = harnessOffer, catalog = modelCatalog, files = pi.files
+        let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
+        let vision = features.environment["SHEPHERD_VISION_MODELS"] ?? ""
+        DispatchQueue.global(qos: .utility).async { [weak features] in
+            let context = KestrelLaunch.context(model: model, trimToolOutput: false, compactAtPercent: PiCompactionThreshold.written(in: files),
+                                                visionModel: vision, kestrel: offer.models(of: harness), catalog: catalog(),
+                                                endpointProviders: endpoints)
+            features?.queue.async { features?.contextChanged(context) }
         }
     }
 

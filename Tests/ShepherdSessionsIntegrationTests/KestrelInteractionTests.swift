@@ -101,6 +101,78 @@ struct KestrelInteractionTests {
         #expect(settled.messages.contains { $0.hook?.kind == "sentBack" && $0.hook?.event == "PostToolUse" })
     }
 
+    /// /btw on a Kestrel thread: a side chat on Kestrel and the same model, carrying the thread's conversation so far, that
+    /// reads and searches and changes nothing.
+    @Test func aSideChatCarriesTheConversationAndOnlyReads() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread()
+        _ = try await thread.send("hello", from: try await thread.ready())
+        _ = try await thread.settled("the reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        let id = try await kestrel.host.server.startSideChat(of: thread.agent.id, question: "call shell {}", hosting: hosting)
+        let side = try kestrel.thread(id)
+        #expect(side.agent.engine == .kestrel && side.agent.sideChatOf == thread.agent.id)
+        let answered = try await side.settled("the side chat's answer") { $0.messages.last?.blocks.last?.text.hasPrefix("Not offered:") == true }
+        let offered = answered.messages.last?.blocks.last?.text.dropFirst("Not offered: ".count).split(separator: ",").map(String.init) ?? []
+        // A skill is something to read too.
+        #expect(Set(offered).subtracting(["skill"]) == ["read", "search", "read_output"], "only tools that read: \(offered)")
+        #expect(answered.messages.first?.blocks.first?.text == "hello", "the thread's conversation came with it")
+    }
+
+    /// Load rarely used tools on demand: the other-thread tools are in no request, and a Codemode script calls them, after
+    /// reading one's arguments with describe_tool.
+    @Test func deferredToolsAreCalledFromScripts() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        var launch = AgentLaunchSettings()
+        launch.deferTools = true
+        let thread = try await kestrel.startThread(launch: launch)
+        _ = try await thread.send("call agent_list {}", from: try await thread.ready())
+        var settled = try await thread.settled("the tools offered") { $0.messages.last?.blocks.last?.text.hasPrefix("Not offered:") == true }
+        let offered = settled.messages.last?.blocks.last?.text ?? ""
+        #expect(!offered.contains("agent_list") && !offered.contains("describe_tool") && offered.contains("codemode"), "\(offered)")
+        _ = try await thread.send(#"call codemode {"script":"const d = await tools.describe_tool({name: 'agent_list'}); let r; try { r = await tools.agent_list({}) } catch (e) { r = String(e) } return d + ' | ' + r"}"#, from: settled)
+        settled = try await thread.settled("the script's answer") { $0.messages.last { $0.role == "assistant" }?.blocks.last?.text.contains("Arguments (JSON Schema)") == true }
+        let answer = settled.messages.last { $0.role == "assistant" }?.blocks.last?.text ?? ""
+        #expect(answer.contains("agent_list: ") && answer.contains("Arguments (JSON Schema)"), "\(answer)")
+        // The scratch host has no other threads: Shepherd answering for them is the call having reached it.
+        #expect(answer.contains("agent peers unavailable"), "\(answer)")
+    }
+
+    /// Image reading model: for a model the catalog says can't view pictures, Kestrel sends a description another model
+    /// wrote instead of the picture, and the thread keeps the picture.
+    @Test func aBlindModelIsSentADescriptionOfThePicture() async throws {
+        let kestrel = try await KestrelHost.launch(catalog: ModelListing(models: ["fixture/fixture", "fixture/seeing"], defaultModel: "fixture/fixture",
+                                                                         withoutImages: ["fixture/fixture"]))
+        defer { kestrel.stop() }
+        var launch = AgentLaunchSettings()
+        launch.visionModel = "fixture/seeing"
+        let thread = try await kestrel.startThread(launch: launch)
+        let image = ThreadImagesTests.nativeImage(ThreadImagesTests.png(side: 24))
+        _ = try await thread.send("composer probe", images: [image], from: try await thread.ready())
+        let settled = try await thread.settled("the answer") { $0.messages.last?.blocks.last?.text.hasPrefix("received") == true }
+        #expect(settled.messages.last?.blocks.last?.text == "received 0 images on fixture", "the model got words, not the picture")
+        #expect(settled.messages.first { $0.role == "user" }?.blocks.contains { $0.kind != .text } == true, "the thread keeps the picture")
+    }
+
+    /// Trim old tool output and Compact at reach a running Kestrel thread, which goes on answering.
+    @Test func trimmingAndCompactAtReachKestrel() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        var launch = AgentLaunchSettings()
+        launch.trimToolOutput = true
+        let thread = try await kestrel.startThread(launch: launch)
+        var settled = try await thread.ready()
+        _ = try await thread.send("hello", from: settled)
+        settled = try await thread.settled("the first reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        kestrel.host.server.setCompactionThreshold(60)
+        _ = try await thread.send("hello", from: settled)
+        _ = try await thread.settled("the reply after Compact at changed") { $0.messages.filter { $0.blocks.last?.text == "ok" }.count == 2 }
+    }
+
     /// A thread started empty is named from its first message at once, then again once the agent has worked, by the
     /// thread's own model through Kestrel.
     @Test func aThreadIsTitledFromItsWork() async throws {

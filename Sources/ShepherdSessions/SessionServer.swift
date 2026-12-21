@@ -2456,6 +2456,14 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Settings ▸ Agents ▸ Compact at changed: running Kestrel threads compact at the new share from their next run, as
+    /// pi's do once Shepherd writes its settings.
+    public func setCompactionThreshold(_ percent: Int?) {
+        queue.async {
+            for session in self.sessions.values { session.thread?.kestrelFeatures?.compactAt(percent) }
+        }
+    }
+
     public func setGoalsEnabled(_ enabled: Bool) {
         queue.async {
             guard self.goalsEnabled != enabled else { return }
@@ -11502,12 +11510,13 @@ public final class SessionServer: @unchecked Sendable {
                 let environment = ShepherdHostTools.environment(launch: params.env ?? [:])
                 let extra = thread.kestrelFeatures?.tools ?? []
                 DispatchQueue.global(qos: .userInitiated).async { [weak thread] in
-                    var registration = tools.registration(environment: environment)
-                    if case .registerTools(let list) = registration, !extra.isEmpty {
-                        registration = .registerTools(list + extra.filter { tool in !list.contains { $0.name == tool.name } })
-                    }
+                    let registration = tools.registration(environment: environment)
                     sessionQueue.async {
                         guard let thread else { return }
+                        var registration = registration
+                        if case .registerTools(let list) = registration, let features = thread.kestrelFeatures {
+                            registration = .registerTools(features.offered(list + extra.filter { tool in !list.contains { $0.name == tool.name } }))
+                        }
                         thread.session.request(registration, timeout: 30) { result in
                             if case .success(let response) = result, response.success { return }
                             ShepherdLog.warning("rpc session \(sid) did not take Shepherd's tools: \(String(describing: result))")
