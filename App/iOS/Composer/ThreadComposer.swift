@@ -88,7 +88,7 @@ struct ThreadComposer: View {
             }
             // A Project's agents are started by their owner, not from here.
             if project == nil, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
-                                              host: host?.name ?? "the host") {
+                                              host: host?.name ?? "the host", engine: hosts.agent(ref)?.engine) {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }

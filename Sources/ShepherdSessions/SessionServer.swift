@@ -3329,7 +3329,7 @@ public final class SessionServer: @unchecked Sendable {
                         completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
-                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "pi stopped before it started.")
+                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
                 }
             } else {
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))

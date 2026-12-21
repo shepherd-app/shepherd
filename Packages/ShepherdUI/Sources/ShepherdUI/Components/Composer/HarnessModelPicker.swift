@@ -603,12 +603,12 @@ public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
     #if os(macOS)
-    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
-        Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
+    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel", "claude": "claude"].compactMapValues { name in
+        Bundle.module.url(forResource: name, withExtension: name == "claude" ? "png" : "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
     }
 
     #else
-    private static let logos: [String: UIImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+    private static let logos: [String: UIImage] = ["pi": "pi-logo", "kestrel": "kestrel", "claude": "claude"].compactMapValues { name in
         Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Glyphs").flatMap { UIImage(contentsOfFile: $0.path) }
     }
     #endif
@@ -620,8 +620,6 @@ public struct SHHarnessLogo: View {
             #else
             Image(uiImage: logo).renderingMode(.original).resizable().scaledToFit()
             #endif
-        } else if id == "claude" {
-            SHGlyph.Settings.terminal.image.resizable().scaledToFit()
         } else {
             Image(systemName: "cpu")
         }

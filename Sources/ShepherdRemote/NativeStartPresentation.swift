@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdProtocol
+import ShepherdCore
 
 /// A button of the composer's Can't start banner.
 public enum NativeStartAction: Hashable, Sendable {
@@ -60,11 +61,11 @@ public struct NativeStartBanner: Equatable, Sendable {
 
     /// The one eligibility check: the banner is drawn from it, and a tap is sent only if its buttons include the action.
     @MainActor
-    public init?(store: NativeThreadStore, offered: Bool, connected: Bool, host: String) {
-        self.init(problem: store.startProblem, restart: store.startRestart, offered: offered, live: connected && store.isLive, host: host)
+    public init?(store: NativeThreadStore, offered: Bool, connected: Bool, host: String, engine: AgentEngine? = nil) {
+        self.init(problem: store.startProblem, restart: store.startRestart, offered: offered, live: connected && store.isLive, host: host, engine: engine)
     }
 
-    public init?(problem: NativeStartProblem?, restart: NativeStartRestartState?, offered: Bool, live: Bool, host: String) {
+    public init?(problem: NativeStartProblem?, restart: NativeStartRestartState?, offered: Bool, live: Bool, host: String, engine: AgentEngine? = .pi) {
         switch restart {
         case .asking?, .starting?:
             self.init(title: "Starting the agent again…", message: "", actions: [], inProgress: true)
@@ -74,7 +75,7 @@ public struct NativeStartBanner: Equatable, Sendable {
             let retryHere = offered && live && problem.kind != .notSignedIn
             var message = problem.message(host: host, retryHere: retryHere)
             if case .failed(let why)? = restart { message += "\n\n" + why }
-            self.init(title: problem.title, message: message, actions: problem.actions(canRestart: retryHere, canLocateFolder: false), inProgress: false)
+            self.init(title: problem.title(for: engine), message: message, actions: problem.actions(canRestart: retryHere, canLocateFolder: false), inProgress: false)
         }
     }
 
@@ -88,15 +89,18 @@ public struct NativeStartBanner: Equatable, Sendable {
 
 /// What the composer's Can't start banner says.
 extension NativeStartProblem {
-    public var title: String {
-        switch kind {
+    public var title: String { title(for: .pi) }
+
+    public func title(for engine: AgentEngine?) -> String {
+        let name = engine.map { $0 == .pi ? "pi" : HarnessModelPicker.name(of: $0) } ?? "The agent"
+        return switch kind {
         case .notSignedIn: missingModel.map { "pi has no model \($0)." } ?? "pi can't reach a model."
         case .extensionFailed: "An extension stopped pi from starting."
         case .engineMissing: "Shepherd can't find its pi."
         case .homeUnsafe: "Shepherd won't start pi here."
         case .resumedAsNew: "pi couldn't find this conversation."
         case .folderMissing: "This thread's folder is missing."
-        case .exited: "pi exited while starting (\(ended ?? "signal"))."
+        case .exited: "\(name) exited while starting (\(ended ?? "signal"))."
         case .stopped: "The agent stopped unexpectedly" + (ended.map { " (\($0))" } ?? "") + "."
         }
     }
