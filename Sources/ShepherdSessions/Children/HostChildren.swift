@@ -35,6 +35,9 @@ final class HostChildren: @unchecked Sendable {
         var ownedThread: String?
         /// What runs a workflow's script (`WorkflowWorker`): this host's Kestrel command with the worker's argument.
         var workflowWorker: [String] = KestrelEngine.app.command + [WorkflowWorker.argument]
+        /// A Project worker's helpers are authorized per activation (`authorizeScope`); a coordinator has none.
+        var projectWorker = false
+        var projectCoordinator = false
     }
 
     /// What the runtime asks of the host.
@@ -47,10 +50,13 @@ final class HostChildren: @unchecked Sendable {
         var parentMessages: () -> [[String: Any]]
         /// The parent's current rows (full replacement), published like pi's `setAgentChildren`.
         var publish: ([ChildRun]) -> Void
-        /// A notice into the parent's conversation, starting its turn when `triggerTurn`. False when it wasn't taken.
-        var deliver: (_ content: String, _ triggerTurn: Bool) -> Bool
+        /// The Project activation a helper started in the parent's turn (its user message's time) belongs to, or why none
+        /// may start (`SessionServer`'s `childScope`).
+        var authorizeScope: (_ userTimestamp: Double?) throws -> ProjectChildScope? = { _ in nil }
         /// Stops what a helper attempt left running in the background (`SHEPHERD_OWNED_BASH`).
         var sweep: (_ attempt: String) -> Void = { _ in }
+        /// A notice into the parent's conversation, starting its turn when `triggerTurn`. False when it wasn't taken.
+        var deliver: (_ content: String, _ triggerTurn: Bool) -> Bool
     }
 
     static let maxRuns = 64
@@ -82,6 +88,7 @@ final class HostChildren: @unchecked Sendable {
     var lastRows: Data?
     var watchers: [String: DispatchSourceFileSystemObject] = [:]
     let admission = ChildWaiters()
+    let project = ProjectState()
     var queueStarts: [String: ChildGate] = [:]
 
     struct Notice {
@@ -322,6 +329,7 @@ extension HostChildren {
         var starting: ChildGate?
         var sessionID: String?
         var drainTimer: DispatchWorkItem?
+        var projectScope: ProjectChildScope?
 
         init(id: String, dir: URL, owner: String, role: String, name: String?, model: String, engine: AgentEngine, cwd: String,
              thinking: String, task: String, context: String, delivery: String, tools: [String], sessionFile: String) {
@@ -351,6 +359,7 @@ extension HostChildren {
         let cancellation = ToolCallCancellation()
         let done = ChildGate()
         var delivery: String?
+        var projectScope: ProjectChildScope?
 
         init(id: String, owner: String, async: Bool) { self.id = id; self.owner = owner; self.async = async }
     }

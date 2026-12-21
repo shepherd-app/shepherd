@@ -70,6 +70,9 @@ extension HostChildren {
         guard script.count <= 32768 else { throw Failure("Validation failed: workflowScript must NOT have more than 32768 characters") }
         let timeout = (params["timeoutSeconds"] as? Double) ?? 1800
         guard timeout >= 0.1, timeout <= 1800 else { throw Failure("Validation failed: timeoutSeconds must be between 0.1 and 1800") }
+        let projectScope = try authorizeScope()
+        try checkScope(projectScope)
+        try cancellation?.check()
         let workflow: Workflow = try lock.withLock {
             if workflows.values.filter({ $0.state == "running" }).count >= 4 { throw Failure("Workflow limit reached: four active, 32 retained per parent") }
             if workflows.count >= 32 {
@@ -81,6 +84,7 @@ extension HostChildren {
             }
             let workflow = Workflow(id: "workflow-\(UUID().uuidString.lowercased())", owner: configuration.owner, async: params["async"] as? Bool != false)
             workflow.delivery = params["delivery"] as? String
+            workflow.projectScope = projectScope
             workflows[workflow.id] = workflow
             workflowOrder.append(workflow.id)
             return workflow
@@ -104,6 +108,7 @@ extension HostChildren {
     }
 
     private func guardWorkflow(_ workflow: Workflow) throws {
+        try checkScope(workflow.projectScope)
         if workflow.cancellation.isCancelled { throw Failure("This operation was aborted") }
         try lock.withLock { if !active || workflow.state != "running" { throw Failure("Workflow is no longer accepting calls") } }
     }
@@ -224,7 +229,7 @@ extension HostChildren {
         for run in members { stop(run, reason: "Workflow ended", sweep: workflow.explicitCancel) }
         lock.withLock {
             workflow.cleaned = true
-            if active, configuration.owner == workflow.owner, workflow.async {
+            if active, configuration.owner == workflow.owner, workflow.async, !scopeClosed(workflow.projectScope) {
                 let asking = workflowAsks(workflow)
                 let output = workflow.error ?? Self.clip(workflow.output.map(Self.json) ?? "null")
                 enqueueNotice(workflow.id, "Workflow \(workflow.id): \(workflow.state)\n\(output)\(asking.map { "\n\(Self.askLine($0))" }.joined())\nUse this result to continue the task; do not acknowledge receipt.",

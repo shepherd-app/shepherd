@@ -794,7 +794,7 @@ public final class SessionServer: @unchecked Sendable {
 
     private var pendingBashSweeps: [AgentID: Set<UUID>] = [:]
 
-    private func enqueueBashSweep(_ agent: AgentID, scope: UUID) {
+    func enqueueBashSweep(_ agent: AgentID, scope: UUID) {
         guard threadProcessMarkers[agent] != nil else { return }
         if let pending = pendingBashSweeps[agent] {
             // ponytail: cap a burst per thread; excessive requests still have supervisor cleanup.
@@ -3556,6 +3556,39 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    struct ProjectChildRefusal: Error { var code: String; var message: String }
+
+    /// Server queue. The Project activation a helper `agentID` starts in the turn of `userTimestamp` belongs to (nil outside
+    /// one), with the controller's deadline; or why none may start. For pi's children extension (`childScope`) and the
+    /// host's own runtime (`HostChildren`).
+    func admitProjectChild(agentID: AgentID, sessionID: String, userTimestamp: Double?)
+        -> Result<(scope: ProjectChildScope?, deadline: Double?), ProjectChildRefusal> {
+        guard let thread = rpcThread(forAgent: agentID), thread.piSessionID == sessionID else {
+            return .failure(.init(code: "child_scope", message: "Native worker session changed."))
+        }
+        guard (thread.live.last(where: { $0.kind == .user })?.value.timestamp
+                ?? thread.history.last(where: { $0.role == "user" })?.timestamp) == userTimestamp else {
+            return .failure(.init(code: "child_scope", message: "Native user turn changed or is not yet observed. Retry from the current turn."))
+        }
+        // A Project worker's helpers belong to its current activation: its task settles only once they finish, and
+        // pause, cancel, a deadline or a manual takeover stops them. Outside an activation (any other thread, or a
+        // person's own turn in a worker's thread) helpers are the thread's own, unscoped.
+        guard let scope = currentProjectChildScope[agentID] else { return .success((nil, nil)) }
+        guard projectsEnabled, !projectChildClosed.contains(scope), !executionCancelled.contains(scope.key),
+              store.state.projects.first(where: { $0.id == scope.key.projectID })?.paused != true else {
+            return .failure(.init(code: "project_scope", message: "This Project activation is paused, cancelled or finished; it starts no more helpers."))
+        }
+        projectChildAdmitted.insert(scope)
+        projectChildDrained.remove(scope)
+        // A bounded executor assignment's controller stops the helpers at the same deadline if the host can't.
+        let deadline = executionDuration.flatMap { duration in
+            store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
+                (($0.childScopeResumedAt ?? $0.admittedAt) + duration) * 1000
+            }
+        }
+        return .success((scope, deadline))
+    }
+
     /// One authenticated controller connection per parent; no helper opens a new host channel.
     func commandProjectChildren(_ scope: ProjectChildScope, action: ProjectChildAction, sweepChildren: Bool? = nil, completion: @escaping (String?) -> Void) {
         if action == .stop { projectChildClosed.insert(scope) }
@@ -3565,6 +3598,16 @@ public final class SessionServer: @unchecked Sendable {
             self.pruneProjectChildScopes()
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == scope.workerAgentID }) else {
+            // A worker whose harness has no child runtime of its own: the host's stops or waits for its helpers.
+            if let runtime = HostChildren.runtime(for: scope.workerAgentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.projectChildren(scope: scope, action: action, sweep: sweepChildren == true) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { finish(failure) }
+                }
+                return
+            }
             finish(projectChildAdmitted.contains(scope) ? "Children extension disconnected; helper outcome is unknown." : nil)
             return
         }
@@ -6773,32 +6816,10 @@ public final class SessionServer: @unchecked Sendable {
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
             }
-            guard let thread = rpcThread(forAgent: agentID), thread.piSessionID == sessionID else {
-                reply(.error(id: id, code: "child_scope", message: "Native worker session changed."), to: client); return
+            switch admitProjectChild(agentID: agentID, sessionID: sessionID, userTimestamp: userTimestamp) {
+            case .success(let admitted): reply(.childScope(id: id, scope: admitted.scope, deadline: admitted.deadline), to: client)
+            case .failure(let refusal): reply(.error(id: id, code: refusal.code, message: refusal.message), to: client)
             }
-            guard (thread.live.last(where: { $0.kind == .user })?.value.timestamp
-                    ?? thread.history.last(where: { $0.role == "user" })?.timestamp) == userTimestamp else {
-                reply(.error(id: id, code: "child_scope", message: "Native user turn changed or is not yet observed. Retry from the current turn."), to: client); return
-            }
-            // A Project worker's helpers belong to its current activation: its task settles only once they finish, and
-            // pause, cancel, a deadline or a manual takeover stops them. Outside an activation (any other thread, or a
-            // person's own turn in a worker's thread) helpers are the thread's own, unscoped.
-            guard let scope = currentProjectChildScope[agentID] else {
-                reply(.childScope(id: id, scope: nil, deadline: nil), to: client); return
-            }
-            guard projectsEnabled, !projectChildClosed.contains(scope), !executionCancelled.contains(scope.key),
-                  store.state.projects.first(where: { $0.id == scope.key.projectID })?.paused != true else {
-                reply(.error(id: id, code: "project_scope", message: "This Project activation is paused, cancelled or finished; it starts no more helpers."), to: client); return
-            }
-            projectChildAdmitted.insert(scope)
-            projectChildDrained.remove(scope)
-            // A bounded executor assignment's controller stops the helpers at the same deadline if the host can't.
-            let deadline = executionDuration.flatMap { duration in
-                store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
-                    (($0.childScopeResumedAt ?? $0.admittedAt) + duration) * 1000
-                }
-            }
-            reply(.childScope(id: id, scope: scope, deadline: deadline), to: client)
         case .stopBashProcesses(let agentID, let scope):
             guard client.childrenAgentID == agentID else { return }
             enqueueBashSweep(agentID, scope: scope)
@@ -11184,6 +11205,7 @@ public final class SessionServer: @unchecked Sendable {
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
             writeServiceTierFile(forLaunch: params)
+            var threadMarker: String?
             do {
                 let marker = params.env?["SHEPHERD_AGENT_ID"].map { raw in
                     let agent = AgentID(rawValue: raw)
@@ -11192,6 +11214,7 @@ public final class SessionServer: @unchecked Sendable {
                     threadProcessMarkers[agent, default: []].insert(marker)
                     return marker
                 }
+                threadMarker = marker
                 session = try RPCSession(params: launch, queue: sessionQueue, processMarker: marker)
             } catch {
                 throw PTYSession.SpawnError(message: String(describing: error))
@@ -11349,7 +11372,8 @@ public final class SessionServer: @unchecked Sendable {
                         session.send(.toolResponse(id: id, content: [.text("The tool's answer was too large to send.")], isError: true))
                     }
                 })
-                hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue)
+                hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue,
+                                                 threadMarker: threadMarker)
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
                 hostChildren?.parentEvent(event)

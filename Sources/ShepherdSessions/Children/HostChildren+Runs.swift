@@ -84,6 +84,7 @@ extension HostChildren {
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
         put("toolCallID", run.toolCallID)
+        put("projectScope", run.projectScope.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) })
         if !run.files.isEmpty { value["files"] = fileChanges(run) }
         if ["complete", "failed", "stopped"].contains(run.state) { put("sessionID", sessionID(run)) }
         return value
@@ -175,6 +176,7 @@ extension HostChildren {
         value["skills"] = run.skills
         value["extensions"] = run.extensions
         value["queueRequestID"] = run.queueRequestID
+        value["projectScope"] = run.projectScope.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
         value.removeValue(forKey: "output")
         value.removeValue(forKey: "files")
         return value.compactMapValues { $0 is NSNull ? nil : $0 }
@@ -209,6 +211,8 @@ extension HostChildren {
                 run.workflowID = data["workflowId"] as? String
                 run.toolCallID = data["toolCallID"] as? String
                 run.stepIndex = data["stepIndex"] as? Int
+                run.projectScope = (data["projectScope"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                    .flatMap { try? JSONDecoder().decode(ProjectChildScope.self, from: $0) }
                 run.output = Self.clip(status["output"] as? String)
                 run.error = status["error"] as? String
                 run.needsReply = status["needsReply"] as? Bool == true
@@ -531,14 +535,14 @@ extension HostChildren {
     func current(_ run: Run) -> Bool { active && run.owner == configuration.owner }
 
     func notify(_ run: Run, _ message: String) {
-        guard current(run), run.workflowID == nil else { return }
+        guard current(run), run.workflowID == nil, !scopeClosed(run.projectScope) else { return }
         let content = "Child \(run.id) (\(Self.title(run))): \(Self.clip(message))\nAttempt: \(run.attempt ?? "unknown")\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome."
         enqueueNotice(run.id, content, wake: run.delivery != "report")
     }
 
     /// A question goes to the parent in either delivery and wakes an idle one; it notifies once.
     func notifyQuestion(_ run: Run) {
-        guard current(run), run.workflowID == nil else { return }
+        guard current(run), run.workflowID == nil, !scopeClosed(run.projectScope) else { return }
         enqueueNotice(run.id, "\(Self.askLine(run))\nDo not acknowledge receipt: act on it.", wake: true, question: true)
     }
 
@@ -564,6 +568,7 @@ extension HostChildren {
             let notices = pendingOrder.compactMap { pending[$0] }
             let content = notices.map(\.content).joined(separator: "\n\n") + (notices.contains { $0.question } ? "\n\n\(Self.parentQuestionGuide)" : "")
             let trigger = !userInputWaiting && notices.contains { $0.wake }
+            if trigger { noteContinuation(pendingOrder.filter { pending[$0]?.wake == true }) }
             pending.removeAll(); pendingOrder.removeAll()
             if trigger { parentWorking = true }
             return (content, trigger)
@@ -579,6 +584,8 @@ extension HostChildren {
         switch event {
         case .agentStart:
             lock.withLock { parentWorking = true; parentInterrupted = false; userInputWaiting = false }
+        case .messageStart(let message) where message.role == "user":
+            noteUserMessage(message.timestamp)
         case .messageEnd(let message) where message.role == "assistant":
             lock.withLock { lastParentStop = message.stopReason }
         case .agentSettled:
@@ -586,6 +593,7 @@ extension HostChildren {
                 parentWorking = false
                 if lastParentStop == "aborted" { parentInterrupted = true }
             }
+            parentSettledForProject()
             ticks.async { [weak self] in self?.flushNotices() }
         default:
             break

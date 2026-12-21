@@ -216,4 +216,73 @@ struct HostChildrenTests {
         let messages = try await Self.transcript(thread, done, runID: run.runID)
         #expect(messages.contains { $0.blocks.contains { $0.text == "remember the word heron" } }, "the fork starts from the parent's conversation")
     }
+
+    /// Run in subagent: a message queued behind a Kestrel thread's turn starts a helper instead of reaching the parent.
+    @Test func aQueuedMessageRunsInASubagentOnAKestrelThread() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        var settings = Self.subagents
+        settings.childEnvironment = ["SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture"]
+        let thread = try await kestrel.startThread(launch: settings)
+        let ready = try await thread.ready()
+        _ = try await thread.send("slow please", from: ready)
+        let running = try await thread.snapshot("the parent at work") { $0.running }
+        let queuedID = UUID()
+        _ = try await thread.pi.send("look into the flaky test", operationID: queuedID, from: running)
+        let queued = try await thread.snapshot("the queued message") { $0.queue?.items.contains { $0.id == queuedID } == true }
+        let result = try await thread.request(.queue(expectedSessionID: queued.piSessionID, generation: queued.generation, operationID: UUID(),
+                                                     action: .subagent(id: queuedID)))
+        #expect(result.failureCode == nil, "\(result)")
+        let done = try await thread.settled("the helper's result and the parent's own turn") { Self.row($0)?.state == "complete" }
+        #expect(Self.row(done)?.output == "ok")
+        #expect(!done.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "look into the flaky test" } },
+                "the message went to the helper, not the parent")
+        let messages = try await Self.transcript(thread, done, runID: try #require(Self.row(done)).runID)
+        #expect(messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "look into the flaky test" } })
+    }
+
+    /// A Project worker on Kestrel: the host stops its activation's helpers with the activation, and a drain returns once
+    /// they and the turn their result started are done. (Admission itself is the server's `admitProjectChild`, shared with
+    /// pi's children extension; here the helpers are placed in the activation directly.)
+    @Test func aKestrelProjectWorkersHelpersStopAndDrainWithTheirActivation() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let thread = try await kestrel.startThread(launch: Self.subagents)
+        var snapshot = try await thread.ready()
+        let runtime = try #require(HostChildren.runtime(for: thread.agent.id.rawValue))
+        func activation(_ generation: String) -> ProjectChildScope {
+            ProjectChildScope(key: ProjectExecutionKey(ownerID: UUID(), projectID: ProjectID(rawValue: "acme"), operationID: UUID()),
+                              workerAgentID: thread.agent.id, sessionID: snapshot.piSessionID, generation: generation)
+        }
+        func place(_ runID: String, in scope: ProjectChildScope) {
+            runtime.lock.withLock { runtime.runs[runID]?.projectScope = scope }
+            runtime.publish()
+        }
+        func command(_ scope: ProjectChildScope, _ action: ProjectChildAction) async throws -> String? {
+            try await withCheckedThrowingContinuation { done in
+                server.queue.async { server.commandProjectChildren(scope, action: action, sweepChildren: true) { done.resume(returning: $0) } }
+            }
+        }
+
+        let first = activation("one")
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": "slow work", "model": "kestrel:fixture/fixture", "delivery": "report"]), from: snapshot)
+        snapshot = try await thread.settled("the helper at work") { Self.row($0)?.state == "running" && $0.messages.count >= 4 }
+        place(try #require(Self.row(snapshot)).runID, in: first)
+        _ = try await thread.snapshot("its row in the activation") { Self.row($0)?.projectScope == first }
+        #expect(try await command(first, .stop) == nil)
+        snapshot = try await thread.snapshot("the helper stopped with its activation") { Self.row($0)?.state == "stopped" }
+        #expect(runtime.scopeClosed(first), "the activation takes no more helpers")
+
+        let second = activation("two")
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": "slow work", "name": "drained", "model": "kestrel:fixture/fixture"]), from: snapshot)
+        let running = try await thread.settled("the second helper at work") { $0.subagents?.contains { $0.name == "drained" && $0.state == "running" } == true }
+        let drainedID = try #require(running.subagents?.first { $0.name == "drained" }).runID
+        place(drainedID, in: second)
+        #expect(try await command(second, .drain) == nil)
+        #expect(runtime.lock.withLock { runtime.runs[drainedID]?.state } == "complete", "a drain returns once the helper is done")
+        let after = try await thread.snapshot("after the drain") { _ in true }
+        #expect(!after.running, "and once the turn its result started has ended")
+        #expect(after.messages.last?.blocks.last?.text == "ok", "the parent's turn on the helper's result")
+    }
 }

@@ -9,7 +9,8 @@ extension SessionServer {
     static let harnessSessionKey = "SHEPHERD_HARNESS_SESSION"
 
     /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
-    func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue) -> HostChildren? {
+    func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue,
+                           threadMarker: String?) -> HostChildren? {
         guard env[HostChildren.environmentKey] == "1", env["SHEPHERD_NATIVE_CHILDREN"] == "1",
               let owner = env[Self.harnessSessionKey], !owner.isEmpty else { return nil }
         let defaults: ChildProfiles.Defaults
@@ -30,6 +31,10 @@ extension SessionServer {
             skillDirectories: [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"), pi.files.sharedSkills],
             display: env["SHEPHERD_SUBAGENT_DISPLAY"] != "0", launcher: launcher)
         if let kestrel { configuration.workflowWorker = kestrel.command + [WorkflowWorker.argument] }
+        // A helper's processes carry its parent thread's marker, so closing the thread sweeps what they left running.
+        configuration.ownedThread = threadMarker
+        configuration.projectWorker = env["SHEPHERD_PROJECT_CONTEXT"] != nil
+        configuration.projectCoordinator = env["SHEPHERD_PROJECT_COORDINATOR"] == "1"
         if let bound = childStallBound { configuration.stallBound = bound }
         let transcript = kestrel.map { $0.sessionFile(sessionID: owner, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript") }
         let catalog = modelCatalog
@@ -44,6 +49,21 @@ extension SessionServer {
             piModels: { catalog().models },
             parentMessages: { transcript.map(ChildFork.transcript) ?? [] },
             publish: { [weak self] rows in self?.queue.async { self?.applyAgentChildren(agentID: agentID, children: rows) } },
+            authorizeScope: { [weak self] timestamp in
+                guard let self else { throw HostChildren.Failure("Shepherd is shutting down.") }
+                // A tool call's own thread, never a server queue: it may wait on the server.
+                return try self.queue.sync { () throws -> ProjectChildScope? in
+                    switch self.admitProjectChild(agentID: agentID, sessionID: owner, userTimestamp: timestamp) {
+                    case .success(let admitted): return admitted.scope
+                    case .failure(let refusal): throw HostChildren.Failure(refusal.message)
+                    }
+                }
+            },
+            sweep: { [weak self] attempt in
+                // What a stopped helper attempt left running in the background (`SHEPHERD_OWNED_BASH`).
+                guard let scope = UUID(uuidString: attempt) else { return }
+                self?.queue.async { self?.enqueueBashSweep(agentID, scope: scope) }
+            },
             deliver: { [weak session] content, trigger in
                 guard let session, session.isAlive else { return false }
                 sessionQueue.async {

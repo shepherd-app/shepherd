@@ -159,6 +159,9 @@ extension HostChildren {
                stepIndex: Int? = nil, queueInput: (text: String, images: [[String: Any]], requestID: String)? = nil) throws -> [String: Any] {
         let params = try checkStart(raw)
         guard lock.withLock({ active }) else { throw Failure("No active parent session") }
+        // A workflow's helpers share its activation; a helper of its own is authorized for the parent's current one.
+        let projectScope = try workflowID.map { id in lock.withLock { workflows[id]?.projectScope } } ?? authorizeScope()
+        try checkScope(projectScope)
         try cancellation?.check()
         try capacity()
         try retained()
@@ -235,7 +238,7 @@ extension HostChildren {
                       sessionFile: ChildLauncher.sessionFile(dir: dir, engine: model.engine).path)
         run.profileSource = profile.source; run.systemPromptMode = profile.systemPromptMode; run.inheritProjectContext = profile.inheritProjectContext
         run.extensions = profile.extensions; run.skills = skills; run.workflowID = workflowID; run.queueRequestID = queueInput?.requestID
-        run.toolCallID = toolCallID; run.stepIndex = stepIndex
+        run.toolCallID = toolCallID; run.stepIndex = stepIndex; run.projectScope = projectScope
         run.exited = true
         lock.withLock {
             runs[id] = run
@@ -430,11 +433,14 @@ extension HostChildren {
             if run.process != nil || run.live { throw Failure("Child already active") }
         }
         try capacity()
+        let projectScope = try authorizeScope()
+        try checkScope(projectScope)
         try cancellation?.check()
         let transcript = run.engine == .kestrel ? run.dir.appendingPathComponent("session.harness-session").path : run.sessionFile
         guard FileManager.default.fileExists(atPath: transcript) else { throw Failure("Child transcript is missing") }
         lock.withLock {
             run.workflowID = nil
+            run.projectScope = projectScope
             run.tools = run.tools.filter { ChildProfiles.parentAllows($0, configuration.parentTools) }
             run.state = "queued"
         }
