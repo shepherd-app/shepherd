@@ -65,7 +65,8 @@ struct HarnessAccountSettings: View {
                     }
                 }
             } else {
-                SHInlineProblem(remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…")
+                let problem = remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…"
+                SHInlineProblem(problem).accessibilityLabel(Text(problem))
             }
             if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
