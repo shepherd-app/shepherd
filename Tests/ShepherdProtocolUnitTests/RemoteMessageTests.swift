@@ -468,7 +468,7 @@ enum RemoteSamples {
         .closeOnMerge(true), .closeOnMerge(false),
     ]
     static let configRequests: [RemoteHostConfigRequest] = [
-        .worktreeStorage(confirmation: nil), .worktreeStorage(confirmation: UUID()),
+        .worktreeStorage(confirmation: nil), .worktreeStorage(confirmation: UUID(uuidString: "AB486B9E-3F37-410C-86F8-A09FB61267FA")!),
         .mcpEntry(name: "github"),
         .mcpSave(json: #"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#, secrets: ["LINEAR_TOKEN": "lin_123"], replacing: nil),
         .mcpSave(json: #"{"mcpServers":{"pg":{"command":"uvx"}}}"#, secrets: [:], replacing: "postgres"),
@@ -492,7 +492,7 @@ enum RemoteSamples {
     ]
     static let configResults: [RemoteHostConfigResult] = [
         .worktreeStorage([.init(repository: "Atlas", path: "/fixture/linked", branch: "topic", ownership: "External",
-                                status: "Inactive", bytes: 512, actions: [.init(id: UUID(), output: nil, bytes: 512)])]),
+                                status: "Inactive", bytes: 512, actions: [.init(id: UUID(uuidString: "A7E58D0B-BA88-4548-9ACF-CBC8D9BEA314")!, output: nil, bytes: 512)])]),
         .mcp(mcpInventory), .mcpEntry(json: #"{"mcpServers":{"github":{"url":"https://x"}}}"#),
         .subagents([HostSubagentProfile(file: "reviewer.md", name: "reviewer", isDefault: true, fingerprint: "ab12")]),
         .subagent(HostSubagentProfileText(file: "reviewer.md", text: "Review.\n", fingerprint: "ab12")),

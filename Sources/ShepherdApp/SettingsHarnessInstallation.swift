@@ -26,7 +26,7 @@ struct HarnessInstallationCard: View {
             SettingsGroup(title: "") {
                 SettingsRow(title: row.name, subtitle: state.version.map { "\($0) installed on this Mac" } ?? state.downloadDetail, problem: state.error) {
                     HStack(spacing: SH.Space.m) {
-                        if state.busy { ProgressView().controlSize(.small).accessibilityLabel("Managing \(row.name)") }
+                        if state.busy { SHBusyLabel("Managing \(row.name)…") }
                         if state.version != nil {
                             SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { settings.harnesses[id] = $0 }))
                         } else if state.available != nil {

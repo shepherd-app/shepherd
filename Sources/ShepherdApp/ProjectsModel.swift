@@ -42,7 +42,7 @@ struct ProjectsRow: Equatable, Identifiable {
             return own > 0 ? "\(inherited) inherited · \(own) local MCP" : "\(inherited) inherited MCP \(inherited == 1 ? "server" : "servers")"
         }
         if sharesConfigurationWithChildren, own > 0 { return "\(own) shared MCP \(own == 1 ? "server" : "servers")" }
-        return project.summary
+        return HostInventoryPresentation.spaceLine(project)
     }
 
     /// Top-level projects in the host's order, each followed by its subprojects, by folder.
