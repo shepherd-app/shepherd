@@ -7602,6 +7602,11 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 }
             }
+        } else if answersForHarness(targetAgentID) {
+            // A harness without an extension to answer it: the host does, from the thread it serves.
+            answerHarnessCoordination(targetAgentID: targetAgentID, request: forwarded) { [weak self] result in
+                self?.finishAgentRequest(token, result: result)
+            }
         } else if let target {
             reply(.agentRequest(id: 0, requestID: token, targetAgentID: targetAgentID, request: forwarded), to: target)
         }
@@ -7733,9 +7738,9 @@ public final class SessionServer: @unchecked Sendable {
         await enqueueValue { [self] in
             guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                   peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
-                  // A report is context only, which needs pi's: another harness's thread takes tasks alone.
-                  delivery != .report || store.state.agents.first(where: { $0.id == agentID })?.runsOnPi != false,
                   let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
+            // A report is context only: a harness thread takes it as the host's note (pi's extension adds its own).
+            if delivery == .report, answersForHarness(agentID) { return deliverHarnessReport(toAgent: agentID, text: text) }
             nextPeerDeliveryID += 1
             let id = nextPeerDeliveryID
             guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else { return false }

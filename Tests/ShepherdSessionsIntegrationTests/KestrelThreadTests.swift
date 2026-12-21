@@ -484,10 +484,10 @@ struct KestrelHost {
 
     /// Starts `agent`'s engine again in its pane, as opening its thread after a relaunch does.
     @MainActor
-    func respawn(_ agent: Agent) async throws -> KestrelThread {
+    func respawn(_ agent: Agent, settings: AgentLaunchSettings = AgentLaunchSettings()) async throws -> KestrelThread {
         let current = try #require(host.server.state.agents.first { $0.id == agent.id })
         #expect(current.engine == .kestrel, "the engine is saved with the thread")
-        _ = try #require(try await host.server.respawnAgent(AgentSpawn(agent: current, cwd: project.path, settings: AgentLaunchSettings())))
+        _ = try #require(try await host.server.respawnAgent(AgentSpawn(agent: current, cwd: project.path, settings: settings)))
         return try thread(agent.id)
     }
 }
