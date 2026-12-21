@@ -3,10 +3,13 @@ import SwiftUI
 /// The switch for settings that apply immediately (Controls board): 30×18, lantern when on.
 /// On a native `Toggle`: `.toggleStyle(.shSwitch)`. VoiceOver and keyboard see a real toggle.
 public struct SHSwitchToggleStyle: ToggleStyle {
-    public init() {}
+    private let lantern: Bool
+
+    public init() { lantern = false }
+    init(lantern: Bool) { self.lantern = lantern }
 
     public func makeBody(configuration: Configuration) -> some View {
-        SHSwitch(configuration: configuration)
+        SHSwitch(configuration: configuration, lantern: lantern)
     }
 }
 
@@ -16,6 +19,7 @@ extension ToggleStyle where Self == SHSwitchToggleStyle {
 
 private struct SHSwitch: View {
     let configuration: ToggleStyleConfiguration
+    let lantern: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.labelsVisibility) private var labelsVisibility
     @Environment(\.shControlScale) private var scale
@@ -33,11 +37,11 @@ private struct SHSwitch: View {
             if labelsVisibility != .hidden { configuration.label }
             Button { configuration.isOn.toggle() } label: {
                 Capsule()
-                    .fill(on ? sh.primary : sh.lineStrong)
+                    .fill(on ? (lantern ? sh.lantern : sh.primary) : sh.lineStrong)
                     .frame(width: small ? T.switchWidth : 30, height: small ? T.switchHeight : 18)
                     .overlay(alignment: on ? .trailing : .leading) {
                         Circle()
-                            .fill(on ? sh.knobOn : scale.isSettings ? sh.bgRaised : sh.knobOff)
+                            .fill(on ? (lantern ? sh.textOnLantern : sh.knobOn) : scale.isSettings ? sh.bgRaised : sh.knobOff)
                             .shadow(color: small ? sh.liftNear : sh.knobShadow, radius: 1, y: 1)
                             .frame(width: knob, height: knob)
                             .padding(small ? T.switchInset : 2)
