@@ -105,7 +105,7 @@ public final class ClientHostConfig {
             case .providers(let value): providers[host.id] = value
             case .extensions(let value): extensions[host.id] = value
             case .signIn(let value): signIns[host.id] = value
-            case .mcpEntry, .subagent: break
+            case .worktreeStorage, .mcpEntry, .subagent: break
             }
             if case .extensions = result {
                 // A provider extension was added, switched or removed: the host lists its providers afresh.

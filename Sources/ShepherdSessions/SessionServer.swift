@@ -446,6 +446,8 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor public private(set) var localAppConnected = false
     public var onRemoteAgentQuery: ((AgentID, RemoteAgentQuery, Bool, @escaping (Result<RemoteAgentResult, RemoteCreateAgentError>) -> Void) -> Void)?
     public var onRemoteAgentAction: ((AgentID, RemoteAgentAction, @escaping (Result<Void, RemoteCreateAgentError>) -> Void) -> Void)?
+    let worktreeStorage = WorktreeStorage()
+    @MainActor weak var storageQueries: WorktreeQueries?
     /// Throws when a worktree operation holds this folder (`WorktreeQueries.verifyCheckoutAvailable`),
     /// so Add space refuses it. Called on the main actor.
     public var verifyCheckoutAvailable: (@MainActor (String) throws -> Void)?

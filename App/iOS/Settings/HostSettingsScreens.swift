@@ -168,8 +168,71 @@ struct AgentSettingsSections: View {
     static let contextSwitches: Set<String> = ["context", "deferTools", "codemode"]
 }
 
+struct WorktreeStorageScreen: View {
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let store = SettingsStore.of(hosts)
+        SettingsPageScaffold("Worktree storage", store: store) {
+            HostSettingsBody(store: store, explanation: nil) { _, host in
+                MobileWorktreeStorage(client: host.client).id(host.id)
+            }
+        }
+    }
+}
+
+private struct MobileWorktreeStorage: View {
+    let client: (any SettingsClient)?
+    @State private var storage = ClientWorktreeStorage()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SH.Space.l) {
+            HStack {
+                Text(storage.summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                Spacer()
+                Button("Rescan") { Task { await storage.load(client) } }.disabled(storage.busy)
+            }
+            ForEach(storage.groups) { group in
+                SettingsSection(group.id) {
+                    SettingsCard {
+                        ForEach(group.rows) { row in
+                            VStack(alignment: .leading, spacing: SH.Space.xs) {
+                                HStack {
+                                    Text(row.branch).font(.sh(.headline))
+                                    Spacer()
+                                    Text(ClientWorktreeStorage.size(row.bytes))
+                                }
+                                Text(row.ownership)
+                                Text(row.status)
+                                Text(row.path).font(.sh(.caption)).textSelection(.enabled)
+                                ForEach(row.actions) { action in
+                                    Button(action.output.map { "Review \($0) (\(ClientWorktreeStorage.size(action.bytes)))…" } ?? "Review removal…") {
+                                        storage.select(action, in: row)
+                                    }
+                                }
+                            }
+                            .font(.sh(.ui))
+                            .padding(SH.Space.l)
+                        }
+                    }
+                }
+            }
+            Text("Shared disk blocks can make actual savings smaller. Branches stay in Git.")
+                .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+        }
+        .task { await storage.load(client) }
+        .alert(item: $storage.review) { review in
+            Alert(title: Text(review.title), message: Text(review.message),
+                  primaryButton: .destructive(Text(review.action.output == nil ? "Remove checkout" : "Move to Trash")) {
+                      Task { await storage.load(client, confirmation: review.id) }
+                  }, secondaryButton: .cancel())
+        }
+    }
+}
+
 /// Settings ▸ Git: how a host creates worktrees, and what happens when a thread's work is done.
 struct WorktreesScreen: View {
+    @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
@@ -177,6 +240,12 @@ struct WorktreesScreen: View {
         SettingsPageScaffold("Git", store: store) {
             HostSettingsBody(store: store, explanation: "How a host creates worktrees, and what happens when a thread's work is done.") { settings, host in
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
+            SettingsCard {
+                Button { navigator.open(.settings(.worktreeStorage)) } label: {
+                    SettingsNavRow("Worktree storage", note: "Inspect disk usage and review cleanup", value: "Review")
+                }
+                .buttonStyle(.shRow(radius: 0))
+            }
             SettingsSection("New worktrees") {
                 SettingsCard {
                     SettingsControlRow("Base branch",

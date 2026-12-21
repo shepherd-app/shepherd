@@ -222,7 +222,7 @@ struct SettingsView: View {
         case .piSlashCommands: SlashCommandsSettings(model: vm.slashCommands, settings: vm.settings)
         case .hooks: HooksSettings(model: vm.hooks)
         case .projects: ProjectsSettings(vm: vm, model: vm.projects)
-        case .worktrees: WorktreeSettings()
+        case .worktrees: WorktreeSettings(client: vm.localHost?.settingsClient)
         case .apps: AppsSettings(vm: vm, model: vm.apps)
         case .fleet:
             FleetSettings(model: vm.fleet, serviceKeepsRunning: vm.backgroundServiceStatus?.keepsAgentsRunning,
@@ -500,7 +500,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Compact at",
                        "Trim old tool output", "Load rarely used tools on demand", "Codemode",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context", "Profiles"]
-        case .worktrees: ["Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
+        case .worktrees: ["Worktree storage", "Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
         case .subagents: ["New profile", "Restore defaults", "Where they live"]
         case .projects: ["Add space", "Instructions", "Pi settings", "Skills", "Extensions", "MCP servers"]
         case .tools: ["Add server", "Import…", "Also use a repo’s .mcp.json",
@@ -553,7 +553,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Codemode": ["javascript", "script", "batch", "tools", "space"],
                        "Native subagents": ["children", "workflows"], "Run at most": ["parallel", "limit", "concurrency"],
                        "Profiles": ["children", "helpers", "agents", "scout", "reviewer", "planner", "worker"]]
-        case .worktrees: ["Branch from": ["git", "origin", "base branch"], "Fetch first": ["fetch", "remote"],
+        case .worktrees: ["Worktree storage": ["disk", "cleanup", "cache", "build output"],
+                          "Branch from": ["git", "origin", "base branch"], "Fetch first": ["fetch", "remote"],
                           "Draft commit messages": ["pr description", "commit"],
                           "Close the thread when its PR merges": ["merged", "auto-close", "delete branch", "github", "pull request"],
                           "Worktree": ["deleting", "keep", "remove", "ask", "delete"]]
