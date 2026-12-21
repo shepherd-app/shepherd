@@ -60,7 +60,9 @@ struct SubagentEditForm: View {
                             .accessibilityHint("The parent reads this to decide when to use it")
                     }
                 }
-                SettingsRow(title: "Model") { modelMenu }
+                SettingsRow(title: "Model") {
+                    HarnessModelField(title: "Model", selection: stringBinding("model"), resetTitle: "Inherit from the thread")
+                }
                 SettingsRow(title: "Thinking") { thinkingMenu }
                 SettingsRow(title: "Tools") {
                     HStack(spacing: AppLayout.subagentEditChipGap) {
@@ -125,12 +127,6 @@ struct SubagentEditForm: View {
 
     // MARK: Model and thinking
 
-    private var modelMenu: some View {
-        let current = model.form.scalar("model")
-        let choices = ([current].compactMap { $0 } + model.modelChoices).reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }
-        return SubagentModelField(current: current, choices: choices) { model.form.set("model", scalar: $0) }
-    }
-
     private var thinkingMenu: some View {
         // `thinking: false` is how a file says off.
         let current = model.form.scalar("thinking").map { $0 == "false" ? "off" : $0 }
@@ -189,45 +185,6 @@ struct SubagentEditForm: View {
 }
 
 // MARK: Controls
-
-/// The model field: the popup's look, opening the composer's searchable model picker, because a
-/// custom provider lists hundreds of models. Typing filters by substring of the id.
-struct SubagentModelField: View {
-    let current: String?
-    let choices: [String]
-    let choose: (String?) -> Void
-    @State private var open = false
-    @State private var query = ""
-    @State private var selection = 0
-
-    static let inherit = "Inherit from the thread"
-
-    var body: some View {
-        Button { open = true } label: { SHPopupLabel(current ?? Self.inherit, mono: current != nil) }
-            .buttonStyle(.plain)
-            .shFocusRing(radius: SH.Radius.xs, color: .sh.running)
-            .accessibilityLabel("Model").accessibilityValue(current ?? Self.inherit)
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                SHModelPicker(query: $query, sections: Self.sections(choices: choices, query: query, current: current), selection: $selection, onChoose: {
-                    choose($0.id.isEmpty ? nil : $0.id)
-                    open = false
-                }, onClose: { open = false })
-                .onDisappear { query = ""; selection = 0 }
-            }
-    }
-
-    static func sections(choices: [String], query: String, current: String?) -> [SHModelSection] {
-        // Each word typed must appear in the id: ids join words with hyphens, people type spaces.
-        let words = query.lowercased().split(separator: " ").map(String.init)
-        let matches = choices.filter { choice in
-            let key = choice.lowercased()
-            return words.allSatisfy { key.contains($0) }
-        }
-        let options = matches.map { SHModelOption(id: $0, title: $0, isCurrent: $0 == current) }
-        let inherit = SHModelOption(id: "", title: Self.inherit, isCurrent: current == nil)
-        return [SHModelSection(title: "Models", options: (words.isEmpty ? [inherit] : []) + options)]
-    }
-}
 
 /// The kit's segmented control at the Settings scale.
 private struct SubagentSegments: View {

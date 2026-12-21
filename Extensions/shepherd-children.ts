@@ -1713,7 +1713,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const slash = named.indexOf("/");
       return { engine: "kestrel", model: { provider: named.slice(0, slash), id: named.slice(slash + 1) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
-    const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: requestedModel,
+    // As in AgentEngine.parse, both pi:provider/id and legacy provider/id name Pi. Its CLI wants the latter.
+    const piModel = requestedModel.replace(/^pi:/, "");
+    const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: piModel,
       modelRuntime: { getModels: () => ctx.modelRegistry.getAll(), hasConfiguredAuth: (provider) => ctx.modelRegistry.getAll().some((m) => m.provider === provider && ctx.modelRegistry.hasConfiguredAuth?.(m)) } });
     if (requestedModel === "inherit" && !resolved.model) throw Error("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.");
     // Pi takes an id a known provider doesn't list as a custom model (and says so in `warning`), but a
@@ -1723,7 +1725,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (requestedModel !== "inherit" && (resolved.error || !resolved.model || !listed)) {
       const origin = explicit ? "The model argument" : profile.model ? `Agent profile ${profile.name}` : "Shepherd's native-subagent model default";
       const fix = explicit ? "Pass model as one of those, or omit model to use the thread's." : profile.model ? `Fix model: in the profile, or pass model as one of those.` : "Pass model as one of those.";
-      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(requestedModel, ctx.modelRegistry.getAll(), { origin, where: "this Pi" })} ${fix}`);
+      throw Error(`Model ${requestedModel.replace(THINKING_SUFFIX, "")} isn't loaded. ${modelNotFound(piModel, ctx.modelRegistry.getAll(), { origin, where: "this Pi" })} ${fix}`);
     }
     return resolved;
   }

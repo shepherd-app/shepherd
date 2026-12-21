@@ -232,7 +232,7 @@ struct SpaceResourceDialogs: View {
         } else if model.editor != nil {
             SpaceResourceDialog(label: "Resource editor", width: model.editor?.kind == .agent ? AppLayout.spaceAgentSheetWidth : AppLayout.spaceEditorSheetWidth,
                                 close: { model.editor = nil }) {
-                SpaceResourceEditorView(model: model, project: project, models: projects.formModels)
+                SpaceResourceEditorView(model: model, project: project)
             }
         } else if model.install != nil {
             SpaceResourceDialog(label: "Add skills to this space", width: AppLayout.spaceInstallSheetWidth, close: { model.install = nil }) {

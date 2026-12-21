@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
@@ -68,7 +69,16 @@ struct HostChildrenTests {
         #expect(messages.last?.role == "assistant" && messages.last?.blocks.last?.text == "ok")
     }
 
-    @Test func aKestrelThreadRunsAPiHelper() async throws {
+    /// Write the same Markdown the profile form saves. A call overrides the profile, which overrides the default.
+    static func fixtureProfile(in folder: URL, model: String?) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var profile = SubagentProfileText("---\nname: picked\ndescription: Run a fixture task\n---\nFollow the task.\n")
+        profile.set("model", scalar: model)
+        try profile.text.write(to: folder.appendingPathComponent("picked.md"), atomically: true, encoding: .utf8)
+    }
+
+    @Test(arguments: ["call", "profile", "default"])
+    func aKestrelThreadRunsAPiHelper(_ source: String) async throws {
         let staged = try #require(StagedPiEngine.found)
         let directory = try makeScratchDirectory("children-pi")
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
@@ -83,9 +93,15 @@ struct HostChildrenTests {
             "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
             """.write(to: pi.files.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
 
-        let thread = try await kestrel.startThread(launch: Self.subagents)
+        let piModel = "fixture/fixture", other = "kestrel:fixture/fixture"
+        try Self.fixtureProfile(in: pi.files.sharedSubagents, model: source == "default" ? nil : source == "profile" ? piModel : other)
+        var settings = Self.subagents
+        settings.childEnvironment = ["SHEPHERD_CHILD_MODEL": source == "default" ? piModel : other]
+        let thread = try await kestrel.startThread(launch: settings)
         let ready = try await thread.ready()
-        _ = try await thread.send(Self.call("shepherd_child_start", ["task": "tool run", "agent": "worker", "model": "fixture/fixture"]), from: ready)
+        var call = ["task": "tool run", "agent": "picked"]
+        if source == "call" { call["model"] = piModel }
+        _ = try await thread.send(Self.call("shepherd_child_start", call), from: ready)
         let done = try await thread.settled("the pi helper's result") { Self.row($0)?.state == "complete" && $0.messages.count >= 5 }
         let run = try #require(Self.row(done))
         #expect(run.model == "fixture/fixture", "a bare model runs on pi")
@@ -138,17 +154,25 @@ struct HostChildrenTests {
         #expect(messages.last { $0.role == "user" }?.origin == .user, "the person's message reads as theirs, not the parent's")
     }
 
-    @Test func aPiThreadRunsAKestrelHelperThatAsksAndIsAnswered() async throws {
+    @Test(arguments: ["call", "profile", "default"])
+    func aPiThreadRunsAKestrelHelperThatAsksAndIsAnswered(_ source: String) async throws {
         let staged = try #require(StagedPiEngine.found)
         let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
+        let picked = "kestrel:fixture/fixture", other = "fixture/fixture"
+        let profiles = kestrel.host.dir.appendingPathComponent("profiles")
+        try Self.fixtureProfile(in: profiles, model: source == "default" ? nil : source == "profile" ? picked : other)
         let parent = try await RealPi.launch(engine: engine, nativeChildren: true, on: kestrel.host,
-                                             environment: [KestrelLaunch.childKey: KestrelLaunch.childLaunch(kestrel.engine)])
+                                             environment: [KestrelLaunch.childKey: KestrelLaunch.childLaunch(kestrel.engine),
+                                                           "SHEPHERD_SUBAGENTS_DIR": profiles.path,
+                                                           "SHEPHERD_CHILD_MODEL": source == "default" ? picked : other])
         defer { parent.stop() }
         let ready = try await parent.ready()
         let question = Self.call("shepherd_parent_message", ["message": "Which branch?", "needsReply": true])
-        _ = try await parent.send(Self.call("shepherd_child_start", ["task": question, "agent": "scout", "model": "kestrel:fixture/fixture"]), from: ready)
+        var call = ["task": question, "agent": "picked"]
+        if source == "call" { call["model"] = picked }
+        _ = try await parent.send(Self.call("shepherd_child_start", call), from: ready)
         let asked = try await parent.snapshot("the Kestrel helper's question") { !$0.running && Self.row($0)?.needsAttention == true }
         let run = try #require(Self.row(asked))
         #expect(run.model == "kestrel:fixture/fixture")
