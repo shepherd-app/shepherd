@@ -243,13 +243,19 @@ struct AddKeyRow: View {
 
     var body: some View {
         SettingsRow(title: "Add an API key") {
-            SHPopupMenu("Choose a provider", minWidth: 0) {
-                ForEach(providers, id: \.self) { provider in
-                    Button(names[provider] ?? PiSignInCatalog.name(provider)) { add(provider) }
+            SHPopupMenu("Choose a provider", minWidth: 0) { items }
+                .disabled(providers.isEmpty)
+                // SwiftUI's menu button answers no label of its own (an `accessibilityLabel` on it is dropped): VoiceOver gets a popup
+                // named for what it does, with the same providers.
+                .accessibilityRepresentation {
+                    Menu("Add an API key") { items }.disabled(providers.isEmpty)
                 }
-            }
-            .disabled(providers.isEmpty)
-            .accessibilityLabel("Add an API key")
+        }
+    }
+
+    private var items: some View {
+        ForEach(providers, id: \.self) { provider in
+            Button(names[provider] ?? PiSignInCatalog.name(provider)) { add(provider) }
         }
     }
 }
