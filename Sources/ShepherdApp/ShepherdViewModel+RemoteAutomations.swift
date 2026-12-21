@@ -170,12 +170,6 @@ extension ShepherdViewModel {
             .map { ($0.id, $0.name) }
     }
 
-    /// The models a run on `host` can pin.
-    func automationEditorModels(_ host: UUID) async -> [String] {
-        if host == PageHost.localID { return await modelListing().models }
-        return (try? await remoteHosts.listModels(hostID: host))?.models ?? []
-    }
-
     /// The MCP servers a loop on `host` can name, with their tools once the host has listed them
     /// (Settings ▸ MCP there). Empty when the host can't say; the editor then takes names as text.
     func automationEditorMCPServers(_ host: UUID) async -> [HostMCPServer] {
