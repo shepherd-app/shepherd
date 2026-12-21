@@ -43,13 +43,12 @@ extension SettingsStore {
         }
     }
 
-    /// The pages the list shows: Hooks only where a host serves them; Pi and Kestrel only where a host offers harnesses, and
-    /// Kestrel only if the host lists it.
+    /// Older hosts can offer Pi’s instruction file even without harness switches.
     func listPages(_ pages: [SettingsPage]) -> [SettingsPage] {
         pages.filter { page in
             switch page {
             case .hooks: showsHooks
-            case .pi: showsHarnesses
+            case .pi: showsPi
             case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
             default: true
             }
@@ -73,7 +72,8 @@ private struct SettingsList: View {
         let designs = MobileDesigns.of(hosts).model
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
-        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout)
+        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
+                                       showsPi: store.showsPi)
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {

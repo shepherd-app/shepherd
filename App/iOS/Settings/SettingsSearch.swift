@@ -6,6 +6,8 @@ import ShepherdProtocol
 // page; row hits can't deep-link to the row, so they open the page too.
 
 enum SettingsSearch {
+    private static let piInstructions = ["APPEND_SYSTEM.md", "System prompt", "History", "Restore", "Save"]
+
     /// The row titles each page draws, as it draws them on a host with harnesses (SplitPhone): pi's own settings on Pi,
     /// Shepherd's on Tools and Agents.
     static let rows: [SettingsPage: [String]] = [
@@ -17,13 +19,13 @@ enum SettingsSearch {
                   "Text generation model", "Image reading model"],
         .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
                   "Profiles", "New profile", "Restore defaults"],
-        .instructions: ["Shepherd’s AGENTS.md", "System prompt", "History", "Restore", "Save", "Files"],
+        .instructions: ["Shepherd’s AGENTS.md", "History", "Restore", "Save"],
         .skills: ["Installed", "Update", "Updating", "Add from repo", "Search skills.sh",
                   "View on skills.sh", "Use it", "Show in the / menu", "Update automatically",
                   "Repository", "SKILL.md", "Select all new", "Install"],
         .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json", "Shepherd tools",
                  "Terminals and agent tools", "Diff review", "Browser", "Design references"],
-        .pi: ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use", "Subscription usage",
+        .pi: piInstructions + ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use", "Subscription usage",
               "API keys", "Add an API key", "Custom providers", "Extensions", "Add from Git", "Commands in the / menu",
               "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
               "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context"],
@@ -49,6 +51,7 @@ enum SettingsSearch {
     /// What a page draws on a host that predates `harnesses.v1`, where it differs: the providers stay on Models, and Agents
     /// and Tools keep pi's settings.
     static let legacyRows: [SettingsPage: [String]] = [
+        .pi: piInstructions,
         .models: ["Model", "Thinking", "Speed", "Text generation model", "Image reading model",
                   "Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
                   "API keys", "Add an API key", "Custom providers"],
@@ -73,18 +76,19 @@ enum SettingsSearch {
         }
     }
 
-    /// The pages with a hit, each with its matching rows (empty when only the page's title did). Pi and Kestrel only where a host
-    /// offers harnesses; without one, Models keeps the providers and Agents and Tools pi's settings.
+    /// The pages with a hit, each with its matching rows (empty when only the page's title did). Pi can offer instructions even
+    /// without harnesses; without one, Models keeps the providers and Agents and Tools pi's settings.
     /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`).
-    static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil) -> [(page: SettingsPage, rows: [String])] {
+    static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil,
+                     showsPi: Bool? = nil) -> [(page: SettingsPage, rows: [String])] {
         let harnessLayout = harnessLayout ?? showsHarnesses
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .hooks || showsHooks else { return nil }
-            guard showsHarnesses || (page != .pi && page != .kestrel) else { return nil }
+            guard page != .pi || (showsPi ?? showsHarnesses), page != .kestrel || showsHarnesses else { return nil }
             // Models keeps the providers only where no host offers harnesses (Pi would list them); Agents and Tools follow the settings host.
-            let legacy = page == .models ? !showsHarnesses : !harnessLayout
+            let legacy = page == .models || page == .pi ? !showsHarnesses : !harnessLayout
             let pageRows = (legacy ? legacyRows[page] : nil) ?? rows[page, default: []]
             let rows = pageRows.filter { row in
                 row.localizedCaseInsensitiveContains(query) || keywords[row, default: []].contains { $0.localizedCaseInsensitiveContains(query) }

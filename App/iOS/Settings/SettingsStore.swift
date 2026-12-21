@@ -109,7 +109,7 @@ final class SettingsStore {
     /// Tools' value: how many extensions load ("6").
     var extensionsValue: String? { settings.map(HostSettingsPresentation.extensionsValue) }
 
-    /// Instructions' value: the files that hold anything ("AGENTS.md, APPEND").
+    /// Instructions' value: whether the shared AGENTS.md holds anything.
     var instructionsValue: String? {
         instructions.edited(in: hosts).flatMap { instructions.files(of: $0).snapshot }.map(HostSettingsPresentation.instructionsValue)
     }

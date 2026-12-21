@@ -27,7 +27,7 @@ struct SettingsDestination: View {
         case .spaceConfiguration(let host, let directory, let name, let section):
             SpaceScreen(hostID: host, directory: directory, name: name, section: section)
         case .instructions: InstructionsScreen()
-        case .instructionsFile(let file): InstructionsEditorScreen(file: file)
+        case .instructionsFile(let file): InstructionsScreen(file: file)
         case .skills: SkillsScreen()
         case .skill(let name): SkillDetailScreen(name: name)
         case .skillResult(let skill): SkillResultScreen(skill: skill)

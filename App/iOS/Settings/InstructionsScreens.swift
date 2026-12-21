@@ -3,15 +3,15 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-// Settings ▸ Instructions on iPhone and iPad (MobileInstructions, MobileInstructionsEdit,
-// iPadSettingsInstructions; home track): the root AGENTS.md and APPEND_SYSTEM.md every pi
-// session Shepherd starts reads (`instructions.v1`; never pi's ~/.pi/agent). They are the
+// Settings ▸ Instructions (AGENTS.md) and Settings ▸ Pi (APPEND_SYSTEM.md) share
+// the same editor and history (`instructions.v1`; never pi's ~/.pi/agent). They are the
 // fleet's: one copy, edited through the first Mac that answers, and the Macs' own sync carries a
 // save to every other Mac, so these screens have no host to pick and nothing to fan out.
 // `ClientInstructions` holds every rule; these screens draw it.
 
 /// Settings ▸ Instructions: the phone's page, or the iPad's editor beside Settings' list.
 struct InstructionsScreen: View {
+    var file: InstructionFile?
     @Environment(MobileHosts.self) private var hosts
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.settingsColumn) private var inColumn
@@ -20,67 +20,33 @@ struct InstructionsScreen: View {
         let store = SettingsStore.of(hosts)
         Group {
             if sizeClass == .regular {
-                InstructionsPadPage(store: store)
+                InstructionsPadPage(store: store, file: file ?? .agents)
+                    .toolbar(removing: .title)
+            } else if let file {
+                InstructionsEditorScreen(file: file)
             } else {
                 InstructionsPhonePage(store: store)
+                    .toolbar(removing: .title)
             }
         }
         .background(Color.sh.bgWindow)
-        .navigationTitle("Instructions")
+        .navigationTitle(file?.fileName ?? "Instructions")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: .title)
         .task { if !inColumn { await store.watch() } }
     }
 }
 
 // MARK: iPhone
 
-/// The phone's page (MobileInstructions): what the files are, and the two of them, each opening the editor.
 private struct InstructionsPhonePage: View {
     let store: SettingsStore
-    @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let model = store.instructions
-        let hosts = store.hosts
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
                 SettingsHeading("Instructions")
-                SettingsLead(InstructionsCopy.explanation).padding(.top, -MobileLayout.settingsLeadPull)
-                if let problem = model.historyProblem(in: hosts) {
-                    SHBanner(.failed, title: problem)
-                } else if let problem = model.problem {
-                    SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
-                    }
-                }
-                if model.edited(in: hosts) != nil {
-                    SettingsSection("Read in this order · later wins") {
-                        SettingsCard(inset: MobileLayout.settingsRowInset + MobileLayout.settingsLeadingWidth + SH.Space.l) {
-                            ForEach(InstructionFile.allCases, id: \.self) { file in
-                                Button { navigator.open(.settings(.instructionsFile(file))) } label: {
-                                    InstructionsFileRow(file: file, note: InstructionsPresentation.fileNote(file, text: model.text(file, in: hosts), sentence: true),
-                                                        edited: model.isEdited(file))
-                                }
-                                .buttonStyle(.shRow(radius: 0))
-                            }
-                        }
-                    }
-                    let saves = InstructionFile.allCases.flatMap { file in
-                        model.history(file, in: hosts).dropFirst().prefix(MobileLayout.instructionsHistoryPerFile).map { (file, $0) }
-                    }
-                    if !saves.isEmpty {
-                        SettingsSection("History") {
-                            SettingsCard {
-                                ForEach(saves, id: \.1.id) { file, entry in
-                                    InstructionsSaveRow(file: file, entry: entry) { Task { await model.restore(entry, in: hosts) } }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    InstructionsUnavailable(model: model, hosts: hosts)
-                }
+                SettingsLead(InstructionsCopy.readOrderNote(.agents)).padding(.top, -MobileLayout.settingsLeadPull)
+                InstructionsFileSection(store: store, file: .agents)
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.bottom, MobileLayout.sectionSpacing)
@@ -88,6 +54,49 @@ private struct InstructionsPhonePage: View {
             .frame(maxWidth: .infinity)
         }
         .refreshable { await store.refresh() }
+    }
+}
+
+/// Compact layouts keep Restore beside the file link; wide editors have a History popover.
+struct InstructionsFileSection: View {
+    let store: SettingsStore
+    let file: InstructionFile
+    @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let model = store.instructions
+        let hosts = store.hosts
+        SettingsSection(file == .agents ? "Shared across the fleet" : "System prompt · Pi only") {
+            if let problem = model.historyProblem(in: hosts) {
+                SHBanner(.failed, title: problem)
+            } else if let problem = model.problem {
+                SHBanner(.failed, title: problem) {
+                    Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                }
+            }
+            if model.edited(in: hosts) != nil {
+                SettingsCard {
+                    Button { navigator.open(.settings(.instructionsFile(file))) } label: {
+                        InstructionsFileRow(file: file, note: InstructionsPresentation.fileNote(file, text: model.text(file, in: hosts), sentence: true),
+                                            edited: model.isEdited(file))
+                    }
+                    .buttonStyle(.shRow(radius: 0))
+                }
+            } else {
+                InstructionsUnavailable(model: model, hosts: hosts)
+            }
+        }
+        let saves = model.history(file, in: hosts).dropFirst().prefix(MobileLayout.instructionsHistoryPerFile)
+        if sizeClass != .regular, !saves.isEmpty {
+            SettingsSection("History") {
+                SettingsCard {
+                    ForEach(saves, id: \.id) { entry in
+                        InstructionsSaveRow(file: file, entry: entry) { Task { await model.restore(entry, in: hosts) } }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -174,7 +183,7 @@ private struct InstructionsUnavailable: View {
 
 /// The phone's editor (MobileInstructionsEdit): the file under an inline header naming it and
 /// saying it is the fleet's ("the fleet · edited"), Save trailing, and the key row over the keyboard.
-struct InstructionsEditorScreen: View {
+private struct InstructionsEditorScreen: View {
     let file: InstructionFile
     @Environment(MobileHosts.self) private var hosts
     @State private var focus = InstructionsEditorFocus()
@@ -240,17 +249,15 @@ struct InstructionsEditorScreen: View {
             }
         }
         .shAnimation(.content, value: model.problem)
-        .task { await store.watch() }
     }
 }
 
 // MARK: iPad
 
-/// The iPad's page (iPadSettingsInstructions): what the files are, History and Save, the files as
-/// tabs, the editor, and the order pi reads them in.
+/// The iPad's editor, scoped to the file selected in Settings.
 private struct InstructionsPadPage: View {
     let store: SettingsStore
-    @State private var file: InstructionFile = .agents
+    let file: InstructionFile
     @State private var focus = InstructionsEditorFocus()
     @State private var showsHistory = false
 
@@ -259,7 +266,7 @@ private struct InstructionsPadPage: View {
         let hosts = store.hosts
         let snapshot = model.edited(in: hosts).flatMap { model.files(of: $0).snapshot }
         VStack(spacing: 0) {
-            PadColumnBar(title: "Instructions", subtitle: InstructionsCopy.padNote, inset: MobileLayout.settingsPadPageInset) {
+            PadColumnBar(title: file == .agents ? "Instructions" : "Pi", subtitle: InstructionsCopy.padNote, inset: MobileLayout.settingsPadPageInset) {
                 actions(model, hosts: hosts, historyAvailable: snapshot != nil && snapshot?.historyProblem == nil)
             }
         VStack(alignment: .leading, spacing: MobileLayout.instructionsPadSpacing) {
@@ -271,7 +278,6 @@ private struct InstructionsPadPage: View {
                 }
             }
             if let snapshot {
-                InstructionsFileTabs(file: $file, note: { InstructionsPresentation.fileNote($0, text: model.text($0, in: hosts)) })
                 editor(model, hosts: hosts, path: snapshot.path(of: file))
                 if !focus.editing {
                     InstructionsReadOrder(file: file)
@@ -339,56 +345,26 @@ private struct InstructionsPadPage: View {
     }
 }
 
-/// The files as tabs (22pt apart over a hairline, iPadSettingsInstructions): the name in mono 13,
-/// the open one in `textPrimary` over a 2pt `lantern` underline, the other `textTertiary`.
-private struct InstructionsFileTabs: View {
-    @Binding var file: InstructionFile
-    let note: (InstructionFile) -> String
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: MobileLayout.instructionsTabSpacing) {
-            ForEach(InstructionFile.allCases, id: \.self) { option in
-                tab(option)
-            }
-            Spacer(minLength: 0)
-        }
-        .background(alignment: .bottom) { SHHairline() }
-    }
-
-    private func tab(_ option: InstructionFile) -> some View {
-        let sh = Color.sh
-        let chosen = option == file
-        return Button { file = option } label: {
-            Text(option.fileName)
-                .font(.shMono(MobileLayout.instructionsTabTextSize, .regular))
-                .foregroundStyle(chosen ? sh.textPrimary : sh.textTertiary)
-                .frame(minHeight: SH.Height.touch)
-                .overlay(alignment: .bottom) {
-                    if chosen { Rectangle().fill(sh.lantern).frame(height: MobileLayout.instructionsTabUnderline) }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(note(option))
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
-}
-
-/// "READ IN THIS ORDER · LATER WINS", then the chain the agent reads, the open file's link marked.
+/// The shared instruction order or Pi's full sequence, with the open file marked.
 private struct InstructionsReadOrder: View {
     let file: InstructionFile
 
-    private static let steps: [(title: String, file: InstructionFile?)] = [
-        ("System prompt", nil), ("Shepherd's AGENTS.md", .agents), ("parent folders", nil), ("repo AGENTS.md", nil),
-        ("Shepherd's APPEND_SYSTEM.md", .appendSystem),
-    ]
+    private var steps: [(title: String, file: InstructionFile?)] {
+        switch file {
+        case .agents:
+            [("Shepherd’s AGENTS.md", .agents), ("Repo root AGENTS.md", nil)]
+        case .appendSystem:
+            [("Pi system prompt", nil), ("Shepherd’s AGENTS.md", .agents), ("Parent folders", nil),
+             ("Repo AGENTS.md", nil), ("APPEND_SYSTEM.md", .appendSystem)]
+        }
+    }
 
     var body: some View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text("Read in this order · later wins").shSectionLabel()
+            Text(file == .agents ? "Shared instruction order" : "Pi reads in this order").shSectionLabel()
             SHWrapStack(spacing: SH.Space.s, lineSpacing: SH.Space.s) {
-                ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                     if index > 0 {
                         Text("→").font(.sh(.caption)).foregroundStyle(sh.textTertiary).accessibilityHidden(true)
                     }
@@ -397,7 +373,7 @@ private struct InstructionsReadOrder: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Read in this order, later wins: " + Self.steps.map { $0.title }.joined(separator: ", "))
+        .accessibilityLabel("Read in this order: " + steps.map { $0.title }.joined(separator: ", "))
     }
 
     private func chip(_ title: String, marked: Bool) -> some View {
@@ -464,7 +440,6 @@ private struct InstructionsHistoryList: View {
 
 /// The page's words.
 private enum InstructionsCopy {
-    static let explanation = "Shared across the fleet. Every Mac gets each save."
     /// Under the editor's file name on the phone.
     static let scope = "Every host"
     /// Beside History and Save on the iPad.
@@ -474,9 +449,9 @@ private enum InstructionsCopy {
     static func readOrderNote(_ file: InstructionFile) -> String {
         switch file {
         case .agents:
-            "Shepherd's AGENTS.md comes before any folder's or repo's AGENTS.md, so a repo's own file can refine it."
+            "Pi and Kestrel read Shepherd’s AGENTS.md before the repo root’s AGENTS.md. Kestrel reads only these two instruction files."
         case .appendSystem:
-            "APPEND_SYSTEM.md is added to the end of the agent’s system prompt, so these rules beat anything in an AGENTS.md. Keep it short."
+            "Only Pi adds APPEND_SYSTEM.md to the end of its system prompt. Keep it short."
         }
     }
 }

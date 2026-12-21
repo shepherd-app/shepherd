@@ -48,6 +48,21 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-instructions", routes: [.settings(.instructions)], tab: .settings),
             FixtureScreen(name: "settings-instructions-edit", routes: [.settings(.instructions), .settings(.instructionsFile(.agents))],
                           tab: .settings, prepare: { app in await FixtureData.draft(app, .agents, adding: "- Always run `sqlc vet` after a query change.") }),
+            FixtureScreen(name: "settings-pi-edit", routes: [.settings(.pi), .settings(.instructionsFile(.appendSystem))],
+                          tab: .settings, prepare: { app in
+                              await FixtureData.draft(app, .appendSystem, adding: "- Keep examples concise.")
+                          }, verify: { app in
+                              let store = SettingsStore.of(app.hosts)
+                              let model = store.instructions
+                              let pages = SettingsSearch.hits(for: "APPEND_SYSTEM.md", showsHooks: true).map(\.page)
+                              let legacy = SettingsSearch.hits(for: "System prompt", showsHooks: true, showsHarnesses: false, showsPi: true).map(\.page)
+                              let saves = model.history(.appendSystem, in: store.hosts)
+                              let scoped = pages == [.pi] && legacy == [.pi] && store.instructionsValue == "AGENTS.md"
+                                  && model.isEdited(.appendSystem) && !model.isEdited(.agents)
+                                  && saves.count == 2 && saves.allSatisfy { $0.file == .appendSystem }
+                              FixtureCheck.report(scoped ? "FIXTURE CHECK ok: Pi owns the addendum, draft and history"
+                                  : "FIXTURE CHECK FAILED: Pi instruction scope, search, draft or history")
+                          }),
             // No Mac to read them from: "Add a Mac in Settings ▸ Fleet to start."
             FixtureScreen(name: "settings-instructions-empty", hosts: [], routes: [.settings(.instructions)], tab: .settings),
             // Agent skills on every host (skills.v1): the list, pdf's detail with its update,
@@ -190,6 +205,10 @@ extension FixtureData {
                                         savedAt: start / 1000 - 7_200, summary: "Added “Migrations are reversible.”", origin: "iPhone"),
                 InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000002")!, file: .agents,
                                         savedAt: start / 1000 - 180_000, summary: "Synced from Studio", origin: "Studio"),
+                InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000003")!, file: .appendSystem,
+                                        savedAt: start / 1000 - 3_600, summary: "Added “Keep replies short.”", origin: "Studio"),
+                InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000004")!, file: .appendSystem,
+                                        savedAt: start / 1000 - 86_400, summary: "Added migration guidance", origin: "iPad"),
             ]
         )
     }
@@ -237,7 +256,7 @@ extension FixtureData {
                                           suggestedAt: now - 600),
                     InstructionSuggestion(line: "- Don't skip or retry a flaky test; find the race.",
                                           reason: "The ledger test failed twice before the shared clock turned up.",
-                                          file: .agents, source: SuggestionSource(kind: .thread, name: "Fix flaky ledger test"),
+                                          file: .appendSystem, source: SuggestionSource(kind: .thread, name: "Fix flaky ledger test"),
                                           suggestedAt: now - 86_400),
                 ])
             case buildBox:
@@ -259,6 +278,10 @@ extension FixtureData {
     @MainActor static func draft(_ app: MobileApp, _ file: InstructionFile, adding line: String) async {
         let store = SettingsStore.of(app.hosts)
         await store.refresh()
+        // The page may already be refreshing. setText ignores drafts until a host has answered.
+        await FixtureCheck.wait("the saved \(file.fileName) before editing", seconds: 12) {
+            store.instructions.saved(file, in: store.hosts) != nil && !store.instructions.busy
+        }
         let text = store.instructions.text(file, in: store.hosts)
         store.instructions.setText(text + line + "\n", file: file, in: store.hosts)
     }

@@ -4,6 +4,10 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
 
+private extension InstructionFile {
+    var suggestionTitle: String { self == .appendSystem ? "\(fileName) (Pi only)" : fileName }
+}
+
 // Settings ▸ Experiments on iPhone and iPad (MobileExperiments; home track): features still
 // being tried, each off until turned on. Goals, Orchestrators and the Design tool are per-host
 // switches, each where the host takes it (`HostSettingChange.capability`). Suggested instructions: agents
@@ -300,7 +304,7 @@ private struct WaitingRow: View {
     var body: some View {
         let sh = Color.sh
         let suggestion = item.suggestion
-        let origin = [suggestion.source.name, suggestion.file.fileName, showsHost ? item.hostName : nil].compactMap { $0 }
+        let origin = [suggestion.source.name, suggestion.file.suggestionTitle, showsHost ? item.hostName : nil].compactMap { $0 }
         HStack(alignment: .top, spacing: SH.Space.l) {
             Image(systemName: suggestion.source.kind == .automation ? "bolt" : "bubble.left")
                 .font(.sh(.ui, weight: .medium))
@@ -429,7 +433,7 @@ struct SuggestionScreen: View {
         SettingsSection("Goes to") {
             SettingsCard {
                 SettingsControlRow("File", note: "On \(item.hostName). Nothing is written until you add it.") {
-                    SettingsPicker("File", selection: target, options: InstructionFile.allCases, title: \.fileName) { file = $0 }
+                    SettingsPicker("File", selection: target, options: InstructionFile.allCases, title: \.suggestionTitle) { file = $0 }
                 }
             }
         }
