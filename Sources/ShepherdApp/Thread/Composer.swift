@@ -1159,7 +1159,7 @@ struct Composer: View, Equatable {
         }
         // The thread's own model offers Fast where the thread says it does, and still lists where the listing lacks it (a provider
         // since signed out), as the chip names it.
-        if let current = pickerCurrent, !current.isEmpty {
+        if let current = pickerCurrent, !current.isEmpty, listing?.enabledHarnesses?.contains(harness.rawValue) != false {
             if let index = entries.firstIndex(where: { $0.id == current }) {
                 entries[index].fast = entries[index].fast || speedOffered
             } else {
@@ -1167,7 +1167,8 @@ struct Composer: View, Equatable {
             }
         }
         // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
-        return HarnessModelPicker(entries: entries, on: listing != nil && listModels == nil ? pickerContext?.harnesses : nil)
+        let on = listing != nil && listModels == nil ? pickerContext?.harnesses : listing?.pickerHarnesses
+        return HarnessModelPicker(entries: entries, on: on)
     }
 
     /// Where the thread's picker reads every harness's models: This Mac's for its own threads, the host's for another's; nil for a

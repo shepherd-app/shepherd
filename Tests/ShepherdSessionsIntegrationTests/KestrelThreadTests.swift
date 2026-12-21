@@ -541,14 +541,16 @@ struct KestrelThreadTests {
 
         server.setHarnesses(["kestrel": true])
         let both = server.offeredModels()
-        #expect(both.models == ["fixture/fixture"], "every other picker still offers pi's models only")
+        #expect(both.models == ["fixture/fixture"], "pi-specific pickers still offer pi's models only")
+        #expect(both.enabledHarnesses == ["pi", "kestrel"])
         #expect(both.forNewThreads.models == ["fixture/fixture", "kestrel:acme/large", "kestrel:acme/small"])
         #expect(both.forNewThreads.defaultModel == "fixture/fixture" && both.withoutThinking == ["kestrel:acme/small"])
         #expect(both.thinkingLevels == ["kestrel:acme/large": ["off", "high"]] && both.contexts == ["kestrel:acme/large": "200K"])
 
         server.setHarnesses(["kestrel": true, "pi": false])
         let alone = server.offeredModels()
-        #expect(alone.models == ["fixture/fixture"], "pi still runs what only it can: automations, titles")
+        #expect(alone.models == ["fixture/fixture"], "the underlying pi catalog stays intact")
+        #expect(alone.enabledHarnesses == ["kestrel"])
         #expect(alone.forNewThreads.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.forNewThreads.defaultModel == "kestrel:acme/large")
     }
 

@@ -61,6 +61,19 @@ struct HarnessModelPickerTests {
         #expect(Picker.settingsTitle("Kestrel") == "Open Settings ▸ Kestrel")
     }
 
+    @Test func enabledHarnessesSurviveAnEmptyCatalogAndDisabledPiStaysHidden() {
+        var remote = ModelListing(models: ["acme/pi-only"], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["kestrel"])
+        for listing in [remote.forNewThreads, remote.everyHarness] {
+            let picker = Picker(listing: listing)
+            #expect(picker.tabs == [.recent, .harness(.kestrel)])
+            #expect(picker.rail().last?.signIn == true)
+            #expect(picker.openingTab(current: "acme/pi-only") == .harness(.kestrel))
+            #expect(picker.models.isEmpty)
+        }
+        remote.enabledHarnesses = []
+        #expect(Picker(listing: remote.everyHarness).openingTab(current: nil) == .recent)
+    }
+
     /// A thread switches harness with its model: its picker offers every harness that is on, as New thread's does.
     @Test func anExistingThreadOffersEveryHarness() {
         let picker = Picker(listing: listing.everyHarness)

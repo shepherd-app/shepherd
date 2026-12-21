@@ -92,14 +92,14 @@ public struct HarnessModelPicker: Equatable, Sendable {
         }
         var harnesses = on ?? []
         for model in models where !harnesses.contains(where: { $0.id == model.engine }) { harnesses.append(Harness(model.engine)) }
-        if harnesses.isEmpty { harnesses = [Harness(.pi)] }
+        if harnesses.isEmpty, on == nil { harnesses = [Harness(.pi)] }
         // pi first, as the rail lists it; the others keep their order.
         self.harnesses = harnesses.filter { $0.id == .pi } + harnesses.filter { $0.id != .pi }
     }
 
     /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`).
     public init(listing: ModelListing, on: [Harness]? = nil) {
-        self.init(entries: Self.entries(listing), on: on)
+        self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses)
     }
 
     /// The listing's models as rows list them.
@@ -148,7 +148,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
             let engine = AgentEngine.parse(current).engine
             if harnesses.contains(where: { $0.id == engine }) { return .harness(engine) }
         }
-        return .harness(harnesses.first { offersModels($0.id) }?.id ?? harnesses[0].id)
+        guard let first = harnesses.first else { return .recent }
+        return .harness(harnesses.first { offersModels($0.id) }?.id ?? first.id)
     }
 
     /// The tabs ←/→ step through: Recent and each harness.
@@ -224,14 +225,13 @@ public struct HarnessModelPicker: Equatable, Sendable {
 }
 
 extension ModelListing {
-    /// pi's models, then every other harness's that New thread offers (`newThreadModels`, led by their harness): what a thread's
-    /// picker reads to offer a thread on another harness its own.
-    public var everyHarness: ModelListing {
-        var listing = self
-        let others = (newThreadModels ?? []).filter { AgentEngine.parse($0).engine != .pi && !models.contains($0) }
-        listing.models = models + others
-        return listing
+    public var pickerHarnesses: [HarnessModelPicker.Harness]? {
+        enabledHarnesses?.map { HarnessModelPicker.Harness(AgentEngine(rawValue: $0)) }
     }
+
+    /// The unrestricted pi catalog is still available to pi-specific callers. A thread picker
+    /// must not add its models back when the host turned pi off.
+    public var everyHarness: ModelListing { forNewThreads }
 
     /// The models of `engine` alone, as it knows them (without its lead), with what the pickers show of each: what a thread on
     /// that harness may switch to. pi's are `models`.

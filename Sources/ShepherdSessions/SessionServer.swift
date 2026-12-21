@@ -1635,6 +1635,7 @@ public final class SessionServer: @unchecked Sendable {
         let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
+        listing.enabledHarnesses = (piOn ? [AgentEngine.pi.rawValue] : []) + others.map { $0.id.rawValue }
         listing.newThreadModels = piOn ? listing.models : []
         for harness in others { listing.add(harnessOffer.models(of: harness), of: harness.id) }
         return listing
@@ -1652,7 +1653,7 @@ public final class SessionServer: @unchecked Sendable {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
-                                 newThreadModels: listing.newThreadModels))
+                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses))
                 }
             }
         default:

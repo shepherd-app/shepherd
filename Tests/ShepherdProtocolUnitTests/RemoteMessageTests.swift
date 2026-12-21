@@ -1125,7 +1125,7 @@ struct RemoteReplyTests {
         .models(id: 10, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: "anthropic/claude-4",
                 withoutThinking: ["openai/gpt-5"]),
         .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
-                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"]),
+                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
