@@ -239,7 +239,18 @@ extension SessionServer {
                     launch.skillDirectories.append(URL(fileURLWithPath: try DesignExtension.installedSkillDirectory()))
                 }
                 let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
-                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = files.map(\.fileName).joined(separator: ",")
+                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = agent.coordinatorFor == nil ? files.map(\.fileName).joined(separator: ",") : ""
+                // A Project's thread gets its Project's tools, as pi's project extension gives them (`ShepherdTools.projectContext`):
+                // a coordinator's typed tools and nothing else, a worker's plan, publish and question beside its own.
+                if let project = self.state.projectContext(for: agent.id) {
+                    launch.toolEnvironment["SHEPHERD_PROJECT_CONTEXT"] = try ProjectContextExtension.context(project)
+                    launch.toolEnvironment["SHEPHERD_PROJECT_COORDINATOR"] = agent.coordinatorFor != nil ? "1" : "0"
+                    if agent.coordinatorFor != nil {
+                        for key in ["SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_DESIGN_REFS"] {
+                            launch.toolEnvironment[key] = nil
+                        }
+                    }
+                }
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 launch.toolEnvironment.merge(harnessEnvironment) { $1 }

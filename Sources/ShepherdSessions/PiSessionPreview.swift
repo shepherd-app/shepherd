@@ -102,6 +102,7 @@ public enum PiSessionPreview {
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
                 row.operationID = metadata[row.entryID]?.operationID
+                row.projectInput = row.projectInput ?? metadata[row.entryID]?.projectInput
             }
         }
         RPCThreadState.fillPage(&value, from: history, end: history.count, moreBefore: moreBefore)

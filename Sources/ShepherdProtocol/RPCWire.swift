@@ -188,6 +188,9 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
+    /// A harness that takes the host's own words for its system prompt (Kestrel): what the host adds, for the runs that start
+    /// after it. Each replaces the last. pi's extensions add theirs themselves.
+    case setInstructions(text: String)
 
     /// The wire `type` field.
     public var type: String {
@@ -216,11 +219,12 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
+        case .setInstructions: return "set_instructions"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, text
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -279,6 +283,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
+        case .setInstructions(let text):
+            try c.encode(text, forKey: .text)
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }

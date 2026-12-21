@@ -1927,11 +1927,15 @@ public final class SessionServer: @unchecked Sendable {
                 let clock = fleetClock ?? Date.init
                 let facts = fleetLocalFacts
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
-                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer.
-                let catalog = modelCatalog
+                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
+                // harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { catalog().models })
+                                     models: { [weak self] in
+                                         guard let listing = self?.offeredModels() else { return [] }
+                                         var seen = Set<String>()
+                                         return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
+                                     })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -11185,7 +11189,9 @@ public final class SessionServer: @unchecked Sendable {
             // types can pass for one (`RPCThreadState.markProjectInput`).
             var launch = params
             let coordinator = params.env?["SHEPHERD_AGENT_ID"].map { store.state.isProjectCoordinator(AgentID(rawValue: $0)) } ?? false
-            let inputMark = coordinator && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
+            // Only pi's project extension takes a mark off; another harness's coordinator keeps its inputs with the thread instead.
+            let onPi = params.env?["SHEPHERD_AGENT_ID"].flatMap { id in store.state.agents.first { $0.id.rawValue == id } }?.runsOnPi != false
+            let inputMark = coordinator && onPi && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
             if let inputMark { launch.env?["SHEPHERD_PROJECT_INPUT_MARK"] = inputMark }
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
@@ -11207,6 +11213,7 @@ public final class SessionServer: @unchecked Sendable {
             session.dropsSignal = dropsSignal
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
             thread.projectInputMark = inputMark
+            thread.keepsProjectInputs = coordinator && !onPi
             thread.stallBound = threadStallBound
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
             if let id = session.launchAgentID {
@@ -11434,12 +11441,23 @@ public final class SessionServer: @unchecked Sendable {
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
             }
-            thread.beforePrompt = { [weak serverWeak] completion in
+            thread.beforePrompt = { [weak serverWeak, weak thread] completion in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { completion(); return }
-                let phase = Self.storageSignposter.beginInterval("Before prompt capture", id: Self.storageSignposter.makeSignpostID())
-                server.changes.prepareTurn(agentID: agentID) {
-                    Self.storageSignposter.endInterval("Before prompt capture", phase)
-                    sessionQueue.async(execute: completion)
+                let capture = {
+                    let phase = Self.storageSignposter.beginInterval("Before prompt capture", id: Self.storageSignposter.makeSignpostID())
+                    server.changes.prepareTurn(agentID: agentID) {
+                        Self.storageSignposter.endInterval("Before prompt capture", phase)
+                        sessionQueue.async(execute: completion)
+                    }
+                }
+                // A Project's thread on a harness other than pi hears its Project's live context before the run, as pi's
+                // project extension tells pi's (`ProjectLiveContext`).
+                server.projectLiveContext(agentID: agentID) { block in
+                    guard let block else { capture(); return }
+                    sessionQueue.async {
+                        guard let thread else { capture(); return }
+                        thread.session.request(.setInstructions(text: block), timeout: 10) { _ in capture() }
+                    }
                 }
             }
             thread.captureSettledTurn = { [weak serverWeak] completion in

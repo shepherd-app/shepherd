@@ -176,6 +176,26 @@ struct KestrelLaunchTests {
         #expect(!KestrelLaunch.runs(design))
     }
 
+    /// A Project's coordinator runs on no built-in tools and no folder's instructions, as pi's: only the Project's own tools,
+    /// which are the host's.
+    @Test func aCoordinatorHasOnlyTheHostsTools() throws {
+        var engine = engine
+        engine.shepherdTools = true
+        let home = try makeScratchDirectory("kestrel-coordinator")
+        defer { try? FileManager.default.removeItem(at: home) }
+        engine.home = home
+        try "Folder rules".write(to: home.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+        var agent = Agent(name: "Coordinator", spaceID: SpaceID(), tabID: TabID())
+        agent.coordinatorFor = ProjectID()
+        let command = try KestrelLaunch.command(for: agent, cwd: home.path, engine: engine, model: "anthropic/claude", thinking: nil,
+                                                instructionsDirectory: home, userHome: "/Users/fixture", socketPath: "/s",
+                                                toolEnvironment: ["SHEPHERD_PANES": "1"], mcp: KestrelMCP.Servers())
+        let script = command.argv.joined(separator: " ")
+        #expect(script.contains(" --no-builtin-tools") && script.contains("--host-tool-timeout"))
+        #expect(!script.contains("--append-system-prompt-file"), "no thread rules or folder instructions")
+        #expect(KestrelLaunch.runs(NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/tmp", coordinatorFor: ProjectID(), thinking: .off)))
+    }
+
     /// A side chat (`/btw`) reads and searches: Kestrel's `--read-only`, with no Shepherd tools, MCP servers or thread rules.
     @Test func aSideChatIsReadOnly() throws {
         var engine = engine

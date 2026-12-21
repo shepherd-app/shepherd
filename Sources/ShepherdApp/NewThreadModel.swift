@@ -531,10 +531,6 @@ final class NewThreadState {
         } else if let space = place.space, vm.missingSpaces.contains(space) {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
-        // Another harness's model runs on the Mac the page is on: Fleet sends pi's only.
-        if AgentEngine.parse(model).engine != .pi, place.host == nil, pickedMac(vm) != nil || fleetPicker(vm).dispatches || limitHolds(vm) {
-            return "Fleet sends Pi threads only for now. Choose a Pi model, or This Mac."
-        }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
         if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
             return listing.models.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses, or sign in." : "Choose a model."

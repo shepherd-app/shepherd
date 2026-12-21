@@ -227,6 +227,61 @@ struct KestrelSessionsTests {
         #expect(finished.checkpointRecovery?.checkpoint == nil)
     }
 
+    /// A Project's coordinator runs on Kestrel as on pi: it starts on the Project's model, works through the Project's typed
+    /// tools and nothing else, and the person's message reaches it.
+    @Test func aProjectsCoordinatorRunsOnKestrelWithItsTypedTools() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        server.setProjectsEnabled(true)
+        let launched = Locked<AgentID?>(nil)
+        server.onProjectRuntimeLaunch = { launch, done in
+            Task {
+                do {
+                    let config = NewAgentConfig(spaceID: launch.spaceID, workingDirectory: launch.cwd, reservedAgentID: launch.agentID,
+                                                coordinatorFor: launch.coordinator ? launch.projectID : nil,
+                                                model: "kestrel:fixture/fixture", thinking: .off, initialName: launch.name)
+                    let id = try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+                    launched.withValue { $0 = id }
+                    done(.success(id))
+                } catch { done(.failure(error)) }
+            }
+        }
+        defer { server.onProjectRuntimeLaunch = nil }
+        let space = try #require(server.state.spaces.first)
+        guard case .project(let project) = try await server.logicalProjects(.create(projectID: .init(), name: "Checkout", goal: "Speed up checkout",
+                                                                                     linkedSpaceIDs: [space.id])) else { throw WireError("no Project") }
+        @Sendable func message(_ text: String) async throws -> Project? {
+            for _ in 0..<16 {
+                let current = try #require(server.state.projects.first { $0.id == project.id })
+                do { return try await server.projectRuntime(project.id, expectedRevision: current.revision,
+                                                            request: .message(operationID: UUID(), text: text)) }
+                catch let error as LogicalProjectsError where ["stale_project", "workspace_changed", "project_busy"].contains(error.code) { continue }
+            }
+            return nil
+        }
+        let coordinatorID = try #require(try await message("call project_read {}")?.coordinatorAgentID)
+        try await eventually("the coordinator to start") { launched.current == coordinatorID }
+        let coordinator = try #require(server.state.agents.first { $0.id == coordinatorID })
+        #expect(coordinator.engine == .kestrel && coordinator.coordinatorFor == project.id)
+        let thread = try kestrel.thread(coordinatorID)
+        let read = try await thread.settled("the coordinator's project_read") { s in
+            s.messages.contains { $0.role == "toolResult" && $0.toolName == "project_read" } && s.messages.last?.role == "assistant"
+        }
+        let result = try #require(read.messages.first { $0.role == "toolResult" && $0.toolName == "project_read" })
+        #expect(result.isError != true && result.blocks.map(\.text).joined().contains("Speed up checkout"),
+                "it reads its own Project: \(result.blocks.map(\.text))")
+
+        // Nothing but the Project's tools: a terminal tool is no tool of the coordinator's.
+        _ = try await message("call terminal_list {}")
+        let refused = try await thread.settled("the refused call") { s in
+            s.messages.last?.role == "assistant" && s.messages.last?.blocks.last?.text.hasPrefix("Not offered:") == true
+        }
+        // The scripted provider lists what it was offered: the Project's tools, and nothing else.
+        let offered = try #require(refused.messages.last?.blocks.last?.text).dropFirst("Not offered: ".count).split(separator: ",")
+        #expect(offered.contains("project_assign") && offered.allSatisfy { $0.hasPrefix("project_") }, "\(offered)")
+    }
+
     /// Deleting a Kestrel thread removes what its launch wrote and leaves its conversation where Kestrel keeps it, as pi's.
     @Test func deletingTheThreadRemovesItsLaunchFiles() async throws {
         let kestrel = try await KestrelHost.launch()

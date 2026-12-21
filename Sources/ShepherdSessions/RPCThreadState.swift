@@ -696,6 +696,8 @@ final class RPCThreadState {
     /// A Project coordinator's launch: the secret its project extension takes a mark under (`SHEPHERD_PROJECT_INPUT_MARK`). nil for
     /// every other thread, which never marks a send.
     var projectInputMark: String?
+    /// A coordinator on a harness other than pi: its owner's inputs reach it unmarked and are kept with the thread's origins.
+    var keepsProjectInputs = false
     /// The owner's own sends to a coordinator that wait to reach pi (`markProjectInput`), newest last.
     var projectInputs: [(id: UUID, input: NativeProjectInput)] = []
     /// When each open dialog arrived (ms), by its id.
@@ -2279,6 +2281,7 @@ final class RPCThreadState {
                 }
                 value.typedCommand = origins[value.entryID]?.command
                 value.fleetResultID = origins[value.entryID]?.fleetResultID
+                value.projectInput = value.projectInput ?? origins[value.entryID]?.projectInput
                 // This run's sends first; one from an earlier run is known only from its saved origin.
                 value.operationID = operationsByEntry[value.entryID] ?? origins[value.entryID]?.operationID
             }

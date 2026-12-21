@@ -93,9 +93,10 @@ public enum KestrelLaunch {
 
     /// Whether a new agent can run on Kestrel: any thread but a design's agent, whose tools are pi's extension's. A fork, a
     /// side chat or a thread another Mac moved here continues a Kestrel conversation its caller copied (`KestrelSessionFile`);
-    /// an automation's run and a loop's step get Shepherd's tools for them natively (`AgentHarnessLaunch.tools`).
+    /// an automation's run, a loop's step and a Project's coordinator and workers get Shepherd's tools for them natively
+    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`).
     public static func runs(_ config: NewAgentConfig) -> Bool {
-        config.designID == nil && config.coordinatorFor == nil
+        config.designID == nil
     }
 
     /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
@@ -134,7 +135,8 @@ public enum KestrelLaunch {
     /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
                             instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
-                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], readOnly: Bool = false) -> PiLaunch.Line {
+                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], readOnly: Bool = false,
+                            coordinator: Bool = false) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -149,9 +151,12 @@ public enum KestrelLaunch {
         for folder in skillDirectories { script += " --skills \(PiLaunch.quoted(folder.path))" }
         for folder in promptDirectories { script += " --prompts \(PiLaunch.quoted(folder.path))" }
         // A side chat (`/btw`) reads and searches, and nothing else: no shell, edits, MCP servers or Shepherd's tools.
-        if readOnly { script += " --read-only" }
-        // Shepherd's own tools are the host's, registered over the RPC channel (`ShepherdHostTools`), not an MCP server.
-        else if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
+        if readOnly { script += " --read-only" } else {
+            // A Project's coordinator works only through the Project's typed tools, which are the host's (`--no-builtin-tools`).
+            if coordinator { script += " --no-builtin-tools" }
+            // Shepherd's own tools are the host's, registered over the RPC channel (`ShepherdHostTools`), not an MCP server.
+            if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
+        }
         // Settings ▸ Tools ▸ MCP servers (`KestrelMCP`): each names its own timeout, and its values by variable only.
         for server in mcpServers where !readOnly { script += " --mcp \(PiLaunch.quoted(server))" }
         return PiLaunch.Line(script: script)
@@ -183,7 +188,10 @@ public enum KestrelLaunch {
         // A side chat (`/btw`) is read-only, as pi's (`PiLaunch.agent`'s `readOnly`).
         let readOnly = agent.sideChatOf != nil
         let hostTools = engine.shepherdTools && !readOnly
-        let prompt = [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
+        // A Project's coordinator reads no folder's instructions, as pi's (`--no-context-files`): its Project says how it works
+        // (the live context the host adds before each run, `SessionServer.projectLiveContext`).
+        let coordinator = agent.coordinatorFor != nil
+        let prompt = coordinator ? "" : [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
                       !hostTools || toolEnvironment["SHEPHERD_PANES"] == "0" ? "" : threadRules,
                       hostTools && toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil
                         ? "Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts." : ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -199,7 +207,8 @@ public enum KestrelLaunch {
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
-                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, readOnly: readOnly).argv,
+                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, readOnly: readOnly,
+                                         coordinator: coordinator).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
