@@ -41,6 +41,18 @@ struct ShepherdHostToolsTests {
         [.text("scale \(arguments["scale"] as? Int ?? -1)"), .image(data: "AAAA", mimeType: "image/png")]
     }
 
+    @Test func onlyAuditedDeferredQueriesCanOverlap() throws {
+        let features = KestrelFeatures(agentID: .init(), sessionID: "s", cwd: "/work", environment: ["SHEPHERD_DEFER_TOOLS": "1"],
+                                       userHome: "/home", stateDirectory: URL(fileURLWithPath: "/state"), queue: .main)
+        let names = ["app_list", "app_stop", "loop_read", "browser_read", "project_read_file", "project_read_unknown"]
+        let tools = features.offered(names.map { RPCHostTool(name: $0, description: "", parameters: .object([:])) })
+        let encoded = try JSONEncoder().encode(tools)
+        let rows = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        #expect(rows.compactMap { $0["parallelRead"] as? Bool == true ? $0["name"] as? String : nil }
+                == ["app_list", "loop_read", "project_read_file", "describe_tool"])
+        #expect(rows.allSatisfy { $0["codemode"] as? Bool == true })
+    }
+
     @Test func registrationOffersEachToolWithItsSchema() {
         let broken = ShepherdTool(name: "broken", description: "Bad schema.", parameters: "not json") { _, _ in "" }
         let registration = Self.bridge(Sent()).registration(environment: [:], tools: [Self.picture, broken])
