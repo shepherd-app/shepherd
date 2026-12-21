@@ -157,7 +157,7 @@ struct SpaceResourceEditorView: View {
                 }
                 Button("Choose file") { choose() }.buttonStyle(SpaceLinkStyle(tone: .strong))
             }
-            SpaceSheetNote(text: "Paths are relative to the project's .pi folder. Extensions execute code on the space's host.")
+            SpaceSheetNote(text: "Extensions run code on the space’s host.")
         }
     }
 
