@@ -907,7 +907,8 @@
       "settingsChanged": [
         "{\"page\":\"instructions\",\"type\":\"settingsChanged\"}\n",
         "{\"page\":\"slashCommands\",\"type\":\"settingsChanged\"}\n",
-        "{\"page\":\"fleetPressure\",\"type\":\"settingsChanged\"}\n"
+        "{\"page\":\"fleetPressure\",\"type\":\"settingsChanged\"}\n",
+        "{\"page\":\"harnessAccounts\",\"type\":\"settingsChanged\"}\n"
       ],
       "skills": [
         "{\"id\":30,\"result\":{\"skills\":{\"_0\":{\"autoUpdate\":true,\"checkedAt\":1700000500,\"directory\":\"~/.agents/skills\",\"pi\":{\"agentDirectory\":\"~/.pi/agent\",\"shadowedInstalled\":{\"pdf\":\"~/.pi/agent/skills/pdf/SKILL.md\"},\"skills\":[{\"invocation\":\"automatic\",\"name\":\"review\",\"origin\":\"agentDirectory\",\"path\":\"~/.pi/agent/skills/review/SKILL.md\",\"summary\":\"Reviews a diff.\"},{\"invocation\":\"slashOnly\",\"name\":\"lint\",\"origin\":\"settingsPath\",\"path\":\"~/code/skills/lint/SKILL.md\",\"summary\":\"Runs the linters.\"},{\"invocation\":\"automatic\",\"name\":\"review\",\"origin\":\"package\",\"package\":\"@acme/skills\",\"path\":\"~/.pi/agent/npm/node_modules/@acme/skills/review/SKILL.md\",\"shadowedBy\":\"~/.pi/agent/skills/review/SKILL.md\",\"summary\":\"Another review.\"}]},\"skills\":[{\"files\":[{\"fileCount\":1,\"isDirectory\":false,\"name\":\"SKILL.md\"},{\"fileCount\":8,\"isDirectory\":true,\"name\":\"scripts\"}],\"invocation\":\"automatic\",\"isOn\":true,\"name\":\"pdf\",\"source\":{\"commit\":\"3f2a91c0\",\"committedAt\":1700000000,\"path\":\"skills/pdf\",\"repo\":\"anthropics/skills\"},\"summary\":\"Read, fill, merge and split PDFs.\",\"update\":{\"commit\":\"8c04e1d0\",\"committedAt\":1700000900,\"filesChanged\":3},\"updatedAt\":1700000100},{\"files\":[],\"invocation\":\"slashOnly\",\"isOn\":false,\"name\":\"changelog\",\"summary\":\"Drafts a \\\"CHANGELOG\\\" entry.\",\"updatedAt\":1690000000},{\"copiedFrom\":\"/Users/me/.pi/agent/skills/triage\",\"files\":[],\"invocation\":\"automatic\",\"isOn\":true,\"name\":\"triage\",\"summary\":\"Sorts issues.\",\"updatedAt\":1695000000}]}}},\"type\":\"skills\"}\n",
@@ -1872,6 +1873,8 @@
             "experiments.designTool.v1",
             "experiments.computerUse.v1",
             "experiments.threadGroups.v1",
+            "harnesses.v1",
+            "harnessAccounts.v1",
             "hostSettings.v2",
             "hostSettings.closeOnMerge.v1",
             "hostSettings.backgroundService.v1",

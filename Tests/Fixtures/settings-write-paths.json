@@ -77,7 +77,7 @@
         "followed": "yes",
         "hostProcess.afterNotice": "[\"kestrel\": true]",
         "hostProcess.before": "[:]",
-        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"Experimental\",\"on\":true}]",
+        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.14\",\"on\":true}]",
         "stored": "{\"kestrel\":true}",
         "storedKeysChanged": "shepherd.agent.harnesses",
         "write": "[\"kestrel\": true]"
@@ -1487,7 +1487,7 @@
       "fields": {
         "capability": "harnesses.v1",
         "reply.id": "53",
-        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"Experimental\",\"on\":true}]",
+        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.14\",\"on\":true}]",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"harness\":{\"id\":\"kestrel\",\"on\":true}}}}",
         "request.id": "53",
