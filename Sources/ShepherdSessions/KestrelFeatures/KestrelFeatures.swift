@@ -11,6 +11,8 @@ import ShepherdRemote
 ///
 /// Runs on the session's queue. A hook's command, or a reply the host waits for, runs off it and comes back.
 final class KestrelFeatures {
+    /// Its section of the thread's instructions (deferred tools, the running goal), beside a Project's (`ProjectLiveContext`).
+    static let instructionsSection = "thread"
     /// A dialog's answer, as `extension_ui_response` carries it.
     enum DialogAnswer: Equatable {
         case value(String)
@@ -175,7 +177,8 @@ final class KestrelFeatures {
         let text = [KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard text != sentInstructions else { return }
         sentInstructions = text
-        send("set_instructions", ["text": .string(text)])
+        // Its own section: the Project's live context is another (`ProjectLiveContext`), so neither overwrites the other.
+        send("set_instructions", ["text": .string(text), "section": .string(KestrelFeatures.instructionsSection)])
     }
 
     /// `describe_tool`: a deferred tool's description and arguments, for a script about to call it.

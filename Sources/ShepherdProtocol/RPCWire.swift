@@ -124,6 +124,9 @@ public struct RPCImage: Codable, Hashable, Sendable {
 
 public enum RPCStreamingBehavior: String, Codable, Hashable, Sendable { case steer, followUp }
 
+/// When a host message joins a run in flight (`RPCCommand.customMessage`).
+public enum RPCHostMessageDelivery: String, Codable, Hashable, Sendable { case steer, context, followUp }
+
 /// A tool the host serves a harness itself (`register_tools`): the harness asks for each call with `tool_request`
 /// and waits for `tool_response`. `parameters` is the tool's JSON Schema.
 public struct RPCHostTool: Encodable, Hashable, Sendable {
@@ -191,16 +194,21 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
-    /// Context the model reads from then on, without a turn (Kestrel's `context_message`, pi's `sendMessage` without
-    /// `triggerTurn`): it joins now on an idle thread, else after the run's next tool batch or as the run ends, and comes
-    /// back as a `custom` message of `customType`, hidden unless `display`.
-    case contextMessage(content: String, customType: String, details: JSONValue? = nil, display: Bool = false)
+    /// A host message (Kestrel's `custom_message`; what pi's extensions say with `sendMessage`): `content` of the host's own
+    /// `customType`, which the model reads as the user's and the thread shows only when `display`. On an idle thread it joins
+    /// now, or with `triggerTurn` starts a run. While a run is in flight it waits as `deliverAs` says: `steer` (the harness's
+    /// default) joins with steering and gets a reply; `context` joins after the run's next tool batch or as it ends and never
+    /// asks for a turn (another thread's report); `followUp` joins once the run settles, in a run of its own with
+    /// `triggerTurn` (a helper's notice). It comes back as a `custom` message.
+    case customMessage(content: String, customType: String, display: Bool = false, details: JSONValue? = nil,
+                       triggerTurn: Bool = false, deliverAs: RPCHostMessageDelivery? = nil)
     /// A harness that takes the host's own words for its system prompt (Kestrel): what the host adds, for the runs that start
-    /// after it. Each replaces the last. pi's extensions add theirs themselves.
-    case setInstructions(text: String)
+    /// after it. Each `section` (one unnamed when nil) replaces only itself, so a Project's live context and a thread's goal
+    /// never overwrite each other. pi's extensions add theirs themselves.
+    case setInstructions(text: String, section: String? = nil)
     /// A command of Kestrel's own host protocol, with its fields as they go: its gates (`set_tool_gate`,
-    /// `set_settle_gate`, `set_input_gate`) and their answers, a host message (`custom_message`), a one-off reply
-    /// (`complete`). pi takes none of them.
+    /// `set_settle_gate`, `set_input_gate`) and their answers, a host message with every field (`custom_message`), a one-off
+    /// reply (`complete`). pi takes none of them.
     case harness(type: String, fields: [String: JSONValue])
 
     /// The wire `type` field.
@@ -230,7 +238,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
-        case .contextMessage: return "context_message"
+        case .customMessage: return "custom_message"
         case .setInstructions: return "set_instructions"
         case .harness(let type, _): return type
         }
@@ -238,6 +246,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
+        case triggerTurn, deliverAs, section
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -291,18 +300,21 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
                 }
             }
             try c.encode(isError, forKey: .isError)
-        case .contextMessage(let content, let customType, let details, let display):
+        case .customMessage(let content, let customType, let display, let details, let triggerTurn, let deliverAs):
             try c.encode(content, forKey: .content)
             try c.encode(customType, forKey: .customType)
-            try c.encodeIfPresent(details, forKey: .details)
             try c.encode(display, forKey: .display)
+            try c.encodeIfPresent(details, forKey: .details)
+            if triggerTurn { try c.encode(true, forKey: .triggerTurn) }
+            try c.encodeIfPresent(deliverAs, forKey: .deliverAs)
         case .recoverCheckpoint(let token, let operationID), .resumeSession(let token, let operationID):
             try c.encode(token, forKey: .token)
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
-        case .setInstructions(let text):
+        case .setInstructions(let text, let section):
             try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(section, forKey: .section)
         case .harness(_, let fields):
             var fieldsContainer = encoder.container(keyedBy: AnyCodingKey.self)
             for (key, value) in fields.sorted(by: { $0.key < $1.key }) where key != "type" && key != "id" {
@@ -980,7 +992,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case entryAppended(entry: RPCSessionEntry)
     /// A harness asks the host to run a tool it registered (`RPCCommand.registerTools`); the host answers with
     /// `RPCCommand.toolResponse` under the same id.
-    case toolRequest(id: String, toolName: String, arguments: JSONValue?)
+    /// `toolCallId` is the model's call it answers, when the harness says (`ShepherdHostTools` ties a helper it starts to it).
+    case toolRequest(id: String, toolName: String, arguments: JSONValue?, toolCallId: String? = nil)
     /// The harness no longer waits for that call's answer (the run was stopped, or it timed out): `reason` is
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
@@ -1101,7 +1114,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_request":
             self = .toolRequest(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                 toolName: (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? "",
-                                arguments: try? c.decodeIfPresent(JSONValue.self, forKey: .arguments))
+                                arguments: try? c.decodeIfPresent(JSONValue.self, forKey: .arguments),
+                                toolCallId: try? c.decodeIfPresent(String.self, forKey: .toolCallId))
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))

@@ -297,7 +297,10 @@ extension SessionServer {
     }
 
     var harnessEnvironment: [String: String] {
-        ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
+        var env = ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
+        // How a pi thread's children extension starts a helper on Kestrel (`kestrel:` models), when Kestrel is on.
+        if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
+        return env
     }
 
     /// The model agent_spawn asked for, as New thread names it: pi's bare, another harness's led by its id. A harness that is

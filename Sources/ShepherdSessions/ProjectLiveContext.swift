@@ -7,6 +7,8 @@ import ShepherdProtocol
 /// goal and newest remembered facts as data, then how a coordinator or a worker works. The host reads the Project and hands
 /// the block to the harness (`RPCCommand.setInstructions`) before each prompt (`SessionServer.projectLiveContext`).
 enum ProjectLiveContext {
+    /// Its section of the thread's instructions (`RPCCommand.setInstructions`), beside the thread's own (`KestrelFeatures`).
+    static let instructionsSection = "project"
     static let marker = "\n\n[Shepherd Project live context]\n"
     /// The newest whole remembered facts that fit, as the extension keeps them.
     static let memoryBudget = 8000

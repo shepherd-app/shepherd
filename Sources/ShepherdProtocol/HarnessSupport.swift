@@ -17,13 +17,12 @@ public enum HarnessFeature: String, CaseIterable, Sendable {
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
-    /// Pi runs every Shepherd feature; Kestrel doesn't run subagent profiles yet (its hooks are the host's: `KestrelHooks`). A harness this build doesn't know
-    /// is assumed to have them, so Settings never names one it can't speak for.
+    /// Pi runs every Shepherd feature, and so does Kestrel: its hooks are the host's (`KestrelHooks`) and so are its
+    /// subagents (`HostChildren`). A harness this build doesn't know is assumed to have them, so Settings never names one it
+    /// can't speak for. A harness that lacks one names it here.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
-        switch (id, feature) {
-        case ("kestrel", .subagentProfiles): true
-        default: false
-        }
+        // e.g. `case ("codex", .hooks): true`
+        false
     }
 
     /// The features `harness` lacks, in a stable order.
@@ -52,8 +51,8 @@ public enum HarnessSupport {
         return "\(sentence) \(features.count == 1 && !first.hasSuffix("s") ? "isn’t" : "aren’t") on \(harness.name) yet."
     }
 
-    /// The footnote on a harness's own page other than pi's: what it shares of Shepherd, then what it lacks ("Kestrel uses
-    /// Shepherd’s instructions, skills, tools and local MCP servers. Subagent profiles aren’t on Kestrel yet.").
+    /// The footnote on a harness's own page other than pi's: what it shares of Shepherd, then what it lacks ("Codex uses
+    /// Shepherd’s instructions, skills, tools and local MCP servers. Hooks aren’t on Codex yet." for a harness that lacked them).
     public static func pageFootnote(harness: HostSettings.Harness) -> String? {
         guard harness.id != "pi" else { return nil }
         return (["\(harness.name) uses Shepherd’s instructions, skills, tools and local MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })

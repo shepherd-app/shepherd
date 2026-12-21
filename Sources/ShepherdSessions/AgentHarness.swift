@@ -61,6 +61,14 @@ public struct AgentHarnessLaunch: Sendable {
             env["SHEPHERD_NEEDS_NAME"] = "1"
             if !settings.textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = settings.textGenerationModel }
         }
+        // Settings ▸ Agents ▸ Subagents: the host runs this thread's helpers (`HostChildren`), as pi's children extension does a
+        // pi thread's, with the same switches and defaults. A side chat starts none, as pi's read-only one can't.
+        if agent.coordinatorFor == nil, !sideChat {
+            env[HostChildren.environmentKey] = "1"
+            env["SHEPHERD_NATIVE_CHILDREN"] = settings.nativeSubagents ? "1" : "0"
+            env["SHEPHERD_SUBAGENT_DISPLAY"] = settings.subagentDisplay ? "1" : "0"
+            env.merge(settings.childEnvironment) { $1 }
+        }
         if let origin = agent.automationOrigin, let step = origin.loopStep {
             env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
         }
@@ -225,8 +233,8 @@ extension ModelListing {
 
 public enum AgentHarnesses {
     /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
-    public static let footnote = "Turning one off hides its models. Threads already on it keep working. "
-        + "Kestrel threads don't support subagents, goals or hooks yet."
+    public static let footnote = "Turning one off hides its models. Threads already on it keep working, "
+        + "and any thread can switch harness from its model picker."
 
     /// pi's own row in Settings ▸ Harnesses.
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)

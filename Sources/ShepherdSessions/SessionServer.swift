@@ -794,7 +794,7 @@ public final class SessionServer: @unchecked Sendable {
 
     private var pendingBashSweeps: [AgentID: Set<UUID>] = [:]
 
-    private func enqueueBashSweep(_ agent: AgentID, scope: UUID) {
+    func enqueueBashSweep(_ agent: AgentID, scope: UUID) {
         guard threadProcessMarkers[agent] != nil else { return }
         if let pending = pendingBashSweeps[agent] {
             // ponytail: cap a burst per thread; excessive requests still have supervisor cleanup.
@@ -1257,6 +1257,8 @@ public final class SessionServer: @unchecked Sendable {
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
     var threadStallBound = RPCThreadState.defaultStallBound
+    /// How long a helper the host runs may write nothing before it is stopped (`HostChildren.stallBound`); tests shorten it.
+    var childStallBound: TimeInterval?
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
     /// Past a helper's own stall bound (`CHILD_STALL_MS`, shepherd-children.ts), so a stuck helper ends inside one wait.
     var projectChildDrainBound: TimeInterval = 615
@@ -3520,6 +3522,16 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
+            // A thread whose harness has no child runtime of its own: the host runs its helpers.
+            if let runtime = HostChildren.runtime(for: agentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.appCommand(runID: runID, action: action, text: text, mode: mode) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { completion(failure) }
+                }
+                return
+            }
             completion("Native subagents are unavailable for this agent (children extension not connected).")
             return
         }
@@ -3548,6 +3560,15 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
+            if let runtime = HostChildren.runtime(for: agentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.queueStart(requestID: requestID.uuidString, text: text, images: images) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { completion(failure) }
+                }
+                return
+            }
             completion("Native subagents are unavailable for this agent (children extension not connected).")
             return
         }
@@ -3560,6 +3581,39 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    struct ProjectChildRefusal: Error { var code: String; var message: String }
+
+    /// Server queue. The Project activation a helper `agentID` starts in the turn of `userTimestamp` belongs to (nil outside
+    /// one), with the controller's deadline; or why none may start. For pi's children extension (`childScope`) and the
+    /// host's own runtime (`HostChildren`).
+    func admitProjectChild(agentID: AgentID, sessionID: String, userTimestamp: Double?)
+        -> Result<(scope: ProjectChildScope?, deadline: Double?), ProjectChildRefusal> {
+        guard let thread = rpcThread(forAgent: agentID), thread.piSessionID == sessionID else {
+            return .failure(.init(code: "child_scope", message: "Native worker session changed."))
+        }
+        guard (thread.live.last(where: { $0.kind == .user })?.value.timestamp
+                ?? thread.history.last(where: { $0.role == "user" })?.timestamp) == userTimestamp else {
+            return .failure(.init(code: "child_scope", message: "Native user turn changed or is not yet observed. Retry from the current turn."))
+        }
+        // A Project worker's helpers belong to its current activation: its task settles only once they finish, and
+        // pause, cancel, a deadline or a manual takeover stops them. Outside an activation (any other thread, or a
+        // person's own turn in a worker's thread) helpers are the thread's own, unscoped.
+        guard let scope = currentProjectChildScope[agentID] else { return .success((nil, nil)) }
+        guard projectsEnabled, !projectChildClosed.contains(scope), !executionCancelled.contains(scope.key),
+              store.state.projects.first(where: { $0.id == scope.key.projectID })?.paused != true else {
+            return .failure(.init(code: "project_scope", message: "This Project activation is paused, cancelled or finished; it starts no more helpers."))
+        }
+        projectChildAdmitted.insert(scope)
+        projectChildDrained.remove(scope)
+        // A bounded executor assignment's controller stops the helpers at the same deadline if the host can't.
+        let deadline = executionDuration.flatMap { duration in
+            store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
+                (($0.childScopeResumedAt ?? $0.admittedAt) + duration) * 1000
+            }
+        }
+        return .success((scope, deadline))
+    }
+
     /// One authenticated controller connection per parent; no helper opens a new host channel.
     func commandProjectChildren(_ scope: ProjectChildScope, action: ProjectChildAction, sweepChildren: Bool? = nil, completion: @escaping (String?) -> Void) {
         if action == .stop { projectChildClosed.insert(scope) }
@@ -3569,6 +3623,16 @@ public final class SessionServer: @unchecked Sendable {
             self.pruneProjectChildScopes()
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == scope.workerAgentID }) else {
+            // A worker whose harness has no child runtime of its own: the host's stops or waits for its helpers.
+            if let runtime = HostChildren.runtime(for: scope.workerAgentID.rawValue) {
+                Thread.detachNewThread { [weak self] in
+                    var failure: String?
+                    do { try runtime.projectChildren(scope: scope, action: action, sweep: sweepChildren == true) }
+                    catch { failure = HostChildren.clip(String(describing: error), 500) }
+                    self?.queue.async { finish(failure) }
+                }
+                return
+            }
             finish(projectChildAdmitted.contains(scope) ? "Children extension disconnected; helper outcome is unknown." : nil)
             return
         }
@@ -6772,49 +6836,15 @@ public final class SessionServer: @unchecked Sendable {
         case .setAgentSession(let agentID, let piSessionID):
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children):
-            // Rows feed both the thread snapshot (cards) and the sidebar (onAgentChildren).
-            let active = { (rows: [ChildRun]) in rows.contains { !$0.isTerminal && $0.paused != true } }
-            let before = rpcThread(forAgent: agentID)?.subagents ?? []
-            let wasActive = active(before)
-            // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
-            changes.noteChildren(agentID: agentID, runs: children)
-            rpcThread(forAgent: agentID)?.setSubagents(children)
-            if wasActive, !active(children) { noteChildrenSettled(agentID) }
-            let touchedFiles = CheckoutMonitor.childrenTouchedFiles(from: before, to: children)
-            hopToMain { [weak self] in
-                self?.onAgentChildren?(agentID, children)
-                if touchedFiles { self?.onAgentChildrenTouchedFiles?(agentID) }
-            }
+            applyAgentChildren(agentID: agentID, children: children)
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
             }
-            guard let thread = rpcThread(forAgent: agentID), thread.piSessionID == sessionID else {
-                reply(.error(id: id, code: "child_scope", message: "Native worker session changed."), to: client); return
+            switch admitProjectChild(agentID: agentID, sessionID: sessionID, userTimestamp: userTimestamp) {
+            case .success(let admitted): reply(.childScope(id: id, scope: admitted.scope, deadline: admitted.deadline), to: client)
+            case .failure(let refusal): reply(.error(id: id, code: refusal.code, message: refusal.message), to: client)
             }
-            guard (thread.live.last(where: { $0.kind == .user })?.value.timestamp
-                    ?? thread.history.last(where: { $0.role == "user" })?.timestamp) == userTimestamp else {
-                reply(.error(id: id, code: "child_scope", message: "Native user turn changed or is not yet observed. Retry from the current turn."), to: client); return
-            }
-            // A Project worker's helpers belong to its current activation: its task settles only once they finish, and
-            // pause, cancel, a deadline or a manual takeover stops them. Outside an activation (any other thread, or a
-            // person's own turn in a worker's thread) helpers are the thread's own, unscoped.
-            guard let scope = currentProjectChildScope[agentID] else {
-                reply(.childScope(id: id, scope: nil, deadline: nil), to: client); return
-            }
-            guard projectsEnabled, !projectChildClosed.contains(scope), !executionCancelled.contains(scope.key),
-                  store.state.projects.first(where: { $0.id == scope.key.projectID })?.paused != true else {
-                reply(.error(id: id, code: "project_scope", message: "This Project activation is paused, cancelled or finished; it starts no more helpers."), to: client); return
-            }
-            projectChildAdmitted.insert(scope)
-            projectChildDrained.remove(scope)
-            // A bounded executor assignment's controller stops the helpers at the same deadline if the host can't.
-            let deadline = executionDuration.flatMap { duration in
-                store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
-                    (($0.childScopeResumedAt ?? $0.admittedAt) + duration) * 1000
-                }
-            }
-            reply(.childScope(id: id, scope: scope, deadline: deadline), to: client)
         case .stopBashProcesses(let agentID, let scope):
             guard client.childrenAgentID == agentID else { return }
             enqueueBashSweep(agentID, scope: scope)
@@ -7586,16 +7616,8 @@ public final class SessionServer: @unchecked Sendable {
             reply(.error(id: id, code: "busy", message: "too many pending agent requests or duplicate id"), to: client)
             return
         }
-        // A harness's thread (Kestrel) has no extension to serve it: the host does, from the thread it holds.
-        if request.operation != .delete, let thread = rpcThread(forAgent: targetAgentID), thread.hostTools != nil, thread.session.isAlive {
-            serveHostedCoordination(forwarded, thread: thread) { [weak self, weak client] result in
-                guard let self, let client else { return }
-                self.reply(.agentResult(id: id, result: result), to: client)
-            }
-            return
-        }
         let target = clients.values.first { !$0.isRemote && $0.agentID == targetAgentID }
-        guard request.operation == .delete || target != nil else {
+        guard request.operation == .delete || target != nil || answersForHarness(targetAgentID) else {
             reply(.error(id: id, code: "not_running", message: "target has no live Shepherd extension connection"), to: client)
             return
         }
@@ -7626,78 +7648,14 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 }
             }
+        } else if answersForHarness(targetAgentID) {
+            // A harness without an extension to answer it: the host does, from the thread it serves.
+            answerHarnessCoordination(targetAgentID: targetAgentID, request: forwarded) { [weak self] result in
+                self?.finishAgentRequest(token, result: result)
+            }
         } else if let target {
             reply(.agentRequest(id: 0, requestID: token, targetAgentID: targetAgentID, request: forwarded), to: target)
         }
-    }
-
-    /// Server queue: a live request for a harness's thread, served as pi's panes extension serves one for its pi
-    /// (`shepherd-panes.ts`), through the thread: its history as Kestrel reported it, a steer into its queue, a stop that
-    /// keeps what is queued, and whether it is idle. `done` runs on the server queue.
-    private func serveHostedCoordination(_ request: AgentCoordinationRequest, thread: RPCThreadState,
-                                         done: @escaping (AgentCoordinationResult) -> Void) {
-        func failed(_ message: String) -> AgentCoordinationResult { .init(text: String(("Error: " + message).prefix(1000)), code: "recipient_error") }
-        switch request.operation {
-        case .read:
-            guard let text = Self.hostedRead(thread.history, after: request.after, limit: request.limit) else {
-                done(failed("cursor is not on the current branch; read again without after"))
-                return
-            }
-            done(.init(text: text, sessionID: thread.piSessionID))
-        case .steer:
-            guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                done(failed("steering text is required"))
-                return
-            }
-            thread.lastInputFromPerson = false
-            thread.send(id: UUID(), text: text, delivery: .steer, images: []) { result in
-                if case .failure(_, let message) = result { done(failed(message)); return }
-                done(.init(text: "steering dispatch requested; acceptance and consumption are not confirmed"))
-            }
-        case .interrupt:
-            thread.abortRunKeepingQueue {}
-            done(.init(text: "current-turn cancellation requested, not confirmed stopped; tools must cooperate. A pending retry or compaction is cancelled too; queued messages stay queued."))
-        case .status:
-            done(.init(text: "live activity snapshot", idle: !thread.piBusy && thread.items.isEmpty, sessionID: thread.piSessionID,
-                       connectionID: thread.session.id.rawValue))
-        case .delete:
-            done(failed("unsupported live agent operation"))
-        }
-    }
-
-    /// `agent_read` of a thread's history, as the panes extension reads pi's branch: the finalized visible messages (a
-    /// person's, the agent's, tool results, a shown custom message and a compaction's summary), their text only, each cut
-    /// to 4000 characters and all to 48 KiB, the latest `limit` (20, at most 100) or the next after the entry `after`.
-    /// Nil when `after` names no entry of it.
-    static func hostedRead(_ history: [NativeThreadMessage], after: String?, limit: Int?) -> String? {
-        var start = 0
-        if let after {
-            guard let index = history.firstIndex(where: { $0.entryID == after }) else { return nil }
-            start = index + 1
-        }
-        let roles: Set<String> = ["user", "assistant", "toolResult", "bashExecution", "custom"]
-        let visible = history[start...].filter { $0.compaction != nil || roles.contains($0.role) }
-        let count = max(1, min(100, limit ?? 20))
-        let selected = after == nil ? Array(visible.suffix(count)) : Array(visible.prefix(count))
-        var rows: [[String: Any]] = []
-        var bytes = 0
-        for message in selected {
-            let body = message.compaction.map { $0.summary ?? "" }
-                ?? message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-            let text = ShepherdTools.jsSlice(body, 4000)
-            let row: [String: Any] = ["id": message.entryID, "role": message.compaction == nil ? message.role : "compaction",
-                                      "text": text, "truncated": text.utf16.count < body.utf16.count]
-            let size = (try? JSONSerialization.data(withJSONObject: row).count) ?? 0
-            if bytes + size > 48 * 1024 { break }
-            rows.append(row)
-            bytes += size
-        }
-        let page: [String: Any] = [
-            "messages": rows, "nextCursor": (rows.last?["id"] as? String ?? after).map { $0 as Any } ?? NSNull(),
-            "hasMore": rows.count < selected.count || (after != nil && visible.count > rows.count),
-            "omittedEarlier": after == nil && visible.count > selected.count,
-        ]
-        return (try? JSONSerialization.data(withJSONObject: page, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
     // MARK: - Agent access policy
@@ -7761,8 +7719,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Why a live request to `target` could not be served, or nil: it has no panes connection.
     private func coordinationProblem(targetAgentID: AgentID) -> (code: String, message: String)? {
-        guard clients.values.contains(where: { !$0.isRemote && $0.agentID == targetAgentID })
-                || rpcThread(forAgent: targetAgentID).map({ $0.hostTools != nil && $0.session.isAlive }) == true else {
+        guard clients.values.contains(where: { !$0.isRemote && $0.agentID == targetAgentID }) || answersForHarness(targetAgentID) else {
             return ("not_running", "target has no live Shepherd extension connection")
         }
         return nil
@@ -8489,6 +8446,23 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: a done agent's last child settled. The sidebar showed it working while they
     /// ran, so their end is a completion of its own (`Agent.completedAt`), unseen on every device.
+    /// Server queue. A parent's child rows, from pi's children extension or the host's own runtime (`HostChildren`): full
+    /// replacement. Rows feed both the thread snapshot (cards) and the sidebar (onAgentChildren).
+    func applyAgentChildren(agentID: AgentID, children: [ChildRun]) {
+        let active = { (rows: [ChildRun]) in rows.contains { !$0.isTerminal && $0.paused != true } }
+        let before = rpcThread(forAgent: agentID)?.subagents ?? []
+        let wasActive = active(before)
+        // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
+        changes.noteChildren(agentID: agentID, runs: children)
+        rpcThread(forAgent: agentID)?.setSubagents(children)
+        if wasActive, !active(children) { noteChildrenSettled(agentID) }
+        let touchedFiles = CheckoutMonitor.childrenTouchedFiles(from: before, to: children)
+        hopToMain { [weak self] in
+            self?.onAgentChildren?(agentID, children)
+            if touchedFiles { self?.onAgentChildrenTouchedFiles?(agentID) }
+        }
+    }
+
     private func noteChildrenSettled(_ agentID: AgentID) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
               store.state.agents[index].status == .done else { return }
@@ -11280,6 +11254,7 @@ public final class SessionServer: @unchecked Sendable {
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
             writeServiceTierFile(forLaunch: params)
+            var threadMarker: String?
             do {
                 let marker = params.env?["SHEPHERD_AGENT_ID"].map { raw in
                     let agent = AgentID(rawValue: raw)
@@ -11288,6 +11263,7 @@ public final class SessionServer: @unchecked Sendable {
                     threadProcessMarkers[agent, default: []].insert(marker)
                     return marker
                 }
+                threadMarker = marker
                 session = try RPCSession(params: launch, queue: sessionQueue, processMarker: marker)
             } catch {
                 throw PTYSession.SpawnError(message: String(describing: error))
@@ -11321,6 +11297,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             thread.onUserInputWhileRunning = { [weak serverWeak] in
+                if let agentID = serverWeak?.agentID(forSession: sid) { HostChildren.runtime(for: agentID.rawValue)?.parentInput() }
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) else { return }
                 // Host-queued input has not reached pi's input hook. Yield its child wait now.
@@ -11336,6 +11313,7 @@ public final class SessionServer: @unchecked Sendable {
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
             thread.onStopRequested = { [weak serverWeak] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
                     server.reply(.stopManagedBash(sweepChildren: explicit ? true : nil), to: children)
                 }
@@ -11430,7 +11408,8 @@ public final class SessionServer: @unchecked Sendable {
                 server.hopToMain { [weak server] in server?.onAgentToolFinished?(agentID, name) }
             }
             // A Kestrel thread's Shepherd tools are the host's own: it registers them before anything else is asked of the
-            // thread, and runs each call off the queues (`ShepherdHostTools`).
+            // thread, and runs each call off the queues (`ShepherdHostTools`). So is its child runtime (`HostChildren`).
+            var hostChildren: HostChildren?
             if params.env?[KestrelLaunch.hostToolsKey] == "1", let agent = session.launchAgentID {
                 thread.hostTools = ShepherdHostTools(agentID: agent.rawValue, connect: { [weak serverWeak] in
                     guard let server = serverWeak else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
@@ -11459,14 +11438,17 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.kestrelFeatures = features
                 session.interceptCommand = { [weak features] command, answer in features?.intercept(command, answer: answer) ?? false }
+                hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue,
+                                                 threadMarker: threadMarker)
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
+                hostChildren?.parentEvent(event)
                 switch event {
-                case .toolRequest(let id, let name, let arguments):
+                case .toolRequest(let id, let name, let arguments, let toolCallID):
                     if let features = thread?.kestrelFeatures, features.handlesTool(name) {
                         features.call(id: id, name: name, arguments: arguments)
                     } else {
-                        thread?.hostTools?.call(id: id, name: name, arguments: arguments)
+                        thread?.hostTools?.call(id: id, name: name, arguments: arguments, toolCallID: toolCallID)
                     }
                     return
                 case .toolCancel(let id, _):
@@ -11547,6 +11529,10 @@ public final class SessionServer: @unchecked Sendable {
                 thread?.cancelPreparingPrompts()
                 thread?.hostTools?.end()
                 thread?.kestrelFeatures?.end()
+                if let hostChildren {
+                    HostChildren.unregister(hostChildren)
+                    Thread.detachNewThread { hostChildren.shutdown() }
+                }
                 // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
@@ -11566,7 +11552,7 @@ public final class SessionServer: @unchecked Sendable {
                     guard let block else { capture(); return }
                     sessionQueue.async {
                         guard let thread else { capture(); return }
-                        thread.session.request(.setInstructions(text: block), timeout: 10) { _ in capture() }
+                        thread.session.request(.setInstructions(text: block, section: ProjectLiveContext.instructionsSection), timeout: 10) { _ in capture() }
                     }
                 }
             }

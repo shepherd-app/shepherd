@@ -25,8 +25,8 @@ final class ShepherdHostTools: @unchecked Sendable {
         // Another thread's report is context the thread reads without a turn, labelled as pi's panes extension labels it,
         // so the host sees it land (`shepherd-peer-report` with its delivery's id) and the thread keeps it hidden.
         host.onReport = { text, id in
-            send(.contextMessage(content: text, customType: "shepherd-peer-report",
-                                 details: id > 0 ? .object(["shepherdPeerDeliveryID": .number(Double(id))]) : nil))
+            send(.customMessage(content: text, customType: "shepherd-peer-report",
+                                details: id > 0 ? .object(["shepherdPeerDeliveryID": .number(Double(id))]) : nil, deliverAs: .context))
         }
     }
 
@@ -45,7 +45,8 @@ final class ShepherdHostTools: @unchecked Sendable {
     /// The thread's tools for its launch environment, as the registration that offers them. Blocking (computer use may
     /// start its driver to read its list): never on the server's queues. `tools` replaces the list, for tests.
     func registration(environment: [String: String], tools offered: [ShepherdTool]? = nil) -> RPCCommand {
-        let list = offered ?? ShepherdTools.available(environment: environment)
+        // The child runtime's tools come from the host that runs it (`HostChildren`), for a thread that has native subagents on.
+        let list = offered ?? (ShepherdTools.available(environment: environment) + HostChildren.tools(environment: environment))
         lock.withLock { tools = Dictionary(list.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }) }
         // The thread's agent channel is open from its start, as a pi's panes extension's is: another thread's message for
         // it arrives there.
@@ -63,8 +64,9 @@ final class ShepherdHostTools: @unchecked Sendable {
     }
 
     /// Runs one call and answers it, unless it is cancelled first. Any thread; returns at once.
-    func call(id: String, name: String, arguments: JSONValue?) {
+    func call(id: String, name: String, arguments: JSONValue?, toolCallID: String? = nil) {
         let cancellation = ToolCallCancellation()
+        cancellation.toolCallID = toolCallID
         let tool: ShepherdTool? = lock.withLock {
             guard !ended, !id.isEmpty, calls[id] == nil else { return nil }
             calls[id] = cancellation
@@ -143,6 +145,8 @@ final class ToolCallCancellation: @unchecked Sendable {
     private var cancelled = false
     private var nextWatch = 0
     private var watches: [Int: () -> Void] = [:]
+    /// The model's tool call this answers, when the harness named it.
+    var toolCallID: String?
 
     /// The call this thread runs, if any.
     static var current: ToolCallCancellation? { Thread.current.threadDictionary[key] as? ToolCallCancellation }

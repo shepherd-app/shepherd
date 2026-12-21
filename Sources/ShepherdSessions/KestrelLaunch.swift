@@ -56,6 +56,18 @@ public enum KestrelLaunch {
     /// How long Kestrel waits for one of them: a tool may wait on a person or another thread.
     static let hostToolTimeout = 3600
 
+    /// In a pi thread's environment: how its children extension starts a helper on Kestrel (`kestrel:provider/id`).
+    public static let childKey = "SHEPHERD_KESTREL_CHILD"
+
+    /// `childKey`'s value: the command, Kestrel's provider for each of the catalog's, the endpoint providers, and the
+    /// environment a launch adds.
+    static func childLaunch(_ engine: KestrelEngine) -> String {
+        let value: [String: Any] = ["command": engine.command, "providers": providers, "endpointProviders": engine.endpointProviders.sorted(),
+                                    "environment": engine.environment]
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
     /// A thread Kestrel can't run, said as the reason its start fails (Thread › Can't start).
     public struct Unsupported: Error, Equatable, CustomStringConvertible {
         public let description: String
@@ -275,7 +287,8 @@ public enum KestrelLaunch {
                                          context: sideChat(context, agent)).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
-                              env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
+                              env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath,
+                                                                                                                                  SessionServer.harnessSessionKey: sessionID]
                                   .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }
                                   .merging(hostTools ? [hostToolsKey: "1"] : [:]) { $1 }) { $1 })
     }

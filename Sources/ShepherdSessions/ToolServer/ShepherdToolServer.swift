@@ -333,7 +333,7 @@ final class HostSocket: @unchecked Sendable {
 
     /// Takes a push as the panes extension does: another thread's task message is taken, so the host gives it to the thread
     /// as its next message (`peerMessageReceived`); a report goes to `onReport`. Live requests for a harness's thread are
-    /// the host's own to serve (`SessionServer.serveHostedCoordination`), so none arrives here.
+    /// the host's own to serve (`SessionServer.answerHarnessCoordination`), so none arrives here.
     private func pushed(_ type: String, _ push: [String: Any]) {
         guard type == "message", let text = push["text"] as? String else { return }
         let id = push["id"] as? Int ?? 0
