@@ -85,6 +85,7 @@ struct Composer: View, Equatable {
     @Environment(\.threadHarness) private var harness
     @Environment(\.modelPickerContext) private var pickerContext
     @Environment(\.threadModelListing) private var hostListing
+    @Environment(\.threadModelHostID) private var modelHostID
     @Environment(\.projectWorkerThread) private var workerStyle
     @Environment(\.hookPresenter) private var hookPresenter
     /// A Project conversation's waiting messages, which its owner holds, not pi: Up next draws them instead of the native queue (a
@@ -775,7 +776,7 @@ struct Composer: View, Equatable {
                                   if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
                               }, openSettings: { engine in
                                   menu = nil
-                                  pickerContext?.openSettings(engine)
+                                  pickerContext?.openSettings(engine, modelHostID)
                               }, close: { menu = nil; composing = true })
                     .equatable()
                     .modifier(OverModelChip())
@@ -1159,7 +1160,12 @@ struct Composer: View, Equatable {
         }
         // The thread's own model offers Fast where the thread says it does, and still lists where the listing lacks it (a provider
         // since signed out), as the chip names it.
-        if let current = pickerCurrent, !current.isEmpty, listing?.enabledHarnesses?.contains(harness.rawValue) != false {
+        // A Pi-only host omits both optional fields. Don't add a disabled harness back
+        // just because the existing thread is still allowed to run on it.
+        let canOfferCurrent = listing.map {
+            $0.enabledHarnesses?.contains(harness.rawValue) ?? ($0.newThreadModels != nil || harness == .pi)
+        } ?? true
+        if let current = pickerCurrent, !current.isEmpty, canOfferCurrent {
             if let index = entries.firstIndex(where: { $0.id == current }) {
                 entries[index].fast = entries[index].fast || speedOffered
             } else {

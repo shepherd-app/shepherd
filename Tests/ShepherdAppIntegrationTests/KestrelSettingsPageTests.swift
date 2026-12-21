@@ -14,6 +14,52 @@ import Testing
 /// store; and its Add an API key menu names itself. Pressed through the accessibility tree, so each scenario is its own process.
 @Suite("Settings ▸ Kestrel", .integrationTimeLimit)
 struct KestrelSettingsPageTests {
+    @Test func aRemotePickerManagesOnlyItsHostsKestrelAccounts() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario { try await Self.remoteAccounts() }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    @MainActor
+    static func remoteAccounts() async throws {
+        AccessibilityNode.enable()
+        let app = try AppHarness(), remote = try RemoteHostHarness()
+        defer { app.stop(); remote.stop() }
+        let vm = try await app.start()
+        let other = try await remote.host.start()
+        let pi = remote.host.server.pi
+        let account = InMemorySecretStore()
+        try account.set("remote@example.com", for: "email")
+        let login = KestrelAccountStore.Login(id: "openai", name: "OpenAI", status: { account.value(for: "email") },
+                                             start: { _, _ in }, logout: { account.remove("email") })
+        let store = KestrelAccountStore(secrets: InMemorySecretStore(), logins: [login], environment: [:]) { _, _ in }
+        HostStores(mcp: other.mcp, subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: other.piAuth,
+                   yourPi: other.yourPi, remoteSignIns: RemoteSignIns(), kestrel: store).serve(on: remote.host.server)
+        let localAccount = InMemorySecretStore()
+        try localAccount.set("local@example.com", for: "email")
+        let localLogin = KestrelAccountStore.Login(id: "openai", name: "OpenAI", status: { localAccount.value(for: "email") },
+                                                  start: { _, _ in }, logout: { localAccount.remove("email") })
+        let localStore = KestrelAccountStore(secrets: InMemorySecretStore(), logins: [localLogin], environment: [:]) { _, _ in }
+        let localPi = app.server.pi
+        HostStores(mcp: vm.mcp, subagents: { SubagentDefinitionsModel(pi: localPi) }, piAuth: vm.piAuth,
+                   yourPi: vm.yourPi, remoteSignIns: RemoteSignIns(), kestrel: localStore).serve(on: app.server)
+        let connection = try await remote.connect(app.remoteHosts)
+        vm.modelPickerContext.openSettings(.kestrel, connection.id)
+        #expect(vm.kestrelSettingsHostID == connection.id)
+        let window = OffscreenWindow(size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight), dark: true)
+        defer { window.close() }
+        window.show(SettingsView(vm: vm))
+        try await eventuallyOnMain("the remote account, not this Mac’s") { window.element("Sign out") != nil }
+        try window.press("Sign out")
+        try await eventuallyOnMain("the remote account to sign out") {
+            account.value(for: "email") == nil && window.element("Sign in with ChatGPT") != nil
+        }
+        #expect(localAccount.value(for: "email") == "local@example.com")
+        vm.showSettings = false
+        #expect(vm.kestrelSettingsHostID == nil)
+    }
+
     @Test func thePageFollowsASignInAndAKeySavedElsewhere() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario { try await Self.following() }

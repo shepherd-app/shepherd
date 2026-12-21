@@ -8,6 +8,7 @@ import ShepherdUI
 extension EnvironmentValues {
     /// The harness a thread runs on: a pick on it changes the model, a pick on another switches the thread's harness.
     @Entry var threadHarness: AgentEngine = .pi
+    @Entry var threadModelHostID: UUID? = nil
     /// Another host's listing for its thread's picker, with every harness's models (`ModelListing.everyHarness`); nil for This
     /// Mac's threads, which read `modelPickerContext`, and for a conversation with its own catalog (a Project's).
     @Entry var threadModelListing: (@MainActor () async -> ModelListing?)? = nil
@@ -23,7 +24,7 @@ struct ModelPickerContext: Equatable {
     /// Settings ▸ Harnesses' rows that are on, This Mac's.
     var harnesses: [HarnessModelPicker.Harness]
     /// Opens Settings ▸ Pi or Settings ▸ Kestrel.
-    var openSettings: (AgentEngine) -> Void
+    var openSettings: (AgentEngine, UUID?) -> Void
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
 }
@@ -35,13 +36,14 @@ extension ShepherdViewModel {
     }
 
     /// Settings ▸ Pi, or the harness's own page.
-    func openHarnessSettings(_ engine: AgentEngine) {
+    func openHarnessSettings(_ engine: AgentEngine, hostID: UUID? = nil) {
         settingsSection = engine == .kestrel ? .kestrel : .pi
+        kestrelSettingsHostID = engine == .kestrel && hostID != localHost?.id ? hostID : nil
         showSettings = true
     }
 
     var modelPickerContext: ModelPickerContext {
-        ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0) },
+        ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0, hostID: $1) },
                            listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) })
     }
 }

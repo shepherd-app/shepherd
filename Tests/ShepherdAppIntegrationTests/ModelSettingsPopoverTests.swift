@@ -51,6 +51,28 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func anExistingThreadCannotAddItsDisabledHarnessBackToTheRail() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.disabledHarness() }
+        }
+    }
+
+    @MainActor
+    static func disabledHarness() async throws {
+        AccessibilityNode.enable()
+        let listing = ModelListing(models: ["acme/pi-only"], defaultModel: "acme/pi-only")
+        let thread = ComposerThread(harnessListing: listing, harness: .kestrel)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        try await openPopover(thread, chip: "Model settings: anthropic/claude-opus-4-5")
+        try await eventuallyOnMain("the Pi-only catalog to load") { thread.window.element("acme/pi-only") != nil }
+        #expect(thread.window.element("Kestrel") == nil)
+        try thread.window.press("acme/pi-only")
+        try await eventuallyOnMain("the choice to switch explicitly to Pi") {
+            thread.requests.contains { if case .setModel(_, _, _, let id) = $0 { id == "pi:acme/pi-only" } else { false } }
+        }
+    }
+
     @Test func aModelOnAnotherHarnessSwitchesTheThreadsHarness() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.switchingHarness() }

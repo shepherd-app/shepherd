@@ -12,7 +12,7 @@ import Testing
 @Suite("New design's harnesses", .integrationTimeLimit)
 struct NewDesignHarnessTests {
     /// Kestrel as the host lists it, with a model of its own; its agent starts nothing.
-    private struct ListedKestrel: AgentHarness {
+    struct ListedKestrel: AgentHarness {
         var id: AgentEngine { .kestrel }
         var name: String { "Kestrel" }
         var note: String { "Experimental" }

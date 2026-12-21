@@ -671,8 +671,9 @@ final class RemoteHostStore {
             self?.onProjectExecutionChanged?(.remote(hostID: connection.config.id, bindingID: connection.config.bindingID), key)
         }
         client.onSettingsChanged = { [weak self, weak connection] page in
-            guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
-            self?.onLocalSettingsChanged?(page)
+            guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
+            // Account notifications only invalidate the visible page; it reads from its own host.
+            if connection.isLocalHost || page == .harnessAccounts { self?.onLocalSettingsChanged?(page) }
         }
         client.onToolFinished = { [weak self, weak connection] agentID, tool in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }

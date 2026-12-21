@@ -512,7 +512,7 @@ struct NewThreadPage: View {
                                   if let tier = ServiceTier(rawValue: id) { draft.setServiceTier(tier) }
                               }, openSettings: { engine in
                                   menu = nil
-                                  vm.openHarnessSettings(engine)
+                                  vm.openHarnessSettings(engine, hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
                               }, close: { menu = nil; composing = true })
                     .equatable()
                     .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)

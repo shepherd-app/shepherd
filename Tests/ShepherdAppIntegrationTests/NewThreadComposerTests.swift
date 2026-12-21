@@ -45,6 +45,31 @@ struct NewThreadComposerTests {
         #expect(draft.place == NewThreadPlace(host: nil, space: nil), "reopening keeps No space")
     }
 
+    @Test func aFreshDraftDoesNotKeepASentModelFromADisabledHarness() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness(modelCatalog: { Self.models })
+        defer { app.stop() }
+        app.settings.harnesses = ["kestrel": true]
+        app.server.harnesses[.kestrel] = NewDesignHarnessTests.ListedKestrel()
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        app.server.setHarnesses(["kestrel": true])
+        vm.openNewThread()
+        let draft = vm.newThread
+        try await eventuallyOnMain("both harnesses to load") { !draft.loadingDefaults && draft.listing?.models.contains("kestrel:acme/large") == true }
+        draft.setModel("kestrel:acme/large")
+        draft.prompt = "Plan a checkout"
+        draft.send(vm)
+        try await eventuallyOnMain("Kestrel creation to finish") { vm.selectedAgentID != nil && !draft.starting }
+        #expect(vm.state.agents.first?.engine == .kestrel)
+        vm.settings.harnesses = ["kestrel": false]
+        app.server.setHarnesses(["kestrel": false])
+        vm.openNewThread()
+        try await eventuallyOnMain("Pi defaults to load") { !draft.loadingDefaults }
+        draft.prompt = "New task"
+        #expect(draft.model == "openai/gpt-5")
+        #expect(draft.blocker(vm) == nil)
+    }
+
     @Test func creationKeepsTheModelsFullThinkingSetAndTheChosenSpeed() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })

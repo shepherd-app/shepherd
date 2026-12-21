@@ -87,7 +87,7 @@ struct HarnessPickerPreviewTests {
         defer { fixture.store.stop() }
         let entries = Self.pi.map { PiModelCatalog.Entry(id: $0.0, context: $0.1, reasoning: true) }
         let tiers = Dictionary(uniqueKeysWithValues: Self.pi.filter(\.2).map { ($0.0, ["standard", "fast"]) })
-        let context = ModelPickerContext(harnesses: [.init(.pi), .init(.kestrel)], openSettings: { _ in },
+        let context = ModelPickerContext(harnesses: [.init(.pi), .init(.kestrel)], openSettings: { _, _ in },
                                          listing: { ModelListing(models: [], defaultModel: nil) })
         final class Opened { var at: Date? }
         let opened = Opened()

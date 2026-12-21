@@ -1,4 +1,5 @@
 import AppKit
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
@@ -36,7 +37,8 @@ final class ComposerThread {
          commands: [NativeCommand] = ModelCatalogFixture.commands, dialogs: [NativeThreadDialog] = [], dark: Bool = false,
          focused: Bool = false, animated: Bool = true, speed: Bool = false, fast: Bool = false, model: String = "anthropic/claude-opus-4-5",
          thinkingLevels: [String]? = nil, designReferences: DesignReferenceChips? = nil, running: Bool = false, images: Bool = false,
-         slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil, harnessListing: ModelListing? = nil) {
+         slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil, harnessListing: ModelListing? = nil,
+         harness: AgentEngine = .pi) {
         self.size = size
         snapshot = Self.snapshot(messages: messages, commands: commands, dialogs: dialogs, model: speed ? "openai/gpt-6-luna" : model, speed: speed)
         if images { snapshot.supportedActions.append("sendImages") }
@@ -75,6 +77,7 @@ final class ComposerThread {
                 .environment(\.composerModelDefaults, modelDefaults)
                 .environment(\.designReferences, designReferences)
                 // The host's every harness, where the thread may switch (`harnessListing`).
+                .environment(\.threadHarness, harness)
                 .environment(\.threadModelListing, harnessListing.map { listing in { listing } })
                 // Without motion, a change's first frame is all of its work.
                 .transaction { if !animated { $0.disablesAnimations = true } })

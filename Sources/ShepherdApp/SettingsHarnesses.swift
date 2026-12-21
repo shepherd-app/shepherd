@@ -28,19 +28,26 @@ struct KestrelSettings: View {
     @State private var selected: HostProviderStatus?
 
     private var host: SettingsHost? {
+        if let id = vm.kestrelSettingsHostID {
+            guard let remote = vm.remoteHosts.connections.first(where: { $0.id == id }) else { return nil }
+            return SettingsHost(id: id, name: remote.config.name, client: remote.settingsClient, capabilities: remote.capabilities)
+        }
         guard let local = vm.localHost else { return nil }
         return SettingsHost(id: local.id, name: "This Mac", client: local.settingsClient, capabilities: local.capabilities)
     }
 
     var body: some View {
         let target = host
-        SettingsPage(title: "Kestrel") {
-            HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
+        let remote = vm.kestrelSettingsHostID != nil
+        SettingsPage(title: remote ? "Kestrel on \(target?.name ?? "another Mac")" : "Kestrel") {
+            if !remote {
+                HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
+            }
             if let preview {
                 accounts(preview, on: nil)
             } else if let target, target.isConnected {
                 if !target.supports(.harnessAccounts) {
-                    SHInlineProblem("Restart Shepherd’s background service to manage Kestrel accounts.")
+                    SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage Kestrel accounts." : "Restart Shepherd’s background service to manage Kestrel accounts.")
                 } else {
                     if let problem = config.problems[target.id], selected == nil { SHInlineProblem(problem) }
                     if let rows = config.kestrel[target.id] {
@@ -53,9 +60,9 @@ struct KestrelSettings: View {
                     }
                 }
             } else {
-                SHInlineProblem("Waiting for Shepherd’s background service…")
+                SHInlineProblem(remote ? "Reconnect to that Mac to manage its Kestrel accounts." : "Waiting for Shepherd’s background service…")
             }
-            if let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
+            if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
             }
         }
@@ -67,7 +74,7 @@ struct KestrelSettings: View {
         }
         .sheet(item: $selected) { provider in
             if let target {
-                KestrelLoginSheet(host: target, config: config, provider: provider)
+                KestrelLoginSheet(host: target, config: config, provider: provider, remoteName: remote ? target.name : nil)
             }
         }
     }
@@ -123,6 +130,7 @@ struct KestrelLoginSheet: View {
     let host: SettingsHost
     let config: ClientHostConfig
     let provider: HostProviderStatus
+    var remoteName: String? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var input = ""
@@ -140,7 +148,7 @@ struct KestrelLoginSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SHSheetHeader(key ? "API key for \(provider.name)" : "Sign in to \(provider.name)",
-                          subtitle: provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For Kestrel",
+                          subtitle: remoteName.map { "For Kestrel on \($0)" } ?? (provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For Kestrel"),
                           leading: .badge(PiSignInCatalog.badge(provider.id)), close: { if !saving { dismiss() } })
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }

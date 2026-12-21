@@ -597,6 +597,9 @@ final class NewThreadState {
             guard !cleared else { return }
             cleared = true
             if prompt == submittedPrompt { prompt = "" }
+            // A sent harness choice is now a per-host preference, not an edit to the next draft.
+            // Revalidate it on opening in case the harness has since been turned off.
+            if model == chosenModel, self.place == place, listing?.newThreadModels != nil { edited.model = false }
             for id in submittedImages { attachments.remove(id) }
             let sent = Set(submittedReferences.map(\.id))
             references.removeAll { sent.contains($0.id) }

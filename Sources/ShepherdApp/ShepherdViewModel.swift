@@ -559,10 +559,16 @@ final class ShepherdViewModel {
     /// The column's size when a drag of the sidebar's edge began, until it ends: hidden layouts keep it, as in a window's
     /// live resize (`beginSidebarDrag`). Observed, and set twice per drag (its start and its end), never per step.
     var sidebarDragFrozenSize: CGSize?
-    var showSettings = false
+    var showSettings = false {
+        didSet { if !showSettings { kestrelSettingsHostID = nil } }
+    }
+    /// Only a picker on another Mac targets its accounts. Never fall back to local credentials on disconnect.
+    var kestrelSettingsHostID: UUID?
     /// Last Settings category visited. View-model state survives closing the
     /// overlay but naturally resets when Shepherd restarts.
-    var settingsSection: SettingsSection = .general
+    var settingsSection: SettingsSection = .general {
+        didSet { if settingsSection != .kestrel { kestrelSettingsHostID = nil } }
+    }
     /// A group the Settings page scrolls to once it shows (its view's `id`), then nil.
     var settingsScrollTarget: String?
     /// Counts the host's word that a harness's accounts changed (`RemoteSettingsPage.harnessAccounts`: a sign-in, sign-out or key
