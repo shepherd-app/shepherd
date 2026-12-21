@@ -155,8 +155,9 @@ struct ConversationThreadContent: View, Equatable {
     var body: some View {
         ThreadView(store: store, active: true, isFocused: true, request: request, preview: preview, commandKey: nil, agentName: project.name,
                    workingDirectory: workingDirectory,
-                   listModels: ownerModels, allowsLocalFiles: ref.home == .local,
+                   allowsLocalFiles: ref.home == .local,
                    retainedInput: agent.map { vm.threadStores.input(for: $0) } ?? vm.emptyProjectInput)
+            .modifier(ProjectThreadModels(vm: vm, home: ref.home, agent: agent, fallback: project.settings.conversationModel))
             .environment(\.projectComposerSend, composerSend)
             .environment(\.shUserBubbleMetrics, .lead)   // the boards' bubble: 520pt measure, 12 / 16 padding
             .environment(\.shProseHalfLeading, true)     // and CSS's half-leading above and below a paragraph's lines
@@ -198,16 +199,6 @@ struct ConversationThreadContent: View, Equatable {
               let paneID = record.paneID,
               let pane = owner.tabs.first(where: { $0.id == record.tabID })?.layout.leaf(withID: paneID) else { return nil }
         return PiSessionFile.previewLoader(sessionID: record.effectivePiSessionID, cwd: pane.cwd, sessionsRoot: vm.pi.sessionsRoot)
-    }
-
-    /// The owner's own model catalog for a remote Project (this Mac's, when nil), as a remote thread's picker lists.
-    private var ownerModels: (() async -> ModelCatalog)? {
-        guard case .host(let host) = ref.home else { return nil }
-        return { [vm] in
-            guard let listing = try? await vm.remoteHosts.listModels(hostID: host) else { return .empty }
-            let allLevels = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
-            return await ModelCatalog.derive(listing, hostTakesAllLevels: allLevels)
-        }
     }
 
     /// The coordinator's thread: this Mac's own store for a local Project, a store read through the OWNER for a remote one (its
