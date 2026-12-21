@@ -15,7 +15,7 @@ extension HostChildren {
     func sessionID(_ run: Run) -> String? {
         if let id = run.sessionID { return id }
         guard run.engine == .pi, let handle = FileHandle(forReadingAtPath: run.sessionFile) else {
-            return run.engine == .kestrel ? "session" : nil
+            return run.engine == .kestrel || run.engine == .muse ? "session" : nil
         }
         defer { try? handle.close() }
         let head = (try? handle.read(upToCount: 4096)) ?? Data()

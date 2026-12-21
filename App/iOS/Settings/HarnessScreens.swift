@@ -15,6 +15,8 @@ extension SettingsStore {
 
     var showsPi: Bool { showsHarnesses || hosts.contains { $0.supports(.instructions) } }
 
+    var showsMuse: Bool { settingsHost?.supports(.harnesses) == true && harness("muse") != nil }
+
     /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
     /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
     var harnessLayout: Bool { settingsHost.map { $0.supports(.harnesses) } ?? showsHarnesses }
@@ -74,15 +76,16 @@ struct HarnessAccountScreen: View {
 
 /// A harness's switch: its name over its note (and the host, when there are several), and what turning it off does.
 /// Nothing while no host offers harnesses; its switch is off the table while the host is away.
-private struct HarnessSwitchSection: View {
+struct HarnessSwitchSection: View {
     let store: SettingsStore
     let harness: String
     let name: String
+    var target: SettingsHost? = nil
 
     var body: some View {
-        if let host = store.settingsHost, host.supports(.harnesses) {
+        if let host = target ?? store.settingsHost, host.supports(.harnesses) {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                if let entry = store.harness(harness) {
+                if let entry = store.hostSettings.settings(of: host)?.harnesses.first(where: { $0.id == harness }) {
                     SettingsCard {
                         SettingsSwitchRow(entry.name, note: Self.note(entry, host: host, several: store.hosts.count > 1), isOn: entry.on) { on in
                             store.hostSettings.post(.harness(id: harness, on: on), on: host)
@@ -94,7 +97,7 @@ private struct HarnessSwitchSection: View {
                     } else {
                         SettingsFootnote("Existing threads keep working when disabled.")
                     }
-                } else if harness != "pi", store.settings != nil {
+                } else if harness != "pi", store.hostSettings.settings(of: host) != nil {
                     // Settings read, and this host doesn't run it.
                     SettingsFootnote("\(name) isn't available on \(host.name).")
                 } else if host.isConnected {
@@ -111,7 +114,7 @@ private struct HarnessSwitchSection: View {
 
     /// The installed version belongs to the Mac, not to this client.
     static func note(_ entry: HostSettings.Harness, host: SettingsHost, several: Bool) -> String? {
-        if entry.id == "kestrel" || entry.id == "claude", entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
+        if ["kestrel", "muse", "claude"].contains(entry.id), entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
         let parts = [entry.note, several ? host.name : ""].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -207,7 +210,7 @@ private struct HarnessAccountSections: View {
                         HStack(spacing: SH.Space.s) {
                             SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.subscriptionLine(provider), subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
-                                        chevron: false, wrapsText: provider.usage != nil)
+                                        chevron: false, wrapsText: true)
                             if editable {
                                 Button(HarnessAccounts.subscriptionAction(provider)) {
                                     let action: HarnessAccountAction = signedIn ? .signOut : .signIn

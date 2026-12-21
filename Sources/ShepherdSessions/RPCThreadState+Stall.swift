@@ -5,7 +5,7 @@ import ShepherdRemote
 /// HTTP idle timeout, then its retries, each an event on stdout), so a run that has heard nothing
 /// from pi for `stallBound`, with no tool, question, hook, compaction or retry under way, is a pi
 /// that is stuck. Shepherd stops the run and its reply fails with `stallText`, so the thread shows
-/// the turn-failed state with Retry (pi's checkpoint recovery continues an aborted reply too).
+/// the turn-failed state. Only a recoverable checkpoint offers Continue.
 extension RPCThreadState {
     /// Long enough that a slow provider is never cut off: pi's own idle timeout (5 minutes) and a
     /// retry both say something before it passes. Tests shorten it (`SessionServer.threadStallBound`).
@@ -13,7 +13,7 @@ extension RPCThreadState {
 
     static func stallText(_ bound: Duration) -> String {
         let span = bound.formatted(.units(allowed: [.minutes, .seconds], width: .wide))
-        return "No response from the model in \(span), so Shepherd stopped waiting. Retry to try again."
+        return "No response from the model in \(span), so Shepherd stopped waiting."
     }
 
     /// Server queue, at `agent_start`: one check at a time until the run settles.

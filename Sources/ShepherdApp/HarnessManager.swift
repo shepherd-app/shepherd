@@ -15,23 +15,23 @@ struct HarnessInstallState: Equatable {
 }
 
 @MainActor @Observable final class HarnessManager {
+    private let runtimeIDs: [String]
+    var managesPi: Bool { manages("pi") }
+    func manages(_ id: String) -> Bool { runtimeIDs.contains(id) }
     static let shared: HarnessManager? = {
         #if SHEPHERD_MANAGED_ENGINES
         guard Bundle.main.bundleIdentifier == "com.bailycase.shepherd.dev" else { return nil }
         let environment = ProcessInfo.processInfo.environment
         return HarnessManager(root: ShepherdPaths.supportDirectory().appendingPathComponent("harnesses"),
                               catalog: environment["SHEPHERD_TEST_CATALOG"].flatMap(URL.init(string:)),
-                              key: environment["SHEPHERD_TEST_CATALOG_KEY"].flatMap { Data(base64Encoded: $0) })
+                              key: environment["SHEPHERD_TEST_CATALOG_KEY"].flatMap { Data(base64Encoded: $0) }, directMuse: true)
         #else
-        return nil
+        guard MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) else { return nil }
+        return HarnessManager(root: ShepherdPaths.supportDirectory().appendingPathComponent("harnesses"),
+                              catalog: nil, key: nil, directMuse: true, bundled: true)
         #endif
     }()
 
-    /// Standard builds still bundle Pi and Kestrel. Only Claude uses the runtime store there.
-    static let claudeManager = shared ?? HarnessManager(
-        root: ShepherdPaths.supportDirectory().appendingPathComponent("harnesses"), catalog: nil, key: nil, claudeOnly: true)
-
-    private let catalogIDs: [String]
     private let store: HarnessRuntimeStore
     private let installer: HarnessInstaller
     private let defaults: UserDefaults
@@ -40,6 +40,7 @@ struct HarnessInstallState: Equatable {
 
     func preferred(in enabled: [String]) -> String? {
         installOrder.first { enabled.contains($0) && state($0).version != nil }
+            ?? enabled.first { !manages($0) }
     }
 
     func remember(_ id: String) {
@@ -50,24 +51,26 @@ struct HarnessInstallState: Equatable {
     private var releases: [String: HarnessRelease] = [:]
     private var checking = false
     private let configured: Bool
+    let directMuse: Bool
     private let changed: @MainActor (String, Bool?) -> Void
 
-    init(root: URL, catalog: URL?, key: Data?, defaults: UserDefaults = .standard, claudeOnly: Bool = false,
+    init(root: URL, catalog: URL?, key: Data?, directMuse: Bool = false, bundled: Bool = false,
+         defaults: UserDefaults = .standard, claudeOnly: Bool = false,
          changed: @escaping @MainActor (String, Bool?) -> Void = { id, enabled in
              if let enabled { AppSettings.shared.harnesses[id] = enabled }
              DistributedNotificationCenter.default().postNotificationName(.init("Shepherd.harnessInstallationChanged"),
                  object: ShepherdPaths.supportDirectory().path, userInfo: nil, deliverImmediately: true)
          }) {
+        runtimeIDs = claudeOnly ? ["claude"] : bundled ? ["muse", "claude"] : ["pi", "kestrel", "muse", "claude"]
         self.defaults = defaults
+        self.directMuse = directMuse
         orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
         self.changed = changed
-        catalogIDs = claudeOnly ? [] : ["pi", "kestrel"]
-        configured = !claudeOnly && catalog != nil && key?.count == 32
+        configured = catalog != nil && key?.count == 32
         store = HarnessRuntimeStore(root: root)
         installer = HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
-        let ids = catalogIDs + ["claude"]
-        for id in ids { readInstallation(id) }
-        let installed = ids.filter { state($0).version != nil }
+        for id in runtimeIDs { readInstallation(id) }
+        let installed = runtimeIDs.filter { state($0).version != nil }
         installOrder = (defaults.stringArray(forKey: orderKey) ?? []).filter(installed.contains)
         for id in installed where !installOrder.contains(id) { installOrder.append(id) }
     }
@@ -100,6 +103,13 @@ struct HarnessInstallState: Equatable {
 
     func refresh() { check(automatic: false) }
 
+    /// Opening Settings or onboarding must not contact Meta before an explicit install.
+    var checksMuseUpdates: Bool { directMuse && state("muse").version != nil }
+
+    func canInstall(_ id: String) -> Bool {
+        (id == "muse" && directMuse) || state(id).available != nil
+    }
+
     func start() {
         check(automatic: true)
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
@@ -108,19 +118,34 @@ struct HarnessInstallState: Equatable {
     }
 
     private func check(automatic: Bool) {
-        readInstallation("claude")
         guard !checking else { return }
-        guard configured else {
+        readInstallation("claude")
+        let catalogIDs = runtimeIDs.filter { $0 == "pi" || $0 == "kestrel" }
+        if !configured {
             for id in catalogIDs { states[id]?.error = "Connect the private test catalog to install or update." }
-            return
         }
         checking = true
         Task {
             defer { checking = false }
+            if checksMuseUpdates {
+                do {
+                    let release = try await installer.museRelease()
+                    releases["muse"] = release
+                    readInstallation("muse")
+                    states["muse"]?.available = release.version
+                    states["muse"]?.notes = release.notes
+                    states["muse"]?.bytes = release.bytes
+                    states["muse"]?.error = nil
+                    let status = state("muse")
+                    if automatic, status.automatic, let version = status.version,
+                       release.version.compare(version, options: .numeric) == .orderedDescending { install("muse") }
+                } catch { states["muse"]?.error = error.localizedDescription }
+            }
+            guard configured, !catalogIDs.isEmpty else { return }
             do {
                 let catalog = try await installer.check()
-                releases = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
                 for id in catalogIDs {
+                    releases[id] = catalog.first { $0.id == id }
                     readInstallation(id)
                     let release = releases[id]
                     states[id]?.available = release?.version
@@ -138,6 +163,18 @@ struct HarnessInstallState: Equatable {
     }
 
     func install(_ id: String) {
+        if id == "muse", directMuse, state(id).version == nil {
+            if !installOrder.contains(id) { installOrder.append(id) }
+            perform(id) {
+                let release = try await self.installer.museRelease()
+                try await self.installer.install(release)
+                self.releases[id] = release
+                self.states[id]?.available = release.version
+                self.states[id]?.notes = release.notes
+                self.states[id]?.bytes = release.bytes
+            }
+            return
+        }
         guard let version = state(id).available else { refresh(); return }
         if let current = state(id).version, current.compare(version, options: .numeric) == .orderedDescending {
             states[id]?.error = "Only an older version is available. Use Roll back instead."

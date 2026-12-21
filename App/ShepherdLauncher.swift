@@ -14,6 +14,7 @@ struct ShepherdLauncher {
         if ShepherdCaptureCommand.requested { ShepherdCaptureCommand.main() }
         if ShepherdClaude.requested { ShepherdClaude.main() }
         if ShepherdKestrel.requested { ShepherdKestrel.main() }
+        if CommandLine.arguments.dropFirst() == ["--muse-rpc"] { ShepherdMuse.main() }
         if ShepherdToolServer.requested { ShepherdToolServer.main() }
         #if DEBUG
         if CommandLine.arguments.dropFirst() == ["--validate-scroll-stability"] { ThreadScrollValidation.main() }

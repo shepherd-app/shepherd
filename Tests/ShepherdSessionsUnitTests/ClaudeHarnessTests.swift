@@ -41,7 +41,7 @@ struct ClaudeHarnessTests {
         let snapshot = try #require(KestrelSessionFile.preview(transcript: file, sessionID: "thread-a", model: "anthropic/sonnet", thinking: nil, originStore: nil))
         #expect(snapshot.messages.map(\.role) == ["user", "assistant"])
         #expect(snapshot.messages.last?.blocks.last?.text == "Friday.")
-        let copy = KestrelSessionFile.transcriptSnapshot(file: file, sessionID: "thread-a", beforeEntryID: nil)
+        let copy = KestrelSessionFile.transcriptSnapshot(transcript: file, sessionID: "thread-a", beforeEntryID: nil)
         guard case .snapshot(let page) = copy else { Issue.record("Copy Transcript failed"); return }
         #expect(page.messages.count == 2)
         #expect(KestrelSessionFile.transcriptText(file: file) == "user: Which date?\n\nassistant: Friday.")

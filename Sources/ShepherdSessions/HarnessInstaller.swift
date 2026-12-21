@@ -82,8 +82,10 @@ private final class HarnessLocation {
         guard let info = pointer.harnessStat else { return nil }
         guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= 512 else { throw HarnessFailure.layout }
         let state = try JSONDecoder().decode(State.self, from: Data(contentsOf: pointer))
-        guard HarnessRelease.versionNumbers(state.active) != nil,
-              state.previous.map({ HarnessRelease.versionNumbers($0) != nil }) ?? true else { throw HarnessFailure.layout }
+        func valid(_ value: String) -> Bool {
+            id == "muse" ? MuseDistribution.validVersion(value) : HarnessRelease.versionNumbers(value) != nil
+        }
+        guard valid(state.active), state.previous.map(valid) ?? true else { throw HarnessFailure.layout }
         return state
     }
 
@@ -102,10 +104,10 @@ private final class HarnessLocation {
             return tree.isHarnessDirectory && binary.isHarnessFile && FileManager.default.isExecutableFile(atPath: binary.path)
         }
         let helpers = tree.appendingPathComponent("Helpers", isDirectory: true)
-        let executable = helpers.appendingPathComponent(id == "pi" ? "node" : "kestrel", isDirectory: false)
+        let executable = helpers.appendingPathComponent(id == "pi" ? "node" : id, isDirectory: false)
         guard tree.isHarnessDirectory, helpers.isHarnessDirectory, executable.isHarnessFile,
               FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
-        if id == "kestrel" { return true }
+        if id == "kestrel" || id == "muse" { return true }
         var folder = tree
         for part in ["Resources", "pi-engine", "dist", "bundle"] {
             folder.appendPathComponent(part, isDirectory: true)
@@ -147,9 +149,26 @@ public actor HarnessInstaller {
         return try HarnessCatalog.verify(data, key: key)
     }
 
+    public func museRelease() async throws -> HarnessRelease {
+        try await MuseDistribution.resolve(fetch: HarnessCatalog.fetchMuse).0
+    }
+
     public func install(_ release: HarnessRelease) async throws {
         let location = try store.lock(release.id)
         defer { location.unlock() }
+        if release.id == "muse" {
+            let (current, url) = try await MuseDistribution.resolve(fetch: HarnessCatalog.fetchMuse)
+            guard current == release else { throw HarnessFailure.changed }
+            let data = try await HarnessCatalog.fetchMuse(url, limit: release.bytes)
+            try Task.checkCancellation()
+            let tree = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
+            try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: tree) }
+            try MuseDistribution.stage(data, release: release, into: tree)
+            try Task.checkCancellation()
+            try location.activate(tree, version: release.version)
+            return
+        }
         guard try await check().contains(release) else { throw HarnessFailure.changed }
         let url = catalog.deletingLastPathComponent().appendingPathComponent(release.archive, isDirectory: false)
         let archive = try await HarnessCatalog.fetch(url, limit: release.bytes)
@@ -191,6 +210,8 @@ public actor HarnessInstaller {
         }
         if id == "claude", let runtime = location.runtime(previous) {
             try ClaudeRelease.verifySigner(runtime.appendingPathComponent("claude"))
+        } else if id == "muse" {
+            try MuseDistribution.verify(location.versions.appendingPathComponent("\(previous)/Helpers/muse"))
         }
         try location.write(.init(active: previous, previous: state.active))
     }

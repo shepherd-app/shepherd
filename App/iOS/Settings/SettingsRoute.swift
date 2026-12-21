@@ -40,6 +40,7 @@ struct SettingsDestination: View {
         case .harnesses, .pi: PiScreen()
         case .kestrel: HarnessAccountScreen(engine: .kestrel)
         case .claude: HarnessAccountScreen(engine: .claude)
+        case .muse(let host): MuseScreen(hostID: host)
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -54,20 +55,12 @@ struct SettingsDestination: View {
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, pi, kestrel, claude, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
-
-    static func accounts(for engine: AgentEngine) -> Self {
-        switch engine {
-        case .claude: .claude
-        case .kestrel: .kestrel
-        default: .pi
-        }
-    }
+    case general, appearance, pi, kestrel, muse, claude, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
-        ("Harnesses", [.pi, .kestrel, .claude]),
+        ("Harnesses", [.pi, .kestrel, .muse, .claude]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -80,6 +73,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .pi: "Pi"
         case .kestrel: "Kestrel"
         case .claude: "Claude Code"
+        case .muse: "Muse Code"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -95,6 +89,19 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         }
     }
 
+    static func harness(_ engine: AgentEngine) -> SettingsPage {
+        switch engine {
+        case .muse: .muse
+        case .claude: .claude
+        case .kestrel: .kestrel
+        default: .pi
+        }
+    }
+
+    func route(host: UUID?) -> SettingsRoute {
+        self == .muse ? .muse(host: host) : route
+    }
+
     /// Its screen on its own, as the phone pushes it.
     var route: SettingsRoute {
         switch self {
@@ -103,6 +110,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .pi: .pi
         case .kestrel: .kestrel
         case .claude: .claude
+        case .muse: .muse(host: nil)
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

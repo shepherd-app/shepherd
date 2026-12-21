@@ -434,11 +434,11 @@ struct ProviderSections: View {
                             SettingsCard {
                                 ForEach(rows) { provider in
                                     HStack(spacing: SH.Space.s) {
-                                        SettingsRow(provider.name, subtitle: provider.problem ?? HostInventoryPresentation.providerLine(provider),
+                                        SettingsRow(provider.name, subtitle: provider.problem ?? HostInventoryPresentation.subscriptionUsage(provider) ?? HostInventoryPresentation.providerLine(provider),
                                                   subtitleMono: false,
                                                   subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
                                                   leading: .state(AgentState(rawValue: HostInventoryPresentation.tone(provider.auth).rawValue) ?? .idle),
-                                                  chevron: false)
+                                                  chevron: false, wrapsText: provider.usage != nil)
                                         if editable, badge != "Custom" {
                                             ProviderAction(provider: provider, subscription: badge == "Subscription") { request in
                                                 Task { await config.perform(request, on: host) }
@@ -699,12 +699,13 @@ private struct HostConfigPage<Content: View>: View {
 /// reconnects or the page is pulled.
 struct HostConfigBody<Content: View>: View {
     let store: SettingsStore
+    var target: SettingsHost? = nil
     let configPage: ClientHostConfig.Page?
     let explanation: String?
     @ViewBuilder let content: (SettingsHost) -> Content
 
     var body: some View {
-        let host = store.settingsHost
+        let host = target ?? store.settingsHost
         let config = store.hostConfig
         VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
             if let explanation {
@@ -731,7 +732,7 @@ struct HostConfigBody<Content: View>: View {
             }
         }
         .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes,
-                       catalog: configPage?.isHarness == true ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
+                       catalog: configPage?.harness != nil ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
             if let host, let configPage { await config.refresh(configPage, on: host) }
         }
     }

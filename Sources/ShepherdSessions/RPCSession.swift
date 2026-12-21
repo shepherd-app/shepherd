@@ -201,7 +201,7 @@ final class RPCSession: @unchecked Sendable {
         self.command = argv
 
         // The private adapter must never inherit the host's Claude login, configuration or shell startup files.
-        var env = argv.dropFirst().first == ClaudeHarness.argument ? [:] : ProcessInfo.processInfo.environment
+        var env = [ClaudeHarness.argument, "--muse-rpc"].contains(argv.dropFirst().first ?? "") ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
         }

@@ -55,6 +55,38 @@ struct ThreadBannersTests {
         #expect(banner.actions == [.review])
     }
 
+    @Test(arguments: [true, false])
+    func failedBannerOffersOnlyItsBoundContinuation(supported: Bool) async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host, env: supported ? [:] : ["STUB_PI_RECOVERY_UNSUPPORTED": "1"])
+        _ = try await pi.send("flaky", from: try await pi.ready())
+        _ = try await pi.snapshot("settled failure") {
+            !$0.running && $0.messages.last?.status == "error" && (!supported || $0.continuationCheckpoint != nil)
+        }
+        let posted = Locked<[AgentBanner]>([])
+        let banners = try await MainActor.run {
+            let banners = ThreadBanners(server: pi.server, state: { pi.server.state }, sink: .init(
+                post: { banner in posted.withValue { $0.append(banner) } }, remove: { _ in },
+                isWatching: { _ in false }, notifyOnTurnFinished: { true }))
+            var agent = try #require(pi.server.state.agents.first { $0.id == pi.agent.id })
+            agent.status = .done
+            banners.status(agent, from: .working, failure: TurnFailure(message: "Interrupted"))
+            return banners
+        }
+        try await eventually("the failed turn notification") { !posted.current.isEmpty }
+        let banner = try #require(posted.current.first)
+        #expect(banner.actions.map(\.title) == (supported ? ["Continue", "Open"] : ["Open"]))
+        #expect((banner.recovery != nil) == supported)
+        await banners.respond(pi.agent.id, action: .retry, question: nil, text: nil, recovery: banner.recovery)
+        if supported {
+            _ = try await pi.snapshot("the continuation") { !$0.running && $0.messages.last?.blocks.first?.text == "Recovered: flaky" }
+            await banners.respond(pi.agent.id, action: .retry, question: nil, text: nil, recovery: banner.recovery)
+        }
+        #expect(pi.stdin("recover_checkpoint").count == (supported ? 1 : 0))
+        #expect(pi.stdin("prompt").count == 1)
+    }
+
     @Test func aWatchedThreadPostsNothing() async throws {
         let s = try await Setup()
         defer { s.stop() }

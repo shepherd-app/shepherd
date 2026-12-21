@@ -18,6 +18,11 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
     public var autoCompact: Bool?
     /// What a compaction keeps as it is (pi's `compaction.keepRecentTokens`).
     public var keepRecent: Int?
+    /// Native harness pressure, independent of Shepherd’s percentage thresholds.
+    public var pressure: String?
+    /// Older hosts support optional instructions with manual compaction.
+    public var supportsCompactInstructions: Bool?
+    public var supportsManualCompaction: Bool?
     /// After a compaction, until pi's next reply: about how much is left (pi's
     /// `estimatedTokensAfter`, else the host's own estimate).
     public var estimate: Int?
@@ -34,6 +39,7 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
 
     public init(
         tokens: Int? = nil, window: Int? = nil, autoCompactAt: Int? = nil, autoCompact: Bool? = nil, keepRecent: Int? = nil,
+        pressure: String? = nil, supportsCompactInstructions: Bool? = nil, supportsManualCompaction: Bool? = nil,
         estimate: Int? = nil, before: Int? = nil, split: NativeContextSplit? = nil, largest: [NativeContextItem] = [],
         compacting: NativeCompactionRun? = nil, summaryEntryID: String? = nil
     ) {
@@ -42,6 +48,9 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
         self.autoCompactAt = autoCompactAt
         self.autoCompact = autoCompact
         self.keepRecent = keepRecent
+        self.pressure = pressure
+        self.supportsCompactInstructions = supportsCompactInstructions
+        self.supportsManualCompaction = supportsManualCompaction
         self.estimate = estimate
         self.before = before
         self.split = split
@@ -51,6 +60,7 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case pressure, supportsCompactInstructions, supportsManualCompaction
         case tokens, window, autoCompactAt, autoCompact, keepRecent, estimate, before, split, largest, compacting, summaryEntryID
     }
 
@@ -58,6 +68,9 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         tokens = try values.decodeIfPresent(Int.self, forKey: .tokens)
         window = try values.decodeIfPresent(Int.self, forKey: .window)
+        pressure = try values.decodeIfPresent(String.self, forKey: .pressure)
+        supportsManualCompaction = try values.decodeIfPresent(Bool.self, forKey: .supportsManualCompaction)
+        supportsCompactInstructions = try values.decodeIfPresent(Bool.self, forKey: .supportsCompactInstructions)
         autoCompactAt = try values.decodeIfPresent(Int.self, forKey: .autoCompactAt)
         autoCompact = try values.decodeIfPresent(Bool.self, forKey: .autoCompact)
         keepRecent = try values.decodeIfPresent(Int.self, forKey: .keepRecent)
@@ -73,6 +86,9 @@ public struct NativeThreadContext: Codable, Hashable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encodeIfPresent(tokens, forKey: .tokens)
         try values.encodeIfPresent(window, forKey: .window)
+        try values.encodeIfPresent(pressure, forKey: .pressure)
+        try values.encodeIfPresent(supportsManualCompaction, forKey: .supportsManualCompaction)
+        try values.encodeIfPresent(supportsCompactInstructions, forKey: .supportsCompactInstructions)
         try values.encodeIfPresent(autoCompactAt, forKey: .autoCompactAt)
         try values.encodeIfPresent(autoCompact, forKey: .autoCompact)
         try values.encodeIfPresent(keepRecent, forKey: .keepRecent)

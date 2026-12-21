@@ -363,7 +363,7 @@ final class NewThreadModel {
         panel = nil
         Self.reclaimed = self
         navigator.dismissPresented()
-        navigator.open(.settings(SettingsPage.accounts(for: engine).route))
+        navigator.open(.settings(SettingsPage.harness(engine).route(host: hostID)))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }

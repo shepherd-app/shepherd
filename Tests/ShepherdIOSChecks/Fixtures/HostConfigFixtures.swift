@@ -16,6 +16,18 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-kestrel", hosts: FixtureData.configuredHosts(), routes: [.settings(.kestrel)], tab: .settings),
             FixtureScreen(name: "settings-claude", hosts: FixtureData.configuredHosts(claude: true), routes: [.settings(.claude)], tab: .settings),
             FixtureScreen(name: "settings-claude-missing", hosts: FixtureData.configuredHosts(claude: false), routes: [.settings(.claude)], tab: .settings),
+            FixtureScreen(name: "settings-muse", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedOut),
+                          routes: [.settings(.muse(host: FixtureData.studio))], tab: .settings,
+                          verify: { _ in
+                              let hidden = SettingsSearch.hits(for: "Muse Code", showsHooks: true).isEmpty
+                              let shown = SettingsSearch.hits(for: "Muse Code", showsHooks: true, showsMuse: true).map(\.page)
+                              let route = SettingsPage.harness(.muse).route(host: FixtureData.studio)
+                              FixtureCheck.report(hidden && shown == [.muse] && route == .muse(host: FixtureData.studio)
+                                  ? "FIXTURE CHECK ok: Muse settings follow the offering Mac"
+                                  : "FIXTURE CHECK FAILED: Muse settings visibility or route")
+                          }),
+            FixtureScreen(name: "settings-muse-signed-in", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedIn),
+                          routes: [.settings(.muse(host: nil))], tab: .settings),
             // Kestrel signed in to OpenAI, one key saved and one from the environment.
             FixtureScreen(name: "settings-kestrel-signed-in", hosts: FixtureData.configuredHosts(kestrel: FixtureData.kestrelSignedIn),
                           routes: [.settings(.kestrel)], tab: .settings),
@@ -78,13 +90,25 @@ extension FixtureCatalog {
 }
 
 extension FixtureData {
+    static let museSignedOut = [
+        HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn),
+        HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn),
+    ]
+    static let museSignedIn = [
+        HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn,
+                           detail: "5-hour: 62% left · Resets 3:30 PM\nWeek: 84% left · Resets Fri, 9 AM\nAs of 1:15 PM"),
+        HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey),
+    ]
+
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and
     /// an inventory of servers, profiles and accounts.
-    static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut, claude: Bool? = nil, without removed: [String] = []) -> [FixtureHostData] {
+    static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut,
+                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, without removed: [String] = []) -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             guard host.id == studio else { return host }
             var settings = hostSettings()
+            if muse != nil { settings.harnesses.append(.init(id: "muse", name: "Muse Code", note: "1.2.3", on: true)) }
             settings.goalsEnabled = true
             if let claude {
                 settings.harnesses.append(.init(id: "claude", name: "Claude Code", note: claude ? "2.1.352" : "Not installed",
@@ -96,6 +120,7 @@ extension FixtureData {
             if !removed.isEmpty { host.capabilities = host.defaultCapabilities.filter { !removed.contains($0) } }
             host.reply = { request in
                 guard case .hostInventory(let id, let inventory) = request else { return nil }
+                if case .harnessAccounts("muse") = inventory { return .hostInventory(id: id, result: .providers(muse ?? [])) }
                 return .hostInventory(id: id, result: FixtureData.inventory(inventory, kestrel: kestrel))
             }
             return host

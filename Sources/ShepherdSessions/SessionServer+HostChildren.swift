@@ -20,17 +20,19 @@ extension SessionServer {
             return nil
         }
         let kestrel = (harnesses[.kestrel] as? KestrelHarness)?.engine
+        let parentEngine = AgentEngine(rawValue: env["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel")
+        let parent = harnesses[parentEngine]
         let pi = self.pi
-        let parent: AgentEngine = session.command.dropFirst().first == ClaudeHarness.argument ? .claude : .kestrel
         var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel,
                                      instructionsDirectory: instructions.directory, userHome: pi.userHome)
         if harnessOffer.isOn(.claude) { launcher.claude = harnesses[.claude] as? ClaudeHarness }
-        if parent == .kestrel {
+        if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
+        if parentEngine != .claude {
             launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
         }
         let space = URL(fileURLWithPath: cwd, isDirectory: true)
         var configuration = HostChildren.Configuration(
-            agentID: agentID, parentEngine: parent, owner: owner, cwd: cwd,
+            agentID: agentID, parentEngine: parentEngine, owner: owner, cwd: cwd,
             root: URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("children", isDirectory: true),
             subagents: pi.files.sharedSubagents, defaults: defaults, userHome: pi.userHome,
             skillDirectories: [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"), pi.files.sharedSkills],
@@ -45,7 +47,6 @@ extension SessionServer {
         let drawsDesign = !(env["SHEPHERD_DESIGN_ID"] ?? "").isEmpty
         if drawsDesign { configuration.parentTools += ChildProfiles.designTools }
         if let bound = childStallBound { configuration.stallBound = bound }
-        let parentHarness = harnesses[parent]
         let catalog = modelCatalog
         let kestrelHarness = harnesses[.kestrel], offer = harnessOffer
         let runtime = HostChildren(configuration: configuration, host: HostChildren.Host(
@@ -57,7 +58,7 @@ extension SessionServer {
                 }
             },
             piModels: { catalog().models },
-            parentMessages: { parentHarness?.transcript(sessionID: owner, cwd: cwd).map(ChildFork.transcript) ?? [] },
+            parentMessages: { parent?.transcript(sessionID: owner, cwd: cwd).map(ChildFork.transcript) ?? [] },
             publish: { [weak self] rows in self?.queue.async { self?.applyAgentChildren(agentID: agentID, children: rows) } },
             authorizeScope: { [weak self] timestamp in
                 guard let self else { throw HostChildren.Failure("Shepherd is shutting down.") }

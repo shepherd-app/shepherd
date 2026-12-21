@@ -11,32 +11,37 @@ import ShepherdCore
 @Observable
 public final class ClientHostConfig {
     public enum Page: String, Hashable, Sendable {
-        case mcp, subagents, providers, extensions, kestrel, claude
+        case mcp, subagents, providers, extensions, kestrel, muse, claude
 
         public static func accounts(for engine: AgentEngine) -> Self {
             switch engine {
+            case .muse: .muse
             case .claude: .claude
             case .kestrel: .kestrel
             default: .providers
             }
         }
 
-        public var isHarness: Bool { self == .kestrel || self == .claude }
+        public var harness: String? {
+            switch self {
+            case .kestrel: "kestrel"
+            case .muse: "muse"
+            case .claude: "claude"
+            default: nil
+            }
+        }
     }
 
     public private(set) var mcp: [UUID: HostMCPInventory] = [:]
     public private(set) var profiles: [UUID: [HostSubagentProfile]] = [:]
     public private(set) var providers: [UUID: [HostProviderStatus]] = [:]
-    public private(set) var kestrel: [UUID: [HostProviderStatus]] = [:]
-    public private(set) var claude: [UUID: [HostProviderStatus]] = [:]
+    private var accounts: [Page: [UUID: [HostProviderStatus]]] = [:]
+    public var kestrel: [UUID: [HostProviderStatus]] { accounts[.kestrel] ?? [:] }
+    public var muse: [UUID: [HostProviderStatus]] { accounts[.muse] ?? [:] }
+    public var claude: [UUID: [HostProviderStatus]] { accounts[.claude] ?? [:] }
 
     public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
-        switch page {
-        case .claude: claude[host.id]
-        case .kestrel: kestrel[host.id]
-        case .providers: providers[host.id]
-        default: nil
-        }
+        page == .providers ? providers[host.id] : accounts[page]?[host.id]
     }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
@@ -52,7 +57,7 @@ public final class ClientHostConfig {
     public private(set) var busy: Set<UUID> = []
     @ObservationIgnored private var forgotten: Set<UUID> = []
     // The page, a host notification and a finished login can all read accounts at once.
-    @ObservationIgnored private var accountReads: [UUID: [Page: UUID]] = [:]
+    @ObservationIgnored private var accountRead: [Page: [UUID: UUID]] = [:]
 
     /// How often a sign-in under way is asked about, and for how long at most.
     @ObservationIgnored public var pollInterval: Duration = .milliseconds(1500)
@@ -65,9 +70,10 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
-        kestrel[host] = nil
-        claude[host] = nil
-        accountReads[host] = nil
+        for page in [Page.kestrel, .muse, .claude] {
+            accounts[page]?[host] = nil
+            accountRead[page]?[host] = nil
+        }
         extensions[host] = nil
         signIns[host] = nil
         loginPage[host] = nil
@@ -91,14 +97,14 @@ public final class ClientHostConfig {
     public func refresh(_ page: Page, on host: SettingsHost) async {
         guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
         let readID: UUID?
-        if page.isHarness {
+        if page.harness != nil {
             guard host.serves(RemoteProtocol.harnessAccountsCapability) else { return }
             readID = UUID()
-            accountReads[host.id, default: [:]][page] = readID
-            if accounts(on: host, page: page) == nil { problems[host.id] = nil }
+            accountRead[page, default: [:]][host.id] = readID
+            if accounts[page]?[host.id] == nil { problems[host.id] = nil }
         } else { readID = nil }
         let request: RemoteHostInventoryRequest = switch page {
-        case .kestrel, .claude: .harnessAccounts(harness: page.rawValue)
+        case .kestrel, .muse, .claude: .harnessAccounts(harness: page.rawValue)
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -108,8 +114,8 @@ public final class ClientHostConfig {
             let result = try await client.hostInventory(request)
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID {
-                guard accountReads[host.id]?[page] == readID, case .providers(let rows) = result else { return }
-                updateAccounts(rows, on: host, page: page)
+                guard accountRead[page]?[host.id] == readID, case .providers(let rows) = result else { return }
+                updateAccounts(rows, page: page, on: host)
                 return
             }
             switch result {
@@ -121,15 +127,15 @@ public final class ClientHostConfig {
             }
         } catch {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
-            if let readID, accountReads[host.id]?[page] != readID { return }
+            if let readID, accountRead[page]?[host.id] != readID { return }
             problems[host.id] = settingsProblem(error)
         }
     }
 
     /// A completed sign-in can still be visible when this device or another signs out.
-    private func updateAccounts(_ rows: [HostProviderStatus], on host: SettingsHost, page: Page) {
-        accountReads[host.id]?[page] = nil
-        if page == .claude { claude[host.id] = rows } else { kestrel[host.id] = rows }
+    private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
+        accountRead[page]?[host.id] = nil
+        accounts[page, default: [:]][host.id] = rows
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],
            !rows.contains(where: { $0.id == provider && $0.isSignedIn }) {
             clearSignIn(on: host)
@@ -152,12 +158,11 @@ public final class ClientHostConfig {
     @discardableResult
     public func perform(_ request: RemoteHostConfigRequest, on host: SettingsHost) async -> RemoteHostConfigResult? {
         guard canEdit(host), let client = host.client, !forgotten.contains(host.id) else { return nil }
-        let accountPage: Page?
+        var accountPage: Page?
         if case .harnessAccount(let harness, _, _) = request {
-            guard let page = Page(rawValue: harness), page.isHarness, host.serves(RemoteProtocol.harnessAccountsCapability) else { return nil }
+            guard host.serves(RemoteProtocol.harnessAccountsCapability),
+                  let page = [Page.kestrel, .muse, .claude].first(where: { $0.harness == harness }) else { return nil }
             accountPage = page
-        } else {
-            accountPage = nil
         }
         let page: Page? = switch request {
         case .providerSignIn, .providerAccount(_, .add): .providers
@@ -178,7 +183,7 @@ public final class ClientHostConfig {
             // An answer already on the wire must not reopen a cancelled or replaced login.
             if case .signIn(let id, _) = request, signIns[host.id]?.id != id { return nil }
             if let accountPage, case .providers(let rows) = result {
-                updateAccounts(rows, on: host, page: accountPage)
+                updateAccounts(rows, page: accountPage, on: host)
                 return result
             }
             switch result {
@@ -189,7 +194,7 @@ public final class ClientHostConfig {
             case .signIn(let value):
                 if let page { loginPage[host.id] = page }
                 if case .harnessAccount(_, let provider, .signIn) = request { harnessLoginProvider[host.id] = provider }
-                if let page = loginPage[host.id], page.isHarness, value.phase == .done { accountReads[host.id]?[page] = nil }
+                if let login = loginPage[host.id], value.phase == .done { accountRead[login]?[host.id] = nil }
                 signIns[host.id] = value
             case .worktreeStorage, .mcpEntry, .subagent: break
             }
@@ -227,7 +232,12 @@ public final class ClientHostConfig {
                 return
             }
         }
-        if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
+        if page == .muse, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
+            // The device approval expired before the host reported a result. Release its
+            // pending login and let the client dismiss the system authentication sheet.
+            await cancelSignIn(on: host)
+            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = "Muse Code sign-in timed out. Try again." }
+        } else if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 
     /// Sends the code or address the person pasted for the sign-in under way.

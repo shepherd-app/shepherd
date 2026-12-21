@@ -58,6 +58,22 @@ struct ActivityHeadlineTests {
     /// The reported problem: an agent that writes little prose, thinking and running one command at a time, drew dozens of
     /// "Thought for 2s" and "Ran a command" pairs. It is one line now, with its thoughts counted and kept in order.
     /// Every platform's open line starts its rows with the boards' verbs, never the tool's name.
+    @Test func skillReadsKeepTheProtocolEnvelopeInsideDetails() {
+        let args = Self.json(["name": "bundled:taste"])
+        let running = NativeActivityCall(F.tool("read_skill", args: args, status: "running"))
+        #expect(nativeActivityBurst([running]).label == "Reading skill “taste”")
+        #expect(nativeActivityBurst([running]).meta.isEmpty)
+        let xml = #"<read-skill-result name="bundled:taste" status="error">unknown-skill</read-skill-result>"#
+        let failed = NativeActivityCall(F.tool("read_skill", args: "{}", output: xml, error: true))
+        let line = nativeActivityBurst([failed])
+        #expect(line.state == .failed && line.label == "Couldn’t read skill")
+        #expect(line.meta.contains("taste") && !line.meta.contains("read-skill-result"))
+        #expect(failed.output == xml)
+        let missing = NativeActivityCall(F.tool("read_skill", args: "{}", output: "unstructured output"))
+        #expect(nativeActivityBurst([missing]).label == "Read skill")
+        #expect(nativeActivityBurst([missing]).meta.isEmpty)
+    }
+
     @Test func rowsLeadWithTheBoardsVerbs() {
         #expect(NativeActivityCall(bash("ls", "a")).rowVerb == "Ran")
         #expect(NativeActivityCall(read("a.swift", "b")).rowVerb == "Read")

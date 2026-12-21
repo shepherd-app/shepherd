@@ -74,6 +74,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         } else { try PiHome.write(Data(), to: file, mode: 0o600) }
         if let data = try? Data(contentsOf: statsURL), let saved = try? JSONSerialization.jsonObject(with: data) as? Frame {
             stats = saved
+            if saved["contextModel"] as? String != model { stats["contextUsage"] = nil }
         }
         if FileManager.default.fileExists(atPath: binding.path) {
             let state = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: binding))
@@ -351,12 +352,15 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
             // The result's usage sums *all* requests. Context is the most recent
             // request instead, including cached input, not that cumulative bill.
+            stats["contextUsage"] = nil
+            stats["contextModel"] = model
             if let usage = event["modelUsage"] as? [String: Frame], usage.count == 1,
                let window = usage.values.first?["contextWindow"] as? Int, window > 0, let contextTokens {
                 stats["contextUsage"] = ["tokens": contextTokens, "contextWindow": window,
                                          "percent": 100 * Double(contextTokens) / Double(window)] as Frame
             }
             if let cost = event["total_cost_usd"] as? Double { stats["cost"] = (stats["cost"] as? Double ?? 0) + cost }
+            relay.emit(["type": "session_stats_changed"])
             finished = true
             try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
         default: break

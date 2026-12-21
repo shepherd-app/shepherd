@@ -30,7 +30,7 @@ public struct HarnessRelease: Identifiable, Sendable, Equatable, Decodable {
     let api: Int
     let archive, sha256: String
 
-    static func supports(_ id: String) -> Bool { id == "pi" || id == "kestrel" }
+    static func supports(_ id: String) -> Bool { id == "pi" || id == "kestrel" || id == "muse" }
 
     static func versionNumbers(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
@@ -82,7 +82,7 @@ struct HarnessCatalog: Decodable {
         var latest = [String: HarnessRelease]()
         var seen = Set<String>()
         for release in catalog.releases where release.api == 1 {
-            guard HarnessRelease.supports(release.id), let version = HarnessRelease.versionNumbers(release.version),
+            guard release.id != "muse", HarnessRelease.supports(release.id), let version = HarnessRelease.versionNumbers(release.version),
                   seen.insert("\(release.id)/\(release.version)").inserted,
                   (1...(256 << 20)).contains(release.bytes),
                   release.archive.wholeMatch(of: #/[a-zA-Z0-9][a-zA-Z0-9._-]{0,240}\.zip/#) != nil,
@@ -155,6 +155,13 @@ extension HarnessCatalog {
               parts.query == nil, parts.fragment == nil else { throw HarnessFailure.endpoint }
         return try await HarnessDownload.fetch(url, limit: limit, output: output)
     }
+
+    static func fetchMuse(_ url: URL, limit: Int) async throws -> Data {
+        guard url.absoluteString == "https://api.meta.ai/muse-code/channels/muse-stable" || MuseDistribution.validDownload(url)
+        else { throw MuseDistribution.Failure.release }
+        return try await HarnessDownload.fetch(url, limit: limit, output: nil)
+    }
+
 }
 
 private extension HarnessDownload {
@@ -165,7 +172,7 @@ private extension HarnessDownload {
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = output == nil ? 120 : 1800
+        config.timeoutIntervalForResource = output != nil ? 1800 : limit > 256 << 20 ? 900 : 120
         let (responses, result) = AsyncThrowingStream<Data, Error>.makeStream()
         let delegate = HarnessDownload(limit: limit, output: output, result: result)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)

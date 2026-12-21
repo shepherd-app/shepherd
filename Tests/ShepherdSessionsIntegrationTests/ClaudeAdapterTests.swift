@@ -93,9 +93,11 @@ struct ClaudeAdapterTests {
         fi
         touch sent
         echo '{"type":"system","subtype":"init","session_id":"12345678-1234-4123-8123-123456789101"}'
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call1","name":"Read","input":{"file_path":"docs/SKILL.md"}}]}}'
+        echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"Instructions"}]}}'
         echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"text_delta","text":"answer"}}}'
-        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}]}}'
-        echo '{"type":"result","is_error":false,"total_cost_usd":0.03,"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":5,"cache_read_input_tokens":4,"output_tokens":2}}}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":0.03,"modelUsage":{"sonnet":{"contextWindow":200000}},"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
         """#
         try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
         let args = ["--model", "sonnet", "--session", file.path, "--seed-history", seed.path,
@@ -116,7 +118,18 @@ struct ClaudeAdapterTests {
             #expect((stats["tokens"] as? [String: Int])?["total"] == 17 * turn)
             #expect(stats["cost"] as? Double == 0.03 * Double(turn))
             let lines = try Data(contentsOf: file).split(separator: 10)
-            #expect(lines.count == 1 + 2 * turn)
+            #expect(lines.count == 1 + 4 * turn)
+            let roles = results.compactMap { event -> String? in
+                guard event["type"] as? String == "message_end" else { return nil }
+                return (event["message"] as? [String: Any])?["role"] as? String
+            }
+            #expect(roles.suffix(3) == ["assistant", "toolResult", "assistant"])
+            let history = try lines.suffix(3).map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            #expect(history.compactMap { $0?["role"] as? String } == ["assistant", "toolResult", "assistant"])
+            #expect(results.contains { $0["type"] as? String == "session_stats_changed" })
+            let context = try #require(stats["contextUsage"] as? [String: Any])
+            #expect(context["tokens"] as? Int == 11)
+            #expect(context["contextWindow"] as? Int == 200000)
             #expect(String(decoding: try #require(lines.last), as: UTF8.self).contains("answer"))
         }
     }

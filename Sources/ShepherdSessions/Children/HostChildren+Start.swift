@@ -87,13 +87,16 @@ extension HostChildren {
             }
             do { _ = try KestrelLaunch.model(model, endpointProviders: kestrel.endpointProviders) }
             catch { throw Failure("\(origin) names \(name), but \(error)") }
+        case .muse:
+            guard let muse = configuration.launcher.muse else { throw Failure("Enable Muse Code to run a Muse helper.") }
+            try muse.check(model: model)
         case .pi:
             let models = host.piModels()
             guard models.contains(model) else {
                 throw Failure("Model \(name) isn't loaded. \(Self.modelNotFound(requested, models: models, origin: origin, where: "this Pi")) \(fix)")
             }
         default:
-            throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): helpers run on Pi, Kestrel or Claude Code.")
+            throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): this Shepherd can't start helpers on that harness.")
         }
         return (engine, model, thinking)
     }
@@ -265,6 +268,9 @@ extension HostChildren {
                 if run.engine == .claude {
                     let file = dir.appendingPathComponent("fork.json")
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept.map(HarnessHistory.readable)]), to: file, mode: 0o600)
+                } else if run.engine == .muse {
+                    let file = dir.appendingPathComponent("fork.json")
+                    try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept]), to: file, mode: 0o600)
                     seed = file
                 } else if run.engine == .kestrel {
                     seed = dir.appendingPathComponent("fork.jsonl")
@@ -275,8 +281,9 @@ extension HostChildren {
             } else if run.engine == .pi {
                 try ChildFork.writePiSession([], cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
             }
-            let wait = run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
-            let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(Self.askRule)\n"
+            let wait = run.engine != .muse && run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
+            let ask = run.engine == .muse ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : Self.askRule
+            let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(ask)\n"
             try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
             appendIndex(["kind": "child", "child": lock.withLock { descriptor(run) }])
             var receipt = try launch(run, message: queueInput?.text ?? run.task, cancellation: cancellation, seed: seed,
@@ -416,13 +423,15 @@ extension HostChildren {
                 registered = relayTools
             }
             let state = try command(run, "get_state", timeout: 20)
-            let catalog = try command(run, "get_available_models")
+            // Muse opens the selected model before answering get_state. Its tool modes are enforced at launch.
+            let catalog = run.engine == .muse ? nil : try command(run, "get_available_models")
+            let harness = run.engine == .claude ? "Claude Code" : run.engine == .muse ? "Muse Code" : run.engine == .kestrel ? "Kestrel" : "Pi"
             let (missing, expected): ([String], String) = lock.withLock {
-                (run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
+                (run.engine == .muse ? [] : run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
             if !missing.isEmpty, run.engine == .claude { throw Failure("Claude Code helper cannot use: \(missing.joined(separator: ", ")).") }
             if !missing.isEmpty {
-                throw Failure("Tools unavailable in child \(run.engine == .kestrel ? "Kestrel" : "Pi"): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
+                throw Failure("Tools unavailable in child \(harness): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
             }
             let stateModel = state?["model"] as? [String: Any]
             let listed = (catalog?["models"] as? [[String: Any]] ?? []).compactMap { model -> String? in
@@ -430,10 +439,13 @@ extension HostChildren {
                 return "\(provider)/\(id)"
             }
             let reported = stateModel.flatMap { model in (model["provider"] as? String).flatMap { p in (model["id"] as? String).map { "\(p)/\($0)" } } }
-            if reported != expected || !listed.contains(expected) {
+            if run.engine == .muse {
+                guard state?["sessionFile"] as? String == run.sessionFile else { throw Failure("Muse Code did not open the helper's isolated session.") }
+                guard reported == expected else { throw Failure("Muse Code did not open the requested helper model \(expected).") }
+            } else if reported != expected || !listed.contains(expected) {
                 if run.engine == .claude { throw Failure("Choose an available Claude Code model and sign in again.") }
-                let place = run.engine == .kestrel ? "the helper's Kestrel" : "the helper's Pi"
-                throw Failure("Model \(expected) is unavailable in isolated \(run.engine == .kestrel ? "Kestrel" : "Pi"). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
+                let place = "the helper's \(harness)"
+                throw Failure("Model \(expected) is unavailable in isolated \(harness). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
             }
             try lock.withLock {
                 try cancellation?.check()
@@ -500,6 +512,9 @@ extension HostChildren {
         try cancellation?.check()
         let transcript = run.engine == .kestrel ? run.dir.appendingPathComponent("session.harness-session").path : run.sessionFile
         guard FileManager.default.fileExists(atPath: transcript) else { throw Failure("Child transcript is missing") }
+        if run.engine == .muse, !FileManager.default.fileExists(atPath: run.dir.appendingPathComponent("sessions/session.msp.json").path) {
+            throw Failure("The Muse Code helper's session binding is missing. Start a new helper.")
+        }
         let starting = try lock.withLock {
             try cancellation?.check()
             guard current(run), runs[run.id] === run else { throw Failure("No active parent session") }

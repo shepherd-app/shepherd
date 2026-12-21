@@ -38,7 +38,7 @@ extension SettingsStore {
         case .experiments: experimentsValue
         case .fleet: if case .value(let text) = fleetValue { text } else { nil }
         case .pi: harnessValue("pi")
-        case .kestrel, .claude: harnessValue(page.rawValue)
+        case .kestrel, .muse, .claude: harnessValue(page.rawValue)
         case .general, .agents, .spaces, .git, .apps, .advanced: nil
         }
     }
@@ -50,6 +50,7 @@ extension SettingsStore {
             case .hooks: showsHooks
             case .pi: showsPi
             case .claude: showsHarnesses && harness("claude") != nil
+            case .muse: showsMuse
             case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
             default: true
             }
@@ -74,7 +75,7 @@ private struct SettingsList: View {
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
         let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
-                                       showsPi: store.showsPi).filter { $0.page != .claude || store.harness("claude") != nil }
+                                       showsPi: store.showsPi, showsMuse: store.showsMuse).filter { $0.page != .claude || store.harness("claude") != nil }
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {

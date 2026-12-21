@@ -105,6 +105,14 @@ extension RPCThreadState {
     /// while pi is idle; the answer is the dispatch (pi reports the compaction as events).
     func compact(instructions: String?, operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
         let text = instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if usesClaudeContext {
+            completion(.failure(code: "unsupported", message: "Claude Code manages compaction automatically."))
+            return
+        }
+        if usesMuseContext, text?.isEmpty == false {
+            completion(.failure(code: "unsupported", message: "Muse Code doesn’t support custom compaction instructions."))
+            return
+        }
         guard compactingRun == nil else {
             completion(.failure(code: "busy", message: "The agent is already compacting."))
             return
@@ -115,7 +123,7 @@ extension RPCThreadState {
             return
         }
         guard session.isAlive else {
-            completion(.failure(code: "dispatch_failed", message: "pi is not running."))
+            completion(.failure(code: "dispatch_failed", message: "The agent is not running."))
             return
         }
         session.request(.compact(customInstructions: text?.isEmpty == false ? text : nil), timeout: Self.compactTimeout) { [weak self] result in
@@ -131,17 +139,17 @@ extension RPCThreadState {
 
     // MARK: - The context
 
-    /// Rebuilds `context` from pi's stats and state, the estimate, and a running compaction.
+    /// Muse reports pressure directly. Pi supplies a reserve and a keep-recent policy instead.
     func updateContext() {
         let model = self.model
-        if settingsFor == nil || settingsFor?.model != model {
+        if !nativeContextPolicy && (settingsFor == nil || settingsFor?.model != model) {
             settingsFor = (model, compactionSettings(model))
         }
-        let settings = settingsFor?.value ?? PiCompactionSettings()
+        let settings = nativeContextPolicy ? nil : settingsFor?.value
         let window = stats?.contextWindow
         let tokens = stats?.contextTokens
         var estimateAfter: Int?
-        if tokens == nil, let estimate, estimate.summaryEntryID != nil {
+        if !nativeContextPolicy, tokens == nil, let estimate, estimate.summaryEntryID != nil {
             // Until pi's next reply: pi's own estimate after the compaction, else ours.
             estimateAfter = compactionNotes.last(where: { $0.summary == estimate.summary })?.after
                 ?? (estimate.total > 0 ? estimate.total : nil)
@@ -150,11 +158,13 @@ extension RPCThreadState {
         let scaled = estimate.flatMap { Self.scaled($0, to: total) }
         let split = scaled?.split
         let largest = scaled?.largest ?? []
-        let auto = autoCompaction ?? settings.enabled
+        let auto = nativeContextPolicy ? nil : (autoCompaction ?? settings?.enabled)
         let next = NativeThreadContext(
             tokens: tokens, window: window,
-            autoCompactAt: auto ? window.map { max(0, $0 - settings.reserveTokens) } : nil,
-            autoCompact: auto, keepRecent: settings.keepRecentTokens, estimate: estimateAfter,
+            autoCompactAt: auto == true ? settings.flatMap { policy in window.map { max(0, $0 - policy.reserveTokens) } } : nil,
+            autoCompact: auto, keepRecent: settings?.keepRecentTokens,
+            pressure: contextPressure, supportsCompactInstructions: nativeContextPolicy ? false : nil,
+            supportsManualCompaction: usesClaudeContext ? false : nil, estimate: estimateAfter,
             before: estimate?.before, split: split, largest: largest, compacting: compactingRun,
             summaryEntryID: estimate?.summaryEntryID)
         if next != context { context = next }

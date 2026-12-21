@@ -3,6 +3,11 @@ import ShepherdUI
 import SwiftUI
 
 extension HarnessInstallState {
+    func detail(for id: String) -> String {
+        if id == "muse", version == nil, !busy { return "Download directly from Meta" }
+        return downloadDetail
+    }
+
     /// A catalog size describes the offered download, not a different version on disk.
     var downloadDetail: String {
         if let version, version != available { return version }
@@ -24,12 +29,12 @@ struct HarnessInstallationCard: View {
         let state = manager.state(id)
         if let row = settings.harnessRows.first(where: { $0.id == id }) {
             SettingsGroup(title: "") {
-                SettingsRow(title: row.name, subtitle: state.version.map { "\($0) installed on this Mac" } ?? state.downloadDetail, problem: state.error) {
+                SettingsRow(title: row.name, subtitle: state.version.map { "\($0) installed on this Mac" } ?? state.detail(for: id), problem: state.error) {
                     HStack(spacing: SH.Space.m) {
                         if state.busy { SHBusyLabel("Managing \(row.name)…") }
                         if state.version != nil {
                             SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { settings.harnesses[id] = $0 }))
-                        } else if state.available != nil {
+                        } else if manager.canInstall(id) {
                             Button("Install") { manager.install(id) }
                                 .buttonStyle(.sh(.bold, size: .s)).accessibilityLabel("Install \(row.name)")
                         } else if !state.busy {

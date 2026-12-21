@@ -111,6 +111,7 @@ public struct ClaudeHarness: AgentHarness {
             env[GoalExtension.environmentKey] = nil
             if launch.threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
         }
+        env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
         env[SessionServer.harnessSessionKey] = session
         return SessionCommand(argv: args, env: env)

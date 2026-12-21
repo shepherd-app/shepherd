@@ -557,6 +557,13 @@ public struct NativeCheckpointRecovery: Codable, Hashable, Sendable {
     public init(version: Int = 1, checkpoint: NativeRecoveryCheckpoint? = nil, refusal: String? = nil) {
         self.version = version; self.checkpoint = checkpoint; self.refusal = refusal
     }
+    /// A refusal always wins, even if an adapter also returned a stale checkpoint.
+    public var usableCheckpoint: NativeRecoveryCheckpoint? {
+        guard version == 1, refusal == nil, let checkpoint,
+              !checkpoint.token.isEmpty, !checkpoint.failedEntryID.isEmpty else { return nil }
+        return checkpoint
+    }
+
     public var refusalMessage: String? {
         guard let refusal else { return nil }
         switch refusal {
@@ -621,6 +628,14 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     public var retry: NativeThreadRetry?
     /// Exact engine checkpoint or an explicit refusal. Absent on unsupported engines/hosts.
     public var checkpointRecovery: NativeCheckpointRecovery?
+
+    /// The same eligibility for a reply, a notification and an account-switch continuation.
+    public var continuationCheckpoint: NativeRecoveryCheckpoint? {
+        guard !running, initializing != true, startProblem == nil, retry == nil,
+              dialogs.isEmpty, queue?.items.isEmpty != false, supportedActions.contains("checkpointRecovery") else { return nil }
+        return checkpointRecovery?.usableCheckpoint
+    }
+
     /// The agent's pi stopped, before it served this thread or on its own after, and why. The host keeps the agent and answers with only this until pi starts again: no
     /// history, no actions. nil otherwise, and from older hosts.
     public var startProblem: NativeStartProblem?

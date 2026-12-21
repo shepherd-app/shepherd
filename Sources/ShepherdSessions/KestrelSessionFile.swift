@@ -136,13 +136,13 @@ public enum KestrelSessionFile {
     /// A page of the transcript for a client's Copy Transcript (`NativeThreadRequest.transcriptSnapshot`), as
     /// `PiSessionFile.transcriptSnapshot` pages a pi thread's.
     static func transcriptSnapshot(sessionID: String, cwd: String, home: URL, beforeEntryID: String?) -> NativeThreadResult {
-        transcriptSnapshot(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, beforeEntryID: beforeEntryID)
+        transcriptSnapshot(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, beforeEntryID: beforeEntryID)
     }
 
-    static func transcriptSnapshot(file: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
+    static func transcriptSnapshot(transcript: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
         var snapshot = PiSessionPreview.empty(sessionID: sessionID, model: nil, thinking: nil)
         snapshot.supportedActions = []
-        guard let url = file else {
+        guard let url = transcript else {
             return beforeEntryID == nil ? .snapshot(value: snapshot)
                 : .failure(code: "stale_cursor", message: "The saved transcript changed. Try copying it again.")
         }

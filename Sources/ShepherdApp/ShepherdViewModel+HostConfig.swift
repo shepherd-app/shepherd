@@ -90,6 +90,7 @@ extension HostStores {
         case .harnessAccount("claude", let provider, let action):
             return try await claude.perform(action, provider: provider, runs: remoteSignIns)
         case .harnessAccount(let harness, let provider, let action):
+            if harness == "muse" { return try await muse.perform(action, provider: provider, runs: remoteSignIns) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return try await kestrel.perform(action, provider: provider, runs: remoteSignIns)
         case .providerKey(let provider, let key):

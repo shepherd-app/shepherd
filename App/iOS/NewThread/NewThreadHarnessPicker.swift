@@ -39,9 +39,9 @@ struct HarnessModelField: View {
 
     private func openSettings(_ engine: AgentEngine) {
         presented = false
-        let page = SettingsPage.accounts(for: engine)
-        if inColumn { navigator.settingsSelection.page = page }
-        else { navigator.open(.settings(page.route)) }
+        let page = SettingsPage.harness(engine)
+        if inColumn, page != .muse || hostID == nil { navigator.settingsSelection.page = page }
+        else { navigator.open(.settings(page.route(host: hostID))) }
     }
 
     var body: some View {
@@ -171,7 +171,7 @@ final class MobileHarnessPicker {
             signIn = nil
         } else {
             empty = nil
-            if case .harness = tab, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, engine != .muse, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }

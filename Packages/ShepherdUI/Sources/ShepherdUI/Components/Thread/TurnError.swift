@@ -273,9 +273,9 @@ public struct SHTurnError: View {
         let size = SHTurnErrorMetrics.messageSize
         return HStack(spacing: SHTurnErrorMetrics.touchActionGap) {
             if let retry {
-                Button(action: retry) { Text("Retry").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
+                Button(action: retry) { Text("Continue").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
                     .buttonStyle(.plain)
-                    .shHelp("Retry this turn")
+                    .shHelp("Continue this reply")
                     .shTransition(.content)
             }
             if let signIn {

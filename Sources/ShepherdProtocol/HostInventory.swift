@@ -298,7 +298,7 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
 /// One limit window of a provider's usage: "Week", 84% used, resetting then (seconds since 1970).
 public struct HostUsageWindow: Codable, Hashable, Sendable {
     public var name: String
-    /// 0–100.
+    /// May exceed 100 when the provider reports overage.
     public var usedPercent: Double
     public var resetsAt: Double?
 

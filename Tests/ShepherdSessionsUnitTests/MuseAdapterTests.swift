@@ -1,0 +1,349 @@
+import Foundation
+import Testing
+import ShepherdRemote
+import ShepherdProtocol
+@testable import ShepherdSessions
+
+/// Reduced MSP v1 fixtures from the SDK's approval-round-trip and cancel-mid-turn transcripts.
+/// No CLI, environment lookup, credentials or service are involved.
+@Suite("Muse Code session protocol")
+struct MuseAdapterTests {
+    final class Fixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("muse-\(UUID())")
+        var host = [MuseFrame]()
+        var server = [MuseFrame]()
+        var environment: [String: String] {
+            ["SHEPHERD_MUSE_HOME": directory.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse",
+             "SHEPHERD_MUSE_SESSION": "thread", "SHEPHERD_MUSE_MODEL": "spark", "SHEPHERD_MUSE_THINKING": "high"]
+        }
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func open(_ extra: [String: String] = [:]) throws -> MuseBridge {
+            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+            let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
+                                        server: { [unowned self] in server.append($0) })
+            try bridge.initialize()
+            try bridge.receiveHost(["id": "state", "type": "get_state"])
+            try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
+                                                          "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
+            try bridge.receiveServer(["id": 2, "result": ["session": ["sessionId": "native", "modelId": "spark"]]])
+            return bridge
+        }
+
+        func params(_ method: String) throws -> MuseFrame {
+            try #require(server.last { $0["method"] as? String == method }?["params"] as? MuseFrame)
+        }
+    }
+
+    @Test func standaloneKeyCannotSilentlyReplaceSubscription() throws {
+        for state in ["loggedOut", "apiKey", "accountLogin"] {
+            let fixture = Fixture()
+            var env = fixture.environment
+            env["SHEPHERD_MUSE_REQUIRE_LOGIN"] = "1"
+            let bridge = try MuseBridge(configuration: MuseConfiguration(environment: env, cwd: "/fixture"),
+                                        host: { _ in }, server: { fixture.server.append($0) })
+            try bridge.initialize()
+            try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
+                                                          "experimentalApi": true] as MuseFrame])
+            #expect(fixture.server.last?["method"] as? String == "account/read")
+            let result: MuseFrame = ["id": 2, "result": ["state": state]]
+            if state == "accountLogin" {
+                try bridge.receiveServer(result)
+            } else {
+                #expect(throws: MuseFailure.self) { try bridge.receiveServer(result) }
+            }
+            #expect(fixture.server.contains { $0["method"] as? String == "session/start" } == (state == "accountLogin"))
+        }
+    }
+
+    @Test func shepherdSkillPicksUseTheSelectedFileNotMuseNames() throws {
+        let fixture = Fixture()
+        let roots = ["project", "installed"].map { fixture.directory.appendingPathComponent($0) }
+        for root in roots {
+            let folder = root.appendingPathComponent("taste")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("---\nname: taste\ndescription: Design review\ndisable-model-invocation: true\n---\nFrom \(root.lastPathComponent)".utf8)
+                .write(to: folder.appendingPathComponent("SKILL.md"))
+        }
+        let env = ["SHEPHERD_MUSE_SKILLS": String(decoding: try JSONEncoder().encode(roots.map(\.path)), as: UTF8.self)]
+        let bridge = try fixture.open(env)
+        #expect(bridge.configuration.config["developerPrompt"] == nil)
+        try bridge.receiveHost(["type": "get_commands", "id": "skills"])
+        let data = try #require(fixture.host.last?["data"] as? MuseFrame)
+        let commands = try #require(data["commands"] as? [MuseFrame])
+        #expect(commands.compactMap { $0["name"] as? String } == ["skill:taste"])
+        #expect(commands.first?["source"] as? String == "skill")
+        let message = "/skill:taste Review $taste and `$taste` $HOME"
+        try bridge.receiveHost(["type": "prompt", "message": message, "id": "prompt"])
+        let config = try #require(bridge.configuration.skillConfig)
+        let account = MuseHarness.environment(home: fixture.directory, inherited: ["CODEX_HOME": "/personal"])
+        let child = bridge.configuration.childEnvironment(account)
+        #expect(child["XDG_CONFIG_HOME"] == fixture.directory.appendingPathComponent("config").path)
+        #expect(child["MUSE_HOME"] == fixture.directory.path)
+        #expect(child["CODEX_HOME"] == config.path)
+        let root = config.appendingPathComponent("skills")
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(files.count == 1)
+        let selector = try #require(files.first)
+        let manifest = try String(contentsOf: root.appendingPathComponent("\(selector)/SKILL.md"), encoding: .utf8)
+        #expect(manifest.contains("From project"))
+        #expect(!manifest.contains("From installed"))
+        #expect(fixture.server.last?["method"] as? String == "skill/list")
+        let requestID = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": requestID, "result": ["skills": [["selector": selector, "source": "user"]]]])
+        let params = try fixture.params("turn/start")
+        let input = try #require(params["input"] as? [MuseFrame])
+        #expect(params["displayText"] as? String == message)
+        #expect(input.first?["type"] as? String == "skill")
+        #expect(input.first?["selector"] as? String == selector)
+        #expect(input.count == 1)
+        #expect(input.first?["arguments"] as? String == "Review and `$taste` $HOME")
+        let command = try #require(params["commandId"] as? String)
+        try bridge.event("item/completed", ["item": ["itemId": "u", "kind": "userMessage", "text": message, "commandId": command]])
+        let saved = try bridge.history.page([:])
+        let item = try #require((saved["messages"] as? [MuseFrame])?.first)
+        let text = try #require((item["content"] as? [MuseFrame])?.first?["text"] as? String)
+        let card = try #require(NativeSentCommand.parse(text, typed: message))
+        #expect(card.name == "taste")
+        #expect(card.words == "Review and `$taste` $HOME")
+        #expect(card.text.contains("From project"))
+        try FileManager.default.removeItem(at: roots[0])
+        try bridge.receiveHost(["type": "refresh_skills", "id": "refresh"])
+        #expect((fixture.host.last?["data"] as? MuseFrame)?["changed"] as? Bool == true)
+        #expect(try MuseSkills(roots).selection("$taste", in: config)?.transcript.contains("From installed") == true)
+        try FileManager.default.removeItem(at: roots[1])
+        #expect(try MuseSkills(roots).selection("$taste", in: config) == nil)
+    }
+
+    @Test func missingMuseRegistrationDoesNotSendPastedInstructions() throws {
+        let fixture = Fixture()
+        let folder = fixture.directory.appendingPathComponent("frontend-design")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("Design instructions".utf8).write(to: folder.appendingPathComponent("SKILL.md"))
+        let roots = try JSONEncoder().encode([fixture.directory.path])
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SKILLS": String(decoding: roots, as: UTF8.self)])
+        try bridge.receiveHost(["type": "prompt", "message": "/skill:frontend-design use that skill", "id": "prompt"])
+        let request = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": request, "result": ["skills": [["selector": "frontend-design", "source": "bundled"]]]])
+        #expect(fixture.host.last?["success"] as? Bool == false)
+        #expect(!fixture.server.contains { $0["method"] as? String == "turn/start" })
+    }
+
+    @Test func privateLaunch() throws {
+        let fixture = Fixture()
+        var env = fixture.environment
+        env["SHEPHERD_MUSE_MCP"] = #"[{"name":"fixture","transport":"stdio","command":"example"}]"#
+        env["XDG_CONFIG_HOME"] = "/fixture/config"
+        env["OTHER_API_KEY"] = "unrelated"
+        env["META_API_KEY"] = "fixture"
+        let bridge = try fixture.open(env)
+        let start = try fixture.params("session/start")
+        let config = try #require(start["config"] as? MuseFrame)
+        let servers = try #require(config["mcpServers"] as? [String: MuseFrame])
+        #expect(servers["fixture"]?["transport"] as? String == "stdio")
+        #expect(start["approvalMode"] as? String == "promptUnmatched")
+        #expect(!fixture.server.contains { $0["method"] as? String == "usage/read" })
+        let child = bridge.configuration.childEnvironment(env)
+        #expect(child["META_API_KEY"] == "fixture")
+        #expect(child["XDG_CONFIG_HOME"] == "/fixture/config")
+        #expect(child["MUSE_SHELL_DROP_META_API_KEY"] == "1")
+        #expect(child["OTHER_API_KEY"] == nil && !child.keys.contains { $0.hasPrefix("SHEPHERD_") })
+        env["SHEPHERD_MUSE_READ_ONLY"] = "1"
+        let readOnly = try MuseConfiguration(environment: env)
+        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"])
+        #expect(readOnly.config["mcpServers"] == nil)
+    }
+
+    @Test func measuredContextAndCompactionDoNotUsePiPolicy() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("session/contextUsage", ["usedTokens": 700, "windowTokens": 1000, "pressure": "blocked"])
+        #expect(fixture.host.last?["type"] as? String == "session_stats_changed")
+        #expect((bridge.stats["contextUsage"] as? MuseFrame)?["pressure"] as? String == "blocked")
+        try bridge.event("item/completed", ["item": ["kind": "compaction", "itemId": "c1",
+            "trigger": "manual", "status": "completed", "outcome": "compacted", "tokensBefore": 700,
+            "tokensAfter": 200, "text": "Brief"] as MuseFrame])
+        #expect(fixture.host.last?["reason"] as? String == "manual")
+        let after = try #require(bridge.stats["contextUsage"] as? MuseFrame)
+        #expect(after["percent"] as? Double == 20 && after["pressure"] == nil)
+        try bridge.event("session/contextUsage", ["usedTokens": 220, "pressure": "normal"])
+        let usage = try #require(bridge.stats["contextUsage"] as? MuseFrame)
+        #expect(usage["tokens"] as? Int == 220 && usage["contextWindow"] == nil)
+        try bridge.changeContextModel("new-model")
+        #expect(bridge.stats["contextUsage"] == nil)
+    }
+
+    @Test func streamAndReopen() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let state = try #require(fixture.host.first?["data"] as? MuseFrame)
+        #expect(state["sessionId"] as? String == "thread")
+        #expect((state["model"] as? MuseFrame)?["provider"] as? String == "meta")
+        #expect(fixture.server.last?["method"] as? String == "usage/read")
+        try bridge.receiveHost(["type": "prompt", "message": "hello", "id": "prompt"])
+        let params = try fixture.params("turn/start")
+        let command = try #require(params["commandId"] as? String)
+        #expect((UUID(uuidString: command)?.uuid.6 ?? 0) >> 4 == 7)
+        #expect(params["reasoningEffort"] as? String == "high")
+        try bridge.receiveServer(["id": 4, "result": ["status": "accepted", "turnId": "t", "disposition": "started"]])
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.event("item/completed", ["item": ["itemId": "u", "kind": "userMessage", "text": "hello", "commandId": command]])
+        try bridge.event("item/started", ["item": ["itemId": "a", "kind": "agentMessage"]])
+        try bridge.event("item/delta", ["itemId": "a", "delta": "hi"])
+        let delta = try #require(fixture.host.last?["assistantMessageEvent"] as? MuseFrame)
+        #expect(delta["delta"] as? String == "hi")
+        try bridge.event("item/completed", ["item": ["itemId": "a", "kind": "agentMessage", "text": "hi!"]])
+        try bridge.event("session/contextUsage", ["usedTokens": 100, "windowTokens": 1000])
+        #expect((bridge.stats["contextUsage"] as? MuseFrame)?["percent"] as? Double == 10)
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "completed"])
+        #expect(fixture.host.last?["type"] as? String == "agent_settled")
+        let resumed = try fixture.open()
+        let resume = try fixture.params("session/resume")
+        #expect(resume["sessionId"] as? String == "native")
+        let page = try resumed.history.page(["maxBytes": 1])
+        #expect(page["next"] as? String == "1")
+        let tail = try resumed.history.page(["after": "1"])
+        let messages = try #require(tail["messages"] as? [MuseFrame])
+        #expect(messages.count == 1)
+        #expect((messages.first?["content"] as? [MuseFrame])?.first?["text"] as? String == "hi!")
+    }
+
+    @Test func approvalIsNotAReceipt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let approval: MuseFrame = ["approvalId": "a", "toolName": "write_file", "rawArgs": "{}",
+                                   "currentRequirementId": ["approvalId": "a", "sourceIndex": 0] as MuseFrame,
+                                   "availableChoices": [["choiceId": "once", "decision": "approved", "scope": "once"],
+                                                        ["choiceId": "always", "decision": "approvedForSession", "scope": "session"],
+                                                        ["choiceId": "no", "decision": "abort"]]]
+        try bridge.event("approval/requested", approval)
+        try bridge.receiveServer(["id": 1, "method": "approval/request", "params": approval])
+        #expect(fixture.host.filter { $0["type"] as? String == "extension_ui_request" }.count == 1)
+        #expect(fixture.server.last?["result"] is MuseFrame)
+        #expect(!fixture.server.contains { $0["method"] as? String == "approval/decide" })
+        let dialog = try #require(fixture.host.last?["id"] as? String)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "cancelled": true])
+        var decision = try fixture.params("approval/decide")
+        #expect(decision["choiceId"] as? String == "no")
+        var next = approval
+        next["currentRequirementId"] = ["approvalId": "a", "sourceIndex": 1] as MuseFrame
+        try bridge.event("approval/updated", next)
+        let newDialog = try #require(fixture.host.last?["id"] as? String)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "value": "Allow once"])
+        #expect(fixture.server.filter { $0["method"] as? String == "approval/decide" }.count == 1)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": newDialog, "value": "Allow once"])
+        decision = try fixture.params("approval/decide")
+        #expect(decision["choiceId"] as? String == "once")
+        #expect((decision["requirementId"] as? MuseFrame)?["sourceIndex"] as? Int == 1)
+    }
+
+    @Test func handoffIsDataAndNeverAnAutomaticTurn() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try Data(#"{"messages":[{"role":"user","content":"prior text","timestamp":123}]}"#.utf8).write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        #expect(!fixture.server.contains { $0["method"] as? String == "turn/start" })
+        let start = try fixture.params("session/start")
+        #expect((start["config"] as? MuseFrame)?["developerPrompt"] == nil)
+        try bridge.receiveHost(["type": "prompt", "message": "continue"])
+        let turn = try fixture.params("turn/start")
+        let input = try #require(turn["input"] as? [MuseFrame])
+        #expect((input.first?["text"] as? String)?.contains("prior text") == true)
+        #expect(turn["displayText"] as? String == "continue")
+        try bridge.event("item/completed", ["item": ["itemId": "u", "kind": "userMessage", "text": "continue"]])
+        let resumed = try fixture.open()
+        #expect(resumed.history.handoff == nil)
+        let page = try resumed.history.page([:])
+        #expect((page["messages"] as? [MuseFrame])?.count == 2)
+    }
+
+    @Test func skillActivityStaysBeforeTheFinalReplyInLiveAndSavedHistory() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.event("item/completed", ["item": ["kind": "reasoning", "text": "Check skills", "itemId": "r"]])
+        let tool: MuseFrame = ["kind": "toolCall", "itemId": "s", "tool": "read_skill", "callId": "read",
+                               "visibleOutput": #"<read-skill-result name="bundled:taste" status="ok">"#, "status": "completed"]
+        try bridge.event("item/completed", ["item": tool])
+        try bridge.event("item/completed", ["item": ["kind": "agentMessage", "text": "Here it is.", "itemId": "a"]])
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "completed"])
+        let live = fixture.host.filter { $0["type"] as? String == "message_end" }.compactMap { $0["message"] as? MuseFrame }
+        let saved = try #require(bridge.history.page([:])["messages"] as? [MuseFrame])
+        for frames in [live, saved] {
+            let messages = try JSONDecoder().decode([RPCMessage].self, from: JSONSerialization.data(withJSONObject: frames))
+            #expect(messages.compactMap(\.toolCallId) == ["read"])
+            let rows = RPCThreadState.projectHistory(messages)
+            let presentation = nativeTurnPresentation(rows, live: false)
+            guard presentation.items.count == 2, case .activity(_, let bursts) = presentation.items.first,
+                  case .prose(_, "Here it is.", _) = presentation.items.last else {
+                Issue.record("Expected activity followed by the final reply")
+                continue
+            }
+            #expect(bursts.first?.label == "Read skill “taste”")
+            #expect(bursts.first?.meta.contains("<read-skill") == false)
+            #expect(bursts.first?.calls.first?.output.contains("read-skill-result") == true)
+        }
+    }
+
+    @Test func toolResultAndUserQuestion() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "shell", "callId": "call", "args": #"{"command":"example"}"#]
+        try bridge.event("item/started", ["item": item])
+        #expect(fixture.host.last?["type"] as? String == "tool_execution_start")
+        try bridge.event("item/delta", ["itemId": "tool", "field": "output", "delta": "text"])
+        #expect(fixture.host.last?["type"] as? String == "tool_execution_update")
+        item["visibleOutput"] = "text"
+        item["status"] = "completed"
+        try bridge.event("item/completed", ["item": item])
+        #expect(fixture.host.dropLast().last?["type"] as? String == "tool_execution_end")
+        #expect(fixture.host.last?["type"] as? String == "message_end")
+        let result = try #require(fixture.host.last?["message"] as? MuseFrame)
+        #expect(result["role"] as? String == "toolResult")
+        #expect(result["toolCallId"] as? String == "call")
+        let question: MuseFrame = ["id": "q", "question": "Which?", "options": [["label": "One"], ["label": "Two"]]]
+        try bridge.event("userInput/requested", ["userInputId": "ask", "questions": [question]])
+        let dialog = try #require(fixture.host.last?["id"] as? String)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "value": "Two"])
+        let reply = try fixture.params("userInput/answer")
+        #expect((reply["answers"] as? [MuseFrame])?.first?["selectedLabel"] as? String == "Two")
+    }
+
+    @Test func failedPromptDoesNotLeakDiagnosticsOrSwitchModels() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "unavailable"])
+        let error: MuseFrame = ["message": "private diagnostic", "data": ["kind": "commandRejected"]]
+        try bridge.receiveServer(["id": 4, "error": error])
+        #expect(bridge.model == "spark")
+        #expect(fixture.host.last?["success"] as? Bool == false)
+        #expect(fixture.host.last?["error"] as? String == "Muse Code rejected the request.")
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "failed", "error": ["kind": "authRequired"]])
+        let message = fixture.host.compactMap { $0["message"] as? MuseFrame }.last
+        #expect(message?["stopReason"] as? String == "error")
+        #expect((message?["errorMessage"] as? String)?.contains("Sign in") == true)
+        #expect(fixture.host.last?["type"] as? String == "agent_settled")
+    }
+
+    @Test func cancelAndSwitchModel() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.receiveHost(["type": "prompt", "message": "change", "streamingBehavior": "steer"])
+        let steer = try fixture.params("turn/steer")
+        #expect(steer["expectedTurnId"] as? String == "t")
+        try bridge.receiveHost(["type": "abort"])
+        let stop = try fixture.params("turn/interrupt")
+        #expect(stop["turnId"] as? String == "t")
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "cancelled"])
+        #expect(bridge.turn == nil)
+        let message = fixture.host.compactMap { $0["message"] as? MuseFrame }.last
+        #expect(message?["stopReason"] as? String == "aborted")
+        try bridge.receiveHost(["type": "set_model", "provider": "meta", "modelId": "new"])
+        #expect(bridge.model == "spark")
+        try bridge.receiveServer(["id": 6, "result": ["status": "accepted"]])
+        #expect(bridge.model == "new")
+    }
+}

@@ -59,10 +59,10 @@ struct ThreadComposer: View {
     /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
     private var pickerPopover: Bool { navigator.layout == .pad }
 
-    /// The harness’s Settings page, from the picker's "Sign in to another provider" or an empty harness.
+    /// Open the harness's own settings from its picker.
     private func openHarnessSettings(_ engine: AgentEngine) {
         presentation.choosingModel = false
-        navigator.open(.settings(SettingsPage.accounts(for: engine).route))
+        navigator.open(.settings(SettingsPage.harness(engine).route(host: ref.host)))
     }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 

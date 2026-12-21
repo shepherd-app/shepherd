@@ -16,6 +16,7 @@ struct HostStores {
     let yourPi: YourPiModel
     let remoteSignIns: RemoteSignIns
     var kestrel = KestrelAccountStore.app()
+    var muse = MuseAccountStore.app()
     var claude = ClaudeAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
@@ -30,6 +31,10 @@ struct HostStores {
         }
         claude.didChange = { [weak server] in
             server?.invalidateHarnessModels(.claude)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        muse.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.muse)
             server?.settingsChanged(.harnessAccounts)
         }
         server.onRemoteHostInventory = { request, completion in
@@ -73,6 +78,7 @@ struct HostStores {
                 return
             }
             guard agent?.runsOnPi != false else { return }
+            guard agent?.engine != .muse else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }
@@ -94,9 +100,9 @@ struct HostStores {
             let store = subagentDefinitions.store
             let opened = try await Task.detached(priority: .userInitiated) { try store.open(file) }.value
             return .subagent(HostSubagentProfileText(file: opened.file, text: opened.text, fingerprint: opened.fingerprint))
-        case .harnessAccounts("claude"):
-            return .providers(await claude.inventory())
         case .harnessAccounts(let harness):
+            if harness == "claude" { return .providers(await claude.inventory()) }
+            if harness == "muse" { return .providers(await muse.inventory()) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return .providers(await kestrel.inventory())
         case .providers:
@@ -135,6 +141,7 @@ struct HostStores {
             let methods = piAuth.providers?.first { $0.id == row.id }
                 ?? (piAuth.providers == nil ? nil : HostProviderSignIn(id: row.id, name: row.name))
             var status = HostInventoryMapping.provider(row, signIn: methods)
+            status.usageObservedAt = usage[row.id] == nil ? nil : piAuth.usageReadAt?.timeIntervalSince1970
             status.usage = usage[row.id].map { $0.map { HostUsageWindow(name: $0.name, usedPercent: $0.usedPercent,
                                                                        resetsAt: $0.resetsAt?.timeIntervalSince1970) } }
             status.balance = balances[row.id].map { HostBalance(amount: $0.amount, currency: $0.currency, label: $0.label) }

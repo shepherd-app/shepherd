@@ -105,7 +105,9 @@ struct OnboardingView: View {
                 case .harnesses:
                     if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
-                    if let id = model.signInHarness, id == "kestrel" || id == "claude" { harnessSignIn(AgentEngine(rawValue: id)) }
+                    if model.signInHarness == "claude" { harnessSignIn(.claude) }
+                    else if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
                     else { signIn }
                 case .space: space
                 case .fleet: fleet
@@ -191,10 +193,7 @@ struct OnboardingView: View {
 
     private var installing: Bool {
         guard let manager = vm.settings.harnessManager else { return false }
-        return vm.settings.harnessRows.contains { row in
-            let state = (row.id == "claude" ? HarnessManager.claudeManager : manager).state(row.id)
-            return state.busy && state.version == nil
-        }
+        return vm.settings.harnessRows.contains { manager.state($0.id).busy && manager.state($0.id).version == nil }
     }
 
     private var skipTitle: String? {
@@ -249,7 +248,9 @@ struct OnboardingView: View {
 
     private func startThread() {
         guard let id = model.addedSpace else { return }
-        let prompt = model.prompt, harness = model.signInHarness
+        let prompt = model.prompt
+        // Let bundled Pi use its normal model defaults, not the first model in the catalog.
+        let harness = model.signInHarness == "pi" && vm.settings.harnessManager?.managesPi == false ? nil : model.signInHarness
         finish()
         vm.openNewThread(in: id)
         vm.newThread.startFromSetup(prompt, harness: harness, vm: vm)
@@ -303,14 +304,14 @@ struct OnboardingView: View {
     }
 
     private func harnesses(_ manager: HarnessManager) -> some View {
-        let lead = "Install one or more on this Mac. You can change this later in Settings."
+        let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta or Claude Code from Anthropic."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(vm.settings.harnessRows, id: \.id) { row in
-                        let installer = row.id == "claude" ? HarnessManager.claudeManager : manager
-                        let state = installer.state(row.id)
+                        let state = manager.state(row.id)
                         if row.id != "pi" {
                             Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
                         }
@@ -320,18 +321,20 @@ struct OnboardingView: View {
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                                Text(state.downloadDetail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                Text(manager.manages(row.id) ? state.detail(for: row.id) : "Built in").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             }
                             Spacer(minLength: SH.Space.m)
-                            if state.version != nil {
+                            if !manager.manages(row.id) {
+                                SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
+                            } else if state.version != nil {
                                 Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
                             } else if state.busy {
                                 SHBusyLabel("Preparing \(row.name)…")
-                            } else if state.available == nil {
-                                Button("Try again") { installer.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                            } else if !manager.canInstall(row.id) {
+                                Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Check for \(row.name) again")
                             } else {
-                                Button("Install") { installer.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Install \(row.name)")
                             }
                         }.padding(.vertical, SH.Space.l)
@@ -341,10 +344,7 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
         }
-        .task {
-            manager.refresh()
-            if manager !== HarnessManager.claudeManager { HarnessManager.claudeManager.refresh() }
-        }
+        .task { manager.refresh() }
     }
 
     private var providers: [(id: String, title: String, detail: String)] {
@@ -374,11 +374,12 @@ struct OnboardingView: View {
                                 if row.isSignedIn {
                                     Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                                 } else {
-                                    Button("Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    Button(engine == .muse ? "Sign in with Meta" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                         .accessibilityLabel("Sign in to \(row.name)")
                                 }
                             }
                         }
+                        if engine == .muse { SettingsNote(text: MuseAccount(host: "this Mac").sharing) }
                         let keys = rows.filter { $0.badge == "API key" }
                         if !keys.isEmpty {
                             OnboardingRow(title: "Use an API key") {

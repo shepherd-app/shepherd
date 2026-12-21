@@ -1,11 +1,22 @@
 import Foundation
 import Testing
 import ShepherdProtocol
+import ShepherdCore
 @testable import ShepherdRemote
 
 /// What the Can't start banner says for a pi that stopped, before it served and on its own after.
 @Suite("Start problem copy")
 struct NativeStartPresentationTests {
+    @Test func startupExitUsesTheThreadsHarness() throws {
+        let problem = NativeStartProblem(kind: .exited, exitCode: 69)
+        let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true,
+                                                   live: true, host: "orbit", engine: .muse))
+        #expect(banner.title == "Muse Code exited while starting (code 69).")
+        #expect(banner.actions == [.retry])
+        #expect(problem.title(for: .kestrel) == "Kestrel exited while starting (code 69).")
+        #expect(problem.title(for: nil) == "The agent exited while starting (code 69).")
+    }
+
     @Test(arguments: [
         (NativeStartProblem(kind: .stopped, signal: 9), "The agent stopped unexpectedly (signal 9)."),
         (NativeStartProblem(kind: .stopped, exitCode: 1), "The agent stopped unexpectedly (code 1)."),

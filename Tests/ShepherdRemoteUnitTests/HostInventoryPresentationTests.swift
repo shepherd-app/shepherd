@@ -88,6 +88,24 @@ struct HostInventoryPresentationTests {
         #expect(P.providersGuidance(host: "studio").contains("Settings ▸ Sign-in on studio"))
     }
 
+    @Test func subscriptionLimitsHideExpiredReadingsAndClampOverage() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var row = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn, usage: [
+            .init(name: "5-hour", usedPercent: 38, resetsAt: now.timeIntervalSince1970 + 3600),
+            .init(name: "Week", usedPercent: 104, resetsAt: now.timeIntervalSince1970 + 86400)
+        ])
+        row.usageObservedAt = now.timeIntervalSince1970 - 60
+        let lines = try #require(P.subscriptionUsage(row, now: now)).split(separator: "\n")
+        #expect(lines.count == 3)
+        #expect(lines.first?.hasPrefix("5-hour: 62% left · Resets ") == true)
+        #expect(lines.contains { $0.hasPrefix("Week: 0% left · Resets ") })
+        #expect(lines.last?.hasPrefix("As of ") == true)
+        #expect(P.subscriptionUsage(row, now: now.addingTimeInterval(3600))?.hasPrefix("Week:") == true)
+        #expect(P.subscriptionUsage(row, now: now.addingTimeInterval(86400)) == nil)
+        row.auth = .notSignedIn
+        #expect(P.subscriptionUsage(row, now: now) == nil)
+    }
+
     @Test func aBalanceIsMoneyInItsCurrencyOrAnAmountInTheProvidersUnit() {
         let us = Locale(identifier: "en_US")
         let money = P.balanceWords(HostBalance(amount: 18.4, currency: "USD", label: "Credit"), locale: us)

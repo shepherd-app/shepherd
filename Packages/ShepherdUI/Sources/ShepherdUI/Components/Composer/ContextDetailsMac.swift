@@ -230,11 +230,11 @@ extension SHContextDetails {
         case .empty:
             EmptyView()
         case .almostFull:
-            macKeepField
+            if model.supportsCompactInstructions { macKeepField }
             macActionBar(leading: model.breakdown == nil ? nil : macLink(detailsOpen ? "Hide details" : "Details", dim: true) { detailsOpen.toggle() }) { macPill }
         case .simple, .split:
-            if composing {
-                macKeepField
+            if composing || !model.supportsCompactInstructions {
+                if model.supportsCompactInstructions { macKeepField }
                 macActionBar { macPill }
             } else {
                 macActionBar {

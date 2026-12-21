@@ -254,6 +254,10 @@ final class RPCThreadState {
     var compactionNotes: [CompactionNote] = []
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
+    var usesMuseContext = false
+    var usesClaudeContext = false
+    var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
+    private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
     var settingsFor: (model: String?, value: PiCompactionSettings)?
@@ -793,8 +797,21 @@ final class RPCThreadState {
         }
     }
 
-    func canRecoverCheckpoint(operationID: UUID) -> Bool {
-        isServable && !running && !inputActive && compactingRun == nil && openingPrompts.isEmpty
+    /// Do not expose an engine checkpoint before the host could actually dispatch it.
+    /// Keep the engine's original for revalidation and reconciliation of an existing operation.
+    private var publishedRecovery: NativeCheckpointRecovery? {
+        guard var recovery = checkpointRecovery, recovery.checkpoint != nil else { return checkpointRecovery }
+        guard recovery.usableCheckpoint != nil else {
+            recovery.checkpoint = nil
+            return recovery
+        }
+        return canRecoverCheckpoint() ? recovery : NativeCheckpointRecovery(refusal: "recovery_busy")
+    }
+
+    func canRecoverCheckpoint(operationID: UUID? = nil) -> Bool {
+        isServable && !running && retry == nil && !inputActive && compactingRun == nil && openingPrompts.isEmpty
+            && (!restoringRecovery || recoveryAtLaunch == nil) && !recoveryResumePending
+            && (recoveryPending == nil || recoveryPending?.id == operationID)
             && dialogs.isEmpty && items.isEmpty && dispatches.isEmpty
             && (retryDispatch == nil || retryDispatch == operationID)
             && preparingPrompts.isEmpty && recoveryPreparations.isEmpty && settleCapture == nil && sendAfterCapture == nil
@@ -893,6 +910,8 @@ final class RPCThreadState {
         lastEventAt = .now
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
+        case .sessionStatsChanged:
+            if nativeContextPolicy { refreshStats() }
         case .skillsChanged:
             skillsNeedRefresh = true
             skillRefreshFailures = 0
@@ -968,6 +987,8 @@ final class RPCThreadState {
             // Socket marks can arrive after stdout settles or starts the next run. Keep the
             // bounded correlation records until session reset (a new process owns a new state).
             retry = nil
+            // A new settlement invalidates the previous reply's seal until get_state answers.
+            if checkpointRecovery?.usableCheckpoint != nil { checkpointRecovery = .init(refusal: "recovery_busy") }
             refreshState()
             dropStreamingCalls()
             askingCalls.removeAll()
@@ -982,6 +1003,7 @@ final class RPCThreadState {
                     self.onActualTurnSettled?()
                     self.drainIfReady()
                     self.idleAfterQueue()
+                    self.commit()
                 }
             } else {
                 onTurnEvent?(.settled)
@@ -2596,7 +2618,8 @@ final class RPCThreadState {
             }
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
-            self.stats = Self.projectStats(data)
+            self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
             self.commit()
@@ -2608,9 +2631,9 @@ final class RPCThreadState {
     /// get_session_stats → stats. pi estimates the context from the thread's messages, so a
     /// session with none yet (a first turn before pi's first reply) reports 0: unknown, not a
     /// figure to show.
-    static func projectStats(_ data: JSONValue) -> NativeThreadStats {
+    static func projectStats(_ data: JSONValue, zeroIsKnown: Bool = false) -> NativeThreadStats {
         let usage = data["contextUsage"]
-        let tokens = usage?["tokens"]?.countValue.flatMap { $0 > 0 ? $0 : nil }
+        let tokens = usage?["tokens"]?.countValue.flatMap { zeroIsKnown || $0 > 0 ? $0 : nil }
         return NativeThreadStats(
             contextTokens: tokens,
             contextWindow: usage?["contextWindow"]?.countValue,
@@ -2819,6 +2842,7 @@ final class RPCThreadState {
         estimate = nil
         compactingRun = nil
         compactionNotes.removeAll()
+        if nativeContextPolicy { stats = nil; contextPressure = nil }
         context = nil
         retryDispatch = nil
         checkpointRecovery = nil
@@ -3576,7 +3600,7 @@ final class RPCThreadState {
         hasher.combine(originsPending)
         hasher.combine(liveLeftOut)
         hasher.combine(running || retryDispatch != nil)
-        hasher.combine(checkpointRecovery)
+        hasher.combine(publishedRecovery)
         hasher.combine(model)
         hasher.combine(thinking)
         hasher.combine(thinkingLevels)
@@ -3658,14 +3682,14 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !usesClaudeContext || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,
             turnChanges: snapshotTurnChanges, retry: retry,
             serviceTier: serviceTier.rawValue, serviceTiers: serviceTiers.map(\.rawValue), goal: goal,
             clips: clips.isEmpty ? nil : clips, liveRequest: liveRequest,
-            initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : checkpointRecovery
+            initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : publishedRecovery
         )
         base.hookStatus = running ? hookStatus : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil

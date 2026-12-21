@@ -98,11 +98,11 @@ struct PiSignInSettings<SubscriptionsFooter: View>: View {
         return session.provider
     }
 
-    /// One provider: its dot, name, one hint line (plan, usage, key source), then its account menu, its
+    /// One provider: its name, plan, limits and key source, then its account menu, its
     /// sign-in button and a ⋯ menu for the rest.
     private func providerRow(_ row: ProviderRowModel) -> some View {
         let list = row.accounts.flatMap { $0.accounts.count > 1 ? $0 : nil }
-        return SettingsRow(title: row.name, subtitle: hint(row, list: list), problem: row.problem) {
+        return SubscriptionSettingsRow(name: row.name, detail: hint(row, list: list), problem: row.problem) {
             HStack(spacing: AppLayout.settingsControlsSpacing) {
                 if let list {
                     SHPopupMenu(list.accounts.first { $0.id == list.active }?.title ?? "Account", minWidth: 0) {
@@ -128,19 +128,21 @@ struct PiSignInSettings<SubscriptionsFooter: View>: View {
         }
     }
 
-    /// "Claude Max · 41% of the week used": plan, usage, key source, or the state's word.
+    /// Keep the plan and key source above the available limits.
     private func hint(_ row: ProviderRowModel, list: PiAccountList?) -> String {
         let status = PiSignInWords.status(row.auth)
         var parts: [String] = []
+        var remaining: String?
         if case .signedIn = row.auth {} else { parts.append(status.word) }
         parts += status.parts.map(\.text)
         if let list { parts.append("\(list.accounts.count) accounts") }
-        else if row.auth.isSignedIn, let window = (auth.usage[row.id] ?? []).max(by: { $0.usedPercent < $1.usedPercent }) {
-            parts.append(HostInventoryPresentation.usageWords(HostUsageWindow(name: window.name, usedPercent: window.usedPercent)))
+        else if row.auth.isSignedIn, let windows = auth.usage[row.id] {
+            let usage = windows.map { HostUsageWindow(name: $0.name, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt?.timeIntervalSince1970) }
+            remaining = HostInventoryPresentation.remainingUsage(usage, observedAt: auth.usageReadAt?.timeIntervalSince1970)
         }
         if row.auth.isSignedIn, let balance = auth.balances[row.id] { parts.append(PiSignInWords.balance(balance)) }
         if let source = row.source { parts.append("from \(source)") }
-        return parts.joined(separator: " · ")
+        return [parts.joined(separator: " · "), remaining].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     /// Subscriptions and keys in auth.json can save more than one account; a variable or custom provider can't.

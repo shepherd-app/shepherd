@@ -28,6 +28,8 @@ public enum NativeToolWords {
     }
 
     private static let table: [String: Words] = [
+        "read_skill": w({ "Reading skill" + q($0) }, { "Read skill" + q($0) },
+                        { _ in "Couldn’t read skill" }, { "Read \($0) skills" }),
         // Designs
         "board_render": w({ "Rendering" + board($0) }, { "Rendered" + board($0) }, { "Couldn’t render" + board($0) }, { "Rendered \($0) boards" }),
         "board_interact": w({ "Trying" + board($0) }, { "Tried" + board($0) }, { "Couldn’t try" + board($0) }, { "Tried \($0) boards" }),

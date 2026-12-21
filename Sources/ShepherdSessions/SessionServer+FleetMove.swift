@@ -33,6 +33,8 @@ extension SessionServer {
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let leaf = agent.paneID.flatMap({ tab.layout.leaf(withID: $0) }) else { return nil }
         let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
+        // A Muse session binding is local to its host. Never ship a stale Pi session in its place.
+        guard agent.engine != .muse else { return nil }
         let session = agent.effectivePiSessionID
         // A native Claude session cannot be picked up on another Mac from a Pi transcript.
         guard agent.engine != .claude else { return nil }
@@ -89,6 +91,7 @@ extension SessionServer {
         // A Kestrel thread's conversation arrives packed, and Kestrel makes it its own for this folder (`KestrelSessionFile.install`).
         let (engine, model) = request.model.map(AgentEngine.parse) ?? (.pi, "")
         if engine == .claude { throw RemoteCreateAgentError("Switch this Claude Code thread to Pi before moving it to another Mac.") }
+        if engine == .muse { throw RemoteCreateAgentError("Switch this Muse Code thread to Pi before moving it to another Mac.") }
         if engine == .kestrel {
             guard let kestrel = kestrelEngine else { throw RemoteCreateAgentError("This Mac's Shepherd doesn't have Kestrel, which this thread runs on.") }
             if let packed = moved.transcript {
