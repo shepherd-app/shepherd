@@ -42,6 +42,11 @@ public final class PiModelCatalog: @unchecked Sendable {
     private let timeout: TimeInterval
     private let environment: [String: String]
     private let lock = NSLock()
+    // Only misses wait on the process, never readers of an existing snapshot or invalidation.
+    private let loading = NSLock()
+    private var generation: UInt64 = 0
+    // Protected by loading. Don't make each queued caller pay another full timeout.
+    private var failure: (inputs: [Double], version: UInt64, retry: ContinuousClock.Instant)?
     private var cached: (fingerprint: [Double], entries: [Entry], defaultModel: String?)?
     private var refreshTimer: DispatchSourceTimer?
 
@@ -87,25 +92,43 @@ public final class PiModelCatalog: @unchecked Sendable {
 
     /// Forgets the kept catalog, so the next ask runs pi again.
     public func invalidate() {
-        lock.withLock { cached = nil }
+        lock.withLock {
+            generation &+= 1
+            cached = nil
+        }
     }
 
     /// Blocking, like `modelIDs()`.
     public func entries() -> [Entry] {
-        let fingerprint = self.fingerprint()
-        if let cached = lock.withLock({ cached }), cached.fingerprint == fingerprint { return cached.entries }
+        if let cached = lock.withLock({ cached }), cached.fingerprint == fingerprint() { return cached.entries }
 
+        loading.lock()
+        defer { loading.unlock() }
+        let (snapshot, version) = lock.withLock { (cached, generation) }
+        if let snapshot, snapshot.fingerprint == fingerprint() { return snapshot.entries }
         guard ready() else { return [] }
+        // Preparing a new home can create settings. Use the files pi will actually see.
+        let inputs = fingerprint()
+        if let failure, failure.inputs == inputs, failure.version == version, .now < failure.retry { return [] }
         let line = PiLaunch.listModels(home: files)
         // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
         // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
         let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
         guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
-              result.status == 0 else { return [] }
+              result.status == 0 else {
+            failure = (inputs, version, .now + .seconds(1))
+            return []
+        }
+        failure = nil
 
         let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
-        lock.withLock { cached = (fingerprint, entries, Self.parseDefaultModel(output)) }
+        let defaultModel = Self.parseDefaultModel(output)
+        if inputs == fingerprint() {
+            lock.withLock {
+                if generation == version { cached = (inputs, entries, defaultModel) }
+            }
+        }
         return entries
     }
 
@@ -134,7 +157,13 @@ public final class PiModelCatalog: @unchecked Sendable {
             guard refreshTimer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             timer.schedule(wallDeadline: .now(), repeating: .seconds(24 * 60 * 60), leeway: .seconds(10 * 60))
-            timer.setEventHandler { [weak self] in self?.refresh() }
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                _ = self.refresh()
+                // Refresh rewrites models-store.json, invalidating the picker and Kestrel's launch
+                // metadata. Warm them here, off the server queue, rather than on the first prompt.
+                _ = self.entries()
+            }
             timer.resume()
             refreshTimer = timer
         }
