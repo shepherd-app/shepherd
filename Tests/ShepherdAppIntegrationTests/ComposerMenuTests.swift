@@ -78,6 +78,16 @@ struct ComposerMenuTests {
         let thread = ComposerThread(size: size, speed: menu == .speed)
         defer { thread.close() }
         try await thread.waitUntilReady()
+        // The lazy transcript can draw identical frames while its initial tail repair is pending.
+        // Require it to reach the end before measuring whether opening a menu moves it.
+        let scroll = try #require(thread.threadScroll)
+        try await eventuallyOnMain("the initial transcript to reach its tail") {
+            thread.window.layout()
+            guard let document = scroll.documentView else { return false }
+            let gap = document.bounds.height - scroll.contentView.bounds.maxY + scroll.contentInsets.bottom
+            return abs(gap) <= ThreadTailGuard.slack
+        }
+        try await thread.settle()
         let inset = thread.composerInset, offset = thread.threadOffset
         let whole = CGRect(origin: .zero, size: size)
         let before = FrameTimer.capture(thread.window, whole)
