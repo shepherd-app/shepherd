@@ -2,6 +2,19 @@ import Foundation
 import ShepherdProtocol
 
 extension NativeMCP {
+    // Allow isolated tests to intercept both transport and OAuth requests, including HTTPS,
+    // without changing URLProtocol registration for other sessions or trusting a test CA.
+    @TaskLocal static var httpProtocol: URLProtocol.Type?
+
+    static func ephemeralConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        if let httpProtocol { configuration.protocolClasses = [httpProtocol] }
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        return configuration
+    }
+
     /// A configured server gets its own ephemeral session. Never forward a configured header,
     /// session id or bearer token to a redirect target.
     private final class DirectOnly: NSObject, URLSessionTaskDelegate {
@@ -56,11 +69,8 @@ extension NativeMCP {
         }
 
         private static func directSession(resourceTimeout: TimeInterval? = nil) -> URLSession {
-            let configuration = URLSessionConfiguration.ephemeral
+            let configuration = NativeMCP.ephemeralConfiguration()
             if let resourceTimeout { configuration.timeoutIntervalForResource = resourceTimeout }
-            configuration.urlCredentialStorage = nil
-            configuration.httpCookieStorage = nil
-            configuration.urlCache = nil
             return URLSession(configuration: configuration, delegate: DirectOnly(), delegateQueue: nil)
         }
 

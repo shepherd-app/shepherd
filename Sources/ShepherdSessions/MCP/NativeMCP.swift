@@ -28,6 +28,14 @@ public enum NativeMCP {
     /// Keychain variables carried for Settings' servers. No other server's secrets reach a child.
     static func server(_ candidate: KestrelMCP.Candidate, home: PiHome, cwd: String,
                        environment: [String: String], timeout: TimeInterval) throws -> Server {
+        // Check raw configuration, before translation hides literals behind variable references.
+        let commandValue = ["env", "headers"].contains { field in
+            (candidate.entry[field] as? [String: Any])?.values.contains { ($0 as? String)?.hasPrefix("!") == true } == true
+        }
+        let secret = (candidate.entry["oauth"] as? [String: Any])?["clientSecret"] as? String
+        guard !commandValue, secret?.hasPrefix("!") != true else {
+            throw Failure("Command configuration values are not supported. Use an environment variable or Keychain reference.", permanent: true)
+        }
         var values: [String: String] = [:]
         let object: [String: Any]
         switch KestrelMCP.translate(candidate, userHome: home.userHome, values: &values) {

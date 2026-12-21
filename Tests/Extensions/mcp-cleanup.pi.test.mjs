@@ -6,12 +6,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
-import { until } from "./fixtures/pi-rpc-harness.mjs";
-
-const pkg = process.env.PI_PACKAGE_DIR;
-const { StdioTransport } = await import(pathToFileURL(path.join(pkg, "node_modules/@earendil-works/pi-mcp/dist/transports/stdio.js")));
+import { mcpEnvironment, pkg, until } from "./fixtures/pi-rpc-harness.mjs";
 const fixture = path.resolve("Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
 // Linux can retain an orphan's zombie until its reaper runs; kill(pid, 0) still succeeds.
 // comm is parenthesized and can itself contain spaces or ')', so use its final delimiter.
@@ -50,12 +46,12 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) for (const initia
     fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ extensions: ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"] }));
     fs.writeFileSync(path.join(dir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: {
       command: process.execPath, args: [fixture], exposure: "deferred",
-      env: { FAKE_MCP_PIDFILE: leaderFile, FAKE_MCP_DESCENDANT: descendantFile,
-        ...(initializing ? { FAKE_MCP_HOLD_INITIALIZE: "1", FAKE_MCP_LOG: logFile } : {}) },
+      env: { FAKE_MCP_PIDFILE: leaderFile, FAKE_MCP_DESCENDANT: descendantFile, FAKE_MCP_LOG: logFile,
+        ...(initializing ? { FAKE_MCP_HOLD_INITIALIZE: "1" } : {}) },
     } } }));
     const pi = spawn(process.execPath, [...piCLI(pkg, entry), "--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "-e", "builtin:mcp"], {
       cwd: dir, detached: true, stdio: ["pipe", "pipe", "pipe"],
-      env: { HOME: dir, PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
+      env: { ...mcpEnvironment(), HOME: dir, TMPDIR: dir, PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
     });
     let leader, output = "", errors = "";
     pi.stdout.on("data", (data) => { output += data; });
@@ -65,10 +61,15 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) for (const initia
       fs.rmSync(dir, { recursive: true, force: true });
     });
     pi.stdin.write(JSON.stringify({ type: "get_state", id: "ready" }) + "\n");
-    await until("Pi and its owned MCP descendants ready", () => output.includes('"id":"ready"') && pidAt(leaderFile) && pidAt(descendantFile), 10000);
+    await until("Pi and its owned MCP descendants ready", () => {
+      assert.equal(pi.exitCode, null, errors);
+      return output.includes('"id":"ready"') && pidAt(leaderFile) && pidAt(descendantFile);
+    }, 10000);
     if (initializing) {
       await until("MCP initialize received but deliberately unanswered", () => fs.existsSync(logFile) && fs.readFileSync(logFile, "utf8").includes('"method":"initialize"'));
       assert.ok(!fs.readFileSync(logFile, "utf8").includes('"method":"notifications/initialized"'));
+    } else {
+      await until("MCP discovery after initialization", () => fs.existsSync(logFile) && fs.readFileSync(logFile, "utf8").includes('"method":"tools/list"'));
     }
     leader = Number(fs.readFileSync(leaderFile, "utf8"));
     const descendant = Number(fs.readFileSync(descendantFile, "utf8"));
@@ -84,24 +85,32 @@ for (const resistantLeader of [false, true]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-close-"));
     const descendantFile = path.join(dir, "descendant.pid");
     const leaderFile = path.join(dir, "leader.pid");
-    let leader, descendant;
+    // Shepherd owns the transport. Remove its registration while the host is still alive:
+    // cleanup must not rely on the final EOF or the test's fallback SIGKILL.
+    const env = { ...mcpEnvironment(), HOME: dir, TMPDIR: dir, PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir };
+    const host = spawn(env.SHEPHERD_MCP_EXECUTABLE, ["--thread-mcp"], { cwd: dir, env });
+    let output = "";
+    host.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
     t.after(() => {
-      // Exact scratch-owned group, never a process-name match or a real server.
-      if (leader) { try { process.kill(-leader, "SIGKILL"); } catch {} }
+      host.kill("SIGKILL");
+      const pid = pidAt(leaderFile);
+      if (pid) { try { process.kill(-pid, "SIGKILL"); } catch {} }
       fs.rmSync(dir, { recursive: true, force: true });
     });
-    const transport = new StdioTransport({ command: process.execPath, args: [fixture], inheritEnv: false,
-      env: { HOME: dir, PATH: process.env.PATH, FAKE_MCP_PIDFILE: leaderFile, FAKE_MCP_DESCENDANT: descendantFile,
+    const register = registrations => host.stdin.write(JSON.stringify({ registrations }) + "\n");
+    register({ fixture: { command: process.execPath, args: [fixture],
+      env: { FAKE_MCP_PIDFILE: leaderFile, FAKE_MCP_DESCENDANT: descendantFile,
         ...(resistantLeader ? { FAKE_MCP_IGNORE_TERM: "1", FAKE_MCP_LINGER: "1" } : {}) },
-    });
-    await transport.start();
-    leader = transport.pid;
-    await until("the owned server and descendant to start", () => pidAt(leaderFile) && pidAt(descendantFile));
-    descendant = Number(fs.readFileSync(descendantFile, "utf8"));
+    } });
+    await until("the owned server and descendant to start", () => output.includes("fixture: connected") && pidAt(leaderFile) && pidAt(descendantFile));
+    const leader = pidAt(leaderFile), descendant = pidAt(descendantFile);
     assert.ok(descendant > 0);
     assert.ok(alive(leader) && alive(descendant), "MCP leader and descendant must be live before close");
-    await transport.close();
+    register({});
     await until("the entire MCP process group to exit", () => !alive(leader) && !alive(descendant), 5000);
     assert.equal(alive(descendant), false);
+    assert.ok(alive(host.pid), "only the removed server should stop");
+    host.stdin.end();
+    await until("the MCP host to exit normally", () => host.exitCode === 0, 5000);
   });
 }

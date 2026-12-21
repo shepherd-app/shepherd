@@ -1,12 +1,11 @@
 // One MCP tool call for a loop, made by the host with no model: a metric's reading or a source's
-// poll (`LoopMCP` in ShepherdSessions). pi's own MCP runtime does the work, as `pi mcp list` does,
-// so the servers, their secrets and their sign-ins (refreshed when they expire) are the ones a
-// thread in the same folder gets. Dependency-free.
+// poll (`LoopMCP` in ShepherdSessions). Used by a custom engine with an explicit Pi SDK;
+// managed engines use NativeMCP. Dependency-free.
 // argv: <pi's package directory> <pi home>; stdin: {"server", "tool", "arguments", "cwd", "space", "timeoutMs"}
 // stdout, one line: {"ok": true, "result": <the tool's result>} or {"ok": false, "code", "message"}.
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
+import { createHelperRuntime, packageRoot } from "./shepherd-pi/provider.mjs";
 
 const [pkg, home] = process.argv.slice(2);
 const say = (message) => process.stdout.write(JSON.stringify(message) + "\n");
@@ -23,9 +22,15 @@ try {
   if (typeof server !== "string" || typeof tool !== "string" || typeof cwd !== "string" || typeof args !== "object" || Array.isArray(args)) {
     throw new Error("Invalid request");
   }
-  // A space's own servers sign in per space (Shepherd's engine patch), as its threads do.
+  // Pass the owning space to custom engines that support per-space sign-in.
   if (typeof space === "string" && path.isAbsolute(space)) process.env.SHEPHERD_MCP_SPACE = space;
   const module = (name) => import(pathToFileURL(path.join(pkg, "dist", name)).href);
+  // Select Shepherd's project namespace before Pi reads its package metadata. Never
+  // trust a standalone .pi/mcp.json as an unattended source.
+  process.env.PI_PACKAGE_DIR = packageRoot(pkg);
+  const { CONFIG_DIR_NAME } = await module("config.js");
+  process.env.PI_PACKAGE_DIR = pkg;
+  if (CONFIG_DIR_NAME !== ".shepherd") throw new Error("Invalid Pi project namespace");
   const { loadMcpConfig } = await module("extensions/mcp/config.js");
   const { McpServerConnection, createDefaultTransport, McpOAuthCredentialStore, McpServerLog } = await module("extensions/mcp/runtime.js");
   // A space's configuration always loads for its threads (`--approve`), so it does here.

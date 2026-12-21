@@ -16,6 +16,10 @@ if (import.meta.main) {
     fileURLToPath(new URL('../../../.build/debug/shepherd-kestrel-engine', import.meta.url));
   if (sdkEntry === "dist/index.js") {
     await import("../../../Extensions/shepherd-pi/cli.mjs");
+  } else if (sdkEntry === "stock-bundle") {
+    // Isolate the bundle's virtual extension modules from the modular adapter.
+    const { main } = await import(path.join(pkg, "dist/bundle/index.js"));
+    await main(process.argv.slice(2));
   } else if (sdkEntry === "dist/bundle/index.js") {
     const { runCLI } = await import("../../../Extensions/shepherd-pi/main.mjs");
     process.exitCode = await runCLI(process.argv.slice(2), { sdkEntry });

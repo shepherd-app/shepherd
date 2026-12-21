@@ -1,4 +1,4 @@
-// The host's MCP call for a Goal loop (Extensions/shepherd-loop-mcp.mjs): pi's own MCP runtime with the home's
+// The custom-engine Goal loop bridge (Extensions/shepherd-loop-mcp.mjs): pi's own MCP runtime with the home's
 // mcp.json and a space's .shepherd/mcp.json, against stand-in servers on stdio and loopback HTTP that are like no
 // service in particular. It answers the tool's result as one JSON line, or a code and a message a person can act on.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/loop-mcp.test.mjs
@@ -39,10 +39,11 @@ async function call(home, request, env = {}) {
   const proc = spawn(process.execPath, [bridge, pkg, home], {
     env: { ...process.env, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", ...env }, stdio: ["pipe", "pipe", "inherit"], cwd: home,
   });
+  const exited = new Promise((resolve, reject) => proc.once("exit", resolve).once("error", reject));
   proc.stdin.end(JSON.stringify(request));
   let out = "";
   for await (const chunk of proc.stdout) out += chunk;
-  assert.equal(await new Promise((resolve) => proc.once("exit", resolve)), 0);
+  assert.equal(await exited, 0);
   const lines = out.trim().split("\n");
   assert.equal(lines.length, 1, `one line: ${out}`);
   return JSON.parse(lines[0]);
@@ -74,6 +75,11 @@ test("an issue-tracker-like server over HTTP, named in a space's .shepherd/mcp.j
     { key: "ACME-2", title: "Typo", state: "closed", updated: "2026-12-06T10:00:00Z" },
     { key: "ACME-3", title: "Slow search", state: "open", updated: "2026-12-07T11:00:00Z" },
   ]);
+  // Standalone Pi's project config must never become a source for an unattended loop.
+  fs.mkdirSync(path.join(space, ".pi"));
+  fs.writeFileSync(path.join(space, ".pi/mcp.json"), JSON.stringify({ mcpServers: { standalone: { url } } }));
+  const excluded = await call(home, { server: "standalone", tool: "count_issues", arguments: {}, cwd: space, space });
+  assert.equal(excluded.code, "not_configured");
   fs.mkdirSync(path.join(space, ".shepherd"));
   fs.writeFileSync(path.join(space, ".shepherd/mcp.json"), JSON.stringify({ mcpServers: { tracker: { url } } }));
   const count = await call(home, { server: "tracker", tool: "count_issues", arguments: { state: "open" }, cwd: space, space });

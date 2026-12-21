@@ -1,8 +1,23 @@
-import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+
+// Pi's documented package-root override selects branding and the project
+// namespace before its first import. Never write to the publisher's package.
+export function packageRoot(root) {
+    const { version, name } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    if (name !== "@earendil-works/pi-coding-agent" || !version) throw new Error("Invalid Pi package");
+    const facade = mkdtempSync(join(tmpdir(), "shepherd-pi-"));
+    process.once("exit", () => rmSync(facade, { recursive: true, force: true }));
+    writeFileSync(join(facade, "package.json"), JSON.stringify({ name, version, piConfig: { configDir: ".shepherd" } }));
+    for (const file of ["dist", "node_modules", "docs", "examples", "README.md", "CHANGELOG.md"]) {
+        if (existsSync(join(root, file))) symlinkSync(join(root, file), join(facade, file));
+    }
+    return facade;
+}
 
 // Only load peers from the engine selected by the host, never from a project.
 export async function providerSDK(sdk, packageDir) {

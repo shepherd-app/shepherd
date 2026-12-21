@@ -106,6 +106,7 @@ import ShepherdProtocol
     private var termination: DispatchSourceSignal?
     private var sessions: [String: Session] = [:]
     private var registrations: [String: Any] = [:]
+    private var projectTrusted = false
     private var credentials: [String: CheckedContinuation<String, Error>] = [:]
     private var calls: [Int: (revision: String, task: Task<Void, Never>)] = [:]
 
@@ -119,6 +120,7 @@ import ShepherdProtocol
         let config: Data
         let name: String
         let exposure: String
+        let configuredBy: String?
         let overrides: [String: String]
         let description: String?
         var server: NativeMCP.Server?
@@ -135,6 +137,11 @@ import ShepherdProtocol
         init(_ candidate: KestrelMCP.Candidate, config: Data) {
             self.config = config
             name = candidate.name
+            switch candidate.source {
+            case .space: configuredBy = ".shepherd/mcp.json"
+            case .settings: configuredBy = "Settings (mcp.json)"
+            default: configuredBy = nil
+            }
             if case .repo = candidate.source {
                 exposure = "deferred"
                 overrides = [:]
@@ -154,6 +161,7 @@ import ShepherdProtocol
             let state = failure.map { "failed: " + $0 } ?? (connected ? "connected, \(tools.count) tools" : "connecting")
             var row: [String: JSONValue] = ["name": .string(name), "namespace": .object(group), "revision": .string(revision),
                 "tools": .array(tools), "status": .string("\(name): \(state) (\(exposure))")]
+            if let configuredBy { row["configuredBy"] = .string(configuredBy) }
             if !connected && failure == nil {
                 row["connecting"] = .bool(true)
                 row["direct"] = .bool(exposure == "direct" || overrides.values.contains("direct"))
@@ -186,7 +194,7 @@ import ShepherdProtocol
         add(home.mcpConfig)
         add(home.directory.appendingPathComponent("mcp-auth.json"))
         let owner = environment["SHEPHERD_MCP_OWNING_SPACE"], checkout = environment["SHEPHERD_MCP_WORKTREE_CWD"]
-        var roots = [cwd]
+        var roots = projectTrusted ? [cwd] : []
         if let owner, let root = KestrelMCP.owningRoot(owner, checkout: checkout, cwd: cwd, userHome: home.userHome) { roots.append(root) }
         if let parent = environment["SHEPHERD_PARENT_PROJECT"],
            let root = KestrelMCP.parentRoot(parent, standsIn: KestrelMCP.standsIn(owner: owner, checkout: checkout, cwd: cwd)) { roots.append(root) }
@@ -202,8 +210,13 @@ import ShepherdProtocol
         var old = sessions
         sessions = [:]
         let candidates = KestrelMCP.candidates(environment: environment, piHome: home.directory, cwd: cwd, userHome: home.userHome,
-                                               registrations: registrations)
+                                               registrations: registrations, projectTrusted: projectTrusted)
         for var candidate in candidates {
+            // Repo imports omit unsupported entries; an invalid Settings server still reports a failure.
+            if case .repo = candidate.source {
+                var values: [String: String] = [:]
+                if case .none = KestrelMCP.translate(candidate, userHome: home.userHome, values: &values) { continue }
+            }
             let name = candidate.name
             guard MCPPiConfig.isPiName(name), candidate.entry["enabled"] as? Bool != false, candidate.entry["disabled"] as? Bool != true,
                   let key = try? JSONSerialization.data(withJSONObject: [String(describing: candidate.source), candidate.entry], options: .sortedKeys) else { continue }
@@ -323,7 +336,11 @@ import ShepherdProtocol
         if case .object(let entries) = message["registrations"], let data = try? JSONEncoder().encode(entries),
            let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             registrations = config
-            if watcher == nil { watch() }
+            if watcher == nil {
+                // The SDK resolves launch overrides and ancestor trust once for this session.
+                projectTrusted = message["projectTrusted"] == .bool(true)
+                watch()
+            }
             refresh()
             return
         }

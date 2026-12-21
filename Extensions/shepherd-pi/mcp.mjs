@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-function connectHost(receive, stopped) {
+function connectHost(receive, stopped, ctx) {
   const executable = process.env.SHEPHERD_MCP_EXECUTABLE;
   if (!executable || !isAbsolute(executable)) throw new Error('Missing Shepherd MCP service.');
   const child = spawn(executable, ['--thread-mcp'], { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -20,7 +20,10 @@ function connectHost(receive, stopped) {
   child.stdout.unref();
   child.stdin.unref();
   return {
-    send(message) { child.stdin.write(JSON.stringify(message) + '\n'); },
+    send(message) {
+      if (message.registrations) message.projectTrusted = ctx.isProjectTrusted();
+      child.stdin.write(JSON.stringify(message) + '\n');
+    },
     close() { child.stdin.end(); }, // EOF also covers a killed Pi process.
   };
 }
@@ -140,7 +143,7 @@ export function mcpExtension({ connect = connectHost } = {}) {
           } else {
             pending.get(message.id)?.(message); pending.delete(message.id);
           }
-        }, () => { if (generation === current) shutdown(); });
+        }, () => { if (generation === current) shutdown(); }, ctx);
         registerServers(pi.getMcpServers());
       } catch { shutdown(); }
       await started;
@@ -166,8 +169,14 @@ export function mcpExtension({ connect = connectHost } = {}) {
     });
     pi.registerCommand('mcp', {
       description: 'Show MCP servers and their tools',
-      handler: async (_args, ctx) => ctx.ui.notify([...servers.values()].map(row => row.status).join('\n') ||
-        (channel ? 'No MCP servers configured.' : fail), 'info'),
+      handler: async (_args, ctx) => {
+        const lines = [...servers.values()].map(row => row.status);
+        for (const { name, extensionPath } of pi.getMcpServers()) {
+          const source = servers.get(name)?.configuredBy;
+          if (source) lines.push(`overridden: "${name}" registered by ${extensionPath} is overridden by ${source}`);
+        }
+        ctx.ui.notify(lines.join('\n') || (channel ? 'No MCP servers configured.' : fail), 'info');
+      },
     });
   };
 }

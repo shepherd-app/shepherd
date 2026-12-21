@@ -5,7 +5,7 @@ import { textLines } from "./shepherd-lines.mjs";
 import { described } from "./shepherd-bash.mjs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createBashTool, DefaultPackageManager, getAgentDir, getPackageDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createBashTool, DefaultPackageManager, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 export const cliLimits = Object.freeze({ milliseconds: 1_800_000, children: 32, turns: 256, tokens: 1_000_000, cost: 10, bytes: 1024 * 1024 });
 const context = new AsyncLocalStorage();
@@ -39,13 +39,14 @@ export function cliRelayAllowed(name) {
   return !/^(?:shepherd_(?:child_|workflow$|parent_message$)|subagent$|agent_|automation_|browser_|codemode$|tool_search$|comment_reply$|markup_propose$|checkpoint_restore$)/.test(name);
 }
 
+let promptTemplateAPI;
 export async function expandCliPrompt(text, ctx) {
   if (!text.startsWith("/")) return text;
   const agentDir = getAgentDir();
   const settings = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: true });
   const resources = await new DefaultPackageManager({ cwd: ctx.cwd, agentDir, settingsManager: settings }).resolve(async () => "skip");
-  // The pinned SDK exposes the template loader in its module, not its top-level exports.
-  const { loadPromptTemplates, expandPromptTemplate } = await import(path.join(process.env.PI_PACKAGE_DIR ?? getPackageDir(), "dist/core/prompt-templates.js"));
+  if (!promptTemplateAPI) throw Error("Pi subprocess prompt templates are unavailable");
+  const { loadPromptTemplates, expandPromptTemplate } = promptTemplateAPI;
   const { templates } = loadPromptTemplates({ cwd: ctx.cwd, agentDir, includeDefaults: false,
     promptPaths: resources.prompts.filter(p => p.enabled).map(p => p.path) });
   const name = text.slice(1).split(/\s/, 1)[0];
@@ -54,6 +55,7 @@ export async function expandCliPrompt(text, ctx) {
 }
 
 export function registerCliBash(pi, { bridge, dispatch, bashOperations }) {
+  pi.events.on("shepherd:prompt-template-api", api => { promptTemplateAPI = api; });
   const jobs = new Set();
   // Override the existing tool, retaining its schema and normal tool_call permission checks.
   pi.registerTool(described({ ...createBashTool(process.cwd()),

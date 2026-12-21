@@ -217,13 +217,28 @@ test("untrusted worktree-local MCP cannot override an approved owning-space serv
   });
 });
 
+test("an explicit child denial keeps its parent's server and blocks child-only MCP", { timeout: 120000 }, async t => {
+  const options = subproject({ deniedChild: true, own: dir => ({ docs: server(dir, "blocked-docs"), local: server(dir, "blocked-local") }) });
+  await withPi(t, options, async pi => {
+    await until("the approved parent's docs to connect", async () => /^docs: connected/m.test(await status(pi)));
+    assert.equal(pi.spawned("parent-docs"), true);
+    assert.equal(pi.spawned("blocked-docs"), false);
+    assert.equal(pi.spawned("blocked-local"), false);
+    assert.doesNotMatch(await status(pi), /^local:/m);
+  });
+});
+
 test("the bundled engine rejects command credentials from global, trusted-local and inherited MCP configs", {
   timeout: 120000,
 }, async (t) => {
   const options = ownedWorktree({ localTrusted: true });
   const files = options.files;
   const project = options.project;
-  const bad = (dir, name) => ({ ...server(dir, name), env: { TOKEN: `!touch '${path.join(dir, "command-ran")}'; printf token` } });
+  const bad = (dir, name) => {
+    const config = server(dir, name);
+    config.env.TOKEN = `!touch '${path.join(dir, "command-ran")}'; printf token`;
+    return config;
+  };
   options.files = (dir, work) => ({ ...files(dir, work), "mcp.json": { mcpServers: { global: bad(dir, "global") } } });
   options.project = (dir, work) => {
     project(dir, work);
@@ -233,7 +248,7 @@ test("the bundled engine rejects command credentials from global, trusted-local 
   await withPi(t, options, async (pi) => {
     await until("all command-value servers to fail closed", async () => {
       const text = await status(pi);
-      return ["global", "local", "inherited"].every((name) => new RegExp(`^${name}: failed`, "m").test(text));
+      return ["global", "local", "inherited"].every((name) => new RegExp(`^${name}: failed: Command configuration values are not supported`, "m").test(text));
     });
     for (const name of ["global", "local", "inherited"]) assert.equal(pi.spawned(name), false);
     assert.equal(fs.existsSync(path.join(pi.dir, "command-ran")), false);
@@ -279,7 +294,7 @@ test("a running thread picks up mcp.json edits: new servers connect, changed one
 });
 
 test("mcp.json edits under --no-approve (the home folder) still load nothing", { timeout: 60000 }, async (t) => {
-  await withPi(t, { args: [...ARGS, "--no-approve"] }, async (pi) => {
+  await withPi(t, { args: [...ARGS, "--no-approve"], files: (_dir, work) => ({ "trust.json": { [fs.realpathSync(work)]: true } }) }, async (pi) => {
     await status(pi);
     mcpFile(pi.work, { blocked: server(pi.dir, "blocked") });
     await sleep(1500);

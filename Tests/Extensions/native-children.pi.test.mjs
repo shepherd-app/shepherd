@@ -2,6 +2,7 @@
 // All child sessions/configuration use a temporary directory and a local fake provider.
 import "./hermetic-env.mjs";
 import { piCLI } from "./fixtures/pi-cli.mjs";
+import { packageRoot } from "../../Extensions/shepherd-pi/main.mjs";
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -42,6 +43,10 @@ const watchSpy = mock.method(require("node:fs"), "watch", (...args) => {
 });
 syncBuiltinESMExports();
 after(() => { watchSpy.mock.restore(); syncBuiltinESMExports(); });
+// Match the launcher's project namespace before the first direct SDK import.
+process.env.PI_PACKAGE_DIR = packageRoot(pkg);
+await import(path.join(pkg, "dist/config.js"));
+process.env.PI_PACKAGE_DIR = pkg;
 const mod = await jiti.import(source);
 const { SessionManager, ProjectTrustStore, CONFIG_DIR_NAME } = await import(path.join(pkg, "dist/index.js"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

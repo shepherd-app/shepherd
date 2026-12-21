@@ -74,7 +74,7 @@ public enum KestrelMCP {
 
     /// Both harnesses resolve precedence, exclusions and the loop allowlist before starting any process.
     static func candidates(environment env: [String: String], piHome: URL, cwd: String, userHome: String,
-                           registrations: [String: Any] = [:]) -> [Candidate] {
+                           registrations: [String: Any] = [:], projectTrusted: Bool = true) -> [Candidate] {
         var candidates: [Candidate] = []
         var taken = Set<String>()
         func add(_ servers: [String: Any], _ source: Candidate.Source, excluding excluded: [String] = []) {
@@ -85,7 +85,8 @@ public enum KestrelMCP {
         }
         // pi's own configuration: the space's file wins over Settings' for a name.
         let home = PiLaunch.isHomeFolder(cwd, userHome: userHome)
-        if !home { add(serversIn(URL(fileURLWithPath: cwd).appendingPathComponent(".shepherd/mcp.json")), .space) }
+        // An unapproved checkout must not even reserve a name ahead of its owning space.
+        if projectTrusted && !home { add(serversIn(URL(fileURLWithPath: cwd).appendingPathComponent(".shepherd/mcp.json")), .space) }
         add(serversIn(piHome.appendingPathComponent("mcp.json")), .settings)
         // What the extensions register, never over pi's own configuration.
         if let owner = env["SHEPHERD_MCP_OWNING_SPACE"], let root = owningRoot(owner, checkout: env["SHEPHERD_MCP_WORKTREE_CWD"], cwd: cwd, userHome: userHome) {

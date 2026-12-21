@@ -1,29 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createModelRuntime } from './provider.mjs';
+import { createModelRuntime, packageRoot } from './provider.mjs';
 import { createResources, refreshSkills, watchSkillPaths } from './resources.mjs';
 import { historyCommand, historyExtension, historyManager, historySettings } from './history.mjs';
 import { createRecovery, recoveryExtension } from './recovery.mjs';
 import { mcpExtension } from './mcp.mjs';
 import { runRpc } from './rpc.mjs';
 
-// Pi's documented package-root override selects branding and the project
-// namespace before its first import. Never write to the publisher's package.
-export function packageRoot(root) {
-  const { version, name } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  if (name !== '@earendil-works/pi-coding-agent' || !version) throw new Error('Invalid Pi package');
-  const facade = mkdtempSync(join(tmpdir(), 'shepherd-pi-'));
-  process.once('exit', () => rmSync(facade, { recursive: true, force: true }));
-  writeFileSync(join(facade, 'package.json'), JSON.stringify({ name, version, piConfig: { configDir: '.shepherd' } }));
-  for (const file of ['dist', 'node_modules', 'docs', 'examples', 'README.md', 'CHANGELOG.md']) {
-    if (existsSync(join(root, file))) symlinkSync(join(root, file), join(facade, file));
-  }
-  return facade;
-}
+export { packageRoot };
 
 function openSession({ SessionManager }, args, cwd) {
   const options = { id: args.sessionId };
@@ -44,7 +31,12 @@ async function servicesFor(sdk, ai, args, context, manager, activeSession) {
   const requested = args.extensions ?? [];
   const { builtInExtensions } = await import(pathToFileURL(join(process.env.PI_PACKAGE_DIR, 'dist/extensions/index.js')).href);
   const factories = builtInExtensions.map(input => input.name === 'mcp' ? { ...input, factory: mcpExtension() } : input);
-  factories.push(recoveryExtension, historyExtension(sdk, ai, activeSession));
+  // These helpers aren't exported by Pi's extension API. Share the SDK's own
+  // functions after extension registration, never the prompt or its arguments.
+  const { loadPromptTemplates, expandPromptTemplate } = await import(pathToFileURL(join(process.env.PI_PACKAGE_DIR, 'dist/core/prompt-templates.js')).href);
+  factories.push(recoveryExtension, historyExtension(sdk, ai, activeSession), pi => {
+    pi.events.emit('shepherd:prompt-template-api', Object.freeze({ loadPromptTemplates, expandPromptTemplate }));
+  });
   const { settingsManager, resourceLoader } = createResources(sdk, {
     cwd, agentDir, projectTrusted: args.projectTrustOverride ?? new sdk.ProjectTrustStore(agentDir).get(cwd) ?? false,
     additionalExtensionPaths: requested,
@@ -133,8 +125,11 @@ export async function runCLI(argv, { sdkEntry = 'dist/index.js' } = {}) {
   await import(pathToFileURL(join(root, 'dist/config.js')).href);
   // Project namespace is fixed during import. Document paths in the system prompt
   // must still name the stable SDK, otherwise a restart invalidates recovery.
-  process.env.PI_PACKAGE_DIR = root;
+  // The publisher's bundled entry has its own inlined config module. It must
+  // capture the same project namespace before switching back to stock assets.
+  if (sdkEntry === 'dist/index.js') process.env.PI_PACKAGE_DIR = root;
   const sdk = await import(pathToFileURL(join(root, sdkEntry)).href);
+  process.env.PI_PACKAGE_DIR = root;
   // The SDK entry point skips Pi's CLI network bootstrap. Never consult project proxy settings.
   const http = await import(pathToFileURL(join(root, 'dist/core/http-dispatcher.js')).href);
   const bootstrap = sdk.SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false });

@@ -1,7 +1,4 @@
-// Where an MCP sign-in's secrets may go, with real pi (`pi mcp login`, `pi mcp list`) in a temporary home against the local
-// OAuth stand-in (fixtures/fake-mcp-oauth.py). Shepherd's own OAuth code once enforced both rules (ceac488eb: a token only for
-// the server it was issued for; c06c149bb: sign-in only over https or to this Mac) and lost its tests when pi took sign-in
-// over (2b7280c00). Exercise the adapter's credential scoping and Pi's login flow together.
+// Exercise Shepherd's managed `pi mcp` launcher and native OAuth/transport together against loopback stand-ins.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp-sign-in-trust.pi.test.mjs
 import "./hermetic-env.mjs";
 import test from "node:test";
@@ -60,18 +57,19 @@ for (const space of [undefined, "acme-web"]) {
   });
 }
 
-// c06c149bb: sign-in must not send its code to an authorization server off this Mac over plain http. The stand-in says its
-// authorization server is http://acme.invalid (reached through the stand-in itself as pi's HTTP proxy, so pi could get there):
-// pi may discover and open the page, but the code exchange is refused and nothing is saved.
+// The native host rejects the advertised issuer before contacting it (even to discover its endpoints).
 test("an authorization code is never posted to a plain-http server off this Mac", { timeout: 120000 }, async (t) => {
   const server = await startOAuthServer(t, { FAKE_OAUTH_AUTH_BASE: "http://acme.invalid:%d" });
   const h = home(t, acme(server.url));
-  const proxy = `http://127.0.0.1:${server.port}`;
-  const env = { ...h.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
+  // Never follow the advertised origin, even if the host regresses and asks to open it.
+  fs.writeFileSync(path.join(h.dir, "bin/open"), `#!/bin/sh\necho "$1" >> "${h.dir}/opened.txt"\n`);
+  const env = h.env;
   const login = await runPiCli(h.home, ["mcp", "login", "acme", "--timeout", "30"], { env });
   const log = await server.log();
-  assert.ok(log.some((r) => r.method === "CONNECT" && r.path.startsWith("acme.invalid:")), "pi could reach the plain-http authorization server");
-  assert.deepEqual(log.filter((r) => new URL(r.path, proxy).pathname === "/auth/token"), [], "the code was never posted");
+  assert.deepEqual(log.map((r) => r.path), ["/.well-known/oauth-protected-resource/mcp", "/log"], "only resource discovery, no token exchange");
+  assert.match(login.stderr, /acme\.invalid:\d+ uses an insecure http:\/\/ address\. Sign-in needs https:\/\/\./);
+  assert.equal(fs.existsSync(path.join(h.dir, "opened.txt")), false);
+  assert.equal(fs.existsSync(path.join(h.home, "mcp-auth.json")), false);
   assert.notEqual(login.status, 0, "the sign-in fails");
   assert.equal((await state(h, env)).state, "needs-auth");
 });

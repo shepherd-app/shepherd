@@ -1,8 +1,9 @@
-// When exercising Pi's bundled SDK, extensions must share its one core.
+// Shepherd runs Pi's modular SDK. Also load our extensions directly with the stock
+// bundle to verify that their virtual imports share whichever core launched them.
 // pi hands an extension the bundle's own modules for `@earendil-works/pi-coding-agent` and friends
 // (dist/core/extensions/virtual-modules.js). Anything an extension loads from pi's modular dist or its node_modules
 // copy of pi's packages is a second core: its SettingsManager, package and skill state would not be the ones pi runs,
-// and it carries none of the bundle's state (docs/pi-engine.md › The bundled entry).
+// and it carries none of the bundle's state.
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { root, startThread } from "./context-harness.mjs";
-import { withPi } from "./fixtures/pi-rpc-harness.mjs";
+import { mcpEnvironment, withPi } from "./fixtures/pi-rpc-harness.mjs";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,20 +28,36 @@ function secondCore(files) {
       || /^node_modules\/(@earendil-works|@mariozechner)\//.test(file)));
 }
 
-test("a thread's extensions load no second copy of pi's core beside the bundle", { timeout: 120000 }, async (t) => {
+async function threadScripts(t, entrypoint) {
   const loads = path.join(fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "one-core-")), "loads.jsonl");
   t.after(() => fs.rmSync(path.dirname(loads), { recursive: true, force: true }));
-  const thread = await startThread({ pkg, entrypoint: "dist/bundle/index.js", env: record(loads) });
+  const env = { ...record(loads), ...(entrypoint === "stock-bundle" ? {} : mcpEnvironment()) };
+  const thread = await startThread({ pkg, entrypoint, env });
   try {
     await thread.turn("Hello");
   } finally {
     await thread.stop();
   }
   const files = scripts(loads);
-  // The recorder saw both loaders, so an empty answer below means something.
-  assert.ok(files.some((file) => file.endsWith(path.join("dist", "bundle", "index.js"))), "Node's loader is recorded");
   assert.ok(files.some((file) => file.endsWith(path.join("Extensions", "shepherd-children.ts"))), "jiti's extension scripts are recorded");
+  return files;
+}
+
+test("a thread's extensions load no second copy of pi's core beside the bundle", { timeout: 120000 }, async t => {
+  const files = await threadScripts(t, "stock-bundle");
+  assert.ok(files.some((file) => file.endsWith(path.join("dist", "bundle", "index.js"))), "Node's loader is recorded");
   assert.deepEqual(secondCore(files), []);
+});
+
+test("a Shepherd thread loads extensions with only the selected modular core", { timeout: 120000 }, async t => {
+  const files = await threadScripts(t, "dist/index.js");
+  const sdk = fs.realpathSync(pkg);
+  assert.ok(files.includes(path.join(sdk, "dist/index.js")));
+  assert.deepEqual(files.filter(file => file.includes("/dist/bundle/")), []);
+  for (const core of ["settings-manager", "package-manager", "skills", "prompt-templates"]) {
+    const module = `dist/core/${core}.js`;
+    assert.deepEqual(files.filter(file => file.endsWith(`/${module}`)), [path.join(sdk, module)]);
+  }
 });
 
 test("the modular CLI fixture really selects the stock modular SDK, not the bundle", async t => {
