@@ -550,7 +550,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                       "Ignored files", "Macs", "Add a Mac", "Join a fleet", "Phones and tablets", "Add a device", "Revoke", "Listener"]
         case .keyboard: ["Shortcuts", "Reset all shortcuts"]
         case .advanced: ["Share diagnostics", "Workspace state", "Extension socket", "Confirmations you skipped", "All settings"]
-        case .experiments: ["Suggested instructions", "Waiting", "Learn from", "Can suggest for", "Where lines go",
+        case .experiments: ["Suggested instructions", "Waiting", "Learn from", "Can suggest for", "Instruction files",
                             "Design tool", "Goals", "Projects", "Computer use", "Allowed apps", "Screen capture"]
         }
     }
