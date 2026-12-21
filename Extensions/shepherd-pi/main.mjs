@@ -130,10 +130,11 @@ export async function runCLI(argv, { sdkEntry = 'dist/index.js' } = {}) {
   const stock = realpathSync(join(root, 'package.json'));
   const require = createRequire(stock);
   process.env.PI_PACKAGE_DIR = packageRoot(root);
-  const sdk = await import(pathToFileURL(join(root, sdkEntry)).href);
+  await import(pathToFileURL(join(root, 'dist/config.js')).href);
   // Project namespace is fixed during import. Document paths in the system prompt
   // must still name the stable SDK, otherwise a restart invalidates recovery.
   process.env.PI_PACKAGE_DIR = root;
+  const sdk = await import(pathToFileURL(join(root, sdkEntry)).href);
   // The SDK entry point skips Pi's CLI network bootstrap. Never consult project proxy settings.
   const http = await import(pathToFileURL(join(root, 'dist/core/http-dispatcher.js')).href);
   const bootstrap = sdk.SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false });

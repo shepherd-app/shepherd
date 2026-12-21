@@ -644,8 +644,11 @@ test("ignored symlinks stay out of observation until an ignore-file edit allows 
   // macOS can install the native watches after this turn; flush startup notifications
   // with an observed source event before checking that an ignored edit stays silent.
   await new Promise(resolve => setImmediate(resolve));
-  write(path.join(root, "ready"), "watch registration barrier");
-  await until("the source watch to be ready", () => changes > 0, 3000);
+  await until("the source watch to be ready", () => {
+    if (changes > 0) return true;
+    write(path.join(root, "ready"), "watch registration barrier");
+    return false;
+  }, 3000);
   const beforeIgnoredEdit = changes;
   // The independent directory stream may not yet be registered on macOS.
   await until("the control watch to receive the edit", () => {
