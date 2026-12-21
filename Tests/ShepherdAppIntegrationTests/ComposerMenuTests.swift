@@ -393,8 +393,11 @@ struct ComposerMenuTests {
         let pickerOverCommands = try await after { Menu.models.open(in: thread) }
         let pickerDiffers = Pixels.bounds(differing: pickerOverCommands, models, rows: 0..<models.height)
         #expect(pickerDiffers.map(searchField.contains) ?? true, "the picker takes over from the slash menu: \(pickerDiffers.map { "\($0)" } ?? "")")
-        let thinkingOverPicker = try await after { Menu.thinking.open(in: thread) }
-        #expect(thinkingOverPicker == thinking, "the thinking menu takes over from the picker")
+        // The model, Thinking and Speed share one popover: the thinking shortcut over it toggles it closed, as ⇧⌘M does.
+        _ = try await after { Menu.thinking.open(in: thread) }
+        #expect(thread.menuScroll == nil, "the thinking shortcut closes the picker it shares")
+        let thinkingAgain = try await after { Menu.thinking.open(in: thread) }
+        #expect(thinkingAgain == thinking, "and opens it again as it opened alone")
         let commandsOverThinking = try await after { thread.store.draft = "/r" }
         #expect(commandsOverThinking == commands, "typing a command takes over from the thinking menu")
     }

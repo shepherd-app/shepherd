@@ -170,7 +170,7 @@ struct ModelCatalog: Sendable {
 }
 
 /// The last models picked in any thread, on any harness, newest first (the model picker's Recent). Each picker shows the ones it
-/// offers: an existing thread's its own harness's, a pi-only picker pi's.
+/// offers: every harness's where its thread may switch, a conversation's own catalog's otherwise.
 enum RecentModels {
     struct Item: Codable, Equatable {
         var id: String

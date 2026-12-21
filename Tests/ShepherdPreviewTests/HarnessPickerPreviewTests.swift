@@ -10,7 +10,7 @@ import ShepherdUI
 @testable import ShepherdApp
 
 /// The model picker with its harness rail (HarnessPicker boards), from the real data path: New thread over a listing where
-/// Kestrel is on beside pi, its search, a harness with nothing signed in, many harnesses, and an existing thread's.
+/// Kestrel is on beside pi, its search, a harness with nothing signed in, many harnesses, and an existing thread's, which offers every harness too.
 @MainActor
 @Suite("Harness model picker previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled && !Preview.liveModel, "set SHEPHERD_PREVIEW_DIR (without SHEPHERD_LIVE_MODEL) to render previews"))
 struct HarnessPickerPreviewTests {
@@ -80,7 +80,8 @@ struct HarnessPickerPreviewTests {
         }
     }
 
-    /// A running pi thread's composer (PickerExistingThread): its own harness's models, Kestrel dimmed.
+    /// A running pi thread's composer: the same rail as New thread's, opening on the thread's harness, Kestrel's models a pick
+    /// away (a thread switches harness with its model).
     func existingThread() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
@@ -101,6 +102,7 @@ struct HarnessPickerPreviewTests {
             let _ = opened.at = nil
             fixture.thread(listModels: { ModelCatalog(entries, serviceTiers: tiers) })
                 .environment(\.modelPickerContext, context)
+                .environment(\.threadModelListing, { Self.listing(kestrel: true) })
         }
     }
 

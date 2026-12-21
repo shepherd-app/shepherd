@@ -4,9 +4,8 @@ import ShepherdProtocol
 
 /// The model picker's harness rail and its lists (HarnessPicker boards: PickerMac, PickerPhone, PickerIPad): Recent, then each
 /// harness that is on; the models of the one showing by provider; a search across every harness, grouped "Pi · Anthropic", with
-/// each harness's count in the rail. A harness on with nothing signed in says so ("Sign in"). An existing thread's picker keeps
-/// to its own harness (`lockedTo`): the others dim, and search and Recent cover its models alone. Pure: the Mac, iPad and iPhone
-/// draw what it derives.
+/// each harness's count in the rail. A harness on with nothing signed in says so ("Sign in"). New thread's and an existing
+/// thread's are the same: a thread switches harness with its model. Pure: the Mac, iPad and iPhone draw what it derives.
 public struct HarnessModelPicker: Equatable, Sendable {
     /// A harness that is on, as the rail names it ("Pi", "Kestrel").
     public struct Harness: Equatable, Sendable, Identifiable {
@@ -40,8 +39,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         case harness(AgentEngine)
     }
 
-    /// One place in the rail: Recent, or a harness with its search count, "Sign in" while it has no model, or dimmed in an
-    /// existing thread of another harness.
+    /// One place in the rail: Recent, or a harness with its search count, or "Sign in" while it has no model.
     public struct RailItem: Equatable, Sendable, Identifiable {
         public var tab: Tab
         public var title: String
@@ -49,12 +47,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var count: Int?
         /// On, with no model to offer: nothing is signed in.
         public var signIn: Bool
-        /// An existing thread's picker: another harness, which only a new thread can use.
-        public var locked: Bool
         public var id: Tab { tab }
-
-        /// Why a dimmed harness can't be chosen (its tooltip).
-        public var help: String? { locked ? "Start a new thread to use \(title)" : nil }
     }
 
     /// A model's row: its short name (the whole id where another of its section has the same one), the context and the bolt.
@@ -86,13 +79,11 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     /// Every harness that is on, pi first, in the rail's order.
     public let harnesses: [Harness]
-    /// The only harness an existing thread can use; nil in New thread.
-    public let lockedTo: AgentEngine?
     let models: [Model]
 
     /// `entries` in the host's order. `on` names the harnesses that are on where it is known (This Mac's Settings ▸ Harnesses),
     /// so one with nothing signed in still shows; else the harnesses are the ones `entries` list, and pi when they list none.
-    public init(entries: [Entry], on: [Harness]? = nil, lockedTo: AgentEngine? = nil) {
+    public init(entries: [Entry], on: [Harness]? = nil) {
         models = entries.map { entry in
             let (engine, bare) = AgentEngine.parse(entry.id)
             let provider = NativeModelChoices.provider(bare)
@@ -101,18 +92,29 @@ public struct HarnessModelPicker: Equatable, Sendable {
         }
         var harnesses = on ?? []
         for model in models where !harnesses.contains(where: { $0.id == model.engine }) { harnesses.append(Harness(model.engine)) }
-        if let lockedTo, !harnesses.contains(where: { $0.id == lockedTo }) { harnesses.append(Harness(lockedTo)) }
         if harnesses.isEmpty { harnesses = [Harness(.pi)] }
         // pi first, as the rail lists it; the others keep their order.
         self.harnesses = harnesses.filter { $0.id == .pi } + harnesses.filter { $0.id != .pi }
-        self.lockedTo = lockedTo
     }
 
     /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`).
-    public init(listing: ModelListing, on: [Harness]? = nil, lockedTo: AgentEngine? = nil) {
-        self.init(entries: listing.models.map {
+    public init(listing: ModelListing, on: [Harness]? = nil) {
+        self.init(entries: Self.entries(listing), on: on)
+    }
+
+    /// The listing's models as rows list them.
+    public static func entries(_ listing: ModelListing) -> [Entry] {
+        listing.models.map {
             Entry(id: $0, context: listing.contexts?[$0], fast: (listing.serviceTiers?[$0] ?? []).contains { $0 != ServiceTier.standard.rawValue })
-        }, on: on, lockedTo: lockedTo)
+        }
+    }
+
+    /// What a thread's model change is given for a pick (`picked` as listed): a model of the thread's own harness as that harness
+    /// names it, as ever; another harness's led by that harness's id, pi's too ("kestrel:openai/gpt-6.1", "pi:anthropic/claude-opus-5"),
+    /// so the host switches the thread's harness with it.
+    public static func threadModelChange(for picked: String, on harness: AgentEngine) -> String {
+        let (engine, model) = AgentEngine.parse(picked)
+        return engine == harness ? model : engine.rawValue + ":" + model
     }
 
     /// "Pi", "Kestrel"; another as its id, capitalized.
@@ -121,9 +123,6 @@ public struct HarnessModelPicker: Equatable, Sendable {
     }
 
     public func name(of engine: AgentEngine) -> String { harnesses.first { $0.id == engine }?.name ?? Self.name(of: engine) }
-
-    /// The harnesses search and Recent cover: an existing thread's own, else every one.
-    private var scope: [AgentEngine] { lockedTo.map { [$0] } ?? harnesses.map(\.id) }
 
     /// Whether `engine` has a model to offer.
     public func offersModels(_ engine: AgentEngine) -> Bool { models.contains { $0.engine == engine } }
@@ -137,17 +136,14 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Recent, then each harness; with a search, how many it finds in each.
     public func rail(query: String = "") -> [RailItem] {
         let words = Self.words(query)
-        return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false, locked: false)] + harnesses.map { harness in
-            let locked = lockedTo.map { $0 != harness.id } ?? false
-            let count = words.isEmpty || locked ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
-            return RailItem(tab: .harness(harness.id), title: harness.name, count: count, signIn: !offersModels(harness.id) && !locked,
-                            locked: locked)
+        return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false)] + harnesses.map { harness in
+            let count = words.isEmpty ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
+            return RailItem(tab: .harness(harness.id), title: harness.name, count: count, signIn: !offersModels(harness.id))
         }
     }
 
-    /// Where the picker opens: the current model's harness (an existing thread's own), else the first with a model.
+    /// Where the picker opens: the current model's harness, else the first with a model.
     public func openingTab(current: String?) -> Tab {
-        if let lockedTo { return .harness(lockedTo) }
         if let current, !current.isEmpty {
             let engine = AgentEngine.parse(current).engine
             if harnesses.contains(where: { $0.id == engine }) { return .harness(engine) }
@@ -155,8 +151,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return .harness(harnesses.first { offersModels($0.id) }?.id ?? harnesses[0].id)
     }
 
-    /// The tabs ←/→ step through: Recent and each harness the picker may use.
-    public var tabs: [Tab] { [.recent] + harnesses.filter { lockedTo == nil || $0.id == lockedTo }.map { .harness($0.id) } }
+    /// The tabs ←/→ step through: Recent and each harness.
+    public var tabs: [Tab] { [.recent] + harnesses.map { .harness($0.id) } }
 
     /// The tab `step` places from `tab` (held at the ends).
     public func tab(from tab: Tab, by step: Int) -> Tab {
@@ -165,26 +161,25 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return tabs[min(max(0, index + step), tabs.count - 1)]
     }
 
-    /// What the list shows. A search covers every harness in scope, its sections led by their harness where more than one is;
-    /// else a harness's models by provider, or Recent's (the `recent` ids still offered, newest first) by harness and provider.
+    /// What the list shows. A search covers every harness, its sections led by their harness where more than one is on; else a
+    /// harness's models by provider, or Recent's (the `recent` ids still offered, newest first) by harness and provider.
     public func sections(tab: Tab, query: String = "", recent: [String] = [], current: String?) -> [Section] {
         let words = Self.words(query)
-        let scope = scope
+        let named = harnesses.count > 1
         if !words.isEmpty {
-            return group(models.filter { scope.contains($0.engine) && Self.matches($0, words) }, named: scope.count > 1, current: current)
+            return group(models.filter { Self.matches($0, words) }, named: named, current: current)
         }
         switch tab {
         case .harness(let engine):
-            guard scope.contains(engine) else { return [] }
             return group(models.filter { $0.engine == engine }, named: false, current: current)
         case .recent:
             let byID = Dictionary(models.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
             var seen = Set<String>()
             let picked = recent.compactMap { id -> Model? in
-                guard seen.insert(id).inserted, let model = byID[id], scope.contains(model.engine) else { return nil }
+                guard seen.insert(id).inserted, let model = byID[id] else { return nil }
                 return model
             }
-            return group(picked, named: scope.count > 1, current: current)
+            return group(picked, named: named, current: current)
         }
     }
 

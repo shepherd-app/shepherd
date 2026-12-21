@@ -1,27 +1,22 @@
 import SwiftUI
 
 // The model picker with its harness rail (HarnessPicker boards: PickerMac, PickerMacSearch, PickerMacEmpty, PickerMacMany,
-// PickerExistingThread, PickerIPad): one popover for the model, the thinking level and the speed. A search on top spans every
+// PickerIPad), in New thread and in a thread alike: one popover for the model, the thinking level and the speed. A search on top spans every
 // harness; the rail at the left is Recent, then each harness; the list is the harness's models by provider, ending in
 // "Sign in to another provider…"; Thinking and Speed are pinned under it. Plain values in; what a pick does is the caller's.
 
-/// One place in the rail: Recent or a harness, with a search's count, "Sign in" while it has no model, or dimmed (`locked`).
+/// One place in the rail: Recent or a harness, with a search's count, or "Sign in" while it has no model.
 public struct SHHarnessRailItem: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
     public var count: Int?
     public var signIn: Bool
-    public var locked: Bool
-    /// The dimmed one's tooltip ("Start a new thread to use Kestrel").
-    public var help: String?
 
-    public init(id: String, title: String, count: Int? = nil, signIn: Bool = false, locked: Bool = false, help: String? = nil) {
+    public init(id: String, title: String, count: Int? = nil, signIn: Bool = false) {
         self.id = id
         self.title = title
         self.count = count
         self.signIn = signIn
-        self.locked = locked
-        self.help = help
     }
 }
 
@@ -192,10 +187,15 @@ public struct SHHarnessModelPicker: View {
     let close: () -> Void
     let items: [SHHarnessListItem]
 
+    /// The row ↑↓ or the pointer lit; nil lights the opening one (`opening`), so opening draws each row once.
     @State private var highlighted: String?
     @State private var zone = SHHarnessPickerZone.list
     /// The row the pointer just highlighted, until the highlight's change is seen (it never scrolls the list).
     @State private var pointed: String?
+    /// Holds the list at its top while the popover grows in (`SHMenuListStartsAtTop`).
+    @State private var listMotion = SHMenuListMotion()
+    /// What a row's click does, as of this drawing: a row that did not change keeps its first closure, so it calls through here.
+    @State private var actions = SHHarnessPickerActions()
     @FocusState private var searching: Bool
 
     static let settingsID = "#settings"
@@ -261,6 +261,9 @@ public struct SHHarnessModelPicker: View {
         return stops.first
     }
 
+    /// The lit row.
+    private var lit: String? { highlighted ?? opening }
+
     private var bodyHeight: CGFloat {
         let room = (maxHeight ?? .infinity) - SHHarnessPickerMetrics.searchHeight
         return max(SHHarnessPickerMetrics.rowHeight * 4, min(SHHarnessPickerMetrics.bodyHeight, room))
@@ -268,6 +271,7 @@ public struct SHHarnessModelPicker: View {
 
     public var body: some View {
         let sh = Color.sh
+        let _ = actions.update(chooseModel: chooseModel, openSettings: openSettings, modelEnabled: modelEnabled)
         VStack(spacing: 0) {
             searchRow
             HStack(spacing: 0) {
@@ -286,8 +290,13 @@ public struct SHHarnessModelPicker: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            #if os(macOS)
+            // A definite height (the composer passes the room it has): the lazy list builds its rows once, for one viewport.
+            .frame(height: bodyHeight)
+            #else
             // Its board height, or less where the room under its anchor is less (an iPad popover over the keyboard).
             .frame(idealHeight: bodyHeight, maxHeight: bodyHeight)
+            #endif
         }
         // The board's width, or narrower when that is all the room offered (a composer beside a docked pane).
         .frame(idealWidth: SHHarnessPickerMetrics.width, maxWidth: SHHarnessPickerMetrics.width)
@@ -302,10 +311,9 @@ public struct SHHarnessModelPicker: View {
             searching = true
             #endif
         }
-        .onAppear { highlighted = opening }
-        .onChange(of: tab) { _, _ in highlighted = opening; zone = .list }
-        .onChange(of: query) { _, _ in highlighted = opening; zone = .list }
-        .onChange(of: items) { _, _ in if highlighted == nil || !stops.contains(highlighted ?? "") { highlighted = opening } }
+        .onChange(of: tab) { _, _ in highlighted = nil; zone = .list }
+        .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
+        .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Model, thinking and speed")
     }
@@ -356,7 +364,7 @@ public struct SHHarnessModelPicker: View {
     private var railColumn: some View {
         VStack(alignment: .leading, spacing: SH.Space.xxs) {
             ForEach(Array(rail.enumerated()), id: \.element.id) { index, item in
-                SHHarnessRailButton(item: item, selected: item.id == tab) { if !item.locked { chooseTab(item.id) } }
+                SHHarnessRailButton(item: item, selected: item.id == tab) { chooseTab(item.id) }
                 // Recent stands apart from the harnesses.
                 if index == 0 { Color.clear.frame(height: SH.Space.s) }
             }
@@ -388,31 +396,34 @@ public struct SHHarnessModelPicker: View {
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                     }
                     ForEach(items) { item in
-                        SHHarnessListRow(item: item, highlighted: zone == .list && item.id == highlighted, enabled: modelEnabled,
-                                         choose: { choose(item) }, hover: {
-                                             guard highlighted != item.id else { return }
+                        SHHarnessListRow(item: item, highlighted: zone == .list && item.id == lit, enabled: modelEnabled,
+                                         choose: { [actions] in actions.choose(item) }, hover: {
+                                             guard lit != item.id else { return }
                                              pointed = item.id
                                              highlighted = item.id
                                          })
                             .equatable()
                     }
                 }
-                .padding(SHHarnessPickerMetrics.listInset)
+                .padding(.horizontal, SHHarnessPickerMetrics.listInset)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .modifier(SHMenuListStartsAtTop(top: items.first?.id, proxy: proxy, list: listMotion))
+            // Outside the scroll view, as the menus' lists have it: the first row's top is the list's top.
+            .padding(.vertical, SHHarnessPickerMetrics.listInset)
             .frame(maxHeight: .infinity)
             .onChange(of: highlighted) { _, id in
                 defer { pointed = nil }
                 guard let id, id != pointed else { return }
+                listMotion.moved = true
                 proxy.scrollTo(id)
             }
-            .onAppear { if let id = highlighted ?? opening { proxy.scrollTo(id) } }
         }
     }
 
     private func emptyPage(_ empty: SHHarnessEmpty) -> some View {
         let sh = Color.sh
-        let lit = zone == .list && highlighted == Self.settingsID
+        let lit = zone == .list && self.lit == Self.settingsID
         return VStack(alignment: .leading, spacing: SH.Space.s) {
             Text(empty.title).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.textPrimary)
                 .accessibilityAddTraits(.isHeader)
@@ -464,7 +475,7 @@ public struct SHHarnessModelPicker: View {
         case .list:
             let stops = stops
             guard !stops.isEmpty else { return }
-            let index = highlighted.flatMap(stops.firstIndex(of:)) ?? (step > 0 ? -1 : stops.count)
+            let index = lit.flatMap(stops.firstIndex(of:)) ?? (step > 0 ? -1 : stops.count)
             highlighted = stops[min(max(0, index + step), stops.count - 1)]
         case .thinking:
             if step > 0, showsSpeed { zone = .speed } else if step < 0 { zone = .list }
@@ -484,8 +495,7 @@ public struct SHHarnessModelPicker: View {
         case .list:
             // With words typed, the arrows move the caret.
             guard query.isEmpty else { return .ignored }
-            let tabs = rail.filter { !$0.locked }.map(\.id)
-            if let next = Self.neighbor(of: tab, in: tabs, by: step), next != tab { chooseTab(next) }
+            if let next = Self.neighbor(of: tab, in: rail.map(\.id), by: step), next != tab { chooseTab(next) }
             return .handled
         }
     }
@@ -503,12 +513,28 @@ public struct SHHarnessModelPicker: View {
     }
 
     private func pick() {
-        guard zone == .list, let highlighted else { return }
-        if highlighted == Self.settingsID { openSettings(); return }
-        if let item = items.first(where: { $0.id == highlighted }) { choose(item) }
+        guard zone == .list, let lit else { return }
+        if lit == Self.settingsID { openSettings(); return }
+        if let item = items.first(where: { $0.id == lit }) { choose(item) }
     }
 
-    private func choose(_ item: SHHarnessListItem) {
+    private func choose(_ item: SHHarnessListItem) { actions.choose(item) }
+}
+
+/// The picker's actions as of its latest drawing, read when a row is clicked: an equal row is not drawn again, so the closure it
+/// was first given would act on what the caller knew then (a Project's level saved since). Bookkeeping, never drawn.
+@MainActor final class SHHarnessPickerActions {
+    private var chooseModel: (String) -> Void = { _ in }
+    private var openSettings: () -> Void = {}
+    private var modelEnabled = true
+
+    func update(chooseModel: @escaping (String) -> Void, openSettings: @escaping () -> Void, modelEnabled: Bool) {
+        self.chooseModel = chooseModel
+        self.openSettings = openSettings
+        self.modelEnabled = modelEnabled
+    }
+
+    func choose(_ item: SHHarnessListItem) {
         switch item.kind {
         case .header: break
         case .model(let row): if modelEnabled { chooseModel(row.id) }
@@ -534,7 +560,7 @@ struct SHHarnessRailButton: View {
                 #else
                 .font(.shSans(SHHarnessPickerMetrics.searchSize, selected ? .medium : .regular))
                 #endif
-                .foregroundStyle(item.locked ? sh.textTertiary : sh.textPrimary)
+                .foregroundStyle(sh.textPrimary)
                 .lineLimit(1)
             Spacer(minLength: 0)
             if let count = item.count {
@@ -546,14 +572,13 @@ struct SHHarnessRailButton: View {
         .padding(.horizontal, SHHarnessPickerMetrics.railItemInset)
         .frame(height: SHHarnessPickerMetrics.railItemHeight)
         .frame(maxWidth: .infinity)
-        .background(selected ? sh.bgSelected : hovering && !item.locked ? sh.bgHover : .clear, in: shape)
+        .background(selected ? sh.bgSelected : hovering ? sh.bgHover : .clear, in: shape)
         .contentShape(shape)
         .onTapGesture(perform: choose)
         .onHover { hovering = $0 }
-        .help(item.help ?? "")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityValue(item.locked ? item.help ?? "" : item.signIn ? "Sign in" : item.count.map { "\($0) models" } ?? "")
+        .accessibilityValue(item.signIn ? "Sign in" : item.count.map { "\($0) models" } ?? "")
         .accessibilityAction { choose() }
     }
 }

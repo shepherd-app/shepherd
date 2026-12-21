@@ -45,6 +45,35 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func aModelOnAnotherHarnessSwitchesTheThreadsHarness() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.switchingHarness() }
+        }
+    }
+
+    /// A pi thread's picker has the rail New thread has: Kestrel's models a click away, none dimmed, and picking one sends the
+    /// thread's model change the Kestrel model led by its harness.
+    @MainActor
+    static func switchingHarness() async throws {
+        AccessibilityNode.enable()
+        let listing = ModelListing(models: ["anthropic/claude-opus-4-5"], defaultModel: "anthropic/claude-opus-4-5",
+                                   contexts: ["kestrel:openai/gpt-6.1": "400K"],
+                                   newThreadModels: ["anthropic/claude-opus-4-5", "kestrel:openai/gpt-6.1"])
+        let thread = ComposerThread(harnessListing: listing)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        try await openPopover(thread, chip: "Model settings: anthropic/claude-opus-4-5")
+        try await eventuallyOnMain("the rail to list Kestrel") { thread.window.element("Kestrel") != nil }
+        #expect(thread.window.element("anthropic/claude-opus-4-5, current") != nil, "it opens on the thread's harness")
+        try thread.window.press("Kestrel")
+        try await eventuallyOnMain("Kestrel's models") { thread.window.element("openai/gpt-6.1") != nil }
+        try thread.window.press("openai/gpt-6.1")
+        try await eventuallyOnMain("the model change to name Kestrel") {
+            thread.requests.contains { if case .setModel(_, _, _, let id) = $0 { id == "kestrel:openai/gpt-6.1" } else { false } }
+        }
+        #expect(thread.window.element("Model, thinking and speed") == nil, "picking a model closes the picker")
+    }
+
     @Test func modelSearchTakesTheKeyboardFromTheChipAndChoosesWithArrowAndReturn() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario {

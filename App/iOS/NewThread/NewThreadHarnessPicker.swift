@@ -85,7 +85,7 @@ final class NewThreadHarnessPicker {
         }
         loading = false
         rail = picker.rail(query: query).map {
-            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn, locked: $0.locked, help: $0.help)
+            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn)
         }
         // Recent is the models new threads on the host started with from this device, newest first.
         let recent = LastNewThreadModel.recent(host: host)
@@ -221,7 +221,7 @@ struct NewThreadModelSheet: View {
 
     /// Recent | Pi | Kestrel, or past four harnesses, a menu of them.
     @ViewBuilder private var harnesses: some View {
-        let items = picker.rail.filter { !$0.locked }
+        let items = picker.rail
         let selected = picker.query.isEmpty ? picker.tabID : nil
         if items.count - 1 > MobileLayout.modelSheetMaxSegments {
             Menu {

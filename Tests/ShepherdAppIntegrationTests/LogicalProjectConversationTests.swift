@@ -2336,7 +2336,9 @@ private static func chipsAndLinks() async throws {
         // The popover lists the owner's catalog, and its first model row is the pick (its row says which model: "claude-opus-4-5").
         let choice = "anthropic/claude-opus-4-5"
         try await eventuallyOnMain("the popover lists the owner's models") { window.layout(); return window.element("Model, thinking and speed") != nil }
-        let choiceLabel = try #require(window.controls().first { $0.label == choice || $0.label?.hasPrefix(choice + ", ") == true }?.label)
+        func listed(_ control: Control) -> Bool { control.label == choice || control.label?.hasPrefix(choice + ", ") == true }
+        try await eventuallyOnMain("the picker lists the owner's models") { window.layout(); return window.controls().contains(where: listed) }
+        let choiceLabel = try #require(window.controls().first(where: listed)?.label)
         try window.press(choiceLabel)
         try await eventuallyOnMain("the pick is the Project's conversation model") {
             r.app.server.state.projects.first?.settings.conversationModel == choice
@@ -2395,7 +2397,9 @@ private static func chipsAndLinks() async throws {
         try window.press("Model settings: Default model")
         try await eventuallyOnMain("the popover") { window.layout(); return window.element("Model, thinking and speed") != nil }
         let choice = "anthropic/claude-opus-4-5"
-        let choiceLabel = try #require(window.controls().first { $0.label == choice || $0.label?.hasPrefix(choice + ", ") == true }?.label)
+        func listed(_ control: Control) -> Bool { control.label == choice || control.label?.hasPrefix(choice + ", ") == true }
+        try await eventuallyOnMain("the picker lists the owner's models") { window.layout(); return window.controls().contains(where: listed) }
+        let choiceLabel = try #require(window.controls().first(where: listed)?.label)
         try window.press(choiceLabel)
         try await eventuallyOnMain("the refusal is reported") { r.vm.logicalProjects.failure != nil }
         try await eventuallyOnMain("the composer says the model was not saved") {

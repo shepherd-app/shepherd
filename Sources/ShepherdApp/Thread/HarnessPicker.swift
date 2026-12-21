@@ -6,8 +6,11 @@ import ShepherdRemote
 import ShepherdUI
 
 extension EnvironmentValues {
-    /// The harness a thread runs on: its composer's picker offers that harness's models and dims the others.
+    /// The harness a thread runs on: a pick on it changes the model, a pick on another switches the thread's harness.
     @Entry var threadHarness: AgentEngine = .pi
+    /// Another host's listing for its thread's picker, with every harness's models (`ModelListing.everyHarness`); nil for This
+    /// Mac's threads, which read `modelPickerContext`, and for a conversation with its own catalog (a Project's).
+    @Entry var threadModelListing: (@MainActor () async -> ModelListing?)? = nil
     /// This Mac's harnesses that are on, where Settings opens for each, and This Mac's listing with every harness's models.
     @Entry var modelPickerContext: ModelPickerContext? = nil
 }
@@ -90,10 +93,10 @@ final class HarnessPickerState {
         if query.isEmpty { rebuild() } else { query = "" }
     }
 
-    /// The harness Settings opens for: the one showing, else an existing thread's own, else pi.
+    /// The harness Settings opens for: the one showing, else the current model's.
     var settingsEngine: AgentEngine {
         if case .harness(let engine) = tab { return engine }
-        return picker?.lockedTo ?? .pi
+        return AgentEngine.parse(current ?? "").engine
     }
 
     static func id(_ tab: HarnessModelPicker.Tab) -> String {
@@ -116,7 +119,7 @@ final class HarnessPickerState {
         }
         loading = false
         rail = picker.rail(query: query).map {
-            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn, locked: $0.locked, help: $0.help)
+            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn)
         }
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {

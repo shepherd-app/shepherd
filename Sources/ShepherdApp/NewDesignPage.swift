@@ -204,11 +204,10 @@ struct NewDesignPage: View {
         }
     }
 
-    /// pi's models, as the picker lists them.
+    /// pi's models, as the picker lists them: a design's agent runs on pi.
     private var pickerModels: HarnessModelPicker? {
         draft.catalog.map { catalog in
-            HarnessModelPicker(entries: catalog.models.map { HarnessModelPicker.Entry(id: $0.id, context: $0.context, fast: $0.fast) },
-                               lockedTo: .pi)
+            HarnessModelPicker(entries: catalog.models.map { HarnessModelPicker.Entry(id: $0.id, context: $0.context, fast: $0.fast) })
         }
     }
 

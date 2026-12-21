@@ -249,7 +249,7 @@ struct ThreadComposer: View {
         .task(id: conversation?.models == nil ? nil : host?.session) { _ = await conversation?.models?.load() }
         .sheet(isPresented: Binding(get: { presentation.choosingModel }, set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
             ModelPickerSheet(host: host, current: conversation?.model ?? store.model, currentLevels: { store.snapshot?.thinkingLevels },
-                             engine: project == nil ? hosts.agent(ref)?.engine ?? .pi : .pi, choose: { model in
+                             engine: project == nil ? hosts.agent(ref)?.engine ?? .pi : nil, choose: { model in
                 Task {
                     // A Project's conversation model is its owner's setting: saved first, then the running coordinator's, so the
                     // two never disagree (the Mac's `ProjectConversationModel`). A conversation with its own picks has no

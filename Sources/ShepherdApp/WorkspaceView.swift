@@ -1293,6 +1293,8 @@ struct RemoteAgentThreadPane: View {
         .environment(\.designReferences, designReferences)
         .environment(\.fleetThread, fleet)
         .environment(\.threadHarness, engine ?? .pi)
+        // The host's every harness, which its thread may switch to.
+        .environment(\.threadModelListing, { try? await vm.remoteHosts.listModels(hostID: ref.hostID) })
         .environment(\.shThreadLinks, vm.threadLinks)
         .environment(\.threadLinkSelf, ref.agentID.rawValue)
         // Its hook rows, proposals and glyph open and count the host's hooks.

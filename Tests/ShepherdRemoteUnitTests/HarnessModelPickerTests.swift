@@ -20,7 +20,7 @@ struct HarnessModelPickerTests {
 
     @Test func theRailIsRecentThenEachHarnessPiFirst() {
         #expect(picker.rail().map(\.title) == ["Recent", "Pi", "Kestrel"])
-        #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn && !$0.locked })
+        #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
     @Test func itOpensOnTheCurrentModelsHarness() {
@@ -61,18 +61,26 @@ struct HarnessModelPickerTests {
         #expect(Picker.settingsTitle("Kestrel") == "Open Settings ▸ Kestrel")
     }
 
-    @Test func anExistingThreadKeepsToItsOwnHarness() {
-        let locked = Picker(listing: listing.everyHarness, lockedTo: .pi)
-        let rail = locked.rail(query: "opus")
-        #expect(rail.map(\.locked) == [false, false, true])
-        #expect(rail.last?.help == "Start a new thread to use Kestrel")
-        #expect(rail.map(\.count) == [nil, 2, nil])
-        #expect(locked.sections(tab: .harness(.pi), query: "opus", current: nil).map(\.title) == ["Anthropic", "OpenRouter"],
-                "search covers its own harness, so no harness names")
-        #expect(locked.sections(tab: .recent, recent: ["kestrel:openai-codex/gpt-6"], current: nil).isEmpty)
-        #expect(locked.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.pi))
-        #expect(locked.tabs == [.recent, .harness(.pi)], "←/→ skip the dimmed harness")
-        #expect(locked.tab(from: .harness(.pi), by: 1) == .harness(.pi))
+    /// A thread switches harness with its model: its picker offers every harness that is on, as New thread's does.
+    @Test func anExistingThreadOffersEveryHarness() {
+        let picker = Picker(listing: listing.everyHarness)
+        #expect(picker.rail(query: "opus").map(\.count) == [nil, 2, 1])
+        #expect(picker.sections(tab: .harness(.pi), query: "opus", current: nil).map(\.title)
+                == ["Pi · Anthropic", "Pi · OpenRouter", "Kestrel · Anthropic"])
+        #expect(picker.sections(tab: .recent, recent: ["kestrel:openai-codex/gpt-6", "anthropic/claude-opus-5"], current: nil)
+            .map(\.title) == ["Kestrel · OpenAI", "Pi · Anthropic"], "Recent covers every harness")
+        #expect(picker.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.kestrel))
+        #expect(picker.tabs == [.recent, .harness(.pi), .harness(.kestrel)])
+    }
+
+    /// A pick on the thread's own harness changes its model as that harness names it; one on another harness names the harness,
+    /// pi included, so the host switches the thread to it.
+    @Test func aPickOnAnotherHarnessNamesThatHarness() {
+        #expect(Picker.threadModelChange(for: "anthropic/claude-opus-5", on: .pi) == "anthropic/claude-opus-5")
+        #expect(Picker.threadModelChange(for: "kestrel:openai/gpt-6.1", on: .pi) == "kestrel:openai/gpt-6.1")
+        #expect(Picker.threadModelChange(for: "kestrel:openai/gpt-6.1", on: .kestrel) == "openai/gpt-6.1")
+        #expect(Picker.threadModelChange(for: "anthropic/claude-opus-5", on: .kestrel) == "pi:anthropic/claude-opus-5")
+        #expect(AgentEngine.parse("pi:anthropic/claude-opus-5") == (.pi, "anthropic/claude-opus-5"))
     }
 
     @Test func aThreadOnAnotherHarnessSwitchesAmongItsOwnModelsAsItKnowsThem() {
