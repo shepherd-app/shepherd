@@ -731,6 +731,8 @@ final class RPCSession: @unchecked Sendable {
                 pending(.success(response))
             } else if let rid = response.id, let late = lateResponses.removeValue(forKey: rid) {
                 late(response)
+            } else if response.success, response.command == "tool_response" {
+                // A host tool's answer (`ShepherdHostTools`) is acknowledged under the call's own id.
             } else if response.id != nil || !response.success {
                 // A late reply after timeout, or an id-less failure such as
                 // pi's `parse` error for a command we sent fire-and-forget.

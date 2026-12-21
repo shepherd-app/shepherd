@@ -159,6 +159,9 @@ public final class SessionServer: @unchecked Sendable {
         /// Set by helloBrowser: the browser extension's channel for that agent. A browser request
         /// is served only on the connection registered as the agent it names.
         var browserAgentID: AgentID?
+        /// A connection the host made for a Kestrel thread's own tool calls (`hostToolsConnection`): it speaks for that
+        /// agent only while that session is its live process, and has no peer process to check.
+        var hostTools: (agentID: AgentID, sessionID: SessionID)?
         /// What a remote client said it understands in its `hello`.
         var clientCapabilities: Set<String> = []
         /// A client from before minimal, xhigh and max: it decodes only `ThinkingLevel.legacy`.
@@ -1326,6 +1329,7 @@ public final class SessionServer: @unchecked Sendable {
             case .pty(let s): s.shutdown(reapDeadline: reapDeadline)
             case .rpc(let s, let thread):
                 thread.cancelPreparingPrompts()
+                thread.hostTools?.end()
                 s.shutdown(reapDeadline: reapDeadline)
             }
         }
@@ -6321,6 +6325,45 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Any thread: one end of a new connection to this server's extension socket, for the host's own tool calls on a
+    /// Kestrel thread (`ShepherdHostTools`). The server holds the other end as speaking for `agentID` while `sessionID` is
+    /// that agent's live process, as a pi's extension connection speaks for its pi's agent: a socket pair, so no other
+    /// process can hold it. Adopting the server's end is a hop to the server queue, never a wait on it.
+    nonisolated func hostToolsConnection(agentID: AgentID, sessionID: SessionID) throws -> Int32 {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
+        var one: Int32 = 1
+        for fd in pair {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        }
+        let serverEnd = pair[1]
+        _ = fcntl(serverEnd, F_SETFL, fcntl(serverEnd, F_GETFL, 0) | O_NONBLOCK)
+        queue.async { [weak self] in
+            guard let self, self.isStarted, self.hostToolsBindingLive(agentID: agentID, sessionID: sessionID) else {
+                close(serverEnd)
+                return
+            }
+            let client = ExtensionConnection(fd: serverEnd)
+            client.hostTools = (agentID, sessionID)
+            let source = DispatchSource.makeReadSource(fileDescriptor: serverEnd, queue: self.queue)
+            source.setEventHandler { [weak self] in self?.handleReadable(fd: serverEnd) }
+            source.setCancelHandler { close(serverEnd) }
+            client.readSource = source
+            self.clients[serverEnd] = client
+            source.activate()
+        }
+        return pair[0]
+    }
+
+    /// Server queue: whether `sessionID` is `agentID`'s live process, as `isPiProcess` asks of a pid: the session bound to
+    /// its thread, or one launched for it that no thread holds yet.
+    private func hostToolsBindingLive(agentID: AgentID, sessionID: SessionID) -> Bool {
+        guard case .rpc(let session, _)? = sessions[sessionID], session.isAlive else { return false }
+        if let bound = self.agentID(forSession: sessionID) { return bound == agentID }
+        return session.launchAgentID == agentID
+    }
+
     /// Reads what a connection has sent, `readBudgetPerTurn` bytes at most in this queue turn: the
     /// read source fires again while the socket holds more, so a remote upload or a chatty
     /// extension never holds the server queue for its whole burst.
@@ -6524,11 +6567,12 @@ public final class SessionServer: @unchecked Sendable {
         if orchestratorRuntime != nil {
             switch message {
             case .createAutomation, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
-                guard let pid = client.peerPID, sessions.values.contains(where: { entry in
+                let hostTools = client.hostTools.map { hostToolsBindingLive(agentID: $0.agentID, sessionID: $0.sessionID) } ?? false
+                guard hostTools || client.peerPID.map({ pid in sessions.values.contains(where: { entry in
                     guard case .rpc(let session, _) = entry, session.isAlive, session.processIdentifier == pid,
                           let id = agentID(forSession: session.id) ?? session.launchAgentID else { return false }
                     return isPiProcess(pid, ofAgent: id)
-                }) else { refuse(message, on: client); return }
+                }) }) == true else { refuse(message, on: client); return }
             default: break
             }
         }
@@ -7680,6 +7724,8 @@ public final class SessionServer: @unchecked Sendable {
         await enqueueValue { [self] in
             guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                   peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
+                  // A report is context only, which needs pi's: another harness's thread takes tasks alone.
+                  delivery != .report || store.state.agents.first(where: { $0.id == agentID })?.runsOnPi != false,
                   let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
             nextPeerDeliveryID += 1
             let id = nextPeerDeliveryID
@@ -11255,7 +11301,32 @@ public final class SessionServer: @unchecked Sendable {
                 server.sendToLocalApps(.toolFinished(agentID: agentID, tool: name))
                 server.hopToMain { [weak server] in server?.onAgentToolFinished?(agentID, name) }
             }
+            // A Kestrel thread's Shepherd tools are the host's own: it registers them before anything else is asked of the
+            // thread, and runs each call off the queues (`ShepherdHostTools`).
+            if params.env?[KestrelLaunch.hostToolsKey] == "1", let agent = session.launchAgentID {
+                thread.hostTools = ShepherdHostTools(agentID: agent.rawValue, connect: { [weak serverWeak] in
+                    guard let server = serverWeak else { throw ToolFailure("Shepherd is not reachable.", code: "disconnected") }
+                    return try server.hostToolsConnection(agentID: agent, sessionID: sid)
+                }, send: { [weak session] command in
+                    sessionQueue.async {
+                        guard let session, session.isAlive, !session.send(command),
+                              case .toolResponse(let id, _, _) = command else { return }
+                        // An answer the channel can't take (a picture past its limit) still ends the call.
+                        session.send(.toolResponse(id: id, content: [.text("The tool's answer was too large to send.")], isError: true))
+                    }
+                })
+            }
             session.onEvent = { [weak thread, weak serverWeak] event in
+                switch event {
+                case .toolRequest(let id, let name, let arguments):
+                    thread?.hostTools?.call(id: id, name: name, arguments: arguments)
+                    return
+                case .toolCancel(let id, _):
+                    thread?.hostTools?.cancel(id: id)
+                    return
+                default:
+                    break
+                }
                 if case .sessionInfoChanged(let name) = event {
                     if let name, let thread, let server = serverWeak, let agentID = server.agentID(forSession: sid) {
                         server.sessionNameChanged(name, agentID: agentID, owner: thread)
@@ -11321,6 +11392,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             session.onExit = { [weak serverWeak, weak thread] code in
                 thread?.cancelPreparingPrompts()
+                thread?.hostTools?.end()
                 // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
@@ -11398,7 +11470,24 @@ public final class SessionServer: @unchecked Sendable {
             }
             sessions[sid] = .rpc(session, thread)
             session.start()
-            sessionQueue.async { thread.bootstrap() }
+            if let tools = thread.hostTools {
+                // The list may take the computer use driver's start to read: off the queue, then registered ahead of the
+                // bootstrap, so no prompt reaches the thread before its tools.
+                let environment = ShepherdHostTools.environment(launch: params.env ?? [:])
+                DispatchQueue.global(qos: .userInitiated).async { [weak thread] in
+                    let registration = tools.registration(environment: environment)
+                    sessionQueue.async {
+                        guard let thread else { return }
+                        thread.session.request(registration, timeout: 30) { result in
+                            if case .success(let response) = result, response.success { return }
+                            ShepherdLog.warning("rpc session \(sid) did not take Shepherd's tools: \(String(describing: result))")
+                        }
+                        thread.bootstrap()
+                    }
+                }
+            } else {
+                sessionQueue.async { thread.bootstrap() }
+            }
             ShepherdLog.info("rpc session \(sid) created: \(session.command.joined(separator: " "))")
             StartTimeline.mark("pi.spawned", session.launchAgentID?.rawValue ?? "")
             return session.info
@@ -12475,7 +12564,9 @@ public final class SessionServer: @unchecked Sendable {
     /// started for that agent (`extensionPeerCheck` replaces the question in tests). Asked per
     /// message, so a pi that restarted (Retry) is followed and one that is gone speaks for no one.
     private func connection(_ client: ExtensionConnection, speaksFor agentID: AgentID) -> Bool {
-        let allowed = extensionPeerCheck.map { $0(agentID, client.peerPID) } ?? isPiProcess(client.peerPID, ofAgent: agentID)
+        // The host's own connection for a Kestrel thread's tools speaks for that thread alone, while its process lives.
+        let allowed = client.hostTools.map { $0.agentID == agentID && hostToolsBindingLive(agentID: agentID, sessionID: $0.sessionID) }
+            ?? extensionPeerCheck.map { $0(agentID, client.peerPID) } ?? isPiProcess(client.peerPID, ofAgent: agentID)
         if !allowed, !client.loggedRefusal {
             client.loggedRefusal = true
             ShepherdLog.warning("extension message for agent \(agentID) refused: process \(client.peerPID.map(String.init) ?? "unknown") is not its pi (later ones on this connection are refused silently)")

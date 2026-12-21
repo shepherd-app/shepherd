@@ -41,10 +41,12 @@ struct KestrelThreadTests {
         #expect(settled.messages.suffix(2).first?.toolCallID == "call_1")
     }
 
-    /// Shepherd's own tools reach a Kestrel thread through the tool server, and the host answers them as it answers pi's.
+    /// Shepherd's own tools reach a Kestrel thread over its RPC channel, and the host answers them as it answers pi's, as the
+    /// thread's agent under the peer check the app runs: no tool server process, and no other process speaking for it.
     @Test func shepherdsToolsAnswerFromTheHost() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
+        kestrel.host.useRealPeerCheck()
         let notified = Notified()
         kestrel.host.server.onNotify = { _, title, body in notified.add("\(title): \(body)") }
         let thread = try await kestrel.startThread()
@@ -61,6 +63,64 @@ struct KestrelThreadTests {
         _ = try await thread.send("call browser_tabs {}", from: settled)
         let browser = try await thread.settled("the browser response") { $0.messages.count >= 12 && $0.messages.last?.role == "assistant" }
         #expect(browser.messages.last?.blocks.last?.text.contains("browser needs Shepherd's window") == true)
+    }
+
+    /// Another thread's message (agent_send, a Fleet result) reaches a Kestrel thread that has called no tool yet: the host's
+    /// channel for it is open from its start and takes the message, so the host gives it to the thread as its next message.
+    @Test func anotherThreadsMessageReachesAKestrelThread() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.useRealPeerCheck()
+        let receiver = try await kestrel.startThread()
+        let idle = try await receiver.ready()
+        let framed = AgentMessageFraming.framed(from: "Release", "rerun the tests")
+        try await eventually("the thread's channel to take the message") {
+            await kestrel.host.server.pushMessage(toAgent: receiver.agent.id, text: framed, delivery: .task)
+        }
+        let got = try await receiver.settled("the message and its reply") { $0.messages.count >= idle.messages.count + 2 && $0.messages.last?.blocks.last?.text == "ok" }
+        #expect(got.messages.filter { $0.role == "user" }.map { $0.blocks.first?.text } == [framed], "delivered once")
+    }
+
+    /// A tool that answers with a picture (computer use's, from a stand-in driver) reaches Kestrel as a picture: the model is
+    /// sent it and the thread keeps it. The thread's driver is its own and ends with the thread.
+    @Test func aToolsPictureReachesKestrelAsAPictureAndItsDriverEndsWithTheThread() async throws {
+        let driver = try ComputerUseStandIn()
+        let kestrel = try await KestrelHost.launch(environment: driver.environment)
+        defer { kestrel.stop() }
+        kestrel.host.useRealPeerCheck()
+        let thread = try await kestrel.startThread()
+        _ = try await thread.send(#"call zoom {"scale":2}"#, from: try await thread.ready())
+        let settled = try await thread.settled("the zoom's answer") { $0.messages.last?.role == "assistant" && $0.messages.count >= 4 }
+        #expect(settled.messages.last?.blocks.last?.text == "zoomed 2x [1 image]", "\(settled.messages.map { $0.blocks.map(\.text) })")
+        let result = try #require(settled.messages.first { $0.role == "toolResult" })
+        #expect(result.blocks.contains { $0.kind == .unsupportedImage }, "the thread keeps the picture with the result")
+
+        let service = try #require(driver.servicePIDs.first, "the thread's driver started")
+        #expect(kill(service, 0) == 0)
+        try await kestrel.host.server.deleteAgent(thread.agent.id)
+        try await eventually("the thread's driver ended with it") { kill(service, 0) != 0 }
+    }
+
+    /// Stop while a host tool waits: the call is cancelled on the host (its driver is told), the run ends at once rather than
+    /// at a timeout, and the thread takes the next message.
+    @Test func stoppingARunDuringASlowHostToolDoesNotHang() async throws {
+        let driver = try ComputerUseStandIn()
+        let kestrel = try await KestrelHost.launch(environment: driver.environment)
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread()
+        _ = try await thread.send(#"call click {"x":1,"y":2}"#, from: try await thread.ready())
+        try await eventually("the click to reach the driver") { driver.log.contains("call click") }
+        let running = try await thread.snapshot("the call running") { $0.running }
+        let clock = ContinuousClock(), stopped = clock.now
+        let stop = try await thread.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        #expect(stop.failureCode == nil)
+        let after = try await thread.settled("the stopped run") { $0.messages.contains { $0.role == "toolResult" } }
+        #expect(clock.now - stopped < .seconds(20), "the run ended at the Stop, not at a timeout")
+        try await eventually("the driver told the call is cancelled") { driver.log.contains("cancelled") }
+
+        _ = try await thread.send("hello", from: after)
+        let next = try await thread.settled("the next reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        #expect(next.messages.filter { $0.role == "user" }.count == 2)
     }
 
     /// The space's prompt templates and skills are a Kestrel thread's slash commands, and a ported tool answers from the host.
@@ -360,7 +420,7 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
-    static func launch(pi: PiSetup = .app) async throws -> KestrelHost {
+    static func launch(pi: PiSetup = .app, environment: [String: String] = [:]) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -379,12 +439,12 @@ struct KestrelHost {
         var engine = KestrelEngine(command: [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path],
                                    home: directory.appendingPathComponent("kestrel", isDirectory: true))
         engine.endpointProviders = ["fixture"]
-        engine.toolServer = [engine.command[0], ShepherdToolServer.argument]
+        engine.shepherdTools = true
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",
                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                               // Kestrel keeps tool output and looks for accounts under the home folder: a scratch one.
                               "CFFIXED_USER_HOME": directory.appendingPathComponent("home", isDirectory: true).path,
-                              "HOME": directory.appendingPathComponent("home", isDirectory: true).path]
+                              "HOME": directory.appendingPathComponent("home", isDirectory: true).path].merging(environment) { $1 }
         let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
@@ -529,6 +589,58 @@ struct KestrelTimingTests {
     private static func milliseconds(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
     }
+}
+
+/// A stand-in for the computer use driver, run by the staged node: it lists `zoom` (which answers in words and a picture)
+/// and `click` (which never answers), keeps its service alive until it is killed, and logs what it is asked. Named to the
+/// thread by `SHEPHERD_COMPUTER_USE`, as the host names the real one.
+private struct ComputerUseStandIn {
+    let directory: URL
+    var environment: [String: String] {
+        ["SHEPHERD_COMPUTER_USE": directory.appendingPathComponent("driver").path,
+         "SHEPHERD_COMPUTER_USE_HOME": directory.appendingPathComponent("home").path,
+         "FIXTURE_DRIVER_LOG": directory.appendingPathComponent("log").path]
+    }
+    var log: String { (try? String(contentsOf: directory.appendingPathComponent("log"), encoding: .utf8)) ?? "" }
+    var servicePIDs: [pid_t] {
+        log.split(separator: "\n").compactMap { $0.hasPrefix("serve ") ? pid_t($0.dropFirst(6)) : nil }
+    }
+
+    init() throws {
+        directory = try makeScratchDirectory("computer-use")
+        let node = try #require(StagedPiEngine.found).node.path
+        let driver = directory.appendingPathComponent("driver")
+        try ("#!" + node + "\n" + Self.script).write(to: driver, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: driver.path)
+    }
+
+    static let script = #"""
+    const fs = require("node:fs");
+    const readline = require("node:readline");
+    const log = (line) => fs.appendFileSync(process.env.FIXTURE_DRIVER_LOG, line + "\n");
+    const args = process.argv.slice(2);
+    if (args[0] === "serve") {
+      fs.writeFileSync(args[args.indexOf("--socket") + 1], "");
+      log("serve " + process.pid);
+      setInterval(() => {}, 1 << 30);
+    } else {
+      const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      const tools = [{ name: "zoom", description: "Zoom into a window.", inputSchema: { type: "object", properties: { scale: { type: "number" } } } },
+                     { name: "click", description: "Click a point.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } } } }];
+      const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "notifications/cancelled") return log("cancelled " + message.params.requestId);
+        if (message.id === undefined) return;
+        if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "stand-in", version: "1" } });
+        if (message.method === "tools/list") return reply(message.id, { tools });
+        log("call " + message.params.name);
+        if (message.params.name === "zoom") {
+          return reply(message.id, { content: [{ type: "text", text: `zoomed ${message.params.arguments.scale}x` }, { type: "image", data: picture, mimeType: "image/png" }] });
+        }
+      });
+    }
+    """#
 }
 
 private final class Notified: @unchecked Sendable {

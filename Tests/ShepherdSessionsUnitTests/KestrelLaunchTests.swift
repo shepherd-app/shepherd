@@ -28,6 +28,28 @@ struct KestrelLaunchTests {
         #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
     }
 
+    /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout as long as
+    /// the tool server had, and the environment marks the launch for the host (`ShepherdHostTools`).
+    @Test func shepherdsToolsAreTheHostsNotAToolServerOnTheLine() throws {
+        var engine = engine
+        engine.shepherdTools = true
+        let home = try makeScratchDirectory("kestrel-launch")
+        engine.home = home
+        let agent = Agent(name: "test", spaceID: SpaceID(), tabID: TabID())
+        let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: engine, model: "anthropic/claude", thinking: nil,
+                                                instructionsDirectory: home, userHome: "/Users/fixture", socketPath: "/s",
+                                                toolEnvironment: ["SHEPHERD_PANES": "1"])
+        let script = command.argv.joined(separator: " ")
+        #expect(!script.contains(ShepherdToolServer.argument) && !script.contains("--mcp"))
+        #expect(script.contains(" --host-tool-timeout 3600"))
+        #expect(command.env[KestrelLaunch.hostToolsKey] == "1" && command.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue)
+
+        engine.shepherdTools = false
+        let bare = try KestrelLaunch.command(for: agent, cwd: "/work", engine: engine, model: "anthropic/claude", thinking: nil,
+                                             instructionsDirectory: home, userHome: "/Users/fixture", socketPath: "/s")
+        #expect(!bare.argv.joined(separator: " ").contains("--host-tool-timeout") && bare.env[KestrelLaunch.hostToolsKey] == nil)
+    }
+
     @Test func aCatalogModelNamesKestrelsProviderAndKeepsTheCatalogsNameForIt() throws {
         #expect(try KestrelLaunch.model("anthropic/claude-sonnet-5") == .init(provider: "anthropic", label: "anthropic", id: "claude-sonnet-5"))
         #expect(try KestrelLaunch.model("openai-codex/gpt-6") == .init(provider: "openai", label: "openai-codex", id: "gpt-6"))

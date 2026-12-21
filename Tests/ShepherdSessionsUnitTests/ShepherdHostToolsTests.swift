@@ -1,0 +1,109 @@
+import Foundation
+import Testing
+import ShepherdProtocol
+@testable import ShepherdSessions
+
+/// A Kestrel thread's Shepherd tools as the host serves them over the thread's RPC channel (`ShepherdHostTools`): what is
+/// registered, what a call is answered with, and how a call the host stops ends. What the tools ask the host is the
+/// integration tests' (`KestrelThreadTests`).
+@Suite("Shepherd's tools on Kestrel's channel")
+struct ShepherdHostToolsTests {
+    /// What the bridge sends Kestrel, delivered to whoever waits for it.
+    private final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<RPCCommand, Never>?
+        private var commands: [RPCCommand] = []
+        func add(_ command: RPCCommand) {
+            let waiter: CheckedContinuation<RPCCommand, Never>? = lock.withLock {
+                guard let waiting else { commands.append(command); return nil }
+                self.waiting = nil
+                return waiting
+            }
+            waiter?.resume(returning: command)
+        }
+        func next() async -> RPCCommand {
+            await withCheckedContinuation { continuation in
+                let ready: RPCCommand? = lock.withLock {
+                    guard !commands.isEmpty else { waiting = continuation; return nil }
+                    return commands.removeFirst()
+                }
+                if let ready { continuation.resume(returning: ready) }
+            }
+        }
+    }
+
+    private static func bridge(_ sent: Sent) -> ShepherdHostTools {
+        ShepherdHostTools(agentID: "agent-1", connect: { throw ToolFailure("no host here") }, send: { sent.add($0) })
+    }
+
+    private static let picture = ShepherdTool.blocks(name: "picture", description: "A picture.",
+                                                     parameters: #"{"type":"object","properties":{"scale":{"type":"number"}}}"#) { arguments, _ in
+        [.text("scale \(arguments["scale"] as? Int ?? -1)"), .image(data: "AAAA", mimeType: "image/png")]
+    }
+
+    @Test func registrationOffersEachToolWithItsSchema() {
+        let broken = ShepherdTool(name: "broken", description: "Bad schema.", parameters: "not json") { _, _ in "" }
+        let registration = Self.bridge(Sent()).registration(environment: [:], tools: [Self.picture, broken])
+        guard case .registerTools(let tools) = registration else { Issue.record("not a registration"); return }
+        #expect(tools.map(\.name) == ["picture", "broken"])
+        #expect(tools[0].parameters == .object(["type": .string("object"), "properties": .object(["scale": .object(["type": .string("number")])])]))
+        #expect(tools[1].parameters == .object(["type": .string("object"), "properties": .object([:])]), "a schema that doesn't read offers no arguments")
+    }
+
+    @Test func aCallIsAnsweredInBlocksWithItsArgumentsAsJSONReadsThem() async {
+        let sent = Sent()
+        let tools = Self.bridge(sent)
+        _ = tools.registration(environment: [:], tools: [Self.picture])
+        tools.call(id: "hosttool_1", name: "picture", arguments: .object(["scale": .number(2)]))
+        #expect(await sent.next() == .toolResponse(id: "hosttool_1", content: [.text("scale 2"), .image(data: "AAAA", mimeType: "image/png")], isError: false))
+        tools.call(id: "hosttool_2", name: "missing", arguments: nil)
+        #expect(await sent.next() == .toolResponse(id: "hosttool_2", content: [.text("Unknown tool: missing")], isError: true))
+    }
+
+    @Test func aStoppedCallStopsWaitingAndIsNotAnswered() async {
+        let sent = Sent()
+        let tools = Self.bridge(sent)
+        let waiting = Sent()
+        let slow = ShepherdTool(name: "slow", description: "Waits until stopped.", parameters: "{}") { _, _ in
+            let stopped = DispatchSemaphore(value: 0)
+            let call = ToolCallCancellation.current
+            _ = call?.onCancel { stopped.signal() }
+            waiting.add(.abort)
+            stopped.wait()
+            try call?.check()
+            return "finished"
+        }
+        _ = tools.registration(environment: [:], tools: [slow, Self.picture])
+        tools.call(id: "hosttool_1", name: "slow", arguments: nil)
+        _ = await waiting.next()
+        tools.cancel(id: "hosttool_1")
+        // The next answer Kestrel gets is the next call's: the stopped one says nothing.
+        tools.call(id: "hosttool_2", name: "picture", arguments: nil)
+        guard case .toolResponse(let id, _, _) = await sent.next() else { Issue.record("not an answer"); return }
+        #expect(id == "hosttool_2")
+    }
+
+    @Test func aCancellationRunsWhatWatchesItOnceAndAtOnceWhenLate() {
+        let call = ToolCallCancellation()
+        var heard = 0
+        let watch = call.onCancel { heard += 1 }
+        let removed = call.onCancel { heard += 100 }
+        call.remove(removed)
+        #expect(throws: Never.self) { try call.check() }
+        call.cancel()
+        call.cancel()
+        #expect(heard == 1)
+        _ = call.onCancel { heard += 10 }
+        #expect(heard == 11, "a watch after the stop hears it at once")
+        #expect(throws: ToolFailure.self) { try call.check() }
+        _ = watch
+        #expect(call.run { ToolCallCancellation.current } === call)
+        #expect(ToolCallCancellation.current == nil)
+    }
+
+    @Test func theToolsReadTheLaunchsEnvironmentOverTheHostsWithoutTheHostsOwnShepherdVariables() {
+        let environment = ShepherdHostTools.environment(launch: ["SHEPHERD_PANES": "1", "PATH": "/launch"],
+                                                        host: ["PATH": "/host", "HOME": "/Users/fixture", "SHEPHERD_DESIGN_ID": "d1"])
+        #expect(environment == ["SHEPHERD_PANES": "1", "PATH": "/launch", "HOME": "/Users/fixture"])
+    }
+}

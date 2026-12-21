@@ -124,6 +124,26 @@ public struct RPCImage: Codable, Hashable, Sendable {
 
 public enum RPCStreamingBehavior: String, Codable, Hashable, Sendable { case steer, followUp }
 
+/// A tool the host serves a harness itself (`register_tools`): the harness asks for each call with `tool_request`
+/// and waits for `tool_response`. `parameters` is the tool's JSON Schema.
+public struct RPCHostTool: Encodable, Hashable, Sendable {
+    public var name: String
+    public var description: String
+    public var parameters: JSONValue
+
+    public init(name: String, description: String, parameters: JSONValue) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+    }
+}
+
+/// One block of a host tool's answer, as MCP carries it: words, or a picture as base64.
+public enum RPCToolResponseBlock: Hashable, Sendable {
+    case text(String)
+    case image(data: String, mimeType: String)
+}
+
 /// What Shepherd sends pi. None of it names a session file (`switch_session`, `fork`,
 /// `export_html`): a path is where pi writes, and Shepherd's pi writes only inside its own pi home
 /// (`PiHome`). A command that ever needs one checks it with `PiHome.contains` first.
@@ -163,6 +183,11 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// once the summary is written, with its result. (Never `set_auto_compaction`: pi writes
     /// that to the user's settings.json.)
     case compact(customInstructions: String? = nil)
+    /// Tools the host serves (`RPCHostTool`), offered from the next model request.
+    case registerTools([RPCHostTool])
+    /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
+    /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
+    case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
 
     /// The wire `type` field.
     public var type: String {
@@ -189,11 +214,13 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .newSession: return "new_session"
         case .extensionUIResponse: return "extension_ui_response"
         case .compact: return "compact"
+        case .registerTools: return "register_tools"
+        case .toolResponse: return "tool_response"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -230,6 +257,23 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(maxBytes, forKey: .maxBytes)
         case .getImage(let sha256):
             try c.encode(sha256, forKey: .sha256)
+        case .registerTools(let tools):
+            try c.encode(tools, forKey: .tools)
+        case .toolResponse(let id, let content, let isError):
+            try c.encode(id, forKey: .id)
+            let words = content.compactMap { if case .text(let text) = $0 { text } else { nil } }
+            if words.count == content.count {
+                try c.encode(words.joined(separator: "\n"), forKey: .content)
+            } else {
+                var blocks = c.nestedUnkeyedContainer(forKey: .content)
+                for block in content {
+                    switch block {
+                    case .text(let text): try blocks.encode(["type": "text", "text": text])
+                    case .image(let data, let mimeType): try blocks.encode(["type": "image", "data": data, "mimeType": mimeType])
+                    }
+                }
+            }
+            try c.encode(isError, forKey: .isError)
         case .recoverCheckpoint(let token, let operationID), .resumeSession(let token, let operationID):
             try c.encode(token, forKey: .token)
             try c.encode(operationID.uuidString, forKey: .operationID)
@@ -880,9 +924,16 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case autoRetryEnd(success: Bool)
     /// An entry pi saved outside a message's events: a cache warm, extension state, a custom message.
     case entryAppended(entry: RPCSessionEntry)
+    /// A harness asks the host to run a tool it registered (`RPCCommand.registerTools`); the host answers with
+    /// `RPCCommand.toolResponse` under the same id.
+    case toolRequest(id: String, toolName: String, arguments: JSONValue?)
+    /// The harness no longer waits for that call's answer (the run was stopped, or it timed out): `reason` is
+    /// `aborted`, `cancelled` or `timeout`.
+    case toolCancel(id: String, reason: String?)
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
+        case id, arguments
         case type, messages, willRetry, message, toolResults, assistantMessageEvent
         case toolCallId, parentToolCallId, toolName, args, partialResult, result, isError, steering, followUp
         case extensionPath, event, error, reason, aborted, errorMessage
@@ -989,6 +1040,13 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .autoRetryEnd(success: (try? c.decodeIfPresent(Bool.self, forKey: .success)) ?? false)
         case "entry_appended":
             self = .entryAppended(entry: (try? c.decodeIfPresent(RPCSessionEntry.self, forKey: .entry)) ?? RPCSessionEntry(type: ""))
+        case "tool_request":
+            self = .toolRequest(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
+                                toolName: (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? "",
+                                arguments: try? c.decodeIfPresent(JSONValue.self, forKey: .arguments))
+        case "tool_cancel":
+            self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
+                               reason: try? c.decodeIfPresent(String.self, forKey: .reason))
         default:
             self = .unknown(type: type)
         }

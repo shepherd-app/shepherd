@@ -64,6 +64,8 @@ struct RPCSessionTests {
             case .autoRetryStart: "auto_retry_start"
             case .autoRetryEnd: "auto_retry_end"
             case .entryAppended: "entry_appended"
+            case .toolRequest: "tool_request"
+            case .toolCancel: "tool_cancel"
             case .unknown(let type): "unknown:\(type)"
             }
         }
