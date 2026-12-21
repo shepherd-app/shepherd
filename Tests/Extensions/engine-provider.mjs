@@ -5,6 +5,7 @@
 //
 //   "tool …"    one bash call (`echo hi`); the turn ends with "tool done" once the result is back
 //   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
+//   "recall …"  each earlier user message it was sent, as "read: a | b"
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
@@ -47,6 +48,13 @@ const server = http.createServer(async (req, res) => {
   if (text.startsWith("composer probe")) {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
+    return finish("stop");
+  }
+  // "recall …" says each earlier user message it was sent, so a test sees what the model read (context a harness added
+  // reads as a user message).
+  if (/^recall/.test(text)) {
+    const earlier = body.messages.filter(message => message.role === "user").slice(0, -1).map(textOf);
+    res.write(chunk({ content: `read: ${earlier.join(" | ")}` }));
     return finish("stop");
   }
   // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the

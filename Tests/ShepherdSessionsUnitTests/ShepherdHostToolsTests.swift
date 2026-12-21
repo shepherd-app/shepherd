@@ -109,4 +109,31 @@ struct ShepherdHostToolsTests {
                                                                "NODE_OPTIONS": "--require /elsewhere.js", "CUA_DRIVER_RS_HOME": "/elsewhere"])
         #expect(environment == ["SHEPHERD_PANES": "1", "PATH": "/launch", "HOME": "/Users/fixture"])
     }
+
+    /// agent_read of a harness's thread reads as the panes extension reads pi's branch: text only, the latest page or the
+    /// next after a cursor, each entry and the whole page bounded.
+    @Test func aHostedReadPagesTheThreadsTextAsThePanesExtensionDoes() throws {
+        func row(_ id: String, _ role: String, _ text: String, thinking: Bool = false) -> NativeThreadMessage {
+            NativeThreadMessage(entryID: id, role: role, blocks: (thinking ? [NativeThreadBlock(kind: .thinking, text: "hidden")] : [])
+                                + [NativeThreadBlock(kind: .text, text: text)])
+        }
+        let history = [row("e1", "user", "hello"), row("e2", "assistant", "ok", thinking: true), row("e3", "user", String(repeating: "x", count: 4100)),
+                       NativeThreadMessage(entryID: "e4", role: "compactionSummary", blocks: [], compaction: NativeCompaction(phase: .done, summary: "summed")),
+                       row("e5", "assistant", "done")]
+        func page(_ after: String?, _ limit: Int?) throws -> [String: Any] {
+            let text = try #require(SessionServer.hostedRead(history, after: after, limit: limit))
+            return try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        }
+        let latest = try page(nil, 2)
+        #expect((latest["messages"] as? [[String: Any]])?.map { $0["id"] as? String } == ["e4", "e5"])
+        #expect((latest["messages"] as? [[String: Any]])?.first?["role"] as? String == "compaction")
+        #expect((latest["messages"] as? [[String: Any]])?.first?["text"] as? String == "summed")
+        #expect(latest["omittedEarlier"] as? Bool == true && latest["nextCursor"] as? String == "e5")
+
+        let next = try page("e1", 2)
+        let rows = try #require(next["messages"] as? [[String: Any]])
+        #expect(rows.map { $0["text"] as? String } == ["ok", String(repeating: "x", count: 4000)], "text only, each cut at 4000")
+        #expect(rows.last?["truncated"] as? Bool == true && next["hasMore"] as? Bool == true && next["nextCursor"] as? String == "e3")
+        #expect(SessionServer.hostedRead(history, after: "elsewhere", limit: nil) == nil, "a cursor from another branch is an error")
+    }
 }

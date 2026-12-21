@@ -22,6 +22,12 @@ final class ShepherdHostTools: @unchecked Sendable {
     init(agentID: String, connect: @escaping @Sendable () throws -> Int32, send: @escaping @Sendable (RPCCommand) -> Void) {
         host = HostSocket(agentID: agentID, computerUse: ComputerUse.Session(), connect: connect)
         self.send = send
+        // Another thread's report is context the thread reads without a turn, labelled as pi's panes extension labels it,
+        // so the host sees it land (`shepherd-peer-report` with its delivery's id) and the thread keeps it hidden.
+        host.onReport = { text, id in
+            send(.contextMessage(content: text, customType: "shepherd-peer-report",
+                                 details: id > 0 ? .object(["shepherdPeerDeliveryID": .number(Double(id))]) : nil))
+        }
     }
 
     /// What the tools read as the thread's environment: its launch's, which alone says which tools it gets and how they run.

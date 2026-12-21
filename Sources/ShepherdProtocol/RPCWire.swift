@@ -188,6 +188,10 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
+    /// Context the model reads from then on, without a turn (Kestrel's `context_message`, pi's `sendMessage` without
+    /// `triggerTurn`): it joins now on an idle thread, else after the run's next tool batch or as the run ends, and comes
+    /// back as a `custom` message of `customType`, hidden unless `display`.
+    case contextMessage(content: String, customType: String, details: JSONValue? = nil, display: Bool = false)
 
     /// The wire `type` field.
     public var type: String {
@@ -216,11 +220,12 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
+        case .contextMessage: return "context_message"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -274,6 +279,11 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
                 }
             }
             try c.encode(isError, forKey: .isError)
+        case .contextMessage(let content, let customType, let details, let display):
+            try c.encode(content, forKey: .content)
+            try c.encode(customType, forKey: .customType)
+            try c.encodeIfPresent(details, forKey: .details)
+            try c.encode(display, forKey: .display)
         case .recoverCheckpoint(let token, let operationID), .resumeSession(let token, let operationID):
             try c.encode(token, forKey: .token)
             try c.encode(operationID.uuidString, forKey: .operationID)

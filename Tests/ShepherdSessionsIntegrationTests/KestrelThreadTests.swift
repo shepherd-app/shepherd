@@ -81,6 +81,70 @@ struct KestrelThreadTests {
         #expect(got.messages.filter { $0.role == "user" }.map { $0.blocks.first?.text } == [framed], "delivered once")
     }
 
+    /// Another thread's report (`delivery: report`) is context a Kestrel thread reads without a turn, as pi's is: one sent
+    /// while it is idle and one sent while it works both reach the model, neither starts a turn nor shows in the thread.
+    @Test func aReportReachesAKestrelThreadAsContextWithoutATurn() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.useRealPeerCheck()
+        let thread = try await kestrel.startThread()
+        let idle = try await thread.ready()
+        let first = AgentMessageFraming.framed(from: "Release", "tests are green")
+        try await eventually("the idle thread to take the report") {
+            await kestrel.host.server.pushMessage(toAgent: thread.agent.id, text: first, delivery: .report)
+        }
+        _ = try await thread.send("slow please", from: idle)
+        _ = try await thread.snapshot("the reply streaming") { $0.running }
+        let second = AgentMessageFraming.framed(from: "Release", "the build is signed")
+        #expect(await kestrel.host.server.pushMessage(toAgent: thread.agent.id, text: second, delivery: .report))
+        let slow = try await thread.settled("the slow reply") { $0.messages.last?.blocks.first?.text.contains("word59") == true }
+
+        _ = try await thread.send("recall", from: slow)
+        let recalled = try await thread.settled("the recall") { $0.messages.last?.blocks.last?.text.hasPrefix("read:") == true }
+        #expect(recalled.messages.last?.blocks.last?.text == "read: \(first) | slow please | \(second)",
+                "\(recalled.messages.map { $0.blocks.map(\.text) })")
+        #expect(recalled.messages.map(\.role) == ["user", "assistant", "user", "assistant"], "the reports show nothing and start no turn")
+    }
+
+    /// Another thread's live requests reach a Kestrel thread as they reach pi's: agent_read reads its history, agent_wait
+    /// sees it idle, agent_interrupt stops its run, and agent_steer gives it a message, which starts it when idle.
+    @Test func liveRequestsFromAnotherThreadReachAKestrelThread() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.useRealPeerCheck()
+        let target = try await kestrel.startThread()
+        let id = target.agent.id.rawValue
+        _ = try await target.send("hello", from: try await target.ready())
+        var seen = try await target.settled("its reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        let caller = try await kestrel.startThread()
+        var asked = try await caller.ready()
+        func ask(_ call: String) async throws -> String {
+            let before = asked.messages.count
+            _ = try await caller.send(call, from: asked)
+            asked = try await caller.settled(call) { $0.messages.count >= before + 4 && $0.messages.last?.role == "assistant" }
+            return asked.messages.last?.blocks.last?.text ?? ""
+        }
+
+        let read = try await ask(#"call agent_read {"agentID":"\#(id)","limit":5}"#)
+        let page = try #require(try JSONSerialization.jsonObject(with: Data(read.utf8)) as? [String: Any], "\(read)")
+        let rows = try #require(page["messages"] as? [[String: Any]])
+        #expect(rows.map { $0["role"] as? String } == ["user", "assistant"] && rows.map { $0["text"] as? String } == ["hello", "ok"], "\(rows)")
+        #expect(page["nextCursor"] as? String == seen.messages.last?.entryID)
+
+        #expect(try await ask(#"call agent_wait {"agentID":"\#(id)","timeoutSeconds":5}"#).hasPrefix("current activity settled"))
+
+        _ = try await target.send("slow please", from: seen)
+        _ = try await target.snapshot("its run") { $0.running }
+        #expect(try await ask(#"call agent_interrupt {"agentID":"\#(id)"}"#).hasPrefix("current-turn cancellation requested"))
+        seen = try await target.settled("the stopped run") { $0.messages.last?.role == "assistant" && $0.messages.count == 4 }
+        #expect(seen.messages.last?.status == "aborted")
+
+        #expect(try await ask(#"call agent_steer {"agentID":"\#(id)","text":"check the logs"}"#).hasPrefix("steering dispatch requested"))
+        let steered = try await target.settled("the steered turn") { $0.messages.count == 6 && $0.messages.last?.blocks.last?.text == "ok" }
+        let message = try #require(steered.messages[4].blocks.first?.text)
+        #expect(message.hasPrefix("[from:") && message.contains("check the logs"), "\(message)")
+    }
+
     /// A tool that answers with a picture (computer use's, from a stand-in driver) reaches Kestrel as a picture: the model is
     /// sent it and the thread keeps it. The thread's driver is its own and ends with the thread.
     @Test func aToolsPictureReachesKestrelAsAPictureAndItsDriverEndsWithTheThread() async throws {

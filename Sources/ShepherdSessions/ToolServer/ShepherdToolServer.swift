@@ -323,19 +323,26 @@ final class HostSocket: @unchecked Sendable {
     /// What the host sends an agent's channel unasked (`ExtensionReply.message`, `.agentRequest`).
     static let pushes: Set<String> = ["message", "agentRequest"]
 
-    /// Answers a push as far as a harness can: another thread's task message is taken, so the host gives it to the thread as
-    /// its next message (`peerMessageReceived`, as the panes extension says it); a report needs pi's context-only message and
-    /// is left; a live request is refused, so the asker is not left to time out.
+    /// Where another thread's report goes (`delivery: report`): context the thread reads without a turn, as the panes
+    /// extension gives pi (`ShepherdHostTools` sends it to Kestrel). The text, and the delivery's id (0 for none). Nil drops it.
+    var onReport: (@Sendable (_ text: String, _ deliveryID: Int) -> Void)? {
+        get { lock.withLock { reportHandler } }
+        set { lock.withLock { reportHandler = newValue } }
+    }
+    private var reportHandler: (@Sendable (String, Int) -> Void)?
+
+    /// Takes a push as the panes extension does: another thread's task message is taken, so the host gives it to the thread
+    /// as its next message (`peerMessageReceived`); a report goes to `onReport`. Live requests for a harness's thread are
+    /// the host's own to serve (`SessionServer.serveHostedCoordination`), so none arrives here.
     private func pushed(_ type: String, _ push: [String: Any]) {
-        switch type {
-        case "message":
-            let delivery = push["delivery"] as? String
-            guard delivery == nil || delivery == "task", let id = push["id"] as? Int, id > 0 else { return }
+        guard type == "message", let text = push["text"] as? String else { return }
+        let id = push["id"] as? Int ?? 0
+        switch push["delivery"] as? String {
+        case nil, "task":
+            guard id > 0 else { return }
             post(["type": "peerMessageReceived", "deliveryID": id])
-        case "agentRequest":
-            guard let requestID = push["requestID"] as? String else { return }
-            post(["type": "agentResponse", "requestID": requestID,
-                  "result": ["text": "This thread's harness does not take live requests.", "code": "recipient_error"]])
+        case "report":
+            onReport?(text, id)
         default:
             return
         }

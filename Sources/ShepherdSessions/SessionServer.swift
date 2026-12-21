@@ -7561,6 +7561,14 @@ public final class SessionServer: @unchecked Sendable {
             reply(.error(id: id, code: "busy", message: "too many pending agent requests or duplicate id"), to: client)
             return
         }
+        // A harness's thread (Kestrel) has no extension to serve it: the host does, from the thread it holds.
+        if request.operation != .delete, let thread = rpcThread(forAgent: targetAgentID), thread.hostTools != nil, thread.session.isAlive {
+            serveHostedCoordination(forwarded, thread: thread) { [weak self, weak client] result in
+                guard let self, let client else { return }
+                self.reply(.agentResult(id: id, result: result), to: client)
+            }
+            return
+        }
         let target = clients.values.first { !$0.isRemote && $0.agentID == targetAgentID }
         guard request.operation == .delete || target != nil else {
             reply(.error(id: id, code: "not_running", message: "target has no live Shepherd extension connection"), to: client)
@@ -7596,6 +7604,75 @@ public final class SessionServer: @unchecked Sendable {
         } else if let target {
             reply(.agentRequest(id: 0, requestID: token, targetAgentID: targetAgentID, request: forwarded), to: target)
         }
+    }
+
+    /// Server queue: a live request for a harness's thread, served as pi's panes extension serves one for its pi
+    /// (`shepherd-panes.ts`), through the thread: its history as Kestrel reported it, a steer into its queue, a stop that
+    /// keeps what is queued, and whether it is idle. `done` runs on the server queue.
+    private func serveHostedCoordination(_ request: AgentCoordinationRequest, thread: RPCThreadState,
+                                         done: @escaping (AgentCoordinationResult) -> Void) {
+        func failed(_ message: String) -> AgentCoordinationResult { .init(text: String(("Error: " + message).prefix(1000)), code: "recipient_error") }
+        switch request.operation {
+        case .read:
+            guard let text = Self.hostedRead(thread.history, after: request.after, limit: request.limit) else {
+                done(failed("cursor is not on the current branch; read again without after"))
+                return
+            }
+            done(.init(text: text, sessionID: thread.piSessionID))
+        case .steer:
+            guard let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                done(failed("steering text is required"))
+                return
+            }
+            thread.lastInputFromPerson = false
+            thread.send(id: UUID(), text: text, delivery: .steer, images: []) { result in
+                if case .failure(_, let message) = result { done(failed(message)); return }
+                done(.init(text: "steering dispatch requested; acceptance and consumption are not confirmed"))
+            }
+        case .interrupt:
+            thread.abortRunKeepingQueue {}
+            done(.init(text: "current-turn cancellation requested, not confirmed stopped; tools must cooperate. A pending retry or compaction is cancelled too; queued messages stay queued."))
+        case .status:
+            done(.init(text: "live activity snapshot", idle: !thread.piBusy && thread.items.isEmpty, sessionID: thread.piSessionID,
+                       connectionID: thread.session.id.rawValue))
+        case .delete:
+            done(failed("unsupported live agent operation"))
+        }
+    }
+
+    /// `agent_read` of a thread's history, as the panes extension reads pi's branch: the finalized visible messages (a
+    /// person's, the agent's, tool results, a shown custom message and a compaction's summary), their text only, each cut
+    /// to 4000 characters and all to 48 KiB, the latest `limit` (20, at most 100) or the next after the entry `after`.
+    /// Nil when `after` names no entry of it.
+    static func hostedRead(_ history: [NativeThreadMessage], after: String?, limit: Int?) -> String? {
+        var start = 0
+        if let after {
+            guard let index = history.firstIndex(where: { $0.entryID == after }) else { return nil }
+            start = index + 1
+        }
+        let roles: Set<String> = ["user", "assistant", "toolResult", "bashExecution", "custom"]
+        let visible = history[start...].filter { $0.compaction != nil || roles.contains($0.role) }
+        let count = max(1, min(100, limit ?? 20))
+        let selected = after == nil ? Array(visible.suffix(count)) : Array(visible.prefix(count))
+        var rows: [[String: Any]] = []
+        var bytes = 0
+        for message in selected {
+            let body = message.compaction.map { $0.summary ?? "" }
+                ?? message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+            let text = ShepherdTools.jsSlice(body, 4000)
+            let row: [String: Any] = ["id": message.entryID, "role": message.compaction == nil ? message.role : "compaction",
+                                      "text": text, "truncated": text.utf16.count < body.utf16.count]
+            let size = (try? JSONSerialization.data(withJSONObject: row).count) ?? 0
+            if bytes + size > 48 * 1024 { break }
+            rows.append(row)
+            bytes += size
+        }
+        let page: [String: Any] = [
+            "messages": rows, "nextCursor": (rows.last?["id"] as? String ?? after).map { $0 as Any } ?? NSNull(),
+            "hasMore": rows.count < selected.count || (after != nil && visible.count > rows.count),
+            "omittedEarlier": after == nil && visible.count > selected.count,
+        ]
+        return (try? JSONSerialization.data(withJSONObject: page, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
     // MARK: - Agent access policy
@@ -7659,7 +7736,8 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Why a live request to `target` could not be served, or nil: it has no panes connection.
     private func coordinationProblem(targetAgentID: AgentID) -> (code: String, message: String)? {
-        guard clients.values.contains(where: { !$0.isRemote && $0.agentID == targetAgentID }) else {
+        guard clients.values.contains(where: { !$0.isRemote && $0.agentID == targetAgentID })
+                || rpcThread(forAgent: targetAgentID).map({ $0.hostTools != nil && $0.session.isAlive }) == true else {
             return ("not_running", "target has no live Shepherd extension connection")
         }
         return nil
@@ -7724,8 +7802,6 @@ public final class SessionServer: @unchecked Sendable {
         await enqueueValue { [self] in
             guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                   peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
-                  // A report is context only, which needs pi's: another harness's thread takes tasks alone.
-                  delivery != .report || store.state.agents.first(where: { $0.id == agentID })?.runsOnPi != false,
                   let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
             nextPeerDeliveryID += 1
             let id = nextPeerDeliveryID

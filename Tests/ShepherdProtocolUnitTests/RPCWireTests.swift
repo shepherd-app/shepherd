@@ -67,6 +67,9 @@ struct RPCWireTests {
          #"{"type":"tool_response","id":"hosttool_1","content":"one\ntwo","isError":false}"#),
         (.toolResponse(id: "hosttool_2", content: [.text("the window"), .image(data: "AAAA", mimeType: "image/png")], isError: false), nil,
          #"{"type":"tool_response","id":"hosttool_2","content":[{"type":"text","text":"the window"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false}"#),
+        (.contextMessage(content: "[from: Release] tests are green", customType: "shepherd-peer-report",
+                         details: .object(["shepherdPeerDeliveryID": .number(7)])), "report",
+         #"{"id":"report","type":"context_message","content":"[from: Release] tests are green","customType":"shepherd-peer-report","details":{"shepherdPeerDeliveryID":7},"display":false}"#),
         (.toolResponse(id: "hosttool_3", content: [.text("nope (no_such_terminal)")], isError: true), nil,
          #"{"type":"tool_response","id":"hosttool_3","content":"nope (no_such_terminal)","isError":true}"#),
     ]
