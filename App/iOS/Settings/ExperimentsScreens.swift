@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdSpeech
 
 private extension InstructionFile {
-    var suggestionTitle: String { self == .appendSystem ? "\(fileName) (Pi only)" : fileName }
+    var suggestionTitle: String { self == .appendSystem ? "\(fileName) (harness-specific)" : fileName }
 }
 
 // Settings ▸ Experiments on iPhone and iPad (MobileExperiments; home track): features still
@@ -29,7 +29,7 @@ struct ExperimentsScreen: View {
         let serving = !model.hosts(settingsHosts).isEmpty
         let on = model.isOn(settingsHosts)
         let waiting = model.waiting(settingsHosts)
-        SettingsPageScaffold("Experiments", lead: "Still being tried out. Each is off until you turn it on.", store: store) {
+        SettingsPageScaffold("Experiments", store: store) {
                 VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                     if serving || model.unavailable.isEmpty {
                         SuggestedInstructionsCard(isOn: on, enabled: serving, waiting: on || !waiting.isEmpty ? waiting.count : nil) { turnOn in
@@ -45,8 +45,8 @@ struct ExperimentsScreen: View {
                     }
                     if !serving && model.unavailable.isEmpty {
                         SettingsFootnote(settingsHosts.contains(where: \.isConnected)
-                            ? "Your hosts' Shepherd is too old for suggested instructions. Update it to try them here."
-                            : "No host is online. Suggested instructions appears once one is back.")
+                            ? "Update Shepherd on your hosts to use suggested instructions."
+                            : "No host is online.")
                     }
                 }
                 // This device's own: dictation listens here, whichever host the thread is on.
@@ -55,7 +55,7 @@ struct ExperimentsScreen: View {
                         NavigationLink {
                             DictationScreen()
                         } label: {
-                            SettingsRow("Dictation", subtitle: "Talk into the composer, turned into text here",
+                            SettingsRow("Dictation",
                                         trailing: .value(DictationPreferences.shared.settings.enabled ? "On" : "Off"))
                         }
                         .buttonStyle(.shRow(radius: 0))
@@ -102,8 +102,7 @@ struct ExperimentsScreen: View {
     }
 }
 
-/// Suggested instructions' card (MobileExperiments): the name over what it does with its switch, and the "Waiting for
-/// you" row, its count in lantern, which opens the lines.
+/// Suggested instructions' card (MobileExperiments): the name over what it does with its switch, and the "Waiting" row, its count in lantern, which opens the lines.
 private struct SuggestedInstructionsCard: View {
     let isOn: Bool
     let enabled: Bool
@@ -114,13 +113,13 @@ private struct SuggestedInstructionsCard: View {
     var body: some View {
         SettingsCard {
             ExperimentRow(title: "Suggested instructions", isOn: isOn, label: "Suggested instructions", enabled: enabled,
-                          text: "Agents draft a line for your AGENTS.md when they learn something the hard way. Nothing is written until you add it.",
+                          text: "Agents suggest rules after corrections or failed checks. Nothing is written until you approve it. Turning off suggestions discards pending lines but keeps those you added.",
                           toggle: toggle)
             if let waiting {
                 NavigationLink {
                     SuggestionsWaitingScreen()
                 } label: {
-                    SettingsRow("Waiting for you", trailing: waiting > 0 ? .reason("\(waiting)") : .none)
+                    SettingsRow("Waiting", trailing: waiting > 0 ? .reason("\(waiting)") : .none)
                 }
                 .buttonStyle(.shRow(radius: 0))
             }
@@ -128,7 +127,7 @@ private struct SuggestedInstructionsCard: View {
     }
 }
 
-/// The lines waiting (the "Waiting for you" row's page): each opens its suggestion; Add all takes them all.
+/// The lines waiting (the "Waiting" row's page): each opens its suggestion; Add all takes them all.
 struct SuggestionsWaitingScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -138,9 +137,9 @@ struct SuggestionsWaitingScreen: View {
         let model = store.suggestions
         let settingsHosts = store.hosts
         let waiting = model.waiting(settingsHosts)
-        SettingsPageScaffold("Waiting for you", store: store) {
+        SettingsPageScaffold("Waiting", store: store) {
             if waiting.isEmpty {
-                SettingsFootnote("Nothing is waiting. When an agent learns something the hard way, its line shows up here.")
+                SettingsFootnote("No suggestions to review.")
             } else {
                 SettingsCard {
                     ForEach(waiting) { item in
@@ -174,7 +173,7 @@ private struct HostExperiments: View {
         SettingsCard {
             if host.serves(RemoteProtocol.goalExperimentCapability) {
                 ExperimentRow(title: "Goals", isOn: settings.goalsEnabled, label: "Goals on \(host.name)",
-                              text: "/goal turns it on for a thread: your next message runs until it's done, needs you, or 24 hours pass, resting while it waits on CI or a review. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
+                              text: "Use /goal to run a task until it finishes, needs you or reaches 24 hours. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
             }
             if host.serves(RemoteProtocol.orchestratorsExperimentCapability) {
                 OrchestratorsExperimentRow(host: host, hostSettings: hostSettings)
@@ -184,7 +183,7 @@ private struct HostExperiments: View {
             }
             if host.serves(RemoteProtocol.designToolExperimentCapability) {
                 ExperimentRow(title: "Design tool", isOn: settings.designToolEnabled, label: "Design tool on \(host.name)",
-                              text: "Describe a page or flow and a design agent draws it as HTML boards on a canvas. Adds Designs to the sidebar and “Start a design” to New thread.") { post(.designToolEnabled($0)) }
+                              text: "Create HTML boards from Designs in the sidebar or “Start a design” in New thread.") { post(.designToolEnabled($0)) }
             }
             if host.serves(RemoteProtocol.computerUseExperimentCapability) {
                 ExperimentRow(title: "Computer use", isOn: settings.computerUseEnabled, label: "Computer use on \(host.name)",
@@ -192,7 +191,7 @@ private struct HostExperiments: View {
             }
             if host.serves(RemoteProtocol.threadGroupsExperimentCapability) {
                 ExperimentRow(title: "Thread groups", isOn: settings.threadGroupsEnabled, label: "Thread groups on \(host.name)",
-                              text: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") { post(.threadGroupsEnabled($0)) }
+                              text: "You and your agents can group threads in the sidebar.") { post(.threadGroupsEnabled($0)) }
             }
         }
         SettingsFootnote("Changes apply on \(host.name) at once.")
@@ -419,7 +418,6 @@ struct SuggestionScreen: View {
                 .padding(SH.Space.l)
                 .background(sh.doneTint, in: RoundedRectangle(cornerRadius: SHListMetrics.cardRadius))
                 .accessibilityLabel("The line to add")
-            SettingsFootnote("Edit it first if you like.")
         }
         if !suggestion.reason.isEmpty {
             SettingsSection("Why") {

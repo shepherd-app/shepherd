@@ -20,12 +20,12 @@ struct SpacesOrganizeScreen: View {
         let spaces = mobile.map { SpaceLifecyclePresentation.spaces(in: $0.state) } ?? []
         let dialogs = SpaceDialogBindings.make(dialogs: store.spaceDialogs, spaces: spaces, shown: { store.settingsHost?.id },
                                                send: { send($0, to: $1, store: store) })
-        SettingsPageScaffold("Organize spaces", lead: "Rename, hide, reorder or remove the spaces in the order \(host?.name ?? "the host") keeps them. A change shows on its Mac too.", store: nil) {
+        SettingsPageScaffold("Organize spaces", lead: "Changes also appear on \(host?.name ?? "the host").", store: nil) {
                 if let host, let mobile {
                     if !host.serves(RemoteProtocol.spaceLifecycleCapability) {
                         SettingsFootnote(host.isConnected
-                            ? "\(host.name)'s Shepherd is too old to change its spaces from here. Update it first."
-                            : "\(host.name) is offline. Its spaces can be changed once it's back.")
+                            ? "Update Shepherd on \(host.name) to organize spaces."
+                            : "\(host.name) is offline.")
                     } else if spaces.isEmpty {
                         SettingsFootnote("No spaces on \(host.name) yet.")
                     } else {

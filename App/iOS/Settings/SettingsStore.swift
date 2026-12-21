@@ -187,11 +187,10 @@ final class SettingsStore {
     /// About's agent: "agent 0.87.1", from the settings host; nil where a host offers harnesses, whose pages each show their own.
     var agentVersion: String? { showsHarnesses ? nil : HostSettingsPresentation.agentVersion(settings) }
 
-    /// The iPad list's foot names pi beside Pi ("pi 0.87.1"; beside Models too on a host that predates harnesses), where the Mac
-    /// keeps Shepherd's pi; elsewhere, where a host offers harnesses, no harness's version.
+    /// Only the Pi page names pi. Older hosts show the generic agent version elsewhere.
     func listFootVersion(page: SettingsPage) -> String? {
         if showsHarnesses { return page == .pi ? HostSettingsPresentation.agentVersion(settings, namingPi: true) : nil }
-        return HostSettingsPresentation.agentVersion(settings, namingPi: page == .models || page == .pi)
+        return HostSettingsPresentation.agentVersion(settings, namingPi: page == .pi)
     }
 
     /// The app's host (its thread lists, its models), for a Settings host.

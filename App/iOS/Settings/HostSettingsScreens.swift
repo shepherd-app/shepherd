@@ -117,7 +117,7 @@ struct AgentSettingsSections: View {
             if agentDefaults {
                 SettingsSection("Context") {
                     SettingsCard {
-                        SettingsControlRow("Compact at", note: "How full an agent lets its context get before it compacts on its own, as a share of the model's window. The default leaves 16k tokens free.") {
+                        SettingsControlRow("Compact at", note: "Summarize context at this share of the model’s window. The default leaves 16k tokens free.") {
                             SettingsPicker("Compact at", selection: settings.compactAtPercent, options: [Int?.none] + HostSettings.compactAtChoices.map { Int?($0) },
                                            title: { $0.map { "\($0)%" } ?? "Agent’s default" }) { store.hostSettings.post(.compactAtPercent($0), on: host) }
                         }
@@ -127,7 +127,7 @@ struct AgentSettingsSections: View {
                             }
                         }
                     }
-                    SettingsFootnote("New threads follow a change; running ones at their next launch.")
+                    SettingsFootnote("Applies on next launch.")
                 }
             }
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
@@ -217,11 +217,11 @@ struct WorktreesScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         SettingsPageScaffold("Git", store: store) {
-            HostSettingsBody(store: store, explanation: "How a host creates worktrees, and what happens when a thread's work is done.") { settings, host in
+            HostSettingsBody(store: store, explanation: nil) { settings, host in
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
             SettingsCard {
                 Button { navigator.open(.settings(.worktreeStorage)) } label: {
-                    SettingsNavRow("Worktree storage", note: "Inspect disk usage and review cleanup", value: "Review")
+                    SettingsNavRow("Worktree storage", note: "Disk usage and cleanup", value: "Review")
                 }
                 .buttonStyle(.shRow(radius: 0))
             }
@@ -232,14 +232,13 @@ struct WorktreesScreen: View {
                         SettingsPicker("Base branch", selection: settings.worktreeBase, options: HostSettings.WorktreeBase.allCases,
                                        title: HostSettingsPresentation.title) { post(.worktreeBase($0)) }
                     }
-                    SettingsSwitchRow("Fetch before creating",
-                                      note: "So the remote default is the remote's latest, not a stale local copy.",
+                    SettingsSwitchRow("Fetch first",
                                       isOn: settings.fetchBeforeCreating) { post(.fetchBeforeCreating($0)) }
                 }
             }
             SettingsSection("Commits") {
                 SettingsCard {
-                    SettingsSwitchRow("Draft commit messages", note: "Commit from review drafts one from the diff.",
+                    SettingsSwitchRow("Draft commit messages", note: "When off, use the file list.",
                                       isOn: settings.generatePRDescriptions) { post(.generatePRDescriptions($0)) }
                 }
             }
@@ -248,9 +247,8 @@ struct WorktreesScreen: View {
                 SettingsSection("Deleting") {
                     SettingsCard {
                         if host.serves(RemoteProtocol.hostSettingsV2Capability) {
-                            SettingsControlRow("Deleting a worktree agent",
-                                               note: "**Ask** shows the confirmation. A remembered removal still asks when the checkout has unreconciled work.") {
-                                SettingsPicker("Deleting a worktree agent", selection: settings.worktreeDeleteAction,
+                            SettingsControlRow("Worktree", note: "Remove still warns about unsaved work.") {
+                                SettingsPicker("Worktree", selection: settings.worktreeDeleteAction,
                                                options: HostSettings.WorktreeDeleteAction.allCases,
                                                title: HostSettingsPresentation.title) { post(.worktreeDeleteAction($0)) }
                             }
@@ -285,13 +283,13 @@ struct ExtensionSections: View {
                         }
                     }
                 }
-                SettingsFootnote("New threads follow a change; running ones keep theirs until they restart. Status and session tracking are always on.")
+                SettingsFootnote("Applies on next launch. Status and session tracking are always on.")
             }
             PiExtensionSections(store: store)
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
-                SettingsSection("How the agent uses them") {
+                SettingsSection("Configuration") {
                     SettingsCard {
-                        SettingsSwitchRow("Also use a repo’s .mcp.json", note: "Off: only the host's own MCP servers, in every repo.",
+                        SettingsSwitchRow("Also use a repo’s .mcp.json", note: "When off, all repos use only the host’s servers.",
                                           isOn: settings.mcpProjectConfig) { post(.mcpProjectConfig($0)) }
                     }
                 }
@@ -301,7 +299,7 @@ struct ExtensionSections: View {
             }
             SettingsSection("Installed on \(host.name)") {
                 if settings.installedExtensions.isEmpty {
-                    SettingsFootnote("None yet. Extensions installed on \(host.name) show here.")
+                    SettingsFootnote("No extensions installed on \(host.name).")
                 } else {
                     SettingsCard {
                         ForEach(settings.installedExtensions, id: \.self) { source in
@@ -339,7 +337,7 @@ private struct SubagentDefaultsSection: View {
                 SubagentDefaultRows(defaults: defaults, models: models, change: change)
                 SubagentProfilesRow(store: store, host: host)
             }
-            SettingsFootnote("A profile's own settings win. New subagents follow a change.")
+            SettingsFootnote("Profile settings override these defaults for new subagents.")
         }
     }
 }
@@ -414,7 +412,6 @@ enum BundledSwitch {
     static func note(_ id: String) -> String? {
         switch id {
         case "panes": "Panes, notifications, automations"
-        case "browser": "Screenshots and clicks"
         case "codemode": "Batch tool calls in one script"
         case "mcp": "Tool search or codemode"
         case "usage": "Weekly limits beside each plan"
@@ -438,7 +435,6 @@ struct SharedAgentSections: View {
             QueueAndThreadSections(store: store, settings: settings, host: host)
             SettingsSection("Subagents") {
                 SettingsCard { SubagentProfilesRow(store: store, host: host) }
-                SettingsFootnote("How many run at once, their model and context are set in Pi.")
             }
         }
     }
@@ -453,24 +449,24 @@ private struct QueueAndThreadSections: View {
     var body: some View {
         SettingsSection("Queue") {
             SettingsCard {
-                SettingsControlRow("When a turn ends, send the queue", note: "All at once arrives as one turn, in order.") {
-                    SettingsPicker("Send the queue", selection: settings.queueDelivery, options: [.oneAtATime, .all],
+                SettingsControlRow("Send queued messages", note: "All at once sends one turn in queue order.") {
+                    SettingsPicker("Send queued messages", selection: settings.queueDelivery, options: [.oneAtATime, .all],
                                    title: HostSettingsPresentation.title) { store.hostSettings.post(.queueDelivery($0), on: host) }
                 }
             }
         }
         if host.serves(RemoteProtocol.hostSettingsSubThreadsCapability) {
-            SettingsSection("Threads a thread starts") {
+            SettingsSection("Child threads") {
                 SettingsCard {
                     SettingsSwitchRow("Threads can start threads",
-                                      note: "A thread may start another for separate work without being asked. Off, it starts one only when you ask. Three deep at most.",
+                                      note: "Up to three levels. When off, threads can start others only when you ask.",
                                       isOn: settings.threadsStartThreads) { store.hostSettings.post(.threadsStartThreads($0), on: host) }
-                    SettingsControlRow("Where they work", note: "When the thread starting one doesn't say.") {
+                    SettingsControlRow("Where they work", note: "Default when the parent doesn’t specify.") {
                         SettingsPicker("Where they work", selection: settings.subThreadPlace, options: SpawnPlace.allCases,
                                        title: { $0 == .checkout ? "Same checkout" : "New worktree" }) { store.hostSettings.post(.subThreadPlace($0), on: host) }
                     }
                 }
-                SettingsFootnote("New threads follow a change; running ones at their next launch.")
+                SettingsFootnote("Applies on next launch.")
             }
         }
     }
@@ -485,9 +481,9 @@ struct ShepherdToolSections: View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
-                SettingsSection("How the agent uses them") {
+                SettingsSection("Configuration") {
                     SettingsCard {
-                        SettingsSwitchRow("Also use a repo’s .mcp.json", note: "Off: only the host's own MCP servers, in every repo.",
+                        SettingsSwitchRow("Also use a repo’s .mcp.json", note: "When off, all repos use only the host’s servers.",
                                           isOn: settings.mcpProjectConfig) { post(.mcpProjectConfig($0)) }
                     }
                 }
@@ -504,7 +500,6 @@ struct ShepherdToolSections: View {
                         SettingsSwitchRow("Computer use", note: "Clicks and types in the apps you allow", isOn: true) { post(.computerUseEnabled($0)) }
                     }
                 }
-                SettingsFootnote("Every harness gets these. Pi’s extensions and / menu are in Pi.")
             }
         }
     }
@@ -538,7 +533,7 @@ struct PiEngineSections: View {
                         }
                     }
                 }
-                SettingsFootnote("Changes reach running agents when they next start.")
+                SettingsFootnote("Applies on next launch.")
             }
             SettingsSection("Subagents") {
                 SettingsCard {
@@ -551,7 +546,7 @@ struct PiEngineSections: View {
                         SubagentDefaultRows(defaults: settings.subagentDefaults, models: models, piTitles: true) { post(.subagentDefaults($0)) }
                     }
                 }
-                SettingsFootnote("Profiles are in Agents.")
+                SettingsFootnote("Explicit settings and profile values override these defaults.")
             }
             Color.clear.frame(height: 0)
                 .task(id: host.id) {
@@ -739,9 +734,9 @@ struct HostSettingsBody<Content: View>: View {
                     SHBusyLabel("Reading the settings…")
                         .frame(maxWidth: .infinity)
                 case .offline:
-                    SettingsFootnote("\(host.name) is offline. Its settings show here once it's back.")
+                    SettingsFootnote("\(host.name) is offline.")
                 case .unsupported:
-                    SettingsFootnote("\(host.name)'s Shepherd is too old to share its settings. Update it to change them here.")
+                    SettingsFootnote("Update Shepherd on \(host.name) to change its settings.")
                 case .failed(let reason):
                     SettingsFootnote(reason, tone: .failed)
                 }

@@ -62,7 +62,7 @@ struct KestrelScreen: View {
         SettingsPageScaffold("Kestrel", store: store) {
             HarnessSwitchSection(store: store, harness: "kestrel", name: "Kestrel")
             KestrelAccountSections(store: store)
-            if let kestrel = store.harness("kestrel"), let footnote = HarnessSupport.pageFootnote(harness: kestrel) {
+            if let kestrel = store.harness("kestrel"), let footnote = HarnessSupport.gapSentence(harness: kestrel) {
                 SettingsFootnote(footnote)
             }
         }
@@ -86,7 +86,7 @@ private struct HarnessSwitchSection: View {
                         }
                         .disabled(!host.serves(RemoteProtocol.harnessesCapability))
                     }
-                    SettingsFootnote("Turning it off hides its models. Threads already on it keep working.")
+                    SettingsFootnote("Existing threads keep working when disabled.")
                 } else if harness != "pi", store.settings != nil {
                     // Settings read, and this host doesn't run it.
                     SettingsFootnote("\(name) isn't available on \(host.name).")
@@ -173,7 +173,7 @@ private struct KestrelAccountSections: View {
         let config = store.hostConfig
         HostConfigBody(store: store, configPage: .kestrel, explanation: nil) { host in
             if !host.serves(RemoteProtocol.harnessAccountsCapability) {
-                SettingsFootnote("Signing in to Kestrel from here needs a newer Shepherd on \(host.name). Update it to sign in here.")
+                SettingsFootnote("Update Shepherd on \(host.name) to sign in to Kestrel.")
             } else if let providers = config.kestrel[host.id] {
                 accounts(providers, config: config, host: host)
             } else {

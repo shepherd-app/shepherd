@@ -21,7 +21,7 @@ struct DiagnosticsScreen: View {
                 }
             }
             SettingsFootnote(MobileDiagnostics.configured
-                ? "Turning it off stops reports now and deletes any not yet sent. Turning it on takes effect the next time Shepherd opens."
+                ? "Turning off diagnostics stops reporting immediately and deletes unsent reports. Reopen Shepherd after enabling diagnostics."
                 : "This build has no diagnostics endpoint, so nothing is sent.")
         }
     }

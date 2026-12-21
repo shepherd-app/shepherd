@@ -20,11 +20,11 @@ public enum SkillsPresentation {
         }
     }
 
-    /// The Source column: the repository, From your pi for a skill copied from the user's own pi,
+    /// The Source column: the repository, Imported for a copied skill,
     /// or Local for a folder copied in by hand. While the records of where skills came from can't be
     /// read, a skill with no repository is Source unavailable: it isn't known to be Local.
     public static func source(_ skill: InstalledSkill, recordsUnavailable: Bool = false) -> String {
-        skill.source?.repo ?? (skill.copiedFrom != nil ? "From your pi" : recordsUnavailable ? "Source unavailable" : "Local")
+        skill.source?.repo ?? (skill.copiedFrom != nil ? "Imported" : recordsUnavailable ? "Source unavailable" : "Local")
     }
 
     /// An installed group's header: its repository, or Local for the skills from none (Source
@@ -45,7 +45,7 @@ public enum SkillsPresentation {
             return recordsUnavailable ? "Where this skill came from is kept in skills.json, which can't be read right now."
                 : "Copied into the skills folder by hand. It never updates."
         }
-        return "Copied from your pi (\(tilde(from))). It changes only when you re-import skills in Settings ▸ Pi."
+        return "Imported from \(tilde(from)). Re-import to update."
     }
 
     /// `path` with the user's home as `~`.
@@ -103,16 +103,16 @@ public enum SkillsPresentation {
     /// A read-only group's title.
     public static func groupTitle(_ kind: PiSkillGroup.Kind) -> String {
         switch kind {
-        case .setup: "From your pi setup"
-        case .packages: "From pi packages"
+        case .setup: "External skills"
+        case .packages: "Packages"
         }
     }
 
     /// Why a group is read-only, for its tooltip.
     public static func groupNote(_ kind: PiSkillGroup.Kind) -> String {
         switch kind {
-        case .setup: "In pi’s own folder or named in its settings. Shepherd lists them and never changes them."
-        case .packages: "Brought by the packages in pi’s settings. pi installs and updates them."
+        case .setup: "External skills are read-only here."
+        case .packages: "Installed and updated with their packages."
         }
     }
 
@@ -121,9 +121,9 @@ public enum SkillsPresentation {
         skill.origin == .package ? (skill.package ?? "package") : folder(of: skill.path)
     }
 
-    /// Why a skill is listed but not used: "Not used: pi uses the one in ~/.pi/agent/skills."
+    /// Why a skill is listed but not used: "Overridden by ~/.pi/agent/skills"
     public static func shadowNote(_ winner: String) -> String {
-        "Not used: pi uses the one in \(folder(of: winner))."
+        "Overridden by \(folder(of: winner))"
     }
 
     /// The folder a skill sits in: SKILL.md's folder's parent, or a lone file's folder.
@@ -136,11 +136,11 @@ public enum SkillsPresentation {
     /// Why pi's own skills couldn't be listed, from `PiSkills.problem`.
     public static func piProblem(_ problem: String) -> String {
         switch PiSkills.Problem(rawValue: problem) {
-        case .piNotFound: "Couldn’t find pi, so the skills from your pi setup aren’t listed."
-        case .nodeNotFound: "Couldn’t find node to ask pi for its skills."
-        case .piUnsupported: "This pi is too old to list its skills here. Update pi in Settings ▸ Pi."
-        case .timedOut: "pi took too long to list its skills."
-        case .failed, nil: "Couldn’t read the skills from your pi setup."
+        case .piNotFound: "External skills unavailable. Check the harness installation."
+        case .nodeNotFound: "Node is required to list external skills."
+        case .piUnsupported: "Update the harness to list external skills."
+        case .timedOut: "Listing external skills timed out."
+        case .failed, nil: "Couldn’t read external skills."
         }
     }
 
@@ -148,7 +148,7 @@ public enum SkillsPresentation {
     public static let repositorySkillsNote =
         "A repository’s own skills (.shepherd/skills, .agents/skills) load only in that repository’s threads, so they aren’t listed here."
 
-    /// One of pi's own skills under its name on the phone: "Not used: …" when pi passes it over,
+    /// One of pi's own skills under its name on the phone: "Overridden by …" when pi passes it over,
     /// else "/skill only · …" or its description.
     public static func mobileSummary(_ skill: PiSkill) -> String {
         if let winner = skill.shadowedBy { return shadowNote(winner) }
@@ -158,12 +158,12 @@ public enum SkillsPresentation {
     /// Under the phone's read-only groups: whose pi they come from, and where a repository's own
     /// skills are.
     public static func piFootnote(host: String) -> String {
-        "Read-only: from \(host)’s own pi, which Shepherd never changes. " + repositorySkillsNote
+        "External skills on \(host) are read-only here. " + repositorySkillsNote
     }
 
     /// A host that predates reporting pi's own skills.
     public static func piNotReported(_ host: String) -> String {
-        "\(host)’s Shepherd doesn’t list the skills from its pi setup. Update it to see them here."
+        "Update Shepherd on \(host) to see external skills."
     }
 
     /// The Settings list's value on the iPhone and the iPad: "8 · 2 updates", "8", "None".

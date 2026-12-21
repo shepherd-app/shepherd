@@ -67,7 +67,7 @@ struct InstructionsFileSection: View {
     var body: some View {
         let model = store.instructions
         let hosts = store.hosts
-        SettingsSection(file == .agents ? "Shared across the fleet" : "System prompt · Pi only") {
+        SettingsSection(file == .agents ? "Shared across Macs" : "System prompt addendum") {
             if let problem = model.historyProblem(in: hosts) {
                 SHBanner(.failed, title: problem)
             } else if let problem = model.problem {
@@ -172,11 +172,11 @@ private struct InstructionsUnavailable: View {
         } else if hosts.contains(where: { model.files(of: $0) == .checking }) {
             SHBusyLabel("Reading the instructions…").frame(maxWidth: .infinity)
         } else if hosts.allSatisfy({ !$0.isConnected }) {
-            SettingsFootnote("No Mac is online. The instructions show here once one is back.")
+            SettingsFootnote("No Mac is online.")
         } else if let reason = hosts.lazy.compactMap({ model.files(of: $0) }).compactMap({ if case .failed(let reason) = $0 { reason } else { nil } }).first {
             SettingsFootnote(reason, tone: .failed)
         } else {
-            SettingsFootnote("Your Macs' Shepherd is too old to share instructions. Update it to edit them here.")
+            SettingsFootnote("Update Shepherd on your Macs to edit instructions.")
         }
     }
 }
@@ -413,7 +413,7 @@ private struct InstructionsHistoryList: View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
             Text("History").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
             if entries.isEmpty {
-                Text("No saves yet. Each save is kept here, to restore.")
+                Text("No saves yet.")
                     .shText(.caption).foregroundStyle(sh.textTertiary)
             } else {
                 ScrollView {
@@ -457,15 +457,15 @@ private enum InstructionsCopy {
     /// Under the editor's file name on the phone.
     static let scope = "Every host"
     /// Beside History and Save on the iPad.
-    static let padNote = "Shared across the fleet. Every Mac gets each save."
+    static let padNote = "Shared across Macs."
 
     /// Under the read order: why the open file sits where it does.
     static func readOrderNote(_ file: InstructionFile) -> String {
         switch file {
         case .agents:
-            "Pi and Kestrel read Shepherd’s AGENTS.md before the repo root’s AGENTS.md. Kestrel reads only these two instruction files."
+            "Agents read Shepherd’s AGENTS.md before the repo root’s AGENTS.md. Some harnesses also read parent folders."
         case .appendSystem:
-            "Only Pi adds APPEND_SYSTEM.md to the end of its system prompt. Keep it short."
+            "Pi adds APPEND_SYSTEM.md to the end of its system prompt."
         }
     }
 }

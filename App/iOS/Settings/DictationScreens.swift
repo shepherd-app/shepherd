@@ -43,12 +43,12 @@ struct DictationScreen: View {
                     NavigationLink {
                         DictationVocabularyScreen(preferences: preferences)
                     } label: {
-                        SettingsRow("Vocabulary", subtitle: DictationSettings.vocabularySummary(settings.vocabulary) ?? "Names to spell the way you do")
+                        SettingsRow("Vocabulary", subtitle: DictationSettings.vocabularySummary(settings.vocabulary) ?? "Custom spellings for names and terms")
                     }
                     .buttonStyle(.shRow(radius: 0))
                 }
-                SettingsFootnote("Speech is turned into text on this \(Self.device) and never leaves it. The vocabulary is shared with your Macs. "
-                                 + "Parakeet listens for words of three letters or more.")
+                SettingsFootnote("Audio stays on this \(Self.device). Vocabulary syncs with your Macs. "
+                                 + "Parakeet uses vocabulary entries of three letters or more.")
             }
         }
         .shAnimation(.content, value: parakeet.state)
@@ -187,7 +187,7 @@ struct DictationVocabularyScreen: View {
 
     var body: some View {
         let words = preferences.settings.vocabulary
-        SettingsPageScaffold("Vocabulary", lead: "Names and terms dictation should spell the way you do. One word or phrase each.") {
+        SettingsPageScaffold("Vocabulary", lead: "Enter one word or phrase at a time.") {
             SettingsCard {
                 TextField("Add a word", text: $adding)
                     .font(.sh(.code))
