@@ -29,7 +29,14 @@ const usage = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 };
 
 const server = http.createServer(async (req, res) => {
   let raw = "";
-  for await (const chunk of req) raw += chunk;
+  try {
+    for await (const chunk of req) raw += chunk;
+  } catch (error) {
+    // Stopping a thread can cancel an in-flight title request before its body arrives.
+    // Keep serving the next thread in the same benchmark or handoff test.
+    if (!req.complete && error.code === "ECONNRESET") return;
+    throw error;
+  }
   const body = JSON.parse(raw);
   // A harness's note on a moved thread (HarnessHistory.noteType, shepherd-status.ts withHarnessNote) is context, not the
   // person asking or a turn of the conversation: what is asked is the latest other user message.
