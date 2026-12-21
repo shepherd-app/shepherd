@@ -3,8 +3,8 @@ import Foundation
 import CryptoKit
 import CoreFoundation
 
-/// Files in Shepherd's subagent folder (`PiHome.sharedSubagents`, beside this Mac's isolated pi home). Parsing uses the runtime's canonical module on
-/// bundled Node, without starting pi, loading profile extensions or contacting a provider.
+/// Files in Shepherd's subagent folder. Use the host's child parser without a bundled pi SDK;
+/// neither parser starts an agent, loads profile extensions or contacts a provider.
 public final class SubagentDefinitionsStore: @unchecked Sendable {
     public struct Definition: Codable, Equatable, Identifiable, Sendable {
         public var file: String
@@ -206,7 +206,28 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
         var defaults: [String: String]
     }
     private func parse(_ files: [[String: String]]) throws -> Parsed {
-        guard let package = pi.engine.packageDirectory else { throw Failure("Subagent editing needs the pi engine bundled with Shepherd.") }
+        guard pi.engine.version != nil, let package = pi.engine.packageDirectory else {
+            // An explicit CLI override doesn't supply a parser SDK either.
+            var definitions = files.map { row -> Definition in
+                let file = row["file"]!, text = row["text"] ?? ""
+                let path = directory.appendingPathComponent(file).path
+                let profile: ChildProfiles.Profile
+                do {
+                    if let error = row["error"] { throw Failure(error) }
+                    profile = try ChildProfiles.parse(text, file: path)
+                } catch {
+                    profile = ChildProfiles.failed(text, file: path, error: error)
+                }
+                return Definition(file: file, name: profile.name, description: profile.description, tools: profile.tools,
+                                  context: profile.context, error: profile.error, disabled: profile.error == nil ? profile.disabled : nil,
+                                  fingerprint: row["fingerprint"], unavailableTools: profile.unavailableTools)
+            }
+            let groups = Dictionary(grouping: definitions.indices, by: { definitions[$0].name })
+            for (name, indices) in groups where indices.count > 1 {
+                for index in indices { definitions[index].error = "Duplicate subagent name: \(name)" }
+            }
+            return Parsed(definitions: definitions, defaults: ChildProfiles.defaultFiles)
+        }
         let module = pi.home.appendingPathComponent("shepherd-children-config.ts")
         try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try PiHome.write(Data(parserSource.utf8), to: module, mode: 0o600)

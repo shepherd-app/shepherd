@@ -30,6 +30,14 @@ struct PiMCPCLI: MCPCLI {
 
     func run(_ arguments: [String], environment: [String: String], timeout: TimeInterval,
              onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult {
+        if arguments == ["list", "--json"], home.engine.version == nil, home.engine.packageDirectory != nil {
+            do {
+                let report = try await NativeMCP.list(home: home, environment: environment, timeout: timeout)
+                return MCPCLIResult(status: 0, stdout: report, stderr: "")
+            } catch {
+                return MCPCLIResult(status: 1, stdout: "", stderr: "Couldn't read the MCP server configuration.")
+            }
+        }
         let line = Self.line(home: home, arguments: arguments)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: line.argv[0])

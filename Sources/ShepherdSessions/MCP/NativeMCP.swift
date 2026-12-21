@@ -1,0 +1,211 @@
+import Foundation
+
+/// Host-only MCP operations. Keep the complete CallToolResult: a loop may address structuredContent
+/// even when the server also supplied a human-readable summary.
+public enum NativeMCP {
+    typealias Failure = LoopMCP.Failure
+    struct Server: Sendable {
+        enum Endpoint: Sendable {
+            case stdio([String], URL, [String: String])
+            case http(URL, [String: String], KestrelMCP.SignIn?)
+        }
+        var endpoint: Endpoint
+        var timeout: TimeInterval
+    }
+
+    static func entries(_ file: URL) throws -> [String: [String: Any]] {
+        let data: Data
+        do { data = try Data(contentsOf: file) }
+        catch CocoaError.fileReadNoSuchFile { return [:] }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = (root["mcpServers"] ?? [:]) as? [String: [String: Any]] else {
+            throw Failure("Invalid MCP server configuration.", permanent: true)
+        }
+        return entries
+    }
+
+    /// Translate only the selected server. In particular, a project's configuration cannot read the
+    /// Keychain variables carried for Settings' servers. No other server's secrets reach a child.
+    static func server(_ candidate: KestrelMCP.Candidate, home: PiHome, cwd: String,
+                       environment: [String: String], timeout: TimeInterval) throws -> Server {
+        var values: [String: String] = [:]
+        let object: [String: Any]
+        switch KestrelMCP.translate(candidate, userHome: home.userHome, values: &values) {
+        case .none: throw Failure("This MCP server is disabled or has no valid command or URL.", permanent: true)
+        case .refused(let reason): throw Failure(reason, permanent: true)
+        case .server(let translated): object = translated
+        }
+        guard candidate.entry["auth"] == nil else {
+            throw Failure("Provider-managed MCP authentication needs pi. Configure an Authorization header or OAuth instead.", permanent: true)
+        }
+        var base = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SHEPHERD_") && !$0.key.hasPrefix("PI_") }
+        base["HOME"] = home.userHome
+        var expansion = base
+        if case .settings = candidate.source { expansion.merge(environment) { _, new in new } }
+        expansion.merge(values) { _, new in new }
+        func expand(_ text: String) -> String { KestrelMCP.expanded(text, from: expansion) }
+        let limit = min(timeout, object["timeout"] as? Double ?? timeout)
+        if let address = object["url"] as? String {
+            guard let url = URL(string: expand(address)), ["http", "https"].contains(url.scheme?.lowercased()),
+                  url.host != nil, url.user == nil, url.password == nil else { throw Failure("Invalid MCP server URL.", permanent: true) }
+            let headers = (object["headers"] as? [String: String] ?? [:]).mapValues(expand)
+            var signIn: KestrelMCP.SignIn?
+            if object["auth"] as? String == "host" {
+                signIn = KestrelMCP.signIn(candidate, environment: environment)
+                signIn?.url = url.absoluteString
+            }
+            return Server(endpoint: .http(url, headers, signIn), timeout: limit)
+        }
+        guard var command = object["command"] as? [String], !command.isEmpty else { throw Failure("Missing MCP server command.") }
+        func path(_ word: String) -> String { word.hasPrefix("~/") ? home.userHome + word.dropFirst() : word }
+        command[0] = path(command[0])
+        let folder = URL(fileURLWithPath: path(object["cwd"] as? String ?? cwd), relativeTo: URL(fileURLWithPath: cwd, isDirectory: true)).standardizedFileURL
+        // Only the generated wrapper needs the command's own Keychain variables; it unsets them before exec.
+        if case .settings = candidate.source, command.first == "/bin/zsh" {
+            let words = command.joined(separator: " ")
+            for (key, value) in environment where key.hasPrefix(MCPPiConfig.secretPrefix) && words.contains("${\(key)}") { base[key] = value }
+        }
+        for (key, value) in object["env"] as? [String: String] ?? [:] where !key.hasPrefix("SHEPHERD_") { base[key] = expand(value) }
+        return Server(endpoint: .stdio(["/usr/bin/env", "--"] + command, folder, base), timeout: limit)
+    }
+
+    public static func list(home: PiHome, environment: [String: String], timeout: TimeInterval) async throws -> String {
+        let entries = try entries(home.mcpConfig)
+        var rows = [[String: Any]]()
+        let deadline = Date().addingTimeInterval(timeout)
+        for name in entries.keys.sorted() {
+            try Task.checkCancellation()
+            let entry = entries[name]!
+            let enabled = entry["enabled"] as? Bool != false && entry["disabled"] as? Bool != true
+            var row: [String: Any] = ["name": name, "enabled": enabled, "state": "disabled"]
+            if enabled {
+                do {
+                    let server = try server(.init(name: name, entry: entry, source: .settings), home: home, cwd: home.directory.path,
+                                            environment: environment, timeout: deadline.timeIntervalSinceNow)
+                    let data = try await execute(server, home: home, call: nil)
+                    row["tools"] = try JSONDecoder().decode([String].self, from: data)
+                    row["state"] = "connected"
+                } catch let failure as Failure {
+                    row["state"] = failure == needsSignIn ? "needs-auth" : "failed"
+                    row["error"] = failure.description
+                } catch {
+                    row["state"] = "failed"; row["error"] = "The MCP server didn't answer."
+                }
+            }
+            rows.append(row)
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: ["servers": rows, "errors": []]), as: UTF8.self)
+    }
+
+    static func call(_ request: LoopMCP.Request, context: LoopMCP.Context, home: PiHome) async throws(Failure) -> Data {
+        do {
+            let cwd = (context.directory as NSString).expandingTildeInPath
+            let name = KestrelMCP.namespace(request.server)
+            var environment = context.environment
+            if context.space.hasPrefix("/") { environment["SHEPHERD_MCP_SPACE"] = context.space }
+            var sources: [(URL, KestrelMCP.Candidate.Source)] = [(home.mcpConfig, .settings)]
+            if !PiLaunch.isHomeFolder(cwd, userHome: home.userHome) {
+                sources.insert((URL(fileURLWithPath: cwd).appendingPathComponent(".shepherd/mcp.json"), .space), at: 0)
+            }
+            for (file, source) in sources {
+                let entries = try entries(file)
+                guard let key = entries.keys.sorted().first(where: { KestrelMCP.namespace($0) == name }) else { continue }
+                let server = try server(.init(name: key, entry: entries[key]!, source: source), home: home, cwd: cwd,
+                                        environment: environment, timeout: LoopMCP.timeout)
+                return try await execute(server, home: home, call: request)
+            }
+            throw Failure("No MCP server named \(request.server) is set up for this folder.", permanent: true)
+        } catch let failure as Failure { throw failure }
+        catch { throw Failure("The MCP call couldn't run. Check the server configuration and connection.") }
+    }
+
+    static let needsSignIn = Failure("This MCP server needs a sign-in in Settings ▸ MCP servers.", permanent: true)
+    static let timedOut = Failure("The MCP server didn't answer in time.")
+
+    static func execute(_ server: Server, home: PiHome, call: LoopMCP.Request?) async throws -> Data {
+        guard server.timeout > 0 else { throw timedOut }
+        switch server.endpoint {
+        case .stdio(let command, let folder, let environment):
+            let task = Task.detached {
+                var exchange = Exchange(call: call)
+                var pending = Data()
+                do {
+                    _ = try BoundedCommand.run(command, directory: folder, directoryFD: nil, environment: environment,
+                                               input: try exchange.initialize(), timeout: server.timeout, outputLimit: LoopMCP.outputLimit,
+                                               exchange: { chunk in
+                        pending.append(chunk)
+                        var input = Data()
+                        while let newline = pending.firstIndex(of: 10) {
+                            let line = pending.prefix(upTo: newline)
+                            pending.removeSubrange(...newline)
+                            for frame in try exchange.receive(line) { input.append(frame) }
+                            if exchange.result != nil { return nil }
+                        }
+                        return input
+                    })
+                } catch BoundedCommand.Failure.timedOut { throw timedOut }
+                catch BoundedCommand.Failure.outputTooLarge { throw Failure("The MCP reply exceeded the output limit.") }
+                guard let result = exchange.result else { throw Failure("The MCP server stopped before replying.") }
+                return result
+            }
+            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        case .http(let url, let headers, let signIn):
+            return try await http(url, headers: headers, signIn: signIn, home: home, call: call, timeout: server.timeout)
+        }
+    }
+
+    /// Each transport advances the same request sequence. Notifications and server requests are not replies.
+    struct Exchange {
+        var call: LoopMCP.Request?
+        var result: Data?
+        var version = "2025-06-18"
+        var id = 1
+        var tools: [String] = []
+        var cursors = Set<String>()
+
+        func frame(_ method: String, _ params: [String: Any], notification: Bool = false) throws -> Data {
+            var message: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]
+            if !notification { message["id"] = id }
+            var line = try JSONSerialization.data(withJSONObject: message)
+            line.append(10)
+            return line
+        }
+
+        func initialize() throws -> Data {
+            try frame("initialize", ["protocolVersion": version, "capabilities": [:], "clientInfo": ["name": "Shepherd", "version": "1"]])
+        }
+
+        mutating func receive(_ line: Data) throws -> [Data] {
+            guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any], message["method"] == nil,
+                  message["id"] as? Int == id else { return [] }
+            guard let reply = message["result"] as? [String: Any], message["error"] == nil else {
+                throw Failure("The MCP server rejected the request.")
+            }
+            id += 1
+            if id == 2 {
+                guard let negotiated = reply["protocolVersion"] as? String, negotiated.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) != nil else {
+                    throw Failure("Invalid MCP initialization reply.")
+                }
+                version = negotiated
+                let initialized = try frame("notifications/initialized", [:], notification: true)
+                if let call {
+                    guard let arguments = try JSONSerialization.jsonObject(with: call.arguments) as? [String: Any] else { throw Failure("Invalid MCP tool arguments.") }
+                    return [initialized, try frame("tools/call", ["name": call.tool, "arguments": arguments])]
+                }
+                return [initialized, try frame("tools/list", [:])]
+            }
+            if call != nil { result = try JSONSerialization.data(withJSONObject: reply); return [] }
+            guard let page = reply["tools"] as? [[String: Any]] else { throw Failure("Invalid MCP tools list.") }
+            for tool in page {
+                guard let name = tool["name"] as? String else { throw Failure("Invalid MCP tool name.") }
+                tools.append(name)
+            }
+            if let cursor = reply["nextCursor"] as? String, !cursor.isEmpty {
+                guard cursors.insert(cursor).inserted else { throw Failure("The MCP server repeated a page of tools.") }
+                return [try frame("tools/list", ["cursor": cursor])]
+            }
+            result = try JSONEncoder().encode(tools)
+            return []
+        }
+    }
+}

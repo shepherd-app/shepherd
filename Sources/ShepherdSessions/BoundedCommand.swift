@@ -46,6 +46,7 @@ public enum BoundedCommand {
     /// Pin a checked working directory through spawn. The observer sees only the owned leader.
     static func run(_ argv: [String], directory: URL? = nil, directoryFD: Int32?, environment: [String: String],
                     input: Data? = nil, timeout: TimeInterval, outputLimit: Int,
+                    exchange: ((_ stdoutChunk: Data) throws -> Data?)? = nil,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
@@ -120,12 +121,14 @@ public enum BoundedCommand {
         guard fcntl(inputFD, F_SETNOSIGPIPE, 1) == 0 else { throw Failure.io(errno) }
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
         var output = Data(), errors = Data(), buffer = [UInt8](repeating: 0, count: 64 << 10)
-        let input = input ?? Data()
+        // A request/reply command keeps stdin open between frames. Its consumer supplies the
+        // next input (empty while waiting for a full reply), or nil when the exchange is done.
+        var input = input ?? Data()
         var written = 0, inputOpen = true, outputOpen = true, errorsOpen = true, leaderExited = false
         while true {
             try Task.checkCancellation()
             guard DispatchTime.now().uptimeNanoseconds < deadline else { throw Failure.timedOut }
-            if inputOpen && written == input.count {
+            if exchange == nil && inputOpen && written == input.count {
                 Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
             }
             if !leaderExited && exited(pid) {
@@ -135,7 +138,7 @@ public enum BoundedCommand {
             if leaderExited && !outputOpen && !errorsOpen { break }
             var fds = [pollfd(fd: outputOpen ? outputFD : -1, events: Int16(POLLIN), revents: 0),
                        pollfd(fd: errorsOpen ? errorFD : -1, events: Int16(POLLIN), revents: 0),
-                       pollfd(fd: inputOpen ? inputFD : -1, events: Int16(POLLOUT), revents: 0)]
+                       pollfd(fd: inputOpen && written < input.count ? inputFD : -1, events: Int16(POLLOUT), revents: 0)]
             let ready = poll(&fds, nfds_t(fds.count), 20)
             if ready < 0 { if errno == EINTR { continue }; throw Failure.io(errno) }
             for i in 0..<2 where fds[i].revents != 0 {
@@ -144,6 +147,12 @@ public enum BoundedCommand {
                     if i == 0 {
                         guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
                         output.append(contentsOf: buffer.prefix(count))
+                        if let exchange {
+                            guard let next = try exchange(Data(buffer.prefix(count))) else {
+                                return Result(output: output, errors: errors, status: 0)
+                            }
+                            input.append(next)
+                        }
                     } else {
                         errors.append(contentsOf: buffer.prefix(count))
                         if errors.count > 64 << 10 { errors = errors.suffix(64 << 10) }
