@@ -34,7 +34,9 @@ extension ThreadPreviewTests {
         for pressure in ["normal", "blocked"] {
             let context = NativeThreadContext(tokens: pressure == "normal" ? 42_000 : 194_000, window: 200_000,
                 pressure: pressure, supportsCompactInstructions: false, split: Self.contextSplit)
-            let fixture = ThreadFixture(Self.withContext(ActivityThreads.idle, context))
+            var snapshot = Self.withContext(ActivityThreads.idle, context)
+            snapshot.model = "muse:meta/muse-spark-1.3"
+            let fixture = ThreadFixture(snapshot)
             defer { fixture.store.stop() }
             try await Preview.render("thread-muse-context-\(pressure)", size: CGSize(width: 1180, height: 900),
                                      ready: { fixture.store.ready && fixture.store.contextDetails != nil }) {
