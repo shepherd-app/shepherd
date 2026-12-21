@@ -97,9 +97,9 @@ public struct ShepherdMacApp: App {
                 let supervisor = HostSupervisor(.app(preferOwner: { status != nil && service.status() == .enabled }))
                 HostSupervisor.shared = supervisor
                 try supervisor.start()
-                BundledPiBridge.start()
             },
             makeModel: {
+                BundledPiBridge.start()
                 // Settings ▸ Advanced reads the job's status while this launch may use it.
                 let status = BackgroundHostClient.serviceStatus
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }
