@@ -5,25 +5,29 @@ extension EnvironmentValues {
     /// Whether an `html-render` fence draws as a live page. Only an agent's reply turns it on: an issue body or a
     /// repository file is someone else's HTML, and stays code.
     @Entry public var shProseHTML = false
+    /// Shows a page's expand button without a hover, for tests, which cannot move the pointer.
+    @Entry var shRevealsPageControls = false
 }
 
-/// A page an agent drew in its reply: a finished `html-render` fence in a sandboxed web view, with its title and size
-/// under it (ThreadHTMLDiagram, ThreadHTMLInteractive boards). While the fence is open, its code under a "Drawing" line
-/// (ThreadHTMLWriting). The sandbox is `SHMermaidBlock`'s (no network, files, storage or navigation) except that the
-/// page's own inline scripts run; it falls back to its code when WebKit can't render it. Like a Mermaid chart, the corner
-/// button opens it full screen: a fresh copy of the page at the viewer's width, scrolled when it is taller.
+/// A page an agent drew in its reply: a finished `html-render` fence in a sandboxed web view, drawn straight onto the
+/// thread with no card or caption, so it reads as part of the reply. While the fence is open, its code under a "Drawing"
+/// line (ThreadHTMLWriting). The sandbox is `SHMermaidBlock`'s (no network, files, storage or navigation) except that the
+/// page's own inline scripts run; it falls back to its code when WebKit can't render it. Like a prose table's Copy, an
+/// expand button sits in the page's top corner (on hover on the Mac, always on iOS) and opens it full screen: a fresh
+/// copy of the page at the viewer's width, scrolled when it is taller.
 struct SHHTMLBlock<Code: View>: View {
     let source: String
     let writing: Bool
     @ViewBuilder let code: () -> Code
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shDiagramPresentation) private var diagramPresentation
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.shRevealsPageControls) private var revealed
     @State private var height = SHMermaidMetrics.initialHeight
     @State private var status = SHMermaidStatus.loading
     @State private var expanded = false
+    @State private var hovering = false
+    @FocusState private var expandFocused: Bool
 
     static func renders(language: String?, pages: Bool) -> Bool {
         pages && language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "html-render"
@@ -36,57 +40,43 @@ struct SHHTMLBlock<Code: View>: View {
                 caption(title: "Drawing", meta: "html · \(size) so far", glyph: sh.running)
                 code()
             }
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                if status == .failed {
-                    VStack(alignment: .leading, spacing: SH.Space.m) {
-                        Text("Page couldn’t be rendered. Its source is below.")
-                            .font(.sh(.caption)).foregroundStyle(sh.textSecondary)
-                        code()
-                    }
-                    .padding(SH.Space.l)
-                } else {
-                    HTMLWebView(source: source, colors: ThemeStore.shared.theme.variant(dark: colorScheme == .dark).colors,
-                                dark: colorScheme == .dark, viewer: false, height: $height, status: $status)
-                        .frame(height: height)
-                        .accessibilityLabel(Self.title(source) ?? "Page")
-                }
-                HStack(spacing: SH.Space.m) {
-                    caption(title: Self.title(source) ?? "Page", meta: meta, glyph: sh.textSecondary)
-                    Spacer(minLength: 0)
-                    if status == .ready && canExpand {
-                        Button {
-                            if let diagramPresentation { diagramPresentation.page = source } else { expanded = true }
-                        } label: {
-                            // On a phone's width the page's title needs the room more than the word.
-                            if compact { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                            else { Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") }
-                        }
-                        .buttonStyle(.sh(.ghost, size: .s))
-                        .accessibilityLabel("Open page full screen")
-                        .shHelp("Open full screen")
-                    }
-                }
-                    .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(sh.bgRaised)
-                    .overlay(alignment: .top) { SHHairline() }
+        } else if status == .failed {
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                Text("Page couldn’t be rendered. Its source is below.")
+                    .font(.sh(.caption)).foregroundStyle(sh.textSecondary)
+                code()
             }
-            .background(sh.bgBase)
-            .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-            .shBorder(sh.lineSubtle, radius: SH.Radius.l)
-            #if os(iOS)
-            .fullScreenCover(isPresented: $expanded) { SHHTMLViewer(source) { expanded = false } }
-            #endif
+        } else {
+            HTMLWebView(source: source, colors: ThemeStore.shared.theme.variant(dark: colorScheme == .dark).colors,
+                        dark: colorScheme == .dark, viewer: false, height: $height, status: $status)
+                .frame(height: height)
+                .accessibilityLabel(Self.title(source) ?? "Page")
+                .overlay(alignment: .topTrailing) {
+                    if status == .ready && canExpand { expandButton }
+                }
+                .onHover { hovering = $0 }
+                #if os(iOS)
+                .fullScreenCover(isPresented: $expanded) { SHHTMLViewer(source) { expanded = false } }
+                #endif
         }
     }
 
-    private var compact: Bool {
-        #if os(iOS)
-        sizeClass == .compact
-        #else
-        false
-        #endif
+    private var expandButton: some View {
+        Button {
+            if let diagramPresentation { diagramPresentation.page = source } else { expanded = true }
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+        }
+        // Drawn small over the page on every platform; on touch the press still reaches the full target.
+        .buttonStyle(.shIcon(size: SHThreadMetrics.codeCopyButton + SH.Space.xs, pressSize: SH.Height.touch, exact: true))
+        .background(Color.sh.bgSunken.opacity(0.85), in: RoundedRectangle(cornerRadius: SH.Radius.s))
+        .shBorder(Color.sh.lineSubtle, radius: SH.Radius.s)
+        .focused($expandFocused)
+        .padding(SH.Space.xs)
+        .opacity(SHMessageDetails.shown(hovering: hovering || revealed, focused: expandFocused, voiceOver: voiceOver) ? 1 : 0)
+        .shAnimation(.hover, value: hovering || expandFocused)
+        .shHelp("Open full screen")
+        .accessibilityLabel("Open page full screen")
     }
 
     private var canExpand: Bool {
@@ -108,9 +98,6 @@ struct SHHTMLBlock<Code: View>: View {
     }
 
     private var size: String { Int64(source.utf8.count).formatted(.byteCount(style: .file)) }
-    private var meta: String {
-        source.range(of: "<script", options: .caseInsensitive) == nil ? "html · \(size)" : "html · \(size) · interactive"
-    }
 
     /// The page's `<title>`, which names the card.
     static func title(_ source: String) -> String? {
@@ -122,14 +109,16 @@ struct SHHTMLBlock<Code: View>: View {
 
     /// The agent's markup in a body after our head: the policy comes first, so nothing in the page can loosen it; no
     /// network, frames, forms or plugins; inline scripts and styles run. Theme colors are CSS variables the page may use.
-    /// In the `viewer` the page scrolls itself instead of growing the block.
+    /// Inline the page sits on the thread with no margin of its own, so it lines up with the reply's text, and `--bg` is the
+    /// thread's background; in the `viewer` it keeps a margin, sits on the viewer's sunken room and scrolls itself instead
+    /// of growing the block.
     static func document(source: String, colors: ThemeColors, dark: Bool, viewer: Bool = false, revision: String) -> String? {
         guard source.utf8.count <= SHHTMLMetrics.maximumSourceBytes else { return nil }
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-        <style>        :root{color-scheme:\(dark ? "dark" : "light");--bg:\(colors.bgBase);--bg-raised:\(colors.bgRaised);--bg-sunken:\(colors.bgSunken);--text:\(colors.textPrimary);--text-secondary:\(colors.textSecondary);--text-tertiary:\(colors.textTertiary);--line:\(colors.lineSubtle);--line-strong:\(colors.lineStrong);--accent:\(colors.running);--accent-tint:\(colors.runningTint);--done:\(colors.done);--failed:\(colors.failed)}
-        html{background:transparent;overflow:\(viewer ? "auto" : "hidden")}body{margin:\(Int(SH.Space.xl))px;font:\(SHTextStyle.body.size)px/1.5 \(SHFonts.sansCSS);color:var(--text);overflow:\(viewer ? "visible" : "hidden")}</style>
+        <style>        :root{color-scheme:\(dark ? "dark" : "light");--bg:\(viewer ? colors.bgSunken : colors.bgWindow);--bg-raised:\(colors.bgRaised);--bg-sunken:\(colors.bgSunken);--text:\(colors.textPrimary);--text-secondary:\(colors.textSecondary);--text-tertiary:\(colors.textTertiary);--line:\(colors.lineSubtle);--line-strong:\(colors.lineStrong);--accent:\(colors.running);--accent-tint:\(colors.runningTint);--done:\(colors.done);--failed:\(colors.failed)}
+        html{background:transparent;overflow:\(viewer ? "auto" : "hidden")}body{margin:\(viewer ? Int(SH.Space.xl) : 0)px;font:\(SHTextStyle.body.size)px/1.5 \(SHFonts.sansCSS);color:var(--text);overflow:\(viewer ? "visible" : "hidden")}</style>
         <script>(() => {
           const report = () => window.webkit.messageHandlers.diagram.postMessage({revision:'\(revision)',state:'ready',
             height:Math.ceil(document.body.getBoundingClientRect().bottom + parseFloat(getComputedStyle(document.body).marginBottom))});
@@ -202,7 +191,8 @@ private struct HTMLWebView {
     @Binding var height: CGFloat
     @Binding var status: SHMermaidStatus
 
-    func makeCoordinator() -> MermaidRenderer { MermaidRenderer() }
+    // Inline, the thread scrolls past the page: its wheel events never reach WebKit (`MermaidRenderer`).
+    func makeCoordinator() -> MermaidRenderer { MermaidRenderer(passesScroll: !viewer) }
     func update(_ renderer: MermaidRenderer) {
         renderer.onStatus = { state, measured in
             status = state

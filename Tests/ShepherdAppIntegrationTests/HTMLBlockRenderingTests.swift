@@ -61,14 +61,43 @@ struct HTMLBlockRenderingTests {
         }
     }
 
+    /// A wheel scroll over an inline page goes to the thread around it, never into WebKit; the full-screen page keeps its
+    /// own scrolling.
+    @Test func aScrollOverAPageGoesToTheThread() async throws {
+        let blocks = nativeMarkdownParse("```html-render\n<div style=\"height: 400px\">page</div>\n```\n", streaming: false).blocks
+        let window = OffscreenWindow(size: CGSize(width: 640, height: 300), Prose(blocks: blocks).environment(\.shProseHTML, true))
+        defer { window.close() }
+        try await eventuallyOnMain("the inline page") {
+            window.layout()
+            return !webViews(in: window.host).isEmpty
+        }
+        #expect(webViews(in: window.host).allSatisfy { $0 is PassingScrollWebView })
+        window.show(SHHTMLViewer("<p>page</p>") {}.frame(width: 640, height: 480))
+        try await eventuallyOnMain("the viewer's page") {
+            window.layout()
+            return !webViews(in: window.host).isEmpty
+        }
+        #expect(webViews(in: window.host).allSatisfy { !($0 is PassingScrollWebView) })
+
+        let renderer = MermaidRenderer(passesScroll: true)
+        defer { renderer.stop() }
+        let thread = WheelRecorder(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        thread.addSubview(renderer.webView)
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -120, wheel2: 0, wheel3: 0))
+        renderer.webView.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+        #expect(thread.wheels == 1)
+    }
+
     /// The page's full-screen control opens it in the window's viewer, where a page taller than the room scrolls.
     @Test func fullScreenOpensThePageInTheWindowViewer() async throws {
         AccessibilityNode.enable()
         let tall = "<title>Tall</title><div style=\"height: 2000px\">top</div>"
-        let blocks = nativeMarkdownParse("```html-render\n\(tall)\n```\n", streaming: false).blocks
         let presentation = SHDiagramPresentation()
+        let blocks = nativeMarkdownParse("```html-render\n\(tall)\n```\n", streaming: false).blocks
+        // On the Mac the control shows while the pointer is over the page; the test cannot hover, so it starts revealed.
         let window = OffscreenWindow(size: CGSize(width: 720, height: 600),
-            Prose(blocks: blocks).environment(\.shProseHTML, true).environment(\.shDiagramPresentation, presentation))
+            Prose(blocks: blocks).environment(\.shProseHTML, true).environment(\.shDiagramPresentation, presentation)
+                .environment(\.shRevealsPageControls, true))
         defer { window.close() }
         try await eventuallyOnMain("the page's full-screen control") {
             window.layout()
@@ -205,6 +234,11 @@ struct HTMLBlockPreviewTests {
             try output.write(to: directory.appendingPathComponent("thread-page-viewer-\(dark ? "dark" : "light").png"))
         }
     }
+}
+
+private final class WheelRecorder: NSView {
+    var wheels = 0
+    override func scrollWheel(with event: NSEvent) { wheels += 1 }
 }
 
 @MainActor

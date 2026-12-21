@@ -36,7 +36,8 @@ struct MermaidRenderingTests {
         defer { store.stop() }
         for dark in [false, true] {
             let window = OffscreenWindow(size: CGSize(width: 900, height: 640), dark: dark,
-                RootView(vm: first).environment(\._accessibilityReduceMotion, true))
+                // A page's full-screen control shows on hover, which the test cannot do.
+                RootView(vm: first).environment(\._accessibilityReduceMotion, true).environment(\.shRevealsPageControls, true))
             defer { window.close() }
             try await eventuallyOnMain("the diagram's full-screen control") {
                 window.layout()
