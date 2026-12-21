@@ -203,6 +203,6 @@ public enum HostInventoryPresentation {
     }
 
     public static func spacesGuidance(host: String) -> String {
-        "Edit a space's instructions, pi settings, resources and MCP file in Settings ▸ Spaces on \(host)."
+        "Edit these files in Settings ▸ Spaces on \(host)."
     }
 }

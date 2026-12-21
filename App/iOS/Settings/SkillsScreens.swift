@@ -28,7 +28,7 @@ struct SkillsScreen: View {
         let store = SettingsStore.of(hosts)
         let model = store.skills
         let skillsHosts = store.skillsHosts
-        SettingsPageScaffold("Skills", lead: "Global: the whole fleet gets the same skills. Tap one for how it’s used and its files.", store: store) {
+        SettingsPageScaffold("Skills", lead: "Installed skills sync across Macs.", store: store) {
             PadBarPrimary(title: "Add from repo", systemImage: "plus") { navigator.open(.settings(.skillsRepo(nil))) }
         } content: {
                 SettingsSearchCapsule(placeholder: "Search skills.sh", text: $query, focus: $searchFocused)
@@ -117,7 +117,7 @@ private struct InstalledSkills: View {
                     }
                 }
                 if rows.isEmpty {
-                    SettingsFootnote("No skills yet. Search skills.sh above, or add a repository with +.")
+                    SettingsFootnote("No skills installed.")
                 } else {
                     // A caption and card per repository (MobileSkillsGrouped) when they come from more than one.
                     let recordsUnavailable = model.recordsProblem(in: hosts) != nil
@@ -166,11 +166,11 @@ private struct InstalledSkills: View {
         if hosts.isEmpty {
             SettingsFootnote("Add a host in Settings ▸ Fleet to manage its skills here.")
         } else if connected.isEmpty {
-            SettingsFootnote("No host is online. Skills show here once one is back.")
+            SettingsFootnote("No host is online.")
         } else if connected.allSatisfy({ !$0.serves }) {
             SettingsFootnote(connected.count == 1
-                ? "\(connected[0].name)'s Shepherd is too old for skills. Update it to manage them here."
-                : "Your hosts' Shepherd is too old for skills. Update it to manage them here.")
+                ? "Update Shepherd on \(connected[0].name) to manage skills."
+                : "Update Shepherd on your hosts to manage skills.")
         } else if !failures.isEmpty, !connected.contains(where: { model.state(of: $0) == .loading }) {
             SettingsFootnote(failures[0], tone: .failed)
         } else {
@@ -343,7 +343,7 @@ private struct SkillSearchResults: View {
                 SettingsFootnote(failure, tone: .failed)
             } else if results.isEmpty {
                 if !searching {
-                    SettingsFootnote("No skills match. Try fewer words, or a repository's name.")
+                    SettingsFootnote("No matching skills.")
                 }
             } else {
                 LazyVStack(spacing: 0) {
@@ -797,7 +797,7 @@ struct AddSkillsScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
                 VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-                    Text("A GitHub owner/repo or URL. Shepherd copies the skills you pick into its own pi's skills, and the fleet carries them to every Mac.")
+                    Text("Enter a GitHub owner/repo or URL. Selected skills sync across Macs.")
                         .shText(.caption)
                         .foregroundStyle(Color.sh.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

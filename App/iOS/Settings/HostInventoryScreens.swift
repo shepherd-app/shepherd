@@ -35,7 +35,7 @@ struct MCPSections: View {
                     } cancel: { store.mcpEditor = nil }
                 }
                 if inventory.servers.isEmpty {
-                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers in the fleet yet.") }
+                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
                 } else {
                     SettingsSection("MCP servers", count: inventory.servers.count) {
                     SettingsCard {
@@ -67,7 +67,7 @@ struct MCPSections: View {
                             .disabled(config.busy.contains(host.id))
                     }
                     .padding(.horizontal, SH.Space.xs)
-                    SettingsFootnote("Servers are kept in \(inventory.configPath) on each Mac. Secrets go to its Keychain.")
+                    SettingsFootnote("\(inventory.configPath) on each Mac. Secrets stay in its Keychain.")
                 } else {
                     SettingsFootnote(HostInventoryPresentation.mcpGuidance(host: host.name, configPath: inventory.configPath))
                 }
@@ -222,10 +222,10 @@ struct SubagentProfilesScreen: View {
         let store = SettingsStore.of(hosts)
         let config = store.hostConfig
         HostConfigPage(store: store, title: "Profiles", configPage: .subagents,
-                       explanation: "A subagent is a Markdown file: a name, a description and the instructions it runs with. An agent starts one by name. These are the fleet's profiles; live runs show in each thread.") { host in
+                       explanation: "Profiles are shared across Macs. Agents start subagents by profile name.") { host in
             if let profiles = config.profiles[host.id] {
                 if profiles.isEmpty {
-                    SettingsFootnote("No subagents in the fleet yet.")
+                    SettingsFootnote("No profiles yet.")
                 } else {
                     SettingsCard {
                         ForEach(profiles) { profile in
@@ -355,7 +355,7 @@ struct SubagentProfileScreen: View {
                         }
                     }
                 }
-                SettingsFootnote("A file changed since it was opened here isn't overwritten: open it again.")
+                SettingsFootnote("Reopen the file if it changes elsewhere. Your edits won’t overwrite those changes.")
             } else if let loaded {
                 Text(loaded.text)
                     .font(.sh(.mono))
@@ -717,13 +717,13 @@ struct HostConfigBody<Content: View>: View {
                     }
                 }
                 if !host.isConnected {
-                    SettingsFootnote("\(host.name) is offline. This shows once it's back.")
+                    SettingsFootnote("\(host.name) is offline.")
                 } else if !config.canRead(host) {
-                    SettingsFootnote("\(host.name)'s Shepherd is too old to share this. Update it to see it here.")
+                    SettingsFootnote("Update Shepherd on \(host.name) to view these settings.")
                 } else {
                     content(host)
                     if !config.canEdit(host) {
-                        SettingsFootnote("Changing this from here needs a newer Shepherd on \(host.name).")
+                        SettingsFootnote("Update Shepherd on \(host.name) to edit these settings.")
                     }
                 }
             } else {

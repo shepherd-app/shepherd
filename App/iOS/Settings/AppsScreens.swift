@@ -18,7 +18,7 @@ struct AppsScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         let apps = store.apps
-        SettingsPageScaffold(SettingsPage.apps.title, lead: "Things you run while you work, such as a dev server or Storybook, and what each is doing on its Mac. Add and edit them in Settings ▸ Apps on the Mac.", store: nil) {
+        SettingsPageScaffold(SettingsPage.apps.title, lead: "Add or edit apps in Settings ▸ Apps on the Mac.", store: nil) {
                 if store.hosts.isEmpty {
                     SettingsFootnote("Add a Mac in Settings ▸ Fleet to see its apps.")
                 }
@@ -44,9 +44,9 @@ private struct AppsHostSections: View {
     var body: some View {
         switch apps.state(of: host) {
         case .offline:
-            SettingsFootnote("\(host.name) is offline. Its apps show here once it's back.")
+            SettingsFootnote("\(host.name) is offline.")
         case .unsupported:
-            SettingsFootnote("\(host.name)'s Shepherd is too old to share its apps. Update it to see them here.")
+            SettingsFootnote("Update Shepherd on \(host.name) to see its apps.")
         case .loading:
             SHBusyLabel("Reading the apps…").frame(maxWidth: .infinity)
         case .failed(let reason):
