@@ -10,7 +10,20 @@ public struct KestrelEngine: Sendable, Equatable {
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
-    public var command: [String]
+    private var initialCommand: [String]
+    public var command: [String] {
+        get {
+            #if SHEPHERD_MANAGED_ENGINES
+            if initialCommand.isEmpty {
+                let store = HarnessRuntimeStore(root: home.deletingLastPathComponent().appendingPathComponent("harnesses"))
+                guard let active = store.active("kestrel") else { return ["/usr/bin/false"] }
+                return [active.appendingPathComponent("Helpers/kestrel").path, Self.argument]
+            }
+            #endif
+            return initialCommand
+        }
+        set { initialCommand = newValue }
+    }
     /// `<support>/kestrel`: each thread's session and transcript (`sessions/`) and the instructions it was started with (`prompts/`).
     public var home: URL
 
@@ -23,14 +36,17 @@ public struct KestrelEngine: Sendable, Equatable {
     public var shepherdTools = false
 
     public init(command: [String], home: URL) {
-        self.command = command
+        self.initialCommand = command
         self.home = home
     }
 
-    /// This executable, asked to serve a thread, with its files in this edition's support folder.
     public static var app: KestrelEngine {
-        var engine = KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument],
-                      home: ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true))
+        #if SHEPHERD_MANAGED_ENGINES
+        var engine = KestrelEngine(command: [], home: appHome)
+        engine.environment["SHEPHERD_KESTREL_HOME"] = appHome.path
+        #else
+        var engine = KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument], home: appHome)
+        #endif
         engine.shepherdTools = true
         return engine
     }

@@ -15,14 +15,22 @@ public struct PiHome: Equatable, Sendable {
     /// The folder: `PI_CODING_AGENT_DIR`.
     public let directory: URL
     /// What the launcher execs.
-    public let engine: PiEngine
+    private let initialEngine: PiEngine
+    public var engine: PiEngine {
+        #if SHEPHERD_MANAGED_ENGINES
+        if let root = initialEngine.managedRoot {
+            return PiEngine.managed(root: root)
+        }
+        #endif
+        return initialEngine
+    }
     /// The user's home folder as pi sees it (`HOME`): pi also reads skills from its
     /// `.agents/skills`, which Shepherd's settings exclude (`userSkillsExclusions`).
     public let userHome: String
 
     public init(directory: URL, engine: PiEngine, userHome: String = PiHome.environmentHome) {
         self.directory = directory.standardizedFileURL
-        self.engine = engine
+        self.initialEngine = engine
         self.userHome = userHome
     }
 
@@ -119,6 +127,7 @@ public struct PiHome: Equatable, Sendable {
     /// private CAs the Mac's keychain trusts), exports the pins, refuses `refusedSubcommands`,
     /// and execs the engine, or says it's missing and exits 127.
     public var launcherScript: String {
+        let engine = self.engine
         let q = PiLaunch.quoted
         var script = """
             #!/bin/zsh -f

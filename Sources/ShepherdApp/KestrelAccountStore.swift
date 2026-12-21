@@ -1,5 +1,9 @@
 import Foundation
+#if SHEPHERD_MANAGED_ENGINES
+import ShepherdKestrelBridge
+#else
 import KestrelRPC
+#endif
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
@@ -46,7 +50,12 @@ final class KestrelAccountStore {
 
     nonisolated static func keychain() -> any MCPSecretStore {
         guard let id = Bundle.main.bundleIdentifier, id.hasPrefix("com.bailycase.shepherd") else { return InMemorySecretStore() }
+        #if SHEPHERD_MANAGED_ENGINES
+        guard id == "com.bailycase.shepherd.dev" else { return InMemorySecretStore() }
+        return KeychainSecretStore(service: KestrelBridge.service(home: KestrelEngine.appHome))
+        #else
         return KeychainSecretStore(service: id + ".kestrel")
+        #endif
     }
 
     /// Called inside the engine process, not in its parent. Do not put secrets in the launch line,
@@ -70,6 +79,21 @@ final class KestrelAccountStore {
                 throw RemoteCreateAgentError("No account provider installed.")
             }
         }
+        #if SHEPHERD_MANAGED_ENGINES
+        func login(_ id: String, _ name: String) -> Login {
+            Login(id: id, name: name, status: { try await account(.status(id)) }, start: { callback, open in
+                _ = try await account(.signIn(id), callbacks: callback, open: open)
+            }, logout: { _ = try await account(.signOut(id)) })
+        }
+        var logins = [login("openai", "OpenAI")]
+        // As in Kestrel 0.1.16, but never discover gcloud in the user's own home.
+        if ["/opt/homebrew/bin/gcloud", "/usr/local/bin/gcloud"].contains(where: FileManager.default.isExecutableFile) {
+            logins.append(login("gemini", "Google Cloud"))
+        }
+        return KestrelAccountStore(secrets: keychain(), logins: logins, environment: [:]) {
+            _ = try await account(.validate($1, key: $0))
+        }
+        #else
         let chatGPT = Login(id: "openai", name: "OpenAI", status: { try await KestrelAccounts.chatGPTEmail() }, start: { callback, open in
             _ = try await KestrelAccounts.signInChatGPT(openBrowser: open, callback: callback)
         }, logout: { try await KestrelAccounts.signOutChatGPT() })
@@ -82,7 +106,21 @@ final class KestrelAccountStore {
         return KestrelAccountStore(secrets: keychain(), logins: logins, environment: ProcessInfo.processInfo.environment) {
             try await KestrelAccounts.validateKey($0, provider: $1)
         }
+        #endif
     }
+
+    #if SHEPHERD_MANAGED_ENGINES
+    nonisolated private static func account(_ request: KestrelBridge.Request, callbacks: AsyncStream<String>? = nil,
+                                             open: (@MainActor @Sendable (URL) -> Bool)? = nil) async throws -> String? {
+        let root = ShepherdPaths.supportDirectory().appendingPathComponent("harnesses", isDirectory: true)
+        guard Bundle.main.bundleIdentifier == "com.bailycase.shepherd.dev",
+              let active = HarnessRuntimeStore(root: root).active("kestrel") else {
+            throw RemoteCreateAgentError("Install Kestrel first.")
+        }
+        return try await KestrelBridge.call(request, executable: active.appendingPathComponent("Helpers/kestrel"),
+                                            home: KestrelEngine.appHome, callbacks: callbacks, open: open)
+    }
+    #endif
 
     func inventory() async -> [HostProviderStatus] {
         var rows: [HostProviderStatus] = []

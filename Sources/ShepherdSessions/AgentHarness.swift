@@ -166,8 +166,9 @@ public struct KestrelHarness: AgentHarness {
             var models: [Model]
         }
         let process = Process(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: engine.command[0])
-        process.arguments = Array(engine.command.dropFirst()) + ["--list-models"]
+        let command = engine.command
+        process.executableURL = URL(fileURLWithPath: command[0])
+        process.arguments = Array(command.dropFirst()) + ["--list-models"]
         process.environment = ProcessInfo.processInfo.environment.merging(engine.environment) { $1 }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
@@ -229,7 +230,13 @@ final class HarnessOffer: @unchecked Sendable {
     private var cache: [AgentEngine: (at: Date, listing: ModelListing)] = [:]
 
     /// As a harness ships: pi on, every other off.
-    func isOn(_ engine: AgentEngine) -> Bool { lock.withLock { switched[engine.rawValue] ?? (engine == .pi) } }
+    func isOn(_ engine: AgentEngine) -> Bool {
+        #if SHEPHERD_MANAGED_ENGINES
+        if let root = PiSetup.app.engine.managedRoot,
+           HarnessRuntimeStore(root: root).active(engine.rawValue) == nil { return false }
+        #endif
+        return lock.withLock { switched[engine.rawValue] ?? (engine == .pi) }
+    }
 
     func set(_ switched: [String: Bool]) -> Bool {
         lock.withLock {

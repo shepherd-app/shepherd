@@ -1,5 +1,7 @@
 import Foundation
+#if !SHEPHERD_MANAGED_ENGINES
 import KestrelRPC
+#endif
 import ShepherdSessions
 
 /// Expose the shared MCP entry point to the launcher, which links ShepherdApp.
@@ -9,6 +11,11 @@ public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 /// thread's engine on stdin and stdout (`KestrelEngine.app`), and Kestrel's Codemode starts its worker by running
 /// this executable again with its own argument. Neither starts anything of the app.
 public enum ShepherdKestrel {
+    #if SHEPHERD_MANAGED_ENGINES
+    // Keep the launcher shim source-compatible without embedding any server or worker.
+    public static var requested: Bool { CommandLine.arguments.dropFirst().first == KestrelEngine.argument }
+    public static func main() -> Never { exit(69) }
+    #else
     private static var arguments: [String] { Array(CommandLine.arguments.dropFirst()) }
 
     public static var requested: Bool {
@@ -25,4 +32,5 @@ public enum ShepherdKestrel {
         }
         dispatchMain()
     }
+    #endif
 }

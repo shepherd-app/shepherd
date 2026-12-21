@@ -32,7 +32,21 @@ struct PiSettings: View {
 
     var body: some View {
         SettingsPage(title: "Pi") {
-            HarnessSwitchGroup(settings: settings, id: "pi", version: pi.engine.version)
+            if let manager = HarnessManager.shared {
+                HarnessInstallationCard(manager: manager, settings: settings, id: "pi")
+                if let version = manager.state("pi").version {
+                    preferences(managedVersion: version)
+                    HarnessInstallationActions(manager: manager, id: "pi", name: "Pi")
+                }
+            } else {
+                HarnessSwitchGroup(settings: settings, id: "pi", version: pi.engine.version)
+                preferences(managedVersion: nil)
+            }
+        }
+    }
+
+    @ViewBuilder private func preferences(managedVersion: String?) -> some View {
+        Group {
             PiSignInSettings(yourPi: yourPi, auth: auth, openExtensions: openExtensions, openExtension: openExtension) {
                 SettingsRow(title: "Subscription usage", subtitle: "Weekly limits beside Anthropic and OpenAI Codex") {
                     SettingsSwitch(label: "Subscription usage", isOn: $settings.piUsageExtension)
@@ -53,8 +67,8 @@ struct PiSettings: View {
             NativeSubagentSettings(settings: settings)
                 .settingsScrollTarget(Self.subagentsID)
             SettingsGroup(title: "Shepherd’s pi") {
-                PathRow(title: pi.engine.version.map { "pi \($0)" } ?? "pi",
-                        subtitle: "Included with Shepherd, updated with it", url: pi.home)
+                PathRow(title: (managedVersion ?? pi.engine.version).map { "pi \($0)" } ?? "pi",
+                        subtitle: managedVersion == nil ? "Included with Shepherd, updated with it" : "Installed on this Mac", url: pi.home)
                 PiModelsRow(catalog: pi.catalog)
             }
             .settingsScrollTarget(Self.shepherdPiID)

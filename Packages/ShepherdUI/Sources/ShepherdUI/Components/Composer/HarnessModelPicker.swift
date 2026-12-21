@@ -593,25 +593,35 @@ struct SHHarnessRailButton: View {
     }
 
     #if os(macOS)
-    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
-        Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
-    }
-
     @ViewBuilder private var mark: some View {
         switch item.id {
         case "recent": Image(systemName: "clock")
         case "reset": Image(systemName: "sparkles")
         default:
-            if let logo = Self.logos[String(item.id.dropFirst("harness:".count))] {
-                let side: CGFloat = item.id == "harness:pi" ? 14 : 18
-                Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit().frame(width: side, height: side)
-            } else {
-                Image(systemName: "cpu")
-            }
+            SHHarnessLogo(id: String(item.id.dropFirst("harness:".count)))
+                .frame(width: item.id == "harness:pi" ? 14 : 18, height: item.id == "harness:pi" ? 14 : 18)
         }
     }
     #endif
 }
+
+#if os(macOS)
+public struct SHHarnessLogo: View {
+    let id: String
+    public init(id: String) { self.id = id }
+    private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+        Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
+    }
+
+    public var body: some View {
+        if let logo = Self.logos[id] {
+            Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit()
+        } else {
+            Image(systemName: "cpu")
+        }
+    }
+}
+#endif
 
 /// One row of the list. Equatable on what it draws, so a highlight moving redraws the two rows it moves between.
 struct SHHarnessListRow: View, Equatable {

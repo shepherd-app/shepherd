@@ -119,6 +119,15 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
+        #if SHEPHERD_MANAGED_ENGINES
+        if let root = pi.engine.managedRoot {
+            let id = agent.engine ?? .pi
+            guard HarnessRuntimeStore(root: root).active(id.rawValue) != nil else {
+                let name = id == .pi ? "Pi" : "Kestrel"
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
+            }
+        }
+        #endif
         if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.

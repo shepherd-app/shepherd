@@ -1,6 +1,10 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+let managedEngines = Context.environment["SHEPHERD_MANAGED_ENGINES"] == "1"
+let engineSettings: [SwiftSetting] = managedEngines ? [.define("SHEPHERD_MANAGED_ENGINES")] : []
+let kestrelRPC = Target.Dependency.product(name: "KestrelRPC", package: "kestrel")
+
 let package = Package(
     name: "Shepherd",
     platforms: [.macOS("26.0"), .iOS("27.0")],
@@ -69,7 +73,7 @@ let package = Package(
             // Process the files, not the directory symlink: Swift 6.3 copies that link verbatim.
             // SwiftPM flattens these resources; duplicate filenames fail the build.
             resources: [.process("Extensions")],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)] + engineSettings
         ),
         .target(
             name: "TerminalSurfaceKit",
@@ -118,9 +122,8 @@ let package = Package(
                 .product(name: "TreeSitterBash", package: "tree-sitter-bash"),
                 .product(name: "TreeSitterRuby", package: "tree-sitter-ruby"),
                 .product(name: "TreeSitterJSON", package: "tree-sitter-json"),
-                .product(name: "KestrelRPC", package: "kestrel"),
-            ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            ] + (managedEngines ? ["ShepherdKestrelBridge"] : [kestrelRPC]),
+            swiftSettings: [.swiftLanguageMode(.v5)] + engineSettings
         ),
         // Kestrel's RPC server on its own, for the integration tests: the app serves it from its own executable
         // (`Shepherd --kestrel-rpc`), which a test process has none of.
@@ -147,8 +150,8 @@ let package = Package(
         .testTarget(name: "ShepherdRemoteUnitTests", dependencies: ["ShepherdCore", "ShepherdProtocol", "ShepherdRemote", "ShepherdTestKit"]),
         .testTarget(name: "ShepherdSidebarUnitTests", dependencies: ["ShepherdSidebar", "ShepherdCore", "ShepherdProtocol", "ShepherdRemote", "ShepherdTestKit",
                                                          .product(name: "ShepherdUI", package: "ShepherdUI")]),
-        .testTarget(name: "ShepherdSessionsUnitTests", dependencies: ["ShepherdSessions", "ShepherdTestKit"]),
-        .testTarget(name: "ShepherdAppUnitTests", dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdTestKit", "ShepherdTestSupport"]),
+        .testTarget(name: "ShepherdSessionsUnitTests", dependencies: ["ShepherdSessions", "ShepherdTestKit"], swiftSettings: engineSettings),
+        .testTarget(name: "ShepherdAppUnitTests", dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdTestKit", "ShepherdTestSupport"], swiftSettings: engineSettings),
         .testTarget(name: "ShepherdSpeechUnitTests", dependencies: ["ShepherdSpeech", "ShepherdTestKit"]),
         .testTarget(name: "ShepherdCLIUnitTests", dependencies: ["shepherd-cli"]),
         .testTarget(name: "TerminalSurfaceKitUnitTests", dependencies: ["TerminalSurfaceKit", "ShepherdTestKit"],
@@ -170,7 +173,10 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../../.."],
                                           .when(platforms: [.macOS]))]
         ),
-        .testTarget(name: "ShepherdSessionsIntegrationTests", dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport", "shepherd-kestrel-engine"]),
+        .testTarget(name: "ShepherdSessionsIntegrationTests",
+                    dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport", "shepherd-kestrel-engine"]
+                        + (managedEngines ? ["ShepherdKestrelBridge", "ShepherdKestrelRuntime"] : []),
+                    swiftSettings: engineSettings),
         .testTarget(
             name: "DesignSurfaceKitIntegrationTests",
             dependencies: ["DesignSurfaceKit", "ShepherdCore", "ShepherdProtocol", "ShepherdTestSupport"],
@@ -178,7 +184,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ShepherdAppIntegrationTests",
-            dependencies: ["ShepherdApp", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")]
+            dependencies: ["ShepherdApp", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")],
+            swiftSettings: engineSettings
         ),
         .testTarget(
             name: "ShepherdPreviewTests",
@@ -186,3 +193,10 @@ let package = Package(
         ),
     ]
 )
+
+if managedEngines {
+    package.products.append(.executable(name: "ShepherdKestrelRuntime", targets: ["ShepherdKestrelRuntime"]))
+    package.targets.append(.target(name: "ShepherdKestrelBridge"))
+    package.targets.append(.executableTarget(name: "ShepherdKestrelRuntime",
+        dependencies: ["ShepherdKestrelBridge", "ShepherdSessions", kestrelRPC]))
+}

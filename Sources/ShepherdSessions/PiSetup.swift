@@ -12,7 +12,7 @@ import ShepherdRemote
 /// it never reads the user's own pi home or a project's `.pi/`, and nothing is copied from them.
 public struct PiSetup: Sendable {
     /// What the launcher starts.
-    public let engine: PiEngine
+    public var engine: PiEngine { files.engine }
     /// Shepherd's pi home, and the files it writes there.
     public let files: PiHome
     /// The model catalog, asked of Shepherd's pi, kept for this setup's lifetime.
@@ -21,7 +21,6 @@ public struct PiSetup: Sendable {
     public let userHome: String
 
     public init(engine: PiEngine, home: URL, userHome: String = PiHome.environmentHome) {
-        self.engine = engine
         let files = PiHome(directory: home, engine: engine, userHome: userHome)
         self.files = files
         self.userHome = userHome
@@ -46,6 +45,12 @@ public struct PiSetup: Sendable {
     public static func resolve(environment: [String: String], app: URL = Bundle.main.bundleURL,
                                edition: ShepherdEdition = .current) -> PiSetup {
         let support = ShepherdPaths.supportDirectory(environment: environment, edition: edition)
+        #if SHEPHERD_MANAGED_ENGINES
+        if environment[PiEngine.overrideEnvKey] == nil {
+            return PiSetup(engine: .managed(root: support.appendingPathComponent("harnesses")),
+                           home: support.appendingPathComponent("pi", isDirectory: true))
+        }
+        #endif
         return PiSetup(engine: PiEngine.locate(environment: environment, app: app),
                        home: support.appendingPathComponent("pi", isDirectory: true))
     }

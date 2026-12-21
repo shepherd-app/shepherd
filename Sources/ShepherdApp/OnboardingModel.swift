@@ -9,13 +9,14 @@ import ShepherdProtocol
 @MainActor @Observable
 final class OnboardingModel {
     enum Step: Int, CaseIterable, Comparable {
-        case welcome, signIn, space, fleet, ready
+        case welcome, harnesses, signIn, space, fleet, ready
 
         static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
         var title: String {
             switch self {
             case .welcome: "Welcome"
+            case .harnesses: "Choose your harnesses"
             case .signIn: "Sign in"
             case .space: "A space"
             case .fleet: "Your Macs"
@@ -49,13 +50,29 @@ final class OnboardingModel {
 
     var finishedBefore: Bool { marker.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
-    /// The steps this run shows, in order.
-    var steps: [Step] { Step.allCases }
+    /// Bundled builds (nil) always have Pi. The existing sign-in step manages only Pi accounts.
+    private var managedPiInstalled: Bool?
+    var steps: [Step] {
+        Step.allCases.filter { step in
+            switch step {
+            case .harnesses: managedPiInstalled != nil
+            case .signIn: managedPiInstalled != false
+            default: true
+            }
+        }
+    }
+
+    func piInstallationChanged(installed: Bool) {
+        managedPiInstalled = installed
+        if !installed, step == .signIn { step = .harnesses }
+    }
+
     var position: Int { steps.firstIndex(of: step) ?? 0 }
     var isFirst: Bool { position == 0 }
 
-    func begin() {
+    func begin(managedPiInstalled: Bool? = nil) {
         guard !isActive else { return }
+        self.managedPiInstalled = managedPiInstalled
         step = .welcome
         isActive = true
     }

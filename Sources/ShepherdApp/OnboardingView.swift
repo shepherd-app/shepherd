@@ -98,10 +98,17 @@ struct OnboardingView: View {
             ZStack {
                 switch model.step {
                 case .welcome: welcome
+                case .harnesses:
+                    if let manager = HarnessManager.shared { harnesses(manager) }
                 case .signIn: signIn
                 case .space: space
                 case .fleet: fleet
-                case .ready: ready
+                case .ready:
+                    if let reason = finishWithoutThread {
+                        heading("You’re ready", Text(reason), top: AppLayout.onboardingMarkTop)
+                    } else {
+                        ready
+                    }
                 }
             }
             .id(model.step)
@@ -119,6 +126,9 @@ struct OnboardingView: View {
         .shPopover()
         .shAnimation(.content, value: model.step)
         .accessibilityElement(children: .contain).accessibilityLabel("Welcome to Shepherd")
+        .onChange(of: HarnessManager.shared.map { $0.state("pi").version != nil }) { _, installed in
+            if let installed { model.piInstallationChanged(installed: installed) }
+        }
         .sheet(item: $pairing) { mac in
             FleetPairSheet(model: vm.fleet, candidate: mac) { pairing = nil }.dialogSheetFrame()
         }
@@ -161,9 +171,22 @@ struct OnboardingView: View {
         }.padding(.horizontal, SH.Space.xxl).frame(height: AppLayout.onboardingFoot)
     }
 
+    private var installedHarness: Bool {
+        guard let manager = HarnessManager.shared else { return true }
+        return vm.settings.harnessRows.contains { manager.state($0.id).version != nil }
+    }
+
+    private var finishWithoutThread: String? {
+        guard HarnessManager.shared != nil else { return nil }
+        if !installedHarness { return "Install a harness in Settings to start a thread on this Mac." }
+        if model.addedSpace == nil { return "Add a space to start your first thread." }
+        return nil
+    }
+
     private var skipTitle: String? {
         switch model.step {
-        case .signIn, .space: "Skip"
+        case .harnesses, .signIn, .space: "Skip"
+        case .ready where HarnessManager.shared != nil && finishWithoutThread == nil: "Skip"
         case .fleet: "Not now"
         default: nil
         }
@@ -173,15 +196,16 @@ struct OnboardingView: View {
         switch model.step {
         case .welcome: "Get started"
         case .space: "Add space"
-        case .ready: "Start thread"
+        case .ready: finishWithoutThread == nil ? "Start thread" : "Done"
         default: "Continue"
         }
     }
 
     private var primaryEnabled: Bool {
         switch model.step {
+        case .harnesses: installedHarness
         case .space: model.selection != nil && !model.adding
-        case .ready: !model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.addedSpace != nil
+        case .ready: finishWithoutThread != nil || (!model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.addedSpace != nil)
         default: true
         }
     }
@@ -202,7 +226,7 @@ struct OnboardingView: View {
                 if id != nil { model.next() }
             }
         case .ready:
-            startThread()
+            if finishWithoutThread == nil { startThread() } else { finish() }
         default:
             model.next()
         }
@@ -261,6 +285,45 @@ struct OnboardingView: View {
             heading("Welcome to Shepherd", Text(Self.welcomeLead), balance: Self.welcomeLead, top: SH.Space.xxxl)
             Text("Setup takes about a minute.").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(.top, SH.Space.l)
         }
+    }
+
+    private func harnesses(_ manager: HarnessManager) -> some View {
+        let lead = "Install one or both on this Mac. You can change this later in Settings."
+        return VStack(spacing: 0) {
+            heading("Choose your harnesses", Text(lead), balance: lead)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(vm.settings.harnessRows, id: \.id) { row in
+                        let state = manager.state(row.id)
+                        if row.id != "pi" {
+                            Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
+                        }
+                        HStack(spacing: SH.Space.l) {
+                            SHHarnessLogo(id: row.id).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                                Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
+                                Text(state.downloadDetail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            }
+                            Spacer(minLength: SH.Space.m)
+                            if state.version != nil {
+                                Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                            } else if state.busy {
+                                ProgressView().controlSize(.small).accessibilityLabel("Preparing \(row.name)")
+                            } else if state.available == nil {
+                                Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    .accessibilityLabel("Check for \(row.name) again")
+                            } else {
+                                Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    .accessibilityLabel("Install \(row.name)")
+                            }
+                        }.padding(.vertical, SH.Space.l)
+                        if let error = state.error { SHInlineProblem(error).padding(.bottom, SH.Space.s) }
+                    }
+                }
+            }
+            .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
+        }
+        .task { manager.refresh() }
     }
 
     private var providers: [(id: String, title: String, detail: String)] {

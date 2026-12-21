@@ -1,0 +1,172 @@
+import Darwin
+import Foundation
+
+/// Readers never wait for a download, extractor or writer lock. One small atomic file names
+/// both versions. Keep older trees on update: a running engine may still need its resources.
+public struct HarnessRuntimeStore: Sendable {
+    private let root: URL
+    public init(root: URL) { self.root = root }
+
+    public func active(_ id: String) -> URL? { lookup(id, previous: false) }
+    public func previous(_ id: String) -> URL? { lookup(id, previous: true) }
+
+    private func lookup(_ id: String, previous: Bool) -> URL? {
+        guard HarnessRelease.supports(id), root.isFileURL, root.isHarnessDirectory else { return nil }
+        let location = HarnessLocation(root: root, id: id)
+        guard location.directory.isHarnessDirectory, let state = try? location.read(),
+              let version = previous ? state.previous : state.active else { return nil }
+        return location.runtime(version)
+    }
+
+    /// flock on the stable per-ID directory also excludes another installer instance/process
+    /// and reentrant calls while the actor is suspended. No blocking waits, even on contention.
+    fileprivate func lock(_ id: String) throws -> HarnessLocation {
+        guard root.isFileURL, HarnessRelease.supports(id) else { throw HarnessFailure.layout }
+        let location = HarnessLocation(root: root, id: id)
+        try root.ensureHarnessDirectory()
+        try location.directory.ensureHarnessDirectory()
+        let fd = open(location.directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw HarnessFailure.layout }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw HarnessFailure.busy
+        }
+        location.lockFD = fd
+        return location
+    }
+}
+
+private extension URL {
+    var harnessStat: stat? {
+        var info = stat()
+        return lstat(path, &info) == 0 ? info : nil
+    }
+    var isHarnessDirectory: Bool { harnessStat.map { $0.st_mode & S_IFMT == S_IFDIR } == true }
+    var isHarnessFile: Bool { harnessStat.map { $0.st_mode & S_IFMT == S_IFREG && $0.st_size > 0 } == true }
+
+    func ensureHarnessDirectory() throws {
+        try FileManager.default.createDirectory(at: self, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        guard isHarnessDirectory else { throw HarnessFailure.layout }
+    }
+}
+
+private final class HarnessLocation {
+    struct State: Codable {
+        let active: String
+        let previous: String?
+    }
+
+    let id: String
+    let directory, versions, pointer: URL
+    var lockFD: Int32 = -1
+
+    init(root: URL, id: String) {
+        self.id = id
+        directory = root.appendingPathComponent(id, isDirectory: true)
+        versions = directory.appendingPathComponent("versions", isDirectory: true)
+        pointer = directory.appendingPathComponent("current.json", isDirectory: false)
+    }
+
+    deinit { if lockFD >= 0 { close(lockFD) } }
+
+    func read() throws -> State? {
+        guard let info = pointer.harnessStat else { return nil }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= 512 else { throw HarnessFailure.layout }
+        let state = try JSONDecoder().decode(State.self, from: Data(contentsOf: pointer))
+        guard HarnessRelease.versionNumbers(state.active) != nil,
+              state.previous.map({ HarnessRelease.versionNumbers($0) != nil }) ?? true else { throw HarnessFailure.layout }
+        return state
+    }
+
+    func write(_ state: State) throws {
+        try JSONEncoder().encode(state).write(to: pointer, options: .atomic)
+    }
+
+    func runtime(_ version: String) -> URL? {
+        let tree = versions.appendingPathComponent(version, isDirectory: true)
+        return versions.isHarnessDirectory && valid(tree) ? tree : nil
+    }
+
+    func valid(_ tree: URL) -> Bool {
+        let helpers = tree.appendingPathComponent("Helpers", isDirectory: true)
+        let executable = helpers.appendingPathComponent(id == "pi" ? "node" : "kestrel", isDirectory: false)
+        guard tree.isHarnessDirectory, helpers.isHarnessDirectory, executable.isHarnessFile,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
+        if id == "kestrel" { return true }
+        var folder = tree
+        for part in ["Resources", "pi-engine", "dist", "bundle"] {
+            folder.appendPathComponent(part, isDirectory: true)
+            guard folder.isHarnessDirectory else { return false }
+        }
+        return folder.appendingPathComponent("cli.js", isDirectory: false).isHarnessFile
+    }
+
+    func activate(_ tree: URL, version: String) throws {
+        guard valid(tree) else { throw HarnessFailure.layout }
+        let state = try read()
+        try versions.ensureHarnessDirectory()
+        let destination = versions.appendingPathComponent(version, isDirectory: true)
+        if destination.harnessStat != nil {
+            // A rollback followed by Update can reinstall an existing version. Swap in the
+            // newly verified tree instead of trusting or editing the old contents in place.
+            guard destination.isHarnessDirectory, renamex_np(tree.path, destination.path, UInt32(RENAME_SWAP)) == 0
+            else { throw HarnessFailure.layout }
+        } else {
+            try FileManager.default.moveItem(at: tree, to: destination)
+        }
+        if state?.active != version { try write(State(active: version, previous: state?.active)) }
+    }
+}
+
+public actor HarnessInstaller {
+    private let store: HarnessRuntimeStore
+    private let catalog: URL
+    private let key: Data
+
+    public init(root: URL, catalog: URL, key: Data) {
+        store = HarnessRuntimeStore(root: root)
+        self.catalog = catalog
+        self.key = key
+    }
+
+    public func check() async throws -> [HarnessRelease] {
+        let data = try await HarnessCatalog.fetch(catalog, limit: 1 << 20)
+        return try HarnessCatalog.verify(data, key: key)
+    }
+
+    public func install(_ release: HarnessRelease) async throws {
+        let location = try store.lock(release.id)
+        guard try await check().contains(release) else { throw HarnessFailure.changed }
+        let url = catalog.deletingLastPathComponent().appendingPathComponent(release.archive, isDirectory: false)
+        let archive = try await HarnessCatalog.fetch(url, limit: release.bytes)
+        try Task.checkCancellation()
+        let staging = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let tree = try HarnessArchive.unpack(archive, release: release, into: staging)
+        try Task.checkCancellation()
+        try location.activate(tree, version: release.version)
+    }
+
+    public func rollback(_ id: String) throws {
+        let location = try store.lock(id)
+        guard let state = try location.read(), let previous = state.previous, location.runtime(previous) != nil else {
+            throw HarnessFailure.rollbackUnavailable
+        }
+        try location.write(.init(active: previous, previous: state.active))
+    }
+
+    public func uninstall(_ id: String) throws {
+        let location = try store.lock(id)
+        defer { withExtendedLifetime(location) {} }
+        let files = FileManager.default
+        if location.versions.harnessStat != nil, !location.versions.isHarnessDirectory { throw HarnessFailure.layout }
+        if let pointer = location.pointer.harnessStat {
+            guard pointer.st_mode & S_IFMT == S_IFREG else { throw HarnessFailure.layout }
+            try files.removeItem(at: location.pointer)
+        }
+        if location.versions.isHarnessDirectory { try files.removeItem(at: location.versions) }
+    }
+}

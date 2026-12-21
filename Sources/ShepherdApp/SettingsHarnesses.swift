@@ -43,11 +43,36 @@ struct HarnessAccountSettings: View {
     var body: some View {
         let target = host
         let remote = vm.harnessSettingsHostID != nil
+        let manager = remote ? nil : HarnessManager.shared
+        let showAccounts = manager.map { $0.state("kestrel").version != nil } ?? true
         let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
         SettingsPage(title: remote ? "\(name) on \(target?.name ?? "another Mac")" : name) {
-            if !remote {
+            if let manager {
+                HarnessInstallationCard(manager: manager, settings: vm.settings, id: "kestrel")
+            } else if !remote {
                 HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
             }
+            if showAccounts {
+                accountGroups(target: target, remote: remote, supported: supported)
+                if let manager {
+                    HarnessInstallationActions(manager: manager, id: "kestrel", name: name)
+                }
+            }
+        }
+        // Load after installation, and whenever the host reports an account change.
+        .task(id: Load(serves: showAccounts && target?.isConnected == true ? supported : nil, revision: vm.harnessAccountsRevision)) {
+            guard showAccounts, preview == nil, let target, target.isConnected, supported == true else { return }
+            await config.refresh(inventory, on: target)
+        }
+        .sheet(item: $selected) { provider in
+            if let target {
+                HarnessLoginSheet(host: target, config: config, provider: provider, engine: engine, remoteName: remote ? target.name : nil)
+            }
+        }
+    }
+
+    @ViewBuilder private func accountGroups(target: SettingsHost?, remote: Bool, supported: Bool?) -> some View {
+        Group {
             if let preview {
                 accounts(preview, on: nil)
             } else if let target, target.isConnected {
@@ -70,17 +95,6 @@ struct HarnessAccountSettings: View {
             }
             if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.gapSentence(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
-            }
-        }
-        // Again whenever the host says Kestrel's accounts changed, wherever that happened (another Mac's or a phone's sign-in, a
-        // sheet with its own config): the page follows without being left, as Settings ▸ Pi follows its store.
-        .task(id: Load(serves: target?.isConnected == true ? supported : nil, revision: vm.harnessAccountsRevision)) {
-            guard preview == nil, let target, target.isConnected, supported == true else { return }
-            await config.refresh(inventory, on: target)
-        }
-        .sheet(item: $selected) { provider in
-            if let target {
-                HarnessLoginSheet(host: target, config: config, provider: provider, engine: engine, remoteName: remote ? target.name : nil)
             }
         }
     }

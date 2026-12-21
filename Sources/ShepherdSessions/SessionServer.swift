@@ -1627,11 +1627,24 @@ public final class SessionServer: @unchecked Sendable {
 
     public func invalidateHarnessModels(_ id: AgentEngine) { harnessOffer.invalidate(id) }
 
+    #if SHEPHERD_MANAGED_ENGINES
+    public func harnessInstallationChanged() {
+        pi.catalog.invalidate()
+        invalidateHarnessModels(.kestrel)
+        settingsChanged(.harnessAccounts)
+    }
+    #endif
+
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
     /// `modelListing` is.
     func offeredModels() -> ModelListing {
+        #if SHEPHERD_MANAGED_ENGINES
+        var listing = pi.engine.managedRoot != nil && pi.engine.version == nil
+            ? ModelListing(models: [], defaultModel: nil) : modelCatalog()
+        #else
         var listing = modelCatalog()
+        #endif
         let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
