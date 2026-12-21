@@ -99,7 +99,9 @@ struct SidebarContent: View {
                                                        bottomTrailingRadius: bottom, topTrailingRadius: top)
                                     .fill(Color.sh.bgRaised)
                                     .overlay(alignment: .top) {
-                                        if top == 0 { Divider().padding(.leading, SH.Space.xl) }
+                                        if top == 0, case .row(let row) = item {
+                                            Divider().padding(.leading, SH.Space.xl + (row.fleetNested || row.groupMember ? SHSidebarMetrics.branchIndent : 0))
+                                        }
                                     }
                             }
                         }

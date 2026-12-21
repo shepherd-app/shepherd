@@ -83,6 +83,9 @@ struct FleetNestingTests {
         #expect(built.working.map(\.title) == ["Migrate orders", "Speed up checkout CI", "Task 1"])
         let nested = built.working[2]
         #expect(nested.fleetNested && nested.leading == .dot(.running), "the dot a running thread has")
+        #expect(!nested.continuesBranch, "the only child ends the branch")
+        #expect(nested.childHost == "Mac mini")
+        #expect(nested.displayedSubtitle?.text == "running")
         #expect(nested.accessory == SHSidebarRow.Accessory.none, "the Mac is in its second line, not a tag")
         #expect(line(nested) == "mini, working", "the Mac, then where the thread is")
         #expect(line(built.working[1]) == "1 sent", "its starter says how many it sent")
@@ -328,6 +331,8 @@ struct FleetNestingTests {
         #expect(open.working.map(\.title) == ["Speed up checkout CI", "Task 1", "Task 2", "Task 3", "Task 4"])
         #expect(open.working[0].fold?.open == true)
         #expect(open.working.dropFirst().allSatisfy { $0.fleetNested })
+        #expect(open.working.map(\.continuesBranch) == [false, true, true, true, false])
+        #expect(closed.working.allSatisfy { !$0.continuesBranch })
         #expect(open.done.isEmpty && closed.done.isEmpty, "the one that is finished folds with the rest")
     }
 

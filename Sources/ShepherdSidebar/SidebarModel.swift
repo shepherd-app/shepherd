@@ -103,6 +103,17 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var pullRequest: SHSidebarRow.Badge? = nil
     /// A thread the thread above it in this list started, here or on another Mac (`SidebarSent.arrange`): drawn a level in, with an elbow.
     public var fleetNested = false
+    /// The vertical branch continues through this row to a sibling below it.
+    public var continuesBranch = false
+    /// Presentation only: retain the full sent summary for help and assistive technology.
+    public var childHost: String?
+    public var childStatus: SHSidebarRow.Subtitle?
+
+    public var displayedSubtitle: SHSidebarRow.Subtitle? {
+        if let childStatus { return childStatus }
+        if !groupMember, let group, subtitle?.text == "In \(group.name)" { return nil }
+        return subtitle
+    }
     /// The thread that sent a nested row, at the top of its tree; nil for a row that isn't nested.
     public var sentRoot: SidebarRowID? = nil
     /// The second line: "3 sent · 1 back" on a sender, "mini · delivering" on a thread it sent, "sent by <thread>" on one that is back.
@@ -733,6 +744,8 @@ public enum SidebarDerivation {
                 if entry.needsYou {
                     var row = entry.row
                     row.subtitle = row.subtitle ?? SHSidebarRow.Subtitle("In \(group.name)")
+                    row.accessibilityLabel += ", in \(group.name)"
+                    row.help += " · In \(group.name)"
                     lists.needsYou.append(row)
                 }
                 continue

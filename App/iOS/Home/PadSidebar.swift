@@ -162,7 +162,8 @@ struct SidebarItem: View, Equatable {
         return Button { navigator.engagePadList(row.id); open(row) } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
-                         subtitle: row.subtitle, fold: fold, unseen: row.section == .done, context: row.context)
+                         subtitle: row.displayedSubtitle, fold: fold, unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
+                         childHost: row.childHost, groupMember: row.groupMember)
                 .equatable()
         }
         .buttonStyle(.plain)

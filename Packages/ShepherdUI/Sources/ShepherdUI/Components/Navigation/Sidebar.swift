@@ -134,6 +134,8 @@ public enum SHSidebarMetrics {
     public static let subtitleRowHeight: CGFloat = 38
     /// A thread under the thread that sent it sits this far in.
     public static let sentLeading: CGFloat = 26
+    /// GXSidebarSent: the child's text begins 23pt beyond its parent's text.
+    public static let branchIndent: CGFloat = 23
     /// The trailing reason a Needs you row shows ("retention?") is cut to this many characters.
     public static let reasonLength = 14
 
@@ -633,6 +635,9 @@ public struct SHSidebarRow: View, Equatable {
     let nested: Bool
     let badge: Badge?
     let elbow: Bool
+    let continuesBranch: Bool
+    let childHost: String?
+    let groupMember: Bool
     let subtitle: Subtitle?
     let context: ThreadContext?
     let fold: Fold?
@@ -648,7 +653,11 @@ public struct SHSidebarRow: View, Equatable {
     /// to another Mac: it sits `sentLeading` in. `unseen` sets the title semibold (a finished thread not opened yet).
     public init(_ title: String, leading: Leading, selected: Bool = false, dimmed: Bool = false, accessory: Accessory = .none,
                 hasGoal: Bool = false, nested: Bool = false, badge: Badge? = nil, elbow: Bool = false, subtitle: Subtitle? = nil,
-                fold: Fold? = nil, unseen: Bool = false, context: ThreadContext? = nil) {
+                fold: Fold? = nil, unseen: Bool = false, context: ThreadContext? = nil, continuesBranch: Bool = false,
+                childHost: String? = nil, groupMember: Bool = false) {
+        self.childHost = childHost
+        self.groupMember = groupMember
+        self.continuesBranch = continuesBranch
         self.context = context
         self.unseen = unseen
         self.subtitle = subtitle
@@ -675,6 +684,7 @@ public struct SHSidebarRow: View, Equatable {
     public nonisolated static func == (a: SHSidebarRow, b: SHSidebarRow) -> Bool {
         a.title == b.title && a.leading == b.leading && a.selected == b.selected && a.dimmed == b.dimmed
             && a.accessory == b.accessory && a.hasGoal == b.hasGoal && a.nested == b.nested && a.badge == b.badge && a.elbow == b.elbow
+            && a.continuesBranch == b.continuesBranch && a.childHost == b.childHost && a.groupMember == b.groupMember
             && a.context == b.context && a.subtitle == b.subtitle && a.fold == b.fold && a.unseen == b.unseen
     }
 
@@ -686,7 +696,7 @@ public struct SHSidebarRow: View, Equatable {
             Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
                 .shAnimation(.content, value: badge)
         }
-        if let trailingSubtitle {
+        if let trailingSubtitle, childHost == nil || accessory == .none {
             SHSidebarSubtitleView(subtitle: trailingSubtitle)
         }
         SHSidebarAccessoryView(accessory: accessory)
@@ -695,7 +705,7 @@ public struct SHSidebarRow: View, Equatable {
 
     // Groups spanning multiple spaces already supplied the space as a subtitle.
     private var trailingSubtitle: Subtitle? {
-        guard let context, let subtitle, subtitle.text != context.space else { return nil }
+        guard hasDetails, let subtitle, subtitle.text != context?.space else { return nil }
         return subtitle
     }
 
@@ -704,7 +714,8 @@ public struct SHSidebarRow: View, Equatable {
         return trailingSubtitle != nil
     }
 
-    private var phoneThread: Bool { Self.touch && !card && context != nil }
+    private var hasDetails: Bool { context != nil || childHost != nil }
+    private var phoneThread: Bool { Self.touch && !card && hasDetails }
 
     private var threadFont: Font {
         let weight: Font.Weight = unseen || boldsWhenSelected ? .semibold : .regular
@@ -712,19 +723,22 @@ public struct SHSidebarRow: View, Equatable {
     }
 
     private var minimumHeight: CGFloat {
-        if context != nil {
+        if hasDetails {
             return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
         }
         if subtitle != nil { return SHSidebarMetrics.subtitleRowHeight }
         return roomy ? SHSidebarMetrics.padRowHeight : SHSidebarMetrics.rowHeight(density)
     }
 
-    private func contextLine(_ context: ThreadContext, stacked: Bool) -> some View {
+    private func contextLine(_ context: ThreadContext?, stacked: Bool) -> some View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: SH.Space.xxs))
                              : AnyLayout(HStackLayout(spacing: SH.Space.xs))
         let size: CGFloat = Self.touch ? 17 : 16
         return layout {
-            if let space = context.space {
+            if let childHost {
+                Image(systemName: "desktopcomputer").frame(width: size).accessibilityHidden(true)
+                Text(verbatim: childHost)
+            } else if let space = context?.space {
                 HStack(spacing: SH.Space.xs) {
                     Text(verbatim: space.prefix(2).uppercased())
                         .font(.sh(.micro))
@@ -737,13 +751,15 @@ public struct SHSidebarRow: View, Equatable {
                 }
             }
             if !stacked { Spacer(minLength: 0) }
-            HStack(spacing: SH.Space.xs) {
-                SHHarnessLogo(id: context.engine)
-                    .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
-                    .accessibilityHidden(true)
-                Text(verbatim: context.harness)
+            if let context {
+                HStack(spacing: SH.Space.xs) {
+                    SHHarnessLogo(id: context.engine)
+                        .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
+                        .accessibilityHidden(true)
+                    Text(verbatim: context.harness)
+                }
+                .layoutPriority(1)
             }
-            .layoutPriority(1)
         }
         .font(.sh(.caption))
         .foregroundStyle(Self.touch ? Color.sh.textSecondary : Color.sh.textTertiary)
@@ -773,22 +789,26 @@ public struct SHSidebarRow: View, Equatable {
         // selection is not animated here, so it lands at once.
         let stacked = typeSize.isAccessibilitySize
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
+        let guide = inset + SH.Space.m
+        let childInset = inset + SHSidebarMetrics.branchIndent
+        let groupInset = groupMember ? guide + SH.Space.xs : 0
         VStack(alignment: .leading, spacing: SH.Space.xxs) {
             HStack(spacing: density.sidebarRowGap) {
                 let titleColumn = VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(threadFont)
+                        .anchorPreference(key: SHBranchTitle.self, value: .bounds) { elbow ? $0 : nil }
                         .foregroundStyle(.sh.textPrimary)
                         // From the accessibility sizes the title wraps and its accessory goes under it, so neither is cut.
                         .lineLimit(stacked ? 3 : 1)
                         .truncationMode(.tail)
                         .shContentTransition(.crossFade)
                         .shAnimation(.content, value: title)
-                    if context == nil, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
+                    if !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
                     if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
                 }
                 // Let a Mac name use a third of the row, or sent progress up to half.
-                if !stacked, (context != nil || Self.touch) && limitsTrailingWidth {
+                if !stacked, (hasDetails || Self.touch) && limitsTrailingWidth {
                     SHRowEnds(gap: SH.Space.xs, share: trailingSubtitle == nil ? 1.0 / 3 : 0.5) {
                         titleColumn
                         HStack(spacing: density.sidebarRowGap) { accessories }
@@ -811,19 +831,65 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
             }
-            if let context {
-                contextLine(context, stacked: stacked)
-            }
+            if hasDetails { contextLine(context, stacked: stacked) }
         }
-        .padding(.leading, nested ? density.treeChildLeading : elbow ? SHSidebarMetrics.sentLeading : inset)
+        .padding(.leading, elbow ? childInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, context != nil ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
+        .padding(.leading, groupInset)
+        .overlay(alignment: .leading) {
+            if groupMember {
+                Rectangle().fill(Color.sh.lineSubtle).frame(width: 1)
+                    .padding(.leading, guide)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlayPreferenceValue(SHBranchTitle.self) { title in
+            if elbow, let title {
+                GeometryReader { proxy in
+                    // Each child owns its part of the trunk so lazy loading never breaks the line.
+                    SHThreadBranch(continues: continuesBranch, titleCenter: proxy[title].midY)
+                        .stroke(Color.sh.textPrimary.opacity(0.12), lineWidth: 1)
+                        .frame(width: childInset - guide - SH.Space.s)
+                        .padding(.leading, guide)
+                }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
         .onHover { hovering = $0 }
         .shAnimation(.hover, value: hovering)
         .opacity(dimmed ? SHListMetrics.dimmedOpacity : 1)
+    }
+}
+
+private struct SHBranchTitle: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// The GXSidebarSent elbow turns toward the title, not the center of the two-line row.
+private struct SHThreadBranch: Shape {
+    let continues: Bool
+    let titleCenter: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let turn = CGPoint(x: rect.minX, y: rect.minY + titleCenter)
+        var path = Path()
+        path.move(to: rect.origin)
+        path.addArc(tangent1End: turn, tangent2End: CGPoint(x: rect.maxX, y: turn.y), radius: 3)
+        path.addLine(to: CGPoint(x: rect.maxX, y: turn.y))
+        if continues {
+            path.move(to: CGPoint(x: rect.minX, y: turn.y - 3))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        }
+        return path
     }
 }
 

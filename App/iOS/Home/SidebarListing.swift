@@ -35,7 +35,7 @@ extension SidebarThreads {
 
         func isThread(at index: Int) -> Bool {
             guard items.indices.contains(index), case .row(let row) = items[index] else { return false }
-            return row.context != nil
+            return row.context != nil || row.childHost != nil
         }
     }
 
