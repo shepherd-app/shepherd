@@ -679,7 +679,12 @@ struct SHHarnessListRow: View, Equatable {
                     #if os(macOS)
                     Color.clear.frame(width: M.checkWidth)
                     #endif
-                    Text(title).font(.sh(.ui)).foregroundStyle(sh.textSecondary).lineLimit(1)
+                    Text(title).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                        #if os(iOS)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                        #else
+                        .lineLimit(1)
+                        #endif
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").font(.system(size: M.chevronSize, weight: .semibold)).foregroundStyle(sh.textTertiary)
                         .accessibilityHidden(true)
