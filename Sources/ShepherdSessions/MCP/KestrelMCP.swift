@@ -12,6 +12,10 @@ import Foundation
 ///
 /// No value of a secret, header, environment variable or address is in an argument: each is in `environment`, and the
 /// object refers to it with `${…}`, which Kestrel expands from its own environment as it starts the server.
+///
+/// A remote server pi would sign in with OAuth (one with no `Authorization` header) is `"auth":"host"`: Kestrel asks the
+/// host for each request's sign-in, and the host answers from pi's own store, renewing it as pi does
+/// (`KestrelMCPCredentials`, with what `signIns` says of the server). No token is in an argument or Kestrel's environment.
 public enum KestrelMCP {
     /// What a server a pi thread here would have, but this one doesn't, is said to begin with.
     public static let notOnKestrel = "Not on Kestrel yet"
@@ -28,8 +32,32 @@ public enum KestrelMCP {
         public var names: [String] = []
         /// A server a pi thread here would get that this one doesn't, by name, with why (`notOnKestrel`, …).
         public var skipped: [String: String] = [:]
+        /// The servers the host signs in to, as Kestrel names them: what pi keys and renews each one's sign-in by.
+        public var signIns: [String: SignIn] = [:]
 
         public init() {}
+    }
+
+    /// A remote server the host signs a Kestrel thread in to, as pi signs in its own (`KestrelMCPCredentials`).
+    public struct SignIn: Equatable, Sendable {
+        /// pi's name for the server (`linear`, `my-docs`), which its sign-in is kept under.
+        public var name: String
+        /// Its address, as pi's MCP has it.
+        public var url: String
+        /// Its `oauth` settings as JSON, when its source may give them (a repo's `.mcp.json` may not).
+        public var oauth: String?
+        /// The values its `oauth` settings may read: Settings' Keychain values.
+        public var environment: [String: String]
+        /// The space whose sign-ins a space's own server uses (`SHEPHERD_MCP_SPACE`).
+        public var space: String?
+
+        public init(name: String, url: String, oauth: String? = nil, environment: [String: String] = [:], space: String? = nil) {
+            self.name = name
+            self.url = url
+            self.oauth = oauth
+            self.environment = environment
+            self.space = space
+        }
     }
 
     /// One server as a source has it, in pi's form.
@@ -69,19 +97,20 @@ public enum KestrelMCP {
 
         var out = Servers()
         var values: [String: String] = [:]
-        let auth = (try? Data(contentsOf: piHome.appendingPathComponent("mcp-auth.json")))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let scope = loopScope(env[LoopScopeExtension.environmentKey])
         var built: [(name: String, object: [String: Any])] = []
         for candidate in candidates {
             if let scope, !scope.servers.contains(namespace(candidate.name)) { continue }
-            switch translate(candidate, auth: auth, userHome: userHome, values: &values) {
+            switch translate(candidate, userHome: userHome, values: &values) {
             case .none: continue
             case .refused(let reason): out.skipped[candidate.name] = reason
             case .server(let object):
                 if let scope, !scope.writes(loopStep) {
                     out.skipped[candidate.name] = "\(notOnKestrel): this loop step may only read, and Kestrel can't keep a server's write tools to the steps the loop allows."
                     continue
+                }
+                if object["auth"] as? String == "host" {
+                    out.signIns[namespace(candidate.name)] = signIn(candidate, environment: env)
                 }
                 built.append((candidate.name, object))
             }
@@ -118,7 +147,7 @@ public enum KestrelMCP {
         case server([String: Any])
     }
 
-    static func translate(_ candidate: Candidate, auth: [String: Any], userHome: String, values: inout [String: String]) -> Translation {
+    static func translate(_ candidate: Candidate, userHome: String, values: inout [String: String]) -> Translation {
         let entry = candidate.entry, name = candidate.name
         if entry["enabled"] as? Bool == false || entry["disabled"] as? Bool == true { return .none }
         guard MCPPiConfig.isPiName(name) else { return .none }
@@ -142,9 +171,9 @@ public enum KestrelMCP {
         if let url = entry["url"] as? String {
             let headers = entry["headers"] as? [String: Any] ?? [:]
             let signsInByHeader = headers.keys.contains { $0.caseInsensitiveCompare("Authorization") == .orderedSame }
-            if !signsInByHeader, signedIn(namespace(name), url: url, auth: auth) {
-                return .refused("\(notOnKestrel): it signs in with OAuth, which only Pi threads use for now.")
-            }
+            // pi signs in with OAuth to a remote server with no Authorization header nor provider `auth` of its own: so
+            // does the host for Kestrel.
+            if !signsInByHeader, entry["auth"] == nil { object["auth"] = "host" }
             object["url"] = value(url)
             var mapped: [String: String] = [:]
             for (key, raw) in headers { if let text = raw as? String { mapped[key] = value(text) } }
@@ -308,14 +337,37 @@ public enum KestrelMCP {
         return (object["mcp"] as? [Any] ?? []).compactMap { $0 as? String }
     }
 
-    /// Whether pi holds an OAuth sign-in for the server (`<home>/mcp-auth.json`, keyed `mcp__<name>|<url>`,
-    /// `mcp__<name>@<space>|<url>` or, from before, the URL alone).
-    static func signedIn(_ namespace: String, url: String, auth: [String: Any]) -> Bool {
-        let normalized = URL(string: url)?.absoluteString ?? url
-        return auth.contains { key, value in
-            guard key.hasPrefix("mcp__\(namespace)|") || key.hasPrefix("mcp__\(namespace)@") || key == url || key == normalized else { return false }
-            return ((value as? [String: Any])?["tokens"] as? [String: Any])?["access_token"] is String
+    /// What the host signs `candidate` in with: pi's name, the address pi keys its sign-in by, its `oauth` settings and the
+    /// values they may read. A repo's server is registered with its address expanded and pi's default OAuth settings
+    /// (`shepherd-mcp-project.ts`); only Settings' own servers may read Shepherd's variables.
+    static func signIn(_ candidate: Candidate, environment: [String: String]) -> SignIn {
+        let entry = candidate.entry
+        var url = entry["url"] as? String ?? ""
+        var oauth = entry["oauth"] as? [String: Any]
+        var values: [String: String] = [:]
+        switch candidate.source {
+        case .settings:
+            values = environment.filter { $0.key.hasPrefix(MCPPiConfig.secretPrefix) && !$0.key.hasPrefix(valuePrefix) }
+        case .repo:
+            url = expanded(withoutShepherdVariables(url), from: ProcessInfo.processInfo.environment)
+            oauth = nil
+        case .space, .owned, .parent:
+            if let secret = oauth?["clientSecret"] as? String { oauth?["clientSecret"] = withoutShepherdVariables(secret) }
         }
+        let json = oauth.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }.map { String(decoding: $0, as: UTF8.self) }
+        return SignIn(name: candidate.name, url: url, oauth: json, environment: values, space: environment["SHEPHERD_MCP_SPACE"])
+    }
+
+    /// `text` with each `${NAME}` and `${NAME:-fallback}` read from `environment`; one that is not set stays as written.
+    static func expanded(_ text: String, from environment: [String: String]) -> String {
+        pieces(text).map { literal, reference in
+            guard !reference.isEmpty else { return literal }
+            let inside = reference.dropFirst(2).dropLast()
+            let marker = inside.range(of: ":-")
+            let name = String(marker.map { inside[..<$0.lowerBound] } ?? inside)
+            if let value = environment[name], !(value.isEmpty && marker != nil) { return literal + value }
+            return literal + (marker.map { String(inside[$0.upperBound...]) } ?? reference)
+        }.joined()
     }
 
     struct LoopScope {

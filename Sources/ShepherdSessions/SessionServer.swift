@@ -1214,6 +1214,8 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor var switchingHarness = Set<AgentID>()
     /// Main actor: another harness's conversation for an agent's next start (`AgentHarnessLaunch.seedHistory`).
     @MainActor var pendingSeeds: [AgentID: URL] = [:]
+    /// Any thread: the remote MCP servers the host signs each Kestrel thread in to (`KestrelMCPCredentials`).
+    let kestrelSignIns = KestrelMCPCredentials.Registry()
     /// Main actor: what the host starts threads with (`serveThreads`), for the engine a hand-off starts.
     @MainActor var harnessSwitchHosting: ThreadHosting?
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
@@ -11457,6 +11459,14 @@ public final class SessionServer: @unchecked Sendable {
                     serverWeak?.store.state.agents.filter { $0.id != agent }.map(\.name) ?? []
                 }
                 thread.kestrelFeatures = features
+                // Its remote MCP servers' sign-ins are pi's, answered from pi's store and renewed as pi renews them.
+                let signIns = kestrelSignIns.signIns(for: agent)
+                if !signIns.isEmpty {
+                    let piHome = pi.home, renew = KestrelMCPCredentials.renewal(pi)
+                    features.mcpCredential = { request in
+                        await KestrelMCPCredentials.answer(request, signIns: signIns, piHome: piHome, renew: renew)
+                    }
+                }
                 session.interceptCommand = { [weak features] command, answer in features?.intercept(command, answer: answer) ?? false }
                 hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue,
                                                  threadMarker: threadMarker)

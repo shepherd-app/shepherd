@@ -29,7 +29,7 @@ struct HarnessSupportTests {
         let kestrel = rows(kestrel: true)[1]
         #expect(HarnessSupport.gapSentence(harness: kestrel) == nil)
         #expect(HarnessSupport.pageFootnote(harness: kestrel)
-            == "Kestrel uses Shepherd’s instructions, skills, tools and local MCP servers.")
+            == "Kestrel uses Shepherd’s instructions, skills, tools and MCP servers.")
         #expect(HarnessSupport.pageFootnote(harness: rows(kestrel: true)[0]) == nil)
     }
 }

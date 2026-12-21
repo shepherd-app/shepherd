@@ -29,6 +29,9 @@ final class KestrelFeatures {
     weak var thread: RPCThreadState?
     /// A title for the thread (`KestrelNamer`): the name and whether a better one may follow.
     var onName: ((String, Bool) -> Void)?
+    /// The answer to a remote MCP server's credential request (`KestrelMCPCredentials`); nil when the host signs the thread
+    /// in to none.
+    var mcpCredential: (@Sendable (JSONValue) async -> [String: JSONValue])?
     /// The other threads' names, so a title doesn't repeat one.
     var siblingNames: (() -> [String])?
 
@@ -268,6 +271,17 @@ final class KestrelFeatures {
             hooks.prompt(text) { [weak self] rows, handled in
                 if handled { self?.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array(rows.map(\.json))]) }
                 else { carryOn(rows) }
+            }
+        case "mcp_credential":
+            // A remote MCP server's sign-in, which may need pi's renewal: never on the session's queue.
+            guard let answer = mcpCredential else {
+                respond(kind, id: id, ["error": .string("failed"), "message": .string("Shepherd doesn't sign this thread in to MCP servers.")])
+                return
+            }
+            let queue = self.queue
+            Task.detached { [weak self] in
+                let reply = await answer(fields)
+                queue.async { self?.respond("mcp_credential", id: id, reply) }
             }
         default:
             respond(kind, id: id, [:])

@@ -245,6 +245,76 @@ struct KestrelThreadTests {
                 "\(settled.messages.map { $0.blocks.map(\.text) })")
     }
 
+    /// A remote server Settings signed in to with OAuth reaches a Kestrel thread as it reaches pi's, from the same sign-in in
+    /// pi's store: a token the server refuses is renewed with the stored refresh token (pi's own renewal, written back where
+    /// pi and Settings read it), at the start and again when it expires mid-thread; when the sign-in is gone the thread is
+    /// told to sign in as pi's is, and Settings' store no longer holds it; a sign-in made since is used by the next call.
+    @Test func aServerSignedInWithOAuthIsRenewedFromPisStoreAndAsksForASignInWhenItIsGone() async throws {
+        let engine = try #require(StagedPiEngine.found)
+        let oauth = try OAuthStandIn()
+        defer { oauth.stop() }
+        let scratch = try makeScratchDirectory("kestrel-mcp-oauth")
+        let pi = PiSetup(engine: PiEngine(command: ["/usr/bin/false"], packageDirectory: engine.package.path, version: "test",
+                                          node: .executable(engine.node.path)),
+                         home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        let url = "http://127.0.0.1:\(oauth.port)/mcp"
+        guard case .document(let document) = MCPConfigFile.parse(Data(#"{"mcpServers": {"acme": {"url": "\#(url)"}}}"#.utf8)) else {
+            Issue.record("the fixture file does not parse"); return
+        }
+        try MCPPiConfig.derive(document, home: scratch.path).json.write(to: pi.home.appendingPathComponent("mcp.json"))
+        // The sign-in Settings made: its client, and a token the server no longer takes.
+        let key = "mcp__acme|\(url)"
+        let store = pi.home.appendingPathComponent("mcp-auth.json")
+        func signIn(_ access: String, _ refresh: String) throws {
+            let state: [String: Any] = [key: ["serverUrl": url, "clientInformation": ["client_id": "client-seed", "redirect_uris": ["http://127.0.0.1:1/callback"]],
+                                              "tokens": ["access_token": access, "refresh_token": refresh, "token_type": "Bearer"]]]
+            try JSONSerialization.data(withJSONObject: state).write(to: store)
+        }
+        func stored() -> String? {
+            let states = (try? JSONSerialization.jsonObject(with: Data(contentsOf: store))) as? [String: Any]
+            return ((states?[key] as? [String: Any])?["tokens"] as? [String: Any])?["access_token"] as? String
+        }
+        try oauth.post("/test/grant", "at-unused rt-seed read")
+        try signIn("at-stale", "rt-seed")
+
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let mcp: AgentSpawn.MCP = { _, _, _, _, _ in MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:]) }
+        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard, mcp: mcp)
+        let thread = try kestrel.thread(id)
+        var seen = try await thread.ready()
+        func call() async throws -> String {
+            let before = seen.messages.count
+            _ = try await thread.send("call mcp__acme__list_issues {}", from: seen)
+            seen = try await thread.settled("the server's answer") { $0.messages.count >= before + 4 && $0.messages.last?.role == "assistant" }
+            return seen.messages.last?.blocks.last?.text ?? ""
+        }
+
+        // Refused at the start, renewed, and answered; the renewed token is pi's, in pi's store.
+        #expect(try await call() == "ISSUE-1 The login page loops", "\(seen.messages.map { $0.blocks.map(\.text) })")
+        let renewed = try #require(stored())
+        #expect(renewed != "at-stale" && renewed.hasPrefix("at-"))
+
+        // The token expires mid-thread: renewed again with the refresh token pi stored.
+        try oauth.post("/test/expire")
+        #expect(try await call() == "ISSUE-1 The login page loops")
+        #expect(stored() != renewed && stored() != nil)
+
+        // The sign-in is gone: the thread is told to sign in, and the store Settings reads holds none.
+        try oauth.post("/test/revoke")
+        #expect(try await call() == "MCP server \"acme\" requires sign-in. Run /mcp to sign in.")
+        #expect(stored() == nil)
+
+        // Signed in again (as Settings' Sign in leaves pi's store): the next call uses it.
+        try oauth.post("/test/grant", "at-fresh rt-fresh read")
+        try signIn("at-fresh", "rt-fresh")
+        #expect(try await call() == "ISSUE-1 The login page loops")
+        let log = try oauth.log()
+        #expect(log.contains { $0["path"] as? String == "/auth/token" && ($0["body"] as? String)?.contains("grant_type=refresh_token") == true })
+        #expect(log.last { $0["path"] as? String == "/mcp" }?["authorization"] as? String == "Bearer at-fresh")
+    }
+
     /// A stdio MCP server with one tool, `reveal`: the token its environment holds, and whether it is on its own command
     /// line or that of Kestrel, which started it.
     static let vaultServer = #"""
@@ -693,6 +763,54 @@ private struct ComputerUseStandIn {
       });
     }
     """#
+}
+
+/// The OAuth-protected MCP server and its authorization server (`Tests/Extensions/fixtures/fake-mcp-oauth.py`), on this Mac.
+private struct OAuthStandIn {
+    let process: Process
+    let input: Pipe
+    let port: Int
+
+    init() throws {
+        process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", StagedPiEngine.repository.appendingPathComponent("Tests/Extensions/fixtures/fake-mcp-oauth.py").path]
+        input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        let first = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n").first ?? ""
+        port = try #require(Int(first.trimmingCharacters(in: .whitespaces)))
+    }
+
+    func post(_ path: String, _ body: String = "") throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
+        request.httpMethod = "POST"
+        request.httpBody = Data(body.utf8)
+        _ = try Self.load(request)
+    }
+
+    func log() throws -> [[String: Any]] {
+        let data = try Self.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/log")!))
+        return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+    }
+
+    func stop() {
+        try? input.fileHandleForWriting.close()
+        if process.isRunning { process.terminate() }
+    }
+
+    private static func load(_ request: URLRequest) throws -> Data {
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result: Result<Data, Error> = .failure(URLError(.timedOut))
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            result = error.map { .failure($0) } ?? .success(data ?? Data())
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 10)
+        return try result.get()
+    }
 }
 
 private final class Notified: @unchecked Sendable {

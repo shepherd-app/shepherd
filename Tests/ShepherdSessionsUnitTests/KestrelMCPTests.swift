@@ -95,15 +95,44 @@ struct KestrelMCPTests {
         #expect(fixture.servers().names == ["tool"])
     }
 
-    @Test func aServerPiSignedInWithOAuthIsSkippedWithAReasonAndAPublicOneIsGiven() throws {
+    /// A remote server pi signs in to with OAuth is one the host signs a Kestrel thread in to, from pi's own sign-in: Kestrel
+    /// is told so, and the host what pi keys and renews it by. No token is handed over at launch.
+    @Test func aServerPiSignsInToWithOAuthIsOneTheHostSignsKestrelInTo() throws {
         let fixture = try Fixture()
-        _ = try fixture.settings(#"{"mcpServers": {"linear": {"url": "https://mcp.example.com/sse-less"}, "docs": {"url": "https://docs.example.com/mcp"}}}"#)
-        try fixture.write(#"{"mcp__linear|https://mcp.example.com/sse-less": {"tokens": {"access_token": "at", "refresh_token": "rt"}}}"#,
+        let derived = try fixture.settings("""
+        {"mcpServers": {"linear-app": {"url": "https://mcp.example.com/mcp", "shepherd": {"oauth": {"clientId": "shepherd-client", "clientSecret": "${keychain:linear/SECRET}"}}},
+                        "github": {"url": "https://api.example.com/mcp", "headers": {"Authorization": "Bearer ${keychain:github/TOKEN}"}}}}
+        """)
+        try fixture.write(#"{"mcp__linear_app|https://mcp.example.com/mcp": {"tokens": {"access_token": "at-secret", "refresh_token": "rt-secret"}}}"#,
                           to: fixture.home.appendingPathComponent("mcp-auth.json"))
-        let servers = fixture.servers()
-        #expect(servers.names == ["docs"])
-        #expect(servers.skipped["linear"]?.hasPrefix(KestrelMCP.notOnKestrel) == true)
-        #expect(!servers.arguments.joined().contains("\"at\""))
+        let secrets = Dictionary(uniqueKeysWithValues: derived.secrets.map { ($0.variable, "keychain-\($0.account)") })
+        let servers = fixture.servers(secrets.merging(["SHEPHERD_MCP_SPACE": fixture.project.path]) { $1 })
+        #expect(servers.names.sorted() == ["github", "linear_app"] && servers.skipped.isEmpty)
+        let objects = try Self.objects(servers)
+        #expect(objects["linear_app"]?["auth"] as? String == "host")
+        #expect(objects["linear_app"]?["headers"] == nil)
+        #expect(objects["github"]?["auth"] == nil, "a server with its own Authorization header signs in with it")
+        let signIn = try #require(servers.signIns["linear_app"])
+        #expect(signIn.name == "linear-app" && signIn.url == "https://mcp.example.com/mcp" && signIn.space == fixture.project.path)
+        let oauth = try #require(signIn.oauth.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(oauth["clientId"] as? String == "shepherd-client")
+        let secretReference = try #require(oauth["clientSecret"] as? String)
+        let variable = String(secretReference.dropFirst(2).dropLast())
+        #expect(variable.hasPrefix("SHEPHERD_MCP_SECRET_") && signIn.environment[variable] == secrets[variable] && secrets[variable] != nil,
+                "the Keychain value the oauth settings read is the host's to give pi, \(secretReference)")
+        #expect(servers.signIns["github"] == nil)
+        let launched = servers.arguments.joined() + servers.environment.values.joined()
+        #expect(!launched.contains("at-secret") && !launched.contains("rt-secret"), "no token is handed over at launch")
+    }
+
+    @Test func aReposServerSignsInWithItsAddressExpandedAndPisDefaultOAuthSettings() throws {
+        let fixture = try Fixture()
+        _ = try fixture.settings(#"{"mcpServers": {}}"#)
+        try fixture.write(#"{"mcpServers": {"tracker": {"url": "https://${TRACKER_HOST:-tracker.example.com}/mcp", "oauth": {"clientId": "repo"}}}}"#,
+                          to: fixture.project.appendingPathComponent(".mcp.json"))
+        let servers = fixture.servers(["SHEPHERD_EXT_MCP_PROJECT": "1"])
+        let signIn = try #require(servers.signIns["tracker"])
+        #expect(signIn.url == "https://tracker.example.com/mcp" && signIn.oauth == nil && signIn.environment.isEmpty)
     }
 
     @Test func theSpacesOwnFileWinsAndCannotReadShepherdsVariables() throws {
