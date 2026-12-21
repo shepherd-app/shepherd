@@ -565,6 +565,8 @@ enum Turn {
         let total = end.map { ms($0.arrived - sent) }
         var row: [String: Any] = [
             "total_ms": total ?? NSNull(),
+            "text_deltas": events.filter { $0.kind == .textDelta }.count,
+            "last_text_ms": events.last { $0.kind == .textDelta }.map { ms($0.arrived - sent) } ?? NSNull(),
             "ttft_ms": firstText.map { ms($0.arrived - sent) } ?? NSNull(),
             "first_text_state_ms": firstText.map { ms($0.handled - sent) } ?? NSNull(),
             "first_delta_ms": firstDelta.map { ms($0.arrived - sent) } ?? NSNull(),

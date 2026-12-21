@@ -1,5 +1,30 @@
 # Kestrel against pi, with a real model
 
+## Retest: Kestrel 0.1.16, 2026-12-21
+
+**Caching worked. New threads still took longer to become usable on Kestrel, even though the engine itself started faster.** On all ten resumed questions both engines reported just 57 uncached input tokens. Kestrel reused a median 82,923 tokens and pi 81,985. On tool turns Kestrel reported 4,258 uncached input tokens vs pi's 4,314. These are usage counters, not a measure of plan charges.
+
+| Median / p90 | pi | Kestrel |
+| --- | ---: | ---: |
+| Engine alone to `get_state` | 207 / 224 ms | 35 / 44 ms |
+| New thread to usable in Shepherd | 344 / 417 ms | 908 / 1,375 ms |
+| Reopen 82k history to usable | 654 / 2,206 ms | 145 / 674 ms |
+| Trivial turn | 2.92 / 3.63 s | 2.81 / 8.09 s |
+| Long answer, first text | 59.41 / 60.49 s | 61.27 / 62.11 s |
+| Long answer, total | 59.65 / 60.76 s | 61.96 / 64.60 s |
+| Tool turn | 14.09 / 17.14 s | 13.69 / 18.59 s |
+| Question after resume | 3.35 / 3.81 s | 3.04 / 3.78 s |
+| Coding task | 11.03 / 14.26 s | 12.13 / 13.90 s |
+
+- **Startup:** From `startNewAgent` through RPC process creation, the median was 865 ms for Kestrel vs 16 ms for pi. From there to usable it was 44 vs 321 ms. Kestrel was slower end to end even when first in a pair (870 vs 256 ms, five each). The earlier second-start explanation doesn't account for this. The probe does not isolate the cause within launch.
+- **Streaming:** First to last text delta took a median 502 ms on Kestrel and 237 ms on pi. Both delivered over 1,800 text deltas at the median. The delay precedes the first text at the host; this does not distinguish reasoning, buffering or transport. Long answers finished 2.31 s later on Kestrel, with uncontrolled output lengths. The bootstrap intervals for the other turn-time differences include zero.
+- **Correctness:** All checked turns passed. One round of ten coding tasks each: 10/10 both, 24 tool calls each. Kestrel: 118.57 s summed, 158,928 uncached + 378,241 cached input, 1,163 output. Pi: 107.51 s, 149,741 + 326,863 input, 1,369 output.
+- **Resources:** Idle RSS 27 vs 131 MB and after long context 37 vs 167 MB (Kestrel vs pi). Across runs including warm-ups and setup: 220 observed requests, 904,911 uncached + 4,257,267 cached input and 46,881 output tokens.
+
+[Raw JSONL](kestrel-vs-pi/0.1.16/) and [full table](kestrel-vs-pi/0.1.16/summary.md). Same Mac, model, thinking, speed and respective ChatGPT routes as below, not identical endpoints. Shepherd `69cb5846c` with benchmark probes, Release executable, Debug test host, Kestrel `f5053c3`, pi 1.10.0. The benchmark branch itself retains the original dependency pin. Real only, alternating order, ten measured pairs per scenario. Context ran separately first. One warm-up pair excluded from the start/trivial/long/tools summaries. A failed pi bootstrap before any model request left a header-only file; the successful retry used an in-memory login in the scratch launcher. Host logs also showed child-connection refusals and late status updates; these tasks did not test subagents. Load varied from 9 to 872 (median 54). This is not a controlled version-to-version timing comparison.
+
+## Original run: Kestrel 0.1.12
+
 Measured 2026-12-20 on `chore/kestrel-pi-benchmark` (from `feat/kestrel-engine` at e8ceac648). Raw rows, CSVs and the
 full metric table are in [kestrel-vs-pi/](kestrel-vs-pi/); the harness is in [scripts/bench](../../scripts/bench/README.md).
 
@@ -32,14 +57,13 @@ warm-up rep that is left out. p90 for every metric is in [kestrel-vs-pi/summary.
 - **Kestrel gets no prompt caching.** Every Kestrel request reported `cached_tokens: 0`. Pi's same requests read 82k
   of an 82k-token context from cache. Kestrel parses the field (`OpenAIResponsesProvider.swift:259`), so the zero is real:
   pi sends a `prompt_cache_key` and Kestrel sends none. Here this cost no visible latency, since Kestrel was not slower on the
-  long-context turn. It does cost ChatGPT plan usage. Uncached input per turn was 75k vs pi's 4.2k on the
+  long-context turn. The effect on ChatGPT plan limits was not measured. Uncached input per turn was 75k vs pi's 4.2k on the
   multi-tool turn, 82k vs 57 on the long-context turn, and 3.5× pi's across the evals.
 - **The two use different routes for the same sign-in.** Pi's `openai-codex` goes to `chatgpt.com/backend-api`
   (the Codex route). Kestrel's `openai` goes to `api.openai.com/v1/responses` with its plan-scoped ChatGPT token. So part
   of any latency difference is the endpoint, not the harness.
 - **No visible streaming on long answers, on either harness.** On the ~1.5k-token answer, first text arrived 49 to
-  62 s after sending, and the rest followed within 0.1 to 0.8 s. The model reasons first, then the text comes almost
-  at once. "Time to first token" and "total" are therefore nearly equal here.
+  62 s after sending, and the rest followed within 0.1 to 0.8 s. The cause of that wait was not measured. "Time to first token" and "total" are therefore nearly equal here.
 - **Kestrel's tool turn uses fewer calls.** It makes 3 tool calls to pi's 5, because Kestrel batches its file reads in
   one `codemode` call. Each harness made 4 model requests.
 - **Same correctness.** Both passed 20/20 evals, and 10/10 on every checked scenario: the trivial reply, the long answer
