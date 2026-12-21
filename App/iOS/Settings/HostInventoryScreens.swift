@@ -265,6 +265,31 @@ struct SubagentProfilesScreen: View {
     }
 }
 
+/// Host and space profiles keep their Markdown as the single draft, including edits made by hand.
+struct ProfileModelRow: View {
+    let host: MobileHost?
+    @Binding var text: String
+    let resetTitle: String
+    @State private var models = ModelListing(models: [], defaultModel: nil)
+
+    var body: some View {
+        SettingsControlRow("Model") {
+            HarnessModelField(title: "Subagent model", selection: Binding(get: {
+                SubagentProfileText(text).scalar("model") ?? ""
+            }, set: { value in
+                var profile = SubagentProfileText(text)
+                profile.set("model", scalar: value.isEmpty ? nil : value)
+                text = profile.text
+            }), resetTitle: resetTitle, listing: models)
+        }
+        .task(id: host?.modelCatalogID) {
+            models = ModelListing(models: [], defaultModel: nil)
+            guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
+            models = listing
+        }
+    }
+}
+
 /// One profile's Markdown: editable on a host that takes changes, fenced to the version read.
 struct SubagentProfileScreen: View {
     /// The route's file for a new profile.
@@ -292,6 +317,10 @@ struct SubagentProfileScreen: View {
                     .textInputAutocapitalization(.never)
             }
             if editable {
+                SettingsCard {
+                    ProfileModelRow(host: store.mobileHost(host.id), text: $text, resetTitle: "Inherit from the thread")
+                        .disabled(config.busy.contains(host.id) || (!isNew && loaded == nil))
+                }
                 TextEditor(text: $text)
                     .font(.sh(.mono))
                     .scrollContentBackground(.hidden)

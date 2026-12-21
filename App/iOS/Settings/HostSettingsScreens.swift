@@ -12,32 +12,25 @@ import ShepherdRemote
 /// small jobs.
 struct ModelDefaultsSections: View {
     let store: SettingsStore
-    @State private var models: [String] = []
-    @State private var imageModels: [String] = []
+    @State private var listing = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             let agentDefaults = host.serves(RemoteProtocol.hostSettingsAgentDefaultsCapability)
             SettingsSection("Defaults for new threads") {
                 SettingsCard {
-                    SettingsControlRow("Model", note: "“Use the agent’s default” passes no model, so the agent picks.") {
-                        Menu {
-                            Button("Use the agent’s default") { store.hostSettings.post(.defaultModel(nil), on: host) }
-                            Divider()
-                            ForEach(Self.options(models, current: settings.defaultModel), id: \.self) { model in
-                                Button(model) { store.hostSettings.post(.defaultModel(model), on: host) }
-                            }
-                        } label: {
-                            SettingsMenuLabel(settings.defaultModel ?? "Agent’s default", mono: settings.defaultModel != nil)
-                        }
-                        .accessibilityLabel("Default model")
+                    SettingsControlRow("Model") {
+                        HarnessModelField(title: "Default model", selection: Binding(
+                            get: { settings.defaultModel ?? "" },
+                            set: { store.hostSettings.post(.defaultModel($0.isEmpty ? nil : $0), on: host) }),
+                            resetTitle: "Use the agent’s default", listing: listing, hostID: host.id)
                     }
-                    SettingsControlRow("Thinking", note: "Each thread can change it from its composer.") {
+                    SettingsControlRow("Thinking") {
                         SettingsPicker("Thinking", selection: settings.defaultThinking, options: ThinkingLevel.allCases,
                                        title: HostSettingsPresentation.title) { store.hostSettings.post(.defaultThinking($0), on: host) }
                     }
                     if agentDefaults {
-                        SettingsControlRow("Speed", note: "New threads start on this speed. Each thread keeps its own after that.") {
+                        SettingsControlRow("Speed") {
                             SettingsPicker("Speed", selection: settings.defaultServiceTier, options: ServiceTier.allCases,
                                            title: { $0.title }) { store.hostSettings.post(.defaultServiceTier($0), on: host) }
                         }
@@ -48,46 +41,44 @@ struct ModelDefaultsSections: View {
                 SettingsSection("Small jobs") {
                     SettingsCard {
                         if host.serves(RemoteProtocol.hostSettingsTextGenerationModelCapability) {
-                            SettingsControlRow("Text generation model", note: "The model the host uses to generate short text itself: a thread's title from its first prompt, and commit messages drafted from a diff. Your renames are never overwritten. Automatic prefers a low-cost model the host is signed in to.") {
-                                Menu {
-                                    Button("Automatic") { store.hostSettings.post(.textGenerationModel(nil), on: host) }
-                                    Divider()
-                                    ForEach(Self.options(models, current: settings.textGenerationModel), id: \.self) { model in
-                                        Button(model) { store.hostSettings.post(.textGenerationModel(model), on: host) }
-                                    }
-                                } label: {
-                                    SettingsMenuLabel(settings.textGenerationModel ?? "Automatic", mono: settings.textGenerationModel != nil)
-                                }
-                                .accessibilityLabel("Text generation model")
+                            SettingsControlRow("Titles and commit messages") {
+                                HarnessModelField(title: "Text generation model", selection: Binding(
+                                    get: { settings.textGenerationModel ?? "" },
+                                    set: { store.hostSettings.post(.textGenerationModel($0.isEmpty ? nil : $0), on: host) }),
+                                    resetTitle: "Automatic", listing: listing, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
                             }
                         }
                         if host.serves(RemoteProtocol.hostSettingsVisionModelCapability) {
-                            SettingsControlRow("Image reading model", note: "When a thread's model can't view images, this model describes each image for it: the pictures you attach, screenshots and board renders. Automatic uses the cheapest model the host is signed in to that takes images.") {
-                                Menu {
-                                    Button("Automatic") { store.hostSettings.post(.visionModel(nil), on: host) }
-                                    Divider()
-                                    ForEach(Self.options(imageModels, current: settings.visionModel), id: \.self) { model in
-                                        Button(model) { store.hostSettings.post(.visionModel(model), on: host) }
-                                    }
-                                } label: {
-                                    SettingsMenuLabel(settings.visionModel ?? "Automatic", mono: settings.visionModel != nil)
-                                }
-                                .accessibilityLabel("Image reading model")
+                            SettingsControlRow("Image descriptions") {
+                                HarnessModelField(title: "Image reading model", selection: Binding(
+                                    get: { settings.visionModel ?? "" },
+                                    set: { store.hostSettings.post(.visionModel($0.isEmpty ? nil : $0), on: host) }),
+                                    resetTitle: "Automatic", listing: listing, imagesOnly: true, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
                             }
                         }
                     }
                 }
             }
-            Color.clear.frame(height: 0)
-                .task(id: host.id) {
-                    let listing = await ModelCatalog.listing(of: store.mobileHost(host.id))
-                    models = listing?.models ?? []
-                    imageModels = listing?.imageCapableModels ?? []
-                }
+            ModelCatalogLoader(store: store, id: host.id, listing: $listing)
         }
     }
+}
 
-    private static func options(_ models: [String], current: String?) -> [String] { ModelCatalog.options(models, current: current) }
+private struct ModelCatalogLoader: View {
+    let store: SettingsStore
+    let id: UUID
+    @Binding var listing: ModelListing
+
+    var body: some View {
+        let host = store.mobileHost(id)
+        Color.clear.frame(height: 0)
+            .task(id: host?.modelCatalogID) {
+                let loaded = await ModelCatalog.listing(of: host)
+                guard !Task.isCancelled else { return }
+                listing = loaded ?? ModelListing(models: [], defaultModel: nil)
+            }
+            .id(id)
+    }
 }
 
 /// The host's model catalog, asked once per connection.
@@ -108,7 +99,7 @@ enum ModelCatalog {
 /// (Profiles opens its own page). A host with harnesses splits them between Agents and Pi.
 struct AgentSettingsSections: View {
     let store: SettingsStore
-    @State private var models: [String] = []
+    @State private var listing = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
@@ -131,14 +122,11 @@ struct AgentSettingsSections: View {
                 }
             }
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
-                SubagentDefaultsSection(store: store, host: host, defaults: settings.subagentDefaults, models: models) {
+                SubagentDefaultsSection(store: store, host: host, defaults: settings.subagentDefaults, listing: listing, hostID: host.id) {
                     store.hostSettings.post(.subagentDefaults($0), on: host)
                 }
             }
-            Color.clear.frame(height: 0)
-                .task(id: host.id) {
-                    models = await ModelCatalog.listing(of: store.mobileHost(host.id))?.models ?? []
-                }
+            ModelCatalogLoader(store: store, id: host.id, listing: $listing)
         }
     }
 
@@ -330,13 +318,14 @@ private struct SubagentDefaultsSection: View {
     let store: SettingsStore
     let host: SettingsHost
     let defaults: HostSettings.SubagentDefaults
-    let models: [String]
+    let listing: ModelListing
+    let hostID: UUID
     let change: (HostSettings.SubagentDefaults) -> Void
 
     var body: some View {
         SettingsSection("Subagents") {
             SettingsCard {
-                SubagentDefaultRows(defaults: defaults, models: models, change: change)
+                SubagentDefaultRows(defaults: defaults, listing: listing, hostID: hostID, change: change)
                 SubagentProfilesRow(store: store, host: host)
             }
             SettingsFootnote("A profile's own settings win. New subagents follow a change.")
@@ -347,7 +336,8 @@ private struct SubagentDefaultsSection: View {
 /// The defaults a subagent starts with: how many run, its model, thinking and context.
 struct SubagentDefaultRows: View {
     let defaults: HostSettings.SubagentDefaults
-    let models: [String]
+    let listing: ModelListing
+    let hostID: UUID
     var piTitles = false
     let change: (HostSettings.SubagentDefaults) -> Void
 
@@ -357,14 +347,9 @@ struct SubagentDefaultRows: View {
                            title: { String($0) }) { set(\.concurrency, $0) }
         }
         SettingsControlRow("Model") {
-            Menu {
-                Button("Inherit parent") { set(\.model, nil) }
-                Divider()
-                ForEach(models, id: \.self) { model in Button(model) { set(\.model, model) } }
-            } label: {
-                SettingsMenuLabel(defaults.model ?? "Inherit parent", mono: defaults.model != nil)
-            }
-            .accessibilityLabel("Subagent model")
+            HarnessModelField(title: "Subagent model", selection: Binding(
+                get: { defaults.model ?? "" }, set: { set(\.model, $0.isEmpty ? nil : $0) }),
+                resetTitle: "Inherit parent", listing: listing, hostID: hostID)
         }
         SettingsControlRow("Thinking") {
             SettingsPicker("Subagent thinking", selection: defaults.thinking, options: [ThinkingLevel?.none] + ThinkingLevel.allCases.map { $0 },
@@ -514,7 +499,7 @@ struct ShepherdToolSections: View {
 /// native subagents.
 struct PiEngineSections: View {
     let store: SettingsStore
-    @State private var models: [String] = []
+    @State private var listing = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
@@ -548,15 +533,12 @@ struct PiEngineSections: View {
                         }
                     }
                     if host.serves(RemoteProtocol.hostSettingsV2Capability) {
-                        SubagentDefaultRows(defaults: settings.subagentDefaults, models: models, piTitles: true) { post(.subagentDefaults($0)) }
+                        SubagentDefaultRows(defaults: settings.subagentDefaults, listing: listing, hostID: host.id, piTitles: true) { post(.subagentDefaults($0)) }
                     }
                 }
                 SettingsFootnote("Profiles are in Agents.")
             }
-            Color.clear.frame(height: 0)
-                .task(id: host.id) {
-                    models = await ModelCatalog.listing(of: store.mobileHost(host.id))?.models ?? []
-                }
+            ModelCatalogLoader(store: store, id: host.id, listing: $listing)
         }
     }
 }

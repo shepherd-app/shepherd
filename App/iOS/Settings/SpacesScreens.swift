@@ -299,6 +299,7 @@ private struct SpaceDraftCard: View {
     let file: String
     let model: ClientSpaceConfiguration
     var compact = false
+    var isAgent = false
     @Environment(\.spaceSettingsConnection) private var connection
     private var host: SettingsHost? { connection?.host }
     @State private var focus = InstructionsEditorFocus()
@@ -306,6 +307,7 @@ private struct SpaceDraftCard: View {
 
     var body: some View {
         if let draft = model.drafts[file] {
+            let text = Binding(get: { model.drafts[file]?.text ?? "" }, set: { model.setText($0, file: file) })
             SettingsCard {
                 HStack(spacing: SH.Space.m) {
                     Text((file as NSString).lastPathComponent)
@@ -323,8 +325,11 @@ private struct SpaceDraftCard: View {
                 }
                 .padding(.horizontal, SH.Space.l)
                 .frame(minHeight: SH.Height.touch)
-                InstructionsTextEditor(text: Binding(get: { model.drafts[file]?.text ?? "" }, set: { model.setText($0, file: file) }),
-                                       saved: draft.saved.text ?? "", metrics: .phone, focus: focus, accessibilityLabel: file)
+                if isAgent, let connection, model.canEdit {
+                    ProfileModelRow(host: connection.store.mobileHost(connection.hostID), text: text, resetTitle: "Use the parent model")
+                        .disabled(model.busy || draft.conflict)
+                }
+                InstructionsTextEditor(text: text, saved: draft.saved.text ?? "", metrics: .phone, focus: focus, accessibilityLabel: file)
                     .frame(height: compact ? MobileLayout.spaceInlineEditorHeight : MobileLayout.instructionsEditorMinHeight)
             }
             .confirmationDialog("Reload the host's version?", isPresented: $reload, titleVisibility: .visible) {
@@ -348,7 +353,7 @@ private struct SpaceFileScreen: View {
     var body: some View {
         SpacePage(title: (file as NSString).lastPathComponent, model: model) {
             SettingsFootnote(file)
-            SpaceDraftCard(file: file, model: model)
+            SpaceDraftCard(file: file, model: model, isAgent: resource?.kind == .agent)
             if let resource, model.canManageResources, let draft = model.drafts[file], draft.saved.text != nil {
                 Button("Delete file…", role: .destructive) { deleting = true }
                     .buttonStyle(.settingsPill)

@@ -19,7 +19,7 @@ struct ProjectSettingsScreen: View {
     /// What the owner's record said when the fields were last filled from it.
     @State private var shown: (name: String, goal: String, instructions: String) = ("", "", "")
     /// nil until the owner's catalog answered.
-    @State private var models: [String]?
+    @State private var models: ModelListing?
     @State private var hostOptions: [ProjectHostOption]?
     @State private var confirmingDelete = false
     @State private var deleting = false
@@ -69,8 +69,12 @@ struct ProjectSettingsScreen: View {
         .task(id: host?.session) {
             // A summaries host's stub has no memory texts; fetch the full record once.
             await model.ensureFull(ref)
-            if let client = host?.connectedClient, let listing = try? await client.listModels() { models = listing.models } else { models = nil }
             hostOptions = await model.hostOptions(ref.home)
+        }
+        .task(id: host?.modelCatalogID) {
+            models = nil
+            guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
+            models = listing
         }
         .confirmationDialog("Delete project", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete project", role: .destructive) { delete() }
@@ -118,15 +122,14 @@ struct ProjectSettingsScreen: View {
         }
     }
 
-    /// A model preference from the owner's real catalog. Default clears it; the saved one stays listed
-    /// even when the owner no longer offers it.
+    /// Default removes the owner's saved preference rather than pinning the current default.
     private func modelPicker(_ label: String, current: String?, editable: Bool,
                              change: @escaping (inout LogicalProjectSettings, String?) -> Void) -> some View {
-        let options = ([current].compactMap { $0 } + (models ?? [])).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return SettingsPicker(label, selection: current, options: [String?.none] + options.map { Optional($0) }, title: { $0 ?? "Default" }) { choice in
+        HarnessModelField(title: label, selection: Binding(get: { current ?? "" }, set: { value in
+            let choice = value.isEmpty ? nil : value
             guard choice != current else { return }
             Task { _ = await model.saveSettings(ref) { change(&$0, choice) } }
-        }
+        }), resetTitle: "Default", listing: models ?? ModelListing(models: [], defaultModel: nil))
         .disabled(!editable || models == nil)
     }
 
