@@ -25,6 +25,8 @@ struct NewDesignPage: View {
     @State private var capturingPage = false
     @State private var pageAddress = ""
     @State private var menu: ChipMenu?
+    /// The model picker's room under the card, or over it (`PickerRoom`).
+    @State private var pickerRoom = PickerRoom()
     @State private var picker = HarnessPickerState()
     @State private var dismissal = ComposerMenuDismissal()
 
@@ -79,6 +81,7 @@ struct NewDesignPage: View {
             .contentShape(Rectangle())
             .onTapGesture { if menu != nil { menu = nil } }
         }
+        .coordinateSpace(.named("new-design-page"))
         .background(Color.sh.bgWindow)
         .shAnimation(.content, value: draft.notice)
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
@@ -163,13 +166,14 @@ struct NewDesignPage: View {
             draft.attach(providers)
             return true
         }
+        .onGeometryChange(for: PickerRoom.self) { PickerRoom($0, in: "new-design-page") } action: { pickerRoom = $0 }
         .overlay(alignment: .bottomTrailing) { menus }
     }
 
     // MARK: Menus
 
     /// The model picker, under the card as on New thread: its top-trailing corner 8pt below the card's bottom-trailing one,
-    /// over the cards beneath. A design runs on pi: the picker offers pi's models.
+    /// over the cards beneath, as tall as the room there allows (`PickerRoom`). A design runs on pi: the picker offers pi's models.
     private var menus: some View {
         ZStack(alignment: .topTrailing) {
             if menu == .settings {
@@ -179,7 +183,7 @@ struct NewDesignPage: View {
                                   SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
                               },
                               currentThinking: draft.thinking.clamped(to: levels).rawValue, speeds: [], currentSpeed: "standard",
-                              maxHeight: SHHarnessPickerMetrics.searchHeight + SHHarnessPickerMetrics.bodyHeight,
+                              maxHeight: pickerRoom.maxHeight,
                               choose: { id in
                                   menu = nil
                                   composing = true
@@ -192,12 +196,12 @@ struct NewDesignPage: View {
                                   vm.openHarnessSettings(engine)
                               }, close: { menu = nil; composing = true })
                     .equatable()
-                    .shTransition(.overlay, anchor: .topTrailing)
+                    .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }
         }
         .fixedSize()
         .background { ComposerMenuRegion(dismissal: dismissal) }
-        .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
+        .pickerPlacement(pickerRoom)
         .shAnimation(.overlay, value: menu)
         .onChange(of: draft.catalog?.models) { _, _ in
             if menu == .settings { picker.update(pickerModels, current: draft.model) }

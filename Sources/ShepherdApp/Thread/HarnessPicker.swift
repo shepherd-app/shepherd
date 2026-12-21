@@ -46,6 +46,37 @@ extension ShepherdViewModel {
     }
 }
 
+/// Where a model picker hung from a page's card opens, and how tall it may be (New thread, New design): under the card, in the
+/// room down to the page's bottom; over the card where that room is short of the picker's least height and there is more
+/// above. A shorter window gives the picker less height: its list scrolls, Thinking and Speed stay on screen.
+struct PickerRoom: Equatable {
+    var below: CGFloat = .infinity
+    var above: CGFloat = 0
+    /// The card's height, which an opening above clears.
+    var card: CGFloat = 0
+
+    init() {}
+
+    /// Measured from the card, in the page's coordinate space `space`.
+    init(_ proxy: GeometryProxy, in space: String) {
+        guard let page = proxy.bounds(of: .named(space)) else { return }
+        let margin = AppLayout.menuGap + AppLayout.menuMargin
+        card = proxy.size.height
+        below = max(0, page.maxY - card - margin)
+        above = max(0, -page.minY - margin)
+    }
+
+    var opensAbove: Bool { below < SHHarnessPickerMetrics.leastHeight && above > below }
+    var maxHeight: CGFloat { opensAbove ? above : below }
+}
+
+extension View {
+    /// Hangs a picker overlaid at the card's bottom 8pt under the card, or 8pt over it (`PickerRoom.opensAbove`).
+    func pickerPlacement(_ room: PickerRoom) -> some View {
+        alignmentGuide(.bottom) { room.opensAbove ? $0[.bottom] + AppLayout.menuGap + room.card : $0[.top] - AppLayout.menuGap }
+    }
+}
+
 /// An open picker's search, the rail's place and the lists it shows, derived again only when the query, the place or the
 /// models change, never while drawing.
 @MainActor @Observable

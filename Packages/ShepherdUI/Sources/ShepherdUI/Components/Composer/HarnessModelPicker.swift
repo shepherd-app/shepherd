@@ -71,6 +71,9 @@ public enum SHHarnessPickerMetrics {
     public static let width: CGFloat = 540
     public static let bodyHeight: CGFloat = 372
     public static let searchHeight: CGFloat = 38
+    /// The least room a picker opens into on its anchor's side before it takes the other side's: the search, a few rows, Thinking
+    /// and Speed.
+    public static let leastHeight: CGFloat = searchHeight + rowHeight * 8
     static let searchInset: CGFloat = 14
     static let searchSize: CGFloat = 13
     static let searchGlyph: CGFloat = 12

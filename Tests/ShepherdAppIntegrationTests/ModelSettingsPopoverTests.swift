@@ -45,6 +45,12 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func theNewThreadPickerFitsAShortWindowWithThinkingAndSpeedInReach() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.fittingAShortWindow() }
+        }
+    }
+
     @Test func aModelOnAnotherHarnessSwitchesTheThreadsHarness() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.switchingHarness() }
@@ -269,6 +275,48 @@ struct ModelSettingsPopoverTests {
         #expect(thread.window.element("All models…") == nil)
         #expect(thread.window.element("Choose a model") == nil)
         #expect(thread.window.element("Pi") != nil, "the rail names the thread's harness")
+    }
+
+    /// A 700pt window (and 800pt) has less room under New thread's card than the picker's board height: the picker takes the room
+    /// there, its list scrolls, and its search, Thinking and Speed stay inside the window and answer a press.
+    @MainActor
+    static func fittingAShortWindow() async throws {
+        AccessibilityNode.enable()
+        try StubPi.installAsEngine()
+        let listing = ModelListing(models: (1...12).map { "openai/gpt-5-\($0)" } + ["anthropic/claude-opus-5"], defaultModel: "openai/gpt-5-1",
+                                   thinkingLevels: ["openai/gpt-5-1": ["off", "low", "medium", "high", "xhigh"]],
+                                   serviceTiers: ["openai/gpt-5-1": ["standard", "fast"]], contexts: ["openai/gpt-5-1": "400K"])
+        let app = try AppHarness(modelCatalog: { listing })
+        defer { app.stop() }
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)]))
+        vm.openNewThread()
+        let draft = vm.newThread
+        try await eventuallyOnMain("creation capabilities to load") { !draft.loadingDefaults }
+        draft.setModel("openai/gpt-5-1")
+        for height in [700.0, 800] {
+            let window = OffscreenWindow(size: CGSize(width: 1000, height: height), dark: false, NewThreadPage(vm: vm, chrome: PageHeaderChrome()))
+            defer { window.close() }
+            let label = "Model settings: openai/gpt-5-1"
+            try await eventuallyOnMain("the page's model-settings button") { window.element(label) != nil }
+            try window.press(label)
+            try await eventuallyOnMain("the popover at \(Int(height))pt") { window.buttons(in: "Speed").count == 2 }
+            let bounds = window.window.frame
+            func inside(_ frame: CGRect) -> Bool { frame.minY >= bounds.minY - 0.5 && frame.maxY <= bounds.maxY + 0.5 }
+            let segments = window.buttons(in: "Thinking") + window.buttons(in: "Speed")
+            #expect(segments.count == 7, "five levels and two tiers: \(segments.map(\.label))")
+            let outside = segments.filter { !inside($0.frame) }.map { "\($0.label ?? "?") \($0.frame)" }
+            #expect(outside.isEmpty, "Thinking and Speed are inside the \(Int(height))pt window \(bounds): \(outside)")
+            let search = try #require(window.elements().first { $0.role == "AXTextField" }, "the picker's search")
+            #expect(inside(search.frame), "the search is inside the window: \(search.frame) in \(bounds)")
+            try window.press("High", in: "Thinking")
+            try await eventuallyOnMain("the draft to think High at \(Int(height))pt") { draft.thinkingLevel(vm) == .high }
+            try window.press("Fast", in: "Speed")
+            try await eventuallyOnMain("the draft to say Fast at \(Int(height))pt") { draft.serviceTier == .fast }
+            try window.press("Standard", in: "Speed")
+            try await eventuallyOnMain("the draft to say Standard at \(Int(height))pt") { draft.serviceTier == .standard }
+            try window.press("Medium", in: "Thinking")
+            try await eventuallyOnMain("the draft to think Medium at \(Int(height))pt") { draft.thinkingLevel(vm) == .medium }
+        }
     }
 
     /// The New thread page's composer takes the same popover, and its draft follows.

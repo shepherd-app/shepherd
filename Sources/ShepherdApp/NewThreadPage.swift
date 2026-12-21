@@ -21,6 +21,8 @@ struct NewThreadPage: View {
     @State private var startingShown = false
     @State private var menu: Menu?
     @State private var placeMenuHeight = SHPlaceMenuMetrics.maxHeight
+    /// The model picker's room under the card, or over it (`PickerRoom`).
+    @State private var pickerRoom = PickerRoom()
     @State private var picker = HarnessPickerState()
     @State private var dropTargeted = false
     @State private var picking = false
@@ -352,6 +354,7 @@ struct NewThreadPage: View {
             let room = page.maxY - proxy.size.height - 2 * (AppLayout.menuGap + SHPopMenuMetrics.padding)
             return min(SHPlaceMenuMetrics.maxHeight, max(0, room))
         } action: { placeMenuHeight = $0 }
+        .onGeometryChange(for: PickerRoom.self) { PickerRoom($0, in: "new-thread-page") } action: { pickerRoom = $0 }
         .overlay(alignment: .bottomLeading) { menus }
         .overlay(alignment: .bottomTrailing) { modelMenu }
         .overlay(alignment: .bottomLeading) { mentionMenu }
@@ -482,7 +485,8 @@ struct NewThreadPage: View {
         .shAnimation(.overlay, value: menu)
     }
 
-    /// The model picker (HarnessPicker boards): under the card, its trailing edge on the card's, over the cards beneath.
+    /// The model picker (HarnessPicker boards): under the card, its trailing edge on the card's, over the cards beneath; never
+    /// taller than the room there (the list scrolls, Thinking and Speed stay), and over the card where there is more room above.
     private var modelMenu: some View {
         ZStack(alignment: .topTrailing) {
             if menu == .settings {
@@ -496,7 +500,7 @@ struct NewThreadPage: View {
                                   SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard)
                               } : [],
                               currentSpeed: draft.serviceTier.rawValue,
-                              maxHeight: SHHarnessPickerMetrics.searchHeight + SHHarnessPickerMetrics.bodyHeight,
+                              maxHeight: pickerRoom.maxHeight,
                               choose: { id in
                                   RecentModels.record(id, thread: nil)
                                   draft.setModel(id)
@@ -511,12 +515,12 @@ struct NewThreadPage: View {
                                   vm.openHarnessSettings(engine)
                               }, close: { menu = nil; composing = true })
                     .equatable()
-                    .shTransition(.overlay, anchor: .topTrailing)
+                    .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }
         }
         .fixedSize()
         .background { ComposerMenuRegion(dismissal: dismissal) }
-        .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
+        .pickerPlacement(pickerRoom)
         .shAnimation(.overlay, value: menu == .settings)
         .onChange(of: draft.harnessPicker) { _, models in
             if menu == .settings { picker.update(models, current: draft.model) }
