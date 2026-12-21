@@ -69,6 +69,15 @@ public enum NativeMCP {
         return Server(endpoint: .stdio(["/usr/bin/env", "--"] + command, folder, base), timeout: limit)
     }
 
+    /// Resolve only this Settings server, using the same endpoint, credentials and authorization rules as list.
+    public static func signIn(name: String, home: PiHome, environment: [String: String]) throws -> KestrelMCP.SignIn {
+        guard let entry = try entries(home.mcpConfig)[name] else { throw Failure("MCP server not found.") }
+        let server = try server(.init(name: name, entry: entry, source: .settings), home: home,
+                                cwd: home.directory.path, environment: environment, timeout: 0)
+        guard case .http(_, _, let signIn?) = server.endpoint else { throw Failure("This MCP server doesn't use OAuth.") }
+        return signIn
+    }
+
     public static func list(home: PiHome, environment: [String: String], timeout: TimeInterval) async throws -> String {
         let entries = try entries(home.mcpConfig)
         var rows = [[String: Any]]()

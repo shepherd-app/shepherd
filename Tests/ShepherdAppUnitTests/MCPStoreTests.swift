@@ -447,6 +447,82 @@ struct MCPStoreTests {
         #expect(try row(harness.store, "linear").signIn == .signIn)
     }
 
+    private func missingEngineHome() throws -> PiHome {
+        let root = try makeScratchDirectory()
+        let home = PiHome(directory: root.appendingPathComponent("pi"), engine: .missing(app: root), userHome: root.path)
+        try home.installMCPConfig(Data(#"""
+        {"mcpServers": {
+          "my-docs": {"url":"https://docs.example/mcp","oauth":{"clientId":"client","clientSecret":"${SHEPHERD_MCP_SECRET_DOCS}"}},
+          "header": {"url":"https://header.example/mcp","headers":{"Authorization":"Bearer fake"}}
+        }}
+        """#.utf8))
+        return home
+    }
+
+    @Test(arguments: [true, false])
+    func withoutPiLoginForwardsTheURLButOpensOnlyLocalRequests(quiet: Bool) async throws {
+        let home = try missingEngineHome()
+        let browser = MCPHarnessState(), lines = MCPHarnessState()
+        let address = try #require(URL(string: "https://docs.example/oauth"))
+        let runner = PiMCPCLI(home: home, openURL: { browser.open($0) }, login: { signIn, directory, timeout, send in
+            #expect(signIn.name == "my-docs")
+            #expect(signIn.url == "https://docs.example/mcp")
+            #expect(signIn.oauth?.contains("${SHEPHERD_MCP_SECRET_DOCS}") == true)
+            #expect(signIn.environment == ["SHEPHERD_MCP_SECRET_DOCS": "fixture"])
+            #expect(directory == home.directory)
+            #expect(timeout == 300)
+            send(address)
+        })
+        let arguments = ["login", "my-docs", "--timeout", "300"] + (quiet ? [PiMCPCLI.noBrowser] : [])
+        let result = await runner.run(arguments, environment: ["SHEPHERD_MCP_SECRET_DOCS": "fixture", "OTHER": "unused"], timeout: 310) {
+            if let url = URL(string: $0) { lines.open(url) }
+        }
+        #expect(result.status == 0)
+        #expect(lines.opened == [address])
+        #expect(browser.opened == (quiet ? [] : [address]))
+        #expect(result.stdout.isEmpty)
+    }
+
+    @Test func withoutPiLoginCancellationReachesOAuthAndDropsLateURLs() async throws {
+        let home = try missingEngineHome()
+        let state = MCPHarnessState()
+        let runner = PiMCPCLI(home: home, openURL: { state.open($0) }, login: { _, _, _, send in
+            state.loginEntered.open()
+            await state.loginGate.wait()
+            #expect(Task.isCancelled)
+            send(URL(string: "https://docs.example/late")!)
+        })
+        let task = Task { await runner.run(["login", "my-docs"], environment: [:], timeout: 10) { _ in Issue.record("Late link") } }
+        defer { task.cancel() }
+        try await bounded("native login to start") { await state.loginEntered.wait() }
+        task.cancel()
+        #expect(await task.value.status != 0)
+        #expect(state.opened.isEmpty)
+    }
+
+    @Test func withoutPiOAuthRefusesHeaderAuthenticationAndSignsOutOnlyTheRequestedServer() async throws {
+        let home = try missingEngineHome()
+        let runner = PiMCPCLI(home: home, login: { _, _, _, _ in Issue.record("Must not start OAuth") })
+        let result = await runner.run(["login", "header"], environment: [:], timeout: 10, onLine: nil)
+        #expect(result.status != 0)
+        let auth = home.directory.appendingPathComponent("mcp-auth.json")
+        let fixture = Data(#"{"mcp__my_docs|https://docs.example/mcp":{},"mcp__other|https://other.example/mcp":{}}"#.utf8)
+        for removed in [false, true] {
+            try fixture.write(to: auth)
+            let logout: MCPCLIResult
+            if removed {
+                try home.installMCPConfig(Data("{}".utf8))
+                logout = await runner.logoutRemoved("my-docs", url: "https://docs.example/mcp", environment: [:])
+            } else {
+                logout = await runner.run(["logout", "my-docs"], environment: [:], timeout: 15, onLine: nil)
+            }
+            #expect(logout.status == 0)
+            let remaining = try Data(contentsOf: auth)
+            #expect(!MCPPiAuth.hasCredentials(server: "my-docs", url: "https://docs.example/mcp", in: remaining))
+            #expect(MCPPiAuth.hasCredentials(server: "other", url: "https://other.example/mcp", in: remaining))
+        }
+    }
+
     @Test func pisOutputIsReadDefensively() {
         #expect(MCPPiReport.parse("not json") == nil)
         #expect(MCPPiReport.parse(#"{"servers": [{"name": "a"}, {"nope": 1}], "errors": ["x: server \"b\": legacy SSE"]}"#)
