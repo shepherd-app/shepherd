@@ -2,10 +2,15 @@
 
 > Read when you change, stage or debug the bundled pi engine or how Shepherd launches it.
 
-Shepherd ships its own pi: the official Node binary, Pi's CLI bundle and modular SDK, inside the Mac app. Every
-pi Shepherd starts runs it (agents, the model catalog, PR descriptions, children), through the
-launcher in Shepherd's own pi home; the sign-in bridge (pi's own login,
-imported from the bundle's `index.js`) runs on its node. Nothing runs the `pi` on the user's PATH.
+This page covers the Pi harness. Standard Mac builds bundle the official Node binary, Pi's CLI
+and modular SDK. Pi threads and Pi-backed helpers use the launcher in Shepherd's own Pi home,
+not `pi` on the user's PATH. The Pi sign-in bridge imports `index.js` on that Node. Kestrel
+threads use a separate Swift runtime, not the Pi launcher or Pi extensions.
+
+In the [private managed Dev build](build-and-run.md), `PiSetup.resolve` looks for Pi and Node
+in the active installation under `<support>/harnesses` instead of the app. Kestrel likewise
+runs the active `Helpers/kestrel` rather than Shepherd's executable. Runtime installs are
+separate from the harnesses' data in `<support>/pi` and `<support>/kestrel`.
 
 ## What ships
 
@@ -393,7 +398,7 @@ tools as well, so they stay reachable.
 
 Settings ▸ Pi ▸ Context and tools ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
 writes `codemode.enabled` in the host's Pi home under Pi's settings lock. A space's
-Project `settings.json` in `.shepherd` or `.pi` can override it. `shepherd-status.ts` uses Pi's `createCodemodeExtension` factory
+`.shepherd/settings.json` can override it. `shepherd-status.ts` uses Pi's `createCodemodeExtension` factory
 with `models: false` and `mode: "on"`. It caps each script at five minutes and 128 nested tool calls.
 Pi still owns the QuickJS executor, discovery, tool hooks, nested-call metadata and cancellation.
 Each nested tool has its own activity row. Pi's `nestedCalls` metadata restores its arguments and

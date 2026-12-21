@@ -63,10 +63,10 @@ app's console. Stopping the app in Xcode closes the child's stdin, so the child 
 The background host also keeps its timestamped diagnostics in `host.log` in its support directory,
 with one rotated copy (`host.log.1`) and a 256 KiB cap per file.
 
-**The pi engine** (Node plus pi's bundle, pinned in `scripts/pi-engine-pin.json`) ships inside the
-Mac app, and every agent runs it (but a thread started on another harness in Settings ▸ Harnesses), in Shepherd's own pi home ([docs/pi-engine.md](pi-engine.md)). Stage it
-once, and again whenever the pin changes, before any Mac build: every configuration's "Embed pi
-engine" phase copies it from `.build/pi-engine` and fails, saying so, when it is missing or stale.
+**Standard Mac builds** include both harnesses. Kestrel is linked into Shepherd and runs in a
+separate process (`--kestrel-rpc`). [Pi and Node](pi-engine.md) are bundled resources. Even if
+you only use Kestrel, stage Pi before the first build and whenever `scripts/pi-engine-pin.json`
+changes. All three schemes require a current `.build/pi-engine`.
 
 ```bash
 python3 scripts/pi_engine.py stage           # downloads to .build/pi-engine-cache, checks the pin
@@ -76,3 +76,10 @@ xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'pl
 
 Keep `-onlyUsePackageVersionsFromResolvedFile` so a fresh Xcode build does not update
 `Package.resolved`. Test tiers, focused examples and broader checks live in [testing](testing.md).
+
+**Private managed-engine tests** use `python3 scripts/managed_dev.py`, not an ordinary Dev build.
+It needs staged Pi and a populated SwiftPM `.build` with the pinned dependencies. It builds a
+scratch copy under `/tmp`, keeps the computer-use driver, checks that neither engine is embedded
+or linked, and prints the app path without launching it. `SHEPHERD_MANAGED_ENGINES=1` alone
+changes SwiftPM linkage, not Xcode's resource phases. See [harness tests](testing.md#harness-tests)
+for the local catalog. The scratch build does not isolate an app session.

@@ -14,9 +14,8 @@
   launchd's or the app's child) starts it. At accept, before any frame is read, `LocalPeer` checks that the peer is this user's
   (`getpeereid`) and that its code satisfies the host's own designated requirement (its audit
   token through `SecCodeCopyGuestWithAttributes`, then `SecCodeCheckValidity`; an ad-hoc build's
-  requirement is its cdhash). pi and its agents run as the same user and can read the token, but
-  are signed as something else, so they are closed unanswered. Then `hello` with the same token
-  as TCP. Local clients alone are offered `local.v1` (`RemoteProtocol.localCapability`, never in
+  requirement is its cdhash). This checks the executable's signature, not its role or arguments.
+  The local `hello` needs no TCP token. Local clients alone are offered `local.v1` (`RemoteProtocol.localCapability`, never in
   `capabilities`), and closing the TCP listener leaves them connected. `helloOk` carries the
   host's build (`hostBuild`, `CFBundleVersion`), absent from older hosts. A host that drains
   offers local clients `host.drain.v1` and takes `drain` (answered `ok`, refused to TCP clients),
@@ -41,7 +40,7 @@
   `local.threads.v1` in hello shows the host's threads as its own and posts their turn and question
   banners, so the host doesn't while it is connected. Agent queries over the local socket judge a
   worktree's loss by the same rule (`GitWorktree.checkedUnreconciledWork(otherBranchesKeep:)`).
-  `agent.restart.v1` hosts take `restartPi`, a stopped pi's Retry (and Start new conversation); the iPhone and iPad client offers both while it also has `agent.actions.v1`, never for a missing folder (fixed on the host Mac). A local client alone is offered
+  `agent.restart.v1` hosts take `restartPi`, a stopped harness's Retry (and Start new conversation); the iPhone and iPad client offers both while it also has `agent.actions.v1`, never for a missing folder (fixed on the host Mac). A local client alone is offered
   `changes.writes.v1` (never in `capabilities`) and may send the `changesWriteBegan` and
   `changesWriteEnded` agent queries: the app tells its host's Changes engine what it writes for
   the person (a Files-tab Save or pane Revert, naming the absolute paths; a branch action or a
@@ -56,7 +55,7 @@
   activity) and `threadNotice` (a line the host says in a thread, such as an account rotation) go to
   it the same way, as do `automationNotify` (an automation's banner, which the host then doesn't
   post), `automationsChanged` (a run log or trigger changed: read the runs and statuses again) and
-  `agentStartProblem` (why an agent's pi stopped and it waits, nil once pi starts again; every
+  `agentStartProblem` (why an agent's harness stopped and it waits, nil once it starts again; every
   agent's once when the client connects), and `pullRequestLinks` (every thread's pull request link
   and why a merged one was kept open, the sidebar's badges; as they change and when it connects).
   A local client with `appRelay.v1` also sends `projectExecutors` (the paired Macs it is connected
@@ -73,7 +72,7 @@
   being read while it has 4 MiB unwritten, as a slow terminal emulator slows its program. Both
   sides log every drop with its reason (`ShepherdLog.connection`, category `Connection`). The host
   answers threads and terminals itself (`SessionServer.serveThreads`): new threads, their
-  actions (Move as the app's drag), a dormant thread's pi on demand, terminals' shells, and New
+  actions (Move as the app's drag), a dormant thread's harness on demand, terminals' shells, and New
   design, Open, Import and Build from a repo (`SessionServer.serveDesigns`). It answers host settings
   (`HostSettingsMapping.serve`) and, when Serve this Mac is on, opens the TCP listener itself
   (`ShepherdHost.serveSettings`; switching it opens or closes it at once), and
@@ -113,27 +112,28 @@
     update-required error rather than a partial snapshot they would mistake for empty history.
   - `native.thread.stalled.v1` is advertised by both peers. To a client that lists it, the host
     answers `native_stalled` in place of `native_starting` when a start is stuck rather than slow:
-    pi has used next to no CPU over the last 2 s, past a 3 s grace (a pi reading a huge history
-    works the whole time and is never called stuck), or no pi has come for the thread within 5 s.
+    the harness has used next to no CPU over the last 2 s, past a 3 s grace (a busy history
+    load isn't called stuck), or no harness has come for the thread within 5 s.
     It is still a start (poll on; a send is held as before). Clients say "Starting…" only then;
     for a host without it they time the start themselves.
-  - `native.preview.v1`, listed by a client: a `snapshot` for an agent whose pi is not running
-    is answered from pi's saved session file (`NativeThreadSnapshot.preview == true`, no
-    `supportedActions`, a `generation` no request can name) without starting pi; a client that
-    reads many threads at once (a Home screen) then starts no pi per idle agent. Requests like
-    send, abort and images start pi as before, whose own snapshot replaces the preview.
-    A client that does not list it can wake pi with an ordinary snapshot. For an agent whose pi
+  - `native.preview.v1`, listed by a client: a `snapshot` for an agent whose harness is not running
+    is answered from its saved conversation (`PiSessionFile` or `KestrelSessionFile`) without
+    starting the harness, so a Home screen can read many idle threads. The preview has
+    `NativeThreadSnapshot.preview == true`, no `supportedActions` and a `generation` no request
+    can name. Requests like send, abort and images can start the
+    harness, whose own snapshot replaces the preview. A client that does not list it can wake
+    the harness with an ordinary snapshot. For an agent whose harness
     stopped, the preview carries `startProblem` and the client wakes nothing; a client that does
     not list the capability gets the problem alone.
     A live or preview snapshot may include `originsProblem`, a host path, reason and repair
     advice when saved question and message details cannot be read. Older clients ignore it.
   - `native.transcript.v1`: `transcriptSnapshot` pages through the saved branch's user and
-    assistant text, including turns before compaction. It never starts pi. Follow `olderCursor`
+    assistant text, including turns before compaction. It never starts a harness. Follow `olderCursor`
     with the first page's `piSessionID`, and discard the copy if the session or file generation changes.
   - `native.revisions.v1`: `nativeThreadSubscribe` replaces a connection's watch set (at most
     64 visible ordinary agents; empty unsubscribes). `nativeThreadChanged(agentID:)` is a
     coalesced invalidation, at most one per watched agent per 250 ms batch, never a snapshot
-    or permission to send. It starts no pi. Reconnect starts unsubscribed; clients retain
+    or permission to send. It starts no harness. Reconnect starts unsubscribed; clients retain
     fallback polling and fence pulls by their connection/session epochs.
   - `native.fleetDigest.v1`: `fleetDigest` quietly derives the same Home metadata as a snapshot,
     with no conversation messages on the wire. Matching live session/generation and revision
@@ -141,9 +141,9 @@
     their revision zero is not a file-content identity. Four concurrent reads and 64 requests/second per connection;
     replies cap at 32 KiB. Oversized questions are refused (`too_large`), not truncated: use the
     ordinary snapshot fallback. Missing capability likewise uses snapshots. Idle reads use
-    previews and never launch pi; private Project coordinators are excluded.
+    previews and never launch a harness; private Project coordinators are excluded.
   - native thread requests, with the context and Compact now behind `native.context.v1`, Retry
-    in place behind `native.retry.v1`, and Steer now (a message that stops pi and goes at once,
+    in place behind `native.retry.v1`, and Steer now (a message that stops the turn and goes at once,
     `interrupt` in `supportedActions`, sent as a steer to a host without it) behind
     `native.interrupt.v1` (Return queues, `followUp`, and no client offers a steer as a choice;
     `NativeThreadDelivery.steer` stays on the wire for older clients and that fallback), and an
@@ -167,7 +167,7 @@
     is Wake now. `ready` (Goal on, no task yet: the next user message becomes the goal) goes only to clients
     listing `native.goal.ready.v1` in `clientCapabilities`; others get no goal while it is Ready. Confirm is
     user attestation, not independent verification. A host without the capability hides these controls but
-    keeps ordinary chat. Stop and Steer now pause the goal before aborting pi; the steered message, like any
+    keeps ordinary chat. Stop and Steer now pause the goal before aborting the turn; the steered message, like any
     user message to a paused goal, then carries it on with a fresh 24 hours
   - `experiments.goals.v1` supports `HostSettings.goalsEnabled` and its change, default false.
     Settings > Experiments switches each host live; off pauses/cancels goal work and hides its
@@ -214,7 +214,7 @@
     opening prompt's images behind `agent.create.images.v1`; an empty `spaceID` behind
     `agent.create.noSpace.v1` starts a thread with no space, in a folder of its own, and asks for
     the host's defaults; the new thread's `agentID` behind `agent.create.id.v1`: the host adds the
-    thread under that id, and pushes it, before its checkout and pi, so the client shows and
+    thread under that id, and pushes it, before its checkout and harness start, so the client shows and
     selects it from the push rather than the answer; an id that names a thread already is refused
     `invalid`, and a client never sends one to a host without the capability)
   - `creationBranches(spaceID:)`, behind `agent.creation.branches.v1`: a space's branches for a
@@ -233,7 +233,7 @@
     differ, and reports the completion it showed when the person leaves it or presses Mark all
     seen. The Mac sends it to its host over `host.sock`. Clients of an older host (no `completedAt`) keep their own per-device Done.
   - `agentAction.startSideChat(question:)`, behind `agent.sideChat.v1`: `/btw` from any client (this Mac's app, a phone, another
-    Mac). The thread's own host forks its pi session file and starts the fork as the thread's side chat (`Agent.sideChatOf`:
+    Mac). The host forks the conversation on the thread's harness and starts the fork as the thread's side chat (`Agent.sideChatOf`:
     launched read-only, listed nowhere, deleted with that thread) with the question as its first message, then deletes the side
     chat it had. It answers `ok` once the side chat runs; its state push carries it. A client ends one with
     `deleteKeepingWorktree` on the side chat, which every close does (End, its tab or pane closed, its sheet dismissed). A client
@@ -328,6 +328,19 @@
     repository's labels and assignable logins), `createIssue` (answered `created`), `edit`
     (labels, assignees, reviewers) and `postReview` (a review with line comments). A client
     sends none of them to a host without it
+  - `harnesses.v1` lists the host's harnesses (`harnesses`: id, name, note, on) and switches
+    one on or off (`harness`). An older host has no list and runs Pi only. When another harness
+    is on or Pi is off, `models` includes `enabledHarnesses` (IDs in picker order, even those
+    with no models yet) and `newThreadModels` for new and existing thread pickers. Use the
+    host's offer, not the client's local installations. For `createAgent`, Pi models are bare
+    and other models qualified (`kestrel:anthropic/claude-sonnet`).
+    For an existing thread, a bare `setModel` stays on the current harness. Qualify the model
+    (`kestrel:` or `pi:`) to switch. `Agent.engine` names the harness (absent means Pi);
+    `piSessionID` still identifies the conversation. An idle switch waits for startup. Mid-turn,
+    acceptance means the host scheduled a handoff at the next available boundary, not that the
+    new harness is live. The queue waits. If startup fails the host tries to restore the previous
+    harness and reports the problem. An unavailable or disabled target can be refused with
+    `harness_refused`.
   - `instructions` (`instructions.v1`): shared `AGENTS.md` (Settings ▸ Instructions) and Pi-only
     `APPEND_SYSTEM.md` (Settings ▸ Pi) on the host (fetch, save, restore a saved version),
     answered with the files and their history. When the history file
@@ -380,7 +393,7 @@
     repo's `.mcp.json`, and the slash commands with their switches (missing from an older host:
     the Mac's defaults). `experiments.designTool.v1` switches the Design tool; it is offered while
     the tool is off (it is not one of `designCapabilities`), and turning it on re-offers
-    `designs.v1` with `capabilitiesChanged`. The bundled extension list gains `designReferences`. `experiments.computerUse.v1` switches Computer use (`computerUseEnabled`, missing from an older host: off); running threads follow at their next start. `harnesses.v1` lists the host's agent harnesses (`harnesses`: id, name, note, on; missing from an older host: none, every thread runs on pi) and switches one (`harness`); while a harness beside pi is on, or pi is off, `models` carries `enabledHarnesses` (ids in picker order, even if a harness has no models yet) and `newThreadModels`, what new and existing thread pickers offer, another harness's models led by its id (`kestrel:anthropic/claude-sonnet`), and `createAgent` with such a model starts the thread on that harness. `experiments.threadGroups.v1` switches Thread groups (`threadGroupsEnabled`, missing from an older host: off); it is offered while the experiment is off, and turning it on offers `threadGroups.v1` with `capabilitiesChanged`. While `threadGroups.v1` is offered, a client lists each thread's `Agent.group` (an id threads on every Mac share, and a name) in a Groups section and may send `RemoteAgentAction.setGroup` (nil takes the thread out of its group); the host keeps the group on the thread whether or not the experiment is on. An agent groups this Mac's threads with the extension's `groupAgents` (`agent_group`), refused while it is off. An older host offered `experiments.loops.v1` and `loopsEnabled` for its Loops switch; Loops have no switch now, so a client ignores both. `hostSettings.closeOnMerge.v1` adds Close threads
+    `designs.v1` with `capabilitiesChanged`. The bundled extension list gains `designReferences`. `experiments.computerUse.v1` switches Computer use (`computerUseEnabled`, missing from an older host: off); running threads follow at their next start. `experiments.threadGroups.v1` switches Thread groups (`threadGroupsEnabled`, missing from an older host: off); it is offered while the experiment is off, and turning it on offers `threadGroups.v1` with `capabilitiesChanged`. While `threadGroups.v1` is offered, a client lists each thread's `Agent.group` (an id threads on every Mac share, and a name) in a Groups section and may send `RemoteAgentAction.setGroup` (nil takes the thread out of its group); the host keeps the group on the thread whether or not the experiment is on. An agent groups this Mac's threads with the extension's `groupAgents` (`agent_group`), refused while it is off. An older host offered `experiments.loops.v1` and `loopsEnabled` for its Loops switch; Loops have no switch now, so a client ignores both. `hostSettings.closeOnMerge.v1` adds Close threads
     when their pull request merges (missing from an older host: off). `hostSettings.subThreads.v1`
     adds Threads can start threads and Where they work (`threadsStartThreads`, `subThreadPlace`;
     missing from an older host: off and the same checkout).
@@ -828,7 +841,7 @@
 - **Fleet pressure and readiness** (`fleet.pressure.v1`, offered with `fleet.v1`): each Mac pushes `fleetPressure` (a
   `FleetPressureSample`: CPU share, core count, total and available memory, thermal state, power, threads working,
   reserved places) every 5 s to the Macs it holds a link to, `fleetReadiness` (a `FleetReadinessReport`: model, chip, the
-  programs it lacks, whether Xcode is installed at all (`noXcode`, absent from an older Mac), the projects it has folders for, and `models`: the `provider/model` ids its pi's catalog lists, absent from an older Mac or while pi can't be asked; a thread on a model that isn't listed is never placed there: Auto passes the Mac by, and naming it, or moving a thread there, is refused `model_missing`) when that changes (pi's catalog files included), daily, and every 60 s while it lists a missing tool or no models (an install changes nothing it is keyed by), and again before it answers `fleetPressureNow` if it lists one, and answers `fleetPressureNow` with
+  programs it lacks, whether Xcode is installed at all (`noXcode`, absent from an older Mac), the projects it has folders for, and `models`: Pi's `provider/model` IDs and other harnesses' qualified IDs, absent from an older Mac or while the catalog is unavailable; a thread on a model that isn't listed is never placed there: Auto passes the Mac by, and naming it, or moving a thread there, is refused `model_missing`) when that changes (pi's catalog files included), daily, and every 60 s while it lists a missing tool or no models (an install changes nothing it is keyed by), and again before it answers `fleetPressureNow` if it lists one, and answers `fleetPressureNow` with
   `fleetPressureSample` when a peer needs a fresh reading. Only a connection that authenticated with a peer's token (`FleetAccess.member`; never a device) may
   send them, and a sample is filed under that peer, never one it names; the receiver clamps what it keeps and stamps the
   arrival with its own clock, so a sample carries no time and a sender's clock never matters. A host samples (no

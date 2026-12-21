@@ -5,7 +5,7 @@ Shepherd's session server runs in one process, the host: the app's own executabl
 owns:
 
 - the workspace
-- every agent's `pi --mode rpc` process
+- each thread's harness process (Pi or Kestrel)
 - the PTYs behind the terminals
 - persistence
 - the extension socket
@@ -14,7 +14,7 @@ owns:
 The app never runs agents. It is always the host's client over `<support>/host.sock`, through the
 remote-host paths it uses for a paired Mac plus `local.v1` and `local.threads.v1` for what only this
 Mac's app gets: the host's whole workspace (threads, designs, automations, Projects,
-Settings) as the app's own, why a thread's pi can't start (`agentStartProblem`, opened or not), and
+Settings) as the app's own, why a thread's harness can't start (`agentStartProblem`, opened or not), and
 what needs a window (the Browser, design drawing, `review_diff`, Update this Mac) relayed to it.
 The host on this Mac is transport only: no host list, picker or page shows it, and no view asks
 whether a connection is this Mac's (`RemoteHostStore.connections` is the paired hosts). Only the
@@ -36,7 +36,7 @@ otherwise. Who starts the host:
   mid-turn. The child has no bundle watch and no drain. A host that finds the workspace owned
   exits with `SessionHost.ownedExitStatus`, and the app follows the owner until it lets go. An owner
   holding the lock 15 s with no socket is shown as a failure (Try Again, Quit) and never stopped.
-  Relaunching restores the workspace and respawns each agent in its pi session.
+  Relaunching restores the workspace and resumes agents using their saved harness and session.
 
 The app never runs a `SessionServer`. App tests serve one in process over a scratch `host.sock`
 and connect the app to it the way it connects to a real host.
@@ -151,7 +151,7 @@ Start at these files, then follow the code. There is no per-feature doc.
 
 | Feature | Start at |
 | --- | --- |
-| Agent thread (pi RPC, turns, queue, questions) | `ShepherdSessions/RPCSession.swift`, `RPCThreadState*.swift`; `ShepherdRemote/NativeThreadStore`; `ShepherdApp/Thread/` |
+| Agent thread (harness RPC, turns, queue, questions) | `ShepherdSessions/RPCSession.swift`, `RPCThreadState*.swift`; `ShepherdRemote/NativeThreadStore`; `ShepherdApp/Thread/` |
 | Subagents (native children) | `Extensions/shepherd-children*.ts`, `ShepherdSessions/ChildrenExtension.swift`, `ShepherdRemote/NativeSubagent*.swift` |
 | Changes pane, Undo/Redo, review | `ShepherdSessions/Changes/`, `ShepherdApp/Changes*.swift`, `ShepherdSessions/ReviewCommit.swift` |
 | Worktrees | `ShepherdSessions/GitWorktree.swift`, `ShepherdApp/*Worktree*.swift`, `WorktreeQueries.swift` (also the host's `agentQuery`) |
@@ -165,7 +165,43 @@ Start at these files, then follow the code. There is no per-feature doc.
 | Terminals | `ShepherdSessions/PTYSession.swift`, `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
 | Issues & PRs | `ShepherdSessions/Forge/`, `ShepherdApp/Forge/`; threads' pull request links and close on merge in `ShepherdSessions/PullRequestLinks.swift` |
 | Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, [pi engine](docs/pi-engine.md) |
-| Agent harnesses (Settings ▸ Pi and Settings ▸ Kestrel) | `ShepherdSessions/AgentHarness.swift` (the contract: a process that serves one thread in pi's RPC wire, and its models), `KestrelLaunch.swift`; Kestrel itself is the `KestrelRPC` package product, served by this executable given `--kestrel-rpc` (`ShepherdApp/ShepherdKestrel.swift`). A thread's harness is `Agent.engine`; a picker's model names it (`AgentEngine.qualified`), and picking one on another harness moves the thread there, idle or mid-turn (`SessionServer+HarnessSwitch.swift`; the conversation crosses in `HarnessHistory`, a running turn holds at its next boundary and the other harness continues it through restart recovery; a call the model makes by the other harness's tool name runs there too, Kestrel's through its tools' hidden aliases and pi's through `shepherd-status.ts`, and the receiving model is told its own tool names). Settings ▸ Tools ▸ MCP servers reach a harness thread as `KestrelMCP` reads them from what a pi thread there would be launched with (`SessionServer.mcpLaunch`); a remote server pi signs in to with OAuth is signed in by the host, which answers Kestrel's credential requests from pi's own store and renews a token with pi's own provider (`MCP/KestrelMCPCredentials.swift`, `Extensions/shepherd-mcp-credential.mjs`), so pi threads, Kestrel threads and Settings share one sign-in. Shepherd's own tools (`ToolServer/ShepherdTools*.swift`) reach a Kestrel thread natively: the host registers them over its RPC channel and runs each `tool_request` off the queues (`ShepherdHostTools`), speaking for the thread on a socket pair the server binds to it (`SessionServer.hostToolsConnection`), which also takes another thread's messages (a report becomes a host message the model reads without a turn); `Shepherd --tools-mcp` (`ShepherdToolServer`) serves the same tools as MCP for a harness that takes no custom tools. Such a thread's subagents are the host's (`ShepherdSessions/Children/HostChildren*.swift`, a port of `shepherd-children.ts`, which pi threads keep running), on whichever harness a helper's model names; another thread's live requests and reports to it are answered by the host from the thread it serves (`SessionServer+HarnessPeers.swift`) |
+| Harness choice, launch and handoff | `AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see below |
+| Private runtime installation | `ShepherdApp/HarnessManager.swift`, `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift` |
+
+## Harnesses
+
+`Agent.engine` records which harness owns a thread. A model ID alone isn't enough: both
+harnesses can offer the same provider and model under different accounts. The host builds
+the catalog, resolves the choice and launches the adapter. Older unqualified model IDs
+still work. A paired client uses the catalog and accounts of the Mac running the thread.
+
+```mermaid
+flowchart LR
+    UI[Mac or mobile client] --> Host[SessionServer]
+    Host --> Session[RPCSession]
+    Session --> Pi[Pi RPC]
+    Session --> K[Kestrel RPC]
+    Pi --> Ext[Shepherd extensions]
+    K --> Native[ShepherdHostTools]
+    Ext --> Tools[Host services]
+    Native --> Tools
+```
+
+- **Handoff.** `SessionServer+HarnessSwitch.swift` holds a running turn at a safe boundary,
+  transfers the conversation through `HarnessHistory` and uses restart recovery to continue.
+  Tool aliases let a model follow older calls in the transcript after switching.
+- **Tools and helpers.** Pi loads extensions. Kestrel registers tools over its control channel.
+  `ShepherdHostTools` runs requests off the server queues on a connection bound to the thread.
+  `HostChildren` and `shepherd-children.ts` handle helpers; `SessionServer+HarnessPeers.swift`
+  routes messages and reports. A helper's model can select another harness.
+- **MCP.** Configured external servers are distinct from Shepherd's tools. `mcpLaunch`
+  and `KestrelMCP` apply the host's server configuration. `KestrelMCPCredentials` handles
+  shared MCP sign-ins, not model-provider credentials. `Shepherd --tools-mcp` exposes
+  Shepherd tools to an MCP client; Kestrel doesn't need that extra process.
+- **Packaging.** Standard builds stage Pi and link KestrelRPC. In the private managed Dev
+  build, the host resolves versioned executables under `<support>/harnesses`. Activating a
+  runtime changes later launches, not already-running processes. Versions are separate from
+  sessions and credentials. The private catalog is not a production update feed.
 
 ## Where new code belongs
 

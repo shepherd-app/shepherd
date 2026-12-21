@@ -100,6 +100,24 @@ applicable `scripts/validate.py --case` gates. Expand to a whole tier (`--filter
 `--filter IntegrationTests`) when needed. The [CI planner](#ci) picks the tier.
 Opt-in suites such as previews stay gated.
 
+## Harness tests
+
+`HarnessSwitchTests` covers thread handoff and failed starts; `HarnessPeerTests` covers messaging
+between harnesses. For conversation transfer and mid-run switches with real Pi, use the opt-in suite:
+
+```bash
+SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests HarnessSwitchEngineTests
+```
+
+`HarnessCatalogTests` and `HarnessInstallerTests` cover catalog validation and runtime installation
+without a managed app. `ManagedKestrelTests` compiles only with `SHEPHERD_MANAGED_ENGINES=1`.
+For [private managed Dev](build-and-run.md) rollback tests, `python3 scripts/private_catalog.py
+--kestrel /path/to/ShepherdKestrelRuntime` packages staged Pi and a standalone Kestrel helper.
+It serves a signed loopback catalog. In an isolated test session, `SHEPHERD_TEST_CATALOG` takes
+the printed URL and `SHEPHERD_TEST_CATALOG_KEY` the base64-encoded contents of the printed
+public key file. Both versions reuse each harness's binary: this tests version selection, not
+compatibility between different engines.
+
 ## Simulator renders
 
 `bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> --set <dir> -o <dir> <screen>...`

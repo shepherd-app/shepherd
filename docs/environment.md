@@ -1,12 +1,12 @@
 # Environment variables
 
-> Read when you set, read or debug an environment variable: Shepherd's, pi's, or the test isolation's.
+> Read when you set, read or debug an environment variable: Shepherd's, a harness's, or the test isolation's.
 
 **Environment variables:**
 
 - **`SHEPHERD_SUPPORT_DIR`** moves the support directory: the socket, `state.json`, installed
   extensions, `automation-runs.json`, Settings ▸ Instructions' files
-  (`instructions/`), Settings ▸ Skills' state and git caches (`skills/`), designs (`designs/`), design systems (`design-systems/`), and subagent artifacts. It wins over the edition's own folder
+  (`instructions/`), shared skills (`skills/installed/`), their state and git caches (`skills/`), shared subagent profiles (`agents/`), the Pi and Kestrel homes (`pi/`, `kestrel/`), designs (`designs/`), design systems (`design-systems/`), and subagent artifacts. It wins over the edition's own folder
   (`Shepherd`, or `Shepherd Nightly` in Shepherd Nightly).
 - No variable picks the host: every launch is a client of the host that owns
   `<support>/server.lock` (launchd's background service), else of the app's own
@@ -19,6 +19,18 @@
 - **`SHEPHERD_THEME=shepherd-design-dark|shepherd-design-light`** forces an appearance at launch (the
   older `shepherd-dark` still means dark), which is handy for screenshots. Resetting settings
   returns to it.
+- **Harness selection:** Standard builds bundle Pi and link Kestrel (`Shepherd --kestrel-rpc`).
+  Pi starts enabled, Kestrel disabled. The private managed-engine trial is a separate build
+  with separately installed runtimes; setting a variable at launch cannot turn a standard build
+  into the trial. Neither build looks for a user's harness on `PATH`.
+- **Set by the host for threads:** `SHEPHERD_HARNESSES` lists enabled harness IDs at launch,
+  comma-separated. The host rechecks availability for `agent_spawn`. With Kestrel on,
+  `SHEPHERD_KESTREL_CHILD` lets Pi's children extension launch a Kestrel model.
+  Kestrel gets `SHEPHERD_AGENT_ID`, `SHEPHERD_SOCKET` and `SHEPHERD_HARNESS_SESSION`;
+  `SHEPHERD_HOST_TOOLS=1` marks host-provided tools, not permission to act for a thread.
+  A Kestrel side chat uses `--read-only`, without host tools or MCP servers. `KestrelMCP`
+  passes server values by environment reference, not in arguments. The host supplies MCP
+  OAuth credentials on request; those tokens go in neither the arguments nor the environment.
 - **Set by the app for pi, never read from the user's environment:**
   - Always: `SHEPHERD_AGENT_ID`, `SHEPHERD_SOCKET`, `SHEPHERD_EXT_STATUS`,
     `SHEPHERD_INSTRUCTIONS_DIR` (where the instructions extension reads Settings ▸ Instructions'
@@ -47,7 +59,8 @@
     agent or a coordinator),
     `SHEPHERD_NATIVE_CHILDREN`,
     `SHEPHERD_EXT_CHILDREN`, and `SHEPHERD_CHILD_*`. The retired `SHEPHERD_CHILD_SCOPE` is
-    ignored; profiles load only from `<PI_CODING_AGENT_DIR>/agents`. `SHEPHERD_CHILD_MODEL`,
+    ignored; `SHEPHERD_SUBAGENTS_DIR` points at `<support>/agents`, the same profiles the
+    host reads for Kestrel. `SHEPHERD_CHILD_MODEL`,
     `SHEPHERD_CHILD_THINKING`, `SHEPHERD_CHILD_CONTEXT` and `SHEPHERD_CHILD_CONCURRENCY` retain
     their Settings ▸ Pi ▸ Subagents settings; `SHEPHERD_EXT_GOAL=1` loads the
     conversation-goal controller after the child controller, even while the experiment is off
@@ -56,7 +69,7 @@
     controllers without restarting pi; off pauses/cancels goal work without aborting tools.
     There is no checker model; the worker finishes a goal itself. `SHEPHERD_HOOKS_DIR` (every agent but a project
     coordinator and a side chat) is `<support>/hooks`, where the hooks runtime reads `settings.json`.
-  - A side chat (`/btw`, `Agent.sideChatOf`) launches with `--tools read,grep,find,ls --no-mcp` (pi registers no other tool, so
+  - A Pi side chat (`/btw`, `Agent.sideChatOf`) launches with `--tools read,grep,find,ls --no-mcp` (pi registers no other tool, so
     no extension or codemode script can turn one on), no MCP extension, `SHEPHERD_GOALS_ENABLED=0` and an empty `SHEPHERD_HOOKS_DIR`.
     For Settings ▸ Tools ▸ MCP servers (loaded on demand while Settings ▸ Pi ▸ Load MCP tools on demand is on), pi's own MCP
     (`-e builtin:mcp`, no variable) and `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>`, one per Keychain
@@ -87,9 +100,10 @@
 - **`SHEPHERD_TEXT_GENERATION_MODELS`** (`provider/id,provider/id`; an entry without a slash
   matches any provider) overrides the cheap models the namer tries before the agent's own, and
   its first entry is the model a commit-message draft runs on. Settings ▸ Models ▸ Titles and
-  commit messages sets it on each agent launch and outranks it for drafts; from the user's
-  shell it applies while that setting is Automatic.
-- **`SHEPHERD_EXT_VISION`** (the installed `shepherd-vision.ts`, every agent) turns on image
+  commit messages takes precedence over the shell value. Explicit picker choices include a
+  `pi:` or `kestrel:` prefix so matching provider/model IDs use the selected account.
+  Automatic leaves the existing fallback order in place.
+- **`SHEPHERD_EXT_VISION`** (the installed `shepherd-vision.ts`, every Pi agent) turns on image
   describing for a model whose catalog input kinds lack images: each image in what the model
   is sent is swapped for a description, and the design and browser tools keep their picture
   for it instead of stripping it. **`SHEPHERD_VISION_MODELS`** (same shape as

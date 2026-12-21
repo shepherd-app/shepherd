@@ -2,9 +2,9 @@
 
 > Read when you add or change a tool, a prompt line or an instruction file, or when a thread compacts too often.
 
-Every request an agent sends carries pi's system prompt, the instruction files, the skills list and
-the definition of every tool the agent has, before the user says anything. That start is about 6.5k
-tokens for an ordinary thread. What fills a window is the run: each tool result, each file written
+A request carries the harness's system prompt, instructions, skills list and directly exposed tool
+definitions before the user says anything. The checked-in ordinary Pi thread baseline is 7,963
+estimated tokens. It measures Pi's extensions, not Kestrel's prompt or host tools. What fills a window is the run: each tool result, each file written
 and each screenshot rides in every later request until a compaction.
 
 ## The guard
@@ -32,7 +32,7 @@ tells what pi owns from what Shepherd adds).
 
 ## Deferred tools
 
-A tool the model rarely needs is registered `deferred`, so its definition is not sent. With codemode
+In Pi, a tool the model rarely needs is registered `deferred`, so its definition is not sent. With codemode
 on (the default) a script calls it without loading it, and there is no `tool_search`: the rule line
 names each family and points at `describeNamespace`/`describeTool` for its rules and arguments, and
 images from nested calls reach the model with the script's result (at most 8). With codemode off, pi's
@@ -44,20 +44,29 @@ browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread,
 stays direct too: deferred, it saved about 1,080 tokens a request, but agents stopped using it, and a
 script can call any deferred tool without loading it.
 Settings ▸ Pi ▸ Context and tools ▸ Load rarely used tools on demand turns this off (every tool direct). The
-registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
+Pi registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
+
+Kestrel always has Codemode. With deferral on (except for design agents and Project
+coordinators), `KestrelDeferred` lists available families in
+one instruction line. A script reads arguments with `await tools.describe_tool({name})` and
+calls the tool directly. Check that mapping separately when changing a shared tool; the Pi
+budget guard won't catch a Kestrel tool becoming direct.
 
 ## Clearing
 
-Old tool results are cleared from later requests once they are far enough behind the newest turn
+In Pi, old tool results are cleared from later requests once they are far enough behind the newest turn
 and the window is past a share; the session file keeps everything. Compaction summary requests
 use the same clipping and recorded clearing boundary, so they do not resend cleared tool contents. The Context card on a thread shows the split (system prompt and tools, instructions,
 messages, tool results) and where Compact at sits. Settings ▸ Pi ▸ Context and tools ▸ Compact at
 writes pi's per-model `compaction.modelOverrides[…].reserveTokens`, never below pi's 16,384.
+`KestrelLaunch` passes trimming and compaction settings to Kestrel as `--trim-context` and
+`--compact-at` (a percentage), with `--context-window` when known. Pi's reserve isn't a
+Kestrel token limit.
 
 ## For agents
 
 - Ask for what you need: `| head`, `--stat`, a file by range, a command that prints a summary. A
-  tool result over about 6k tokens is clipped on its way to the model anyway.
+  tool result over about 6k tokens is clipped on its way to Pi's model anyway.
 - A broad search, a long log or an exploration of unknown code belongs to a helper
   (`shepherd_child_start`): only its answer comes back.
 - Write a file once; the contents of a `write` or `edit` ride in every later request until cleared.
