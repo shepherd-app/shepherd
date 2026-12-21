@@ -55,8 +55,8 @@ final class HostChildren: @unchecked Sendable {
         var authorizeScope: (_ userTimestamp: Double?) throws -> ProjectChildScope? = { _ in nil }
         /// Stops what a helper attempt left running in the background (`SHEPHERD_OWNED_BASH`).
         var sweep: (_ attempt: String) -> Void = { _ in }
-        /// A notice into the parent's conversation, starting its turn when `triggerTurn`. False when it wasn't taken.
-        var deliver: (_ content: String, _ triggerTurn: Bool) -> Bool
+        /// Only a definite rejection is safe to retry. An RPC timeout can follow a successful wake.
+        var deliver: (_ content: String, _ triggerTurn: Bool, _ completion: @escaping (Delivery) -> Void) -> Void
         /// The parent design agent's relayed design tools (`HostChildren+DesignRelay`); nil for a parent that draws no design.
         var designRelay: () -> DesignRelay? = { nil }
         /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
@@ -78,10 +78,13 @@ final class HostChildren: @unchecked Sendable {
     var workflowOrder: [String] = []
     var dropped: [String: String] = [:]
     var droppedOrder: [String] = []
+    // A replacement runtime reads after all checkpoints enqueued by its predecessor.
+    static let noticeIO = DispatchQueue(label: "shepherd.child-notices", qos: .utility)
     var pending: [String: Notice] = [:]
     var pendingOrder: [String] = []
     var active = true
     var parentWorking = false
+    var parentCompacting = false
     var parentInterrupted = false
     var parentInputVersion = 0
     var userInputWaiting = false
@@ -94,12 +97,25 @@ final class HostChildren: @unchecked Sendable {
     var watchers: [String: DispatchSourceFileSystemObject] = [:]
     let admission = ChildWaiters()
     let project = ProjectState()
-    var queueStarts: [String: ChildGate] = [:]
+    final class QueueStart {
+        let done = ChildGate()
+        var failure: Error?
+    }
+    var queueStarts: [String: QueueStart] = [:]
 
-    struct Notice {
+    enum Delivery { case accepted, rejected, unknown }
+    var sending = false
+    var retryDelay: TimeInterval = 0.1
+    var parentGeneration = 0
+    struct Notice: Codable {
+        let id: String
+        let token: UUID
+        let attempt: String?
+        let queuedAt: Double
         var content: String
         var wake: Bool
         var question: Bool
+        var uncertain = false
     }
 
     init(configuration: Configuration, host: Host) {
@@ -307,6 +323,9 @@ extension HostChildren {
         var questionShort: String?
         var questionOptions: [String]?
         var questionNotified = false
+        /// A queued steer is not proof that the harness consumed this answer.
+        var pendingAnswer: (question: String, message: String)?
+        var resumePrompt: (command: String, question: String)?
         var attempt: String?
         var exitCode: Int32?
         var lastStop: String?
@@ -327,7 +346,7 @@ extension HostChildren {
         var process: ChildProcess?
         var token: String?
         var waiting: [String: (gate: ChildGate, result: Result<[String: Any]?, Failure>?)] = [:]
-        var toolArgs: [String: [String: Any]] = [:]
+        var runningTools: [(id: String, name: String, args: [String: Any], activity: [String: Any])] = []
         var availableTools: [String]?
         var stopping: ChildGate?
         var closed = ChildGate()

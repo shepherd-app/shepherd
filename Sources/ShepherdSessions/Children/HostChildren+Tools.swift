@@ -81,8 +81,7 @@ extension HostChildren {
             let (run, message) = try runtime.idAndMessage(arguments)
             let mode = arguments["mode"] as? String
             if let question = arguments["questionID"] as? String {
-                try runtime.checkQuestion(run, question)
-                return result(try runtime.answer(run, message, mode: mode, cancellation: ToolCallCancellation.current))
+                return result(try runtime.answer(run, message, question: question, mode: mode, cancellation: ToolCallCancellation.current))
             }
             // A finished child takes no messages: the message continues its session, as shepherd_child_resume would.
             if runtime.lock.withLock({ run.process == nil || run.exited || run.cancelled || run.settled }) {
@@ -132,8 +131,7 @@ extension HostChildren {
             let runtime = try runtime(host)
             let (run, message) = try runtime.idAndMessage(arguments)
             if let question = arguments["questionID"] as? String {
-                try runtime.checkQuestion(run, question)
-                return result(try runtime.answer(run, message, mode: nil, cancellation: ToolCallCancellation.current))
+                return result(try runtime.answer(run, message, question: question, mode: nil, cancellation: ToolCallCancellation.current))
             }
             return result(try runtime.resume(run, message, cancellation: ToolCallCancellation.current))
         },

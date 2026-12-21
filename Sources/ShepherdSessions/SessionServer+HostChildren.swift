@@ -70,18 +70,23 @@ extension SessionServer {
                 guard let scope = UUID(uuidString: attempt) else { return }
                 self?.queue.async { self?.enqueueBashSweep(agentID, scope: scope) }
             },
-            deliver: { [weak session] content, trigger in
-                guard let session, session.isAlive else { return false }
+            deliver: { [weak session] content, trigger, done in
                 sessionQueue.async {
-                    session.send(.customMessage(content: content, customType: "shepherd-child", display: false,
-                                                details: .object(["backgroundReport": .bool(true)]), triggerTurn: trigger, deliverAs: .followUp))
+                    guard let session else { done(.unknown); return }
+                    session.request(.customMessage(content: content, customType: "shepherd-child", display: false,
+                                                   details: .object(["backgroundReport": .bool(true)]), triggerTurn: trigger, deliverAs: .followUp)) { result in
+                        switch result {
+                        case .success(let response): done(response.success ? .accepted : .rejected)
+                        case .failure(.inputRejected): done(.rejected)
+                        case .failure: done(.unknown)
+                        }
+                    }
                 }
-                return true
             },
             designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
             kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
         HostChildren.register(runtime)
-        DispatchQueue.global(qos: .utility).async { runtime.restore() }
+        HostChildren.noticeIO.async { runtime.restore() }
         return runtime
     }
 }

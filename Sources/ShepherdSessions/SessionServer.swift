@@ -6954,6 +6954,12 @@ public final class SessionServer: @unchecked Sendable {
             }
             client.childrenAgentID = agentID
             client.projectChildScopes = projectScopes == true
+            // A withdrawal may have happened while disconnected. Never infer it from an empty
+            // queue: pi may already be taking the batch.
+            if let thread = rpcThread(forAgent: agentID), let waiting = thread.parentInputWaiting,
+               waiting == !thread.items.isEmpty {
+                reply(.parentInput(waiting: waiting), to: client)
+            }
             if client.projectChildScopes, !handingOff.contains(agentID), let thread = rpcThread(forAgent: agentID), !thread.piBusy,
                currentProjectChildScope[agentID] != nil {
                 // Reconnecting reads controller completion, never restarts work or retries Stop.
@@ -11387,12 +11393,11 @@ public final class SessionServer: @unchecked Sendable {
                     done("Couldn't change the speed: \(error)")
                 }
             }
-            thread.onUserInputWhileRunning = { [weak serverWeak] in
-                if let agentID = serverWeak?.agentID(forSession: sid) { HostChildren.runtime(for: agentID.rawValue)?.parentInput() }
-                guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
-                      let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) else { return }
-                // Host-queued input has not reached pi's input hook. Yield its child wait now.
-                server.reply(.parentInput, to: children)
+            thread.onParentInput = { [weak serverWeak] waiting in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                HostChildren.runtime(for: agentID.rawValue)?.parentInput(waiting: waiting)
+                guard let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) else { return }
+                server.reply(.parentInput(waiting: waiting), to: children)
             }
             // pi's compaction settings, as this pi reads them: Shepherd's pi home (the launcher
             // pins it, whatever the environment says) and the project's own. Read, never written.
@@ -11548,6 +11553,7 @@ public final class SessionServer: @unchecked Sendable {
                 session.interceptCommand = { [weak features] command, answer in features?.intercept(command, answer: answer) ?? false }
                 hostChildren = startHostChildren(agentID: agent, env: params.env ?? [:], cwd: params.cwd, session: session, sessionQueue: sessionQueue,
                                                  threadMarker: threadMarker, hostTools: thread.hostTools)
+                features.children = hostChildren
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
                 hostChildren?.parentEvent(event)

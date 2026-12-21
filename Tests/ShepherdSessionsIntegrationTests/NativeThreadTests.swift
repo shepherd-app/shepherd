@@ -718,7 +718,7 @@ struct NativeThreadTests {
         try children.send(.setAgentChildren(agentID: pi.agent.id, children: [child]))
         _ = try await pi.snapshot("the child connection to register") { $0.subagents == [child] }
         #expect(try await pi.send("a new user question", from: running).failureCode == nil)
-        #expect(try await children.reply() == .parentInput)
+        #expect(try await children.reply() == .parentInput())
         let after = try await pi.snapshot("the new message to wait in the host queue") { $0.queue?.items.count == 1 }
         #expect(after.subagents == [child], "yielding a wait must not cancel background work")
         #expect(after.queue?.items.first?.text == "a new user question")

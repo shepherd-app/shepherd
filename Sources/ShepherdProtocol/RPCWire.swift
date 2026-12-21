@@ -725,7 +725,7 @@ public struct RPCMessage: Codable, Hashable, Sendable {
     }
 
     /// The custom message types whose `details` the thread shows; any other type's are left out.
-    public static let customTypesWithDetails: Set<String> = ["shepherd.goal.check", "shepherd-peer-report", "shepherd.hook"]
+    public static let customTypesWithDetails: Set<String> = ["shepherd.goal.check", "shepherd-peer-report", "shepherd.hook", "shepherd-child"]
 
     /// `content` as pi writes it: blocks, or a string that is one text block.
     static func decodeContent<Key: CodingKey>(_ c: KeyedDecodingContainer<Key>, forKey key: Key) -> [RPCContentBlock] {
