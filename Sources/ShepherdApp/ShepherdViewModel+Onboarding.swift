@@ -9,8 +9,8 @@ extension ShepherdViewModel {
         for _ in 0..<200 where !didAdopt { try? await Task.sleep(for: .milliseconds(50)) }
         guard !state.spaces.contains(where: { !$0.hidden }) else { onboarding.finish(); return }
         await onboarding.scan()
-        onboarding.begin(managedPiInstalled: HarnessManager.shared.map { $0.state("pi").version != nil })
-        if let manager = HarnessManager.shared {
+        onboarding.begin(managedPiInstalled: settings.harnessManager.map { $0.state("pi").version != nil })
+        if let manager = settings.harnessManager {
             onboarding.selectHarness(manager.preferred(in: harnessesOn.map { $0.id.rawValue }))
         }
     }

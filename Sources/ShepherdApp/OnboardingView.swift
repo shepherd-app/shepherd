@@ -93,7 +93,7 @@ struct OnboardingView: View {
     @State private var browsing = false
     @State private var login: HostProviderStatus?
     private var preferredHarness: String? {
-        HarnessManager.shared?.preferred(in: vm.harnessesOn.map { $0.id.rawValue })
+        vm.settings.harnessManager?.preferred(in: vm.harnessesOn.map { $0.id.rawValue })
     }
 
     var body: some View {
@@ -103,7 +103,7 @@ struct OnboardingView: View {
                 switch model.step {
                 case .welcome: welcome
                 case .harnesses:
-                    if let manager = HarnessManager.shared { harnesses(manager) }
+                    if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
                     if model.signInHarness == "kestrel" { kestrelSignIn }
                     else { signIn }
@@ -133,7 +133,7 @@ struct OnboardingView: View {
         .shAnimation(.content, value: model.step)
         .accessibilityElement(children: .contain).accessibilityLabel("Welcome to Shepherd")
         .onChange(of: preferredHarness, initial: true) { _, selected in
-            if HarnessManager.shared != nil { model.selectHarness(selected) }
+            if vm.settings.harnessManager != nil { model.selectHarness(selected) }
         }
         .sheet(item: $pairing) { mac in
             FleetPairSheet(model: vm.fleet, candidate: mac) { pairing = nil }.dialogSheetFrame()
@@ -178,19 +178,19 @@ struct OnboardingView: View {
     }
 
     private var installedHarness: Bool {
-        guard let manager = HarnessManager.shared else { return true }
+        guard let manager = vm.settings.harnessManager else { return true }
         return manager.preferred(in: vm.harnessesOn.map { $0.id.rawValue }) != nil
     }
 
     private var finishWithoutThread: String? {
-        guard HarnessManager.shared != nil else { return nil }
+        guard vm.settings.harnessManager != nil else { return nil }
         if !installedHarness { return "Install a harness in Settings to start a thread on this Mac." }
         if model.addedSpace == nil { return "Add a space to start your first thread." }
         return nil
     }
 
     private var installing: Bool {
-        guard let manager = HarnessManager.shared else { return false }
+        guard let manager = vm.settings.harnessManager else { return false }
         return vm.settings.harnessRows.contains { manager.state($0.id).busy && manager.state($0.id).version == nil }
     }
 
@@ -198,7 +198,7 @@ struct OnboardingView: View {
         if model.step == .harnesses && installing { return nil }
         return switch model.step {
         case .harnesses, .signIn, .space: "Skip"
-        case .ready where HarnessManager.shared != nil && finishWithoutThread == nil: "Skip"
+        case .ready where vm.settings.harnessManager != nil && finishWithoutThread == nil: "Skip"
         case .fleet: "Not now"
         default: nil
         }

@@ -783,7 +783,15 @@ final class AppSettings {
     @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
 
     /// The rows of Settings ▸ Harnesses.
-    var harnessRows: [HostSettings.Harness] { AgentHarnesses.rows(switched: harnesses) }
+    var harnessManager: HarnessManager? = .shared
+    var harnessRows: [HostSettings.Harness] {
+        AgentHarnesses.rows(switched: harnesses).map { row in
+            guard let harnessManager else { return row }
+            var installed = row
+            installed.on = harnessManager.state(row.id).version != nil && (harnesses[row.id] ?? true)
+            return installed
+        }
+    }
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.

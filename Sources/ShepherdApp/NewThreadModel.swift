@@ -471,6 +471,7 @@ final class NewThreadState {
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
             let picked = pickedMac(vm)
             let space = place?.space
+            let accountsRevision = vm.harnessAccountsRevision
             Task {
                 async let models = Self.listing(on: picked, vm)
                 var spaceModel: String?
@@ -480,6 +481,12 @@ final class NewThreadState {
                 let (listing, all) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                 guard defaultsRequest == request else { return }
+                // A sign-in or install can finish while the host is enumerating models.
+                // Retry the same request, including any pending first message, before publishing.
+                if picked == nil, accountsRevision != vm.harnessAccountsRevision || harnessesOn != vm.harnessesOn {
+                    loadDefaults(vm, setupPrompt: setupPrompt, setupHarness: setupHarness)
+                    return
+                }
                 self.listing = listing
                 self.catalog = catalog
                 // No default anywhere: the chip names the model pi would start on, never "Default".
@@ -494,7 +501,7 @@ final class NewThreadState {
                     } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
                         model = choice
                     }
-                    if let manager = HarnessManager.shared, available == nil, setupHarness == nil {
+                    if let manager = vm.settings.harnessManager, available == nil, setupHarness == nil {
                         let enabled = vm.harnessesOn.map { $0.id.rawValue }
                         let preferred = manager.preferred(in: enabled)
                         let remembered = LastNewThreadModel.recent(host: nil).first
@@ -548,6 +555,7 @@ final class NewThreadState {
     /// Opening the picker rechecks its host's catalog without replacing the draft or defaults.
     func refreshModels(_ vm: ShepherdViewModel) async {
         let place = place
+        let request = defaultsRequest
         let loaded: ModelCatalog
         let listing: ModelListing
         if let host = place?.host {
@@ -560,7 +568,7 @@ final class NewThreadState {
             (listing, all) = await Self.listing(on: pickedMac(vm), vm)
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         }
-        guard self.place == place else { return }
+        guard self.place == place, defaultsRequest == request, !loadingDefaults else { return }
         harnessesOn = place?.host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
         self.listing = listing
         catalog = loaded
@@ -590,7 +598,7 @@ final class NewThreadState {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
-        if place.host == nil, pickedMac(vm) == nil, HarnessManager.shared != nil,
+        if place.host == nil, pickedMac(vm) == nil, vm.settings.harnessManager != nil,
            model.isEmpty || !vm.harnessesOn.contains(where: { $0.id == AgentEngine.parse(model).engine }) {
             return "Choose an installed harness and sign in to start a thread."
         }

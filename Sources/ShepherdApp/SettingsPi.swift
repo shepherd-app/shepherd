@@ -32,7 +32,7 @@ struct PiSettings: View {
 
     var body: some View {
         SettingsPage(title: "Pi") {
-            if let manager = HarnessManager.shared {
+            if let manager = settings.harnessManager {
                 HarnessInstallationCard(manager: manager, settings: settings, id: "pi")
                 if let version = manager.state("pi").version {
                     preferences(managedVersion: version)

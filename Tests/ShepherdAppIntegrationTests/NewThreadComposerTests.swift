@@ -45,6 +45,37 @@ struct NewThreadComposerTests {
         #expect(draft.place == NewThreadPlace(host: nil, space: nil), "reopening keeps No space")
     }
 
+    @Test func setupSendsOnlyAfterTheChosenHarnessIsReady() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness(modelCatalog: { Self.models })
+        defer { app.stop() }
+        app.settings.harnesses = ["pi": true, "kestrel": true]
+        app.server.harnesses[.kestrel] = NewDesignHarnessTests.ListedKestrel()
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        app.server.setHarnesses(app.settings.harnesses)
+        vm.openNewThread()
+        let draft = vm.newThread
+        draft.startFromSetup("Plan a checkout", harness: "kestrel", vm: vm)
+        try await eventuallyOnMain("setup starts the requested model without a second click") {
+            vm.selectedAgentID != nil && !draft.starting
+        }
+        #expect(app.server.state.agents.map(\.engine) == [.kestrel])
+        #expect(app.server.state.agents.first?.model == "acme/large")
+    }
+
+    @Test func setupNeverFallsBackToPiWhenKestrelHasNoModels() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness(modelCatalog: { Self.models })
+        defer { app.stop() }
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        vm.openNewThread()
+        vm.newThread.startFromSetup("Keep my draft", harness: "kestrel", vm: vm)
+        try await eventuallyOnMain("setup resolves the empty selection") { !vm.newThread.loadingDefaults }
+        #expect(vm.newThread.prompt == "Keep my draft")
+        #expect(vm.newThread.model.isEmpty)
+        #expect(!vm.newThread.starting && app.server.state.agents.isEmpty)
+    }
+
     @Test func aFreshDraftDoesNotKeepASentModelFromADisabledHarness() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })

@@ -35,7 +35,7 @@ extension ShepherdViewModel {
     /// This Mac's harnesses that are on, for a picker of This Mac's models.
     var harnessesOn: [HarnessModelPicker.Harness] {
         settings.harnessRows.filter { row in
-            row.on && (HarnessManager.shared.map { $0.state(row.id).version != nil } ?? true)
+            row.on
         }.map { HarnessModelPicker.Harness(id: AgentEngine(rawValue: $0.id), name: $0.name) }
     }
 

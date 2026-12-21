@@ -42,6 +42,20 @@ struct OnboardingModelTests {
         #expect(model.step == .welcome)
     }
 
+    @Test func kestrelOnlyGetsSignInAndSurvivesGoingBack() throws {
+        let (model, _) = try model()
+        model.begin(managedPiInstalled: false)
+        model.next()
+        model.selectHarness("kestrel")
+        model.next()
+        #expect(model.step == .signIn && model.signInHarness == "kestrel")
+        model.next()
+        model.back()
+        #expect(model.step == .signIn && model.signInHarness == "kestrel")
+        model.selectHarness(nil)
+        #expect(model.step == .harnesses)
+    }
+
     @Test func nextAndBackWalkTheStepsAndNeverLeaveThem() throws {
         let (model, _) = try model()
         model.begin()
