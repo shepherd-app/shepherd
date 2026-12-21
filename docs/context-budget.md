@@ -43,7 +43,7 @@ browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread,
 `ask_user` stays direct, since a model that has to search for it asks in prose instead. `codemode`
 stays direct too: deferred, it saved about 1,080 tokens a request, but agents stopped using it, and a
 script can call any deferred tool without loading it.
-Settings ▸ Agents ▸ Context ▸ Defer rarely used tools turns this off (every tool direct). The
+Settings ▸ Pi ▸ Context and tools ▸ Load rarely used tools on demand turns this off (every tool direct). The
 registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
 
 ## Clearing
@@ -51,7 +51,7 @@ registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
 Old tool results are cleared from later requests once they are far enough behind the newest turn
 and the window is past a share; the session file keeps everything. Compaction summary requests
 use the same clipping and recorded clearing boundary, so they do not resend cleared tool contents. The Context card on a thread shows the split (system prompt and tools, instructions,
-messages, tool results) and where Compact at sits. Settings ▸ Agents ▸ Context ▸ Compact at
+messages, tool results) and where Compact at sits. Settings ▸ Pi ▸ Context and tools ▸ Compact at
 writes pi's per-model `compaction.modelOverrides[…].reserveTokens`, never below pi's 16,384.
 
 ## For agents

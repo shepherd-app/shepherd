@@ -28,7 +28,7 @@
 // the call's own name and path. The transcript, the session file and the thread keep every result in full: only
 // the request changes. Compaction uses the same clipping and remembered clearing boundary for its summary inputs.
 //
-// Inert without SHEPHERD_EXT_CONTEXT (the app sets it while Settings ▸ Agents ▸ Trim old tool output is on). The
+// Inert without SHEPHERD_EXT_CONTEXT (the app sets it while Settings ▸ Pi ▸ Trim old tool output is on). The
 // numbers move with SHEPHERD_CONTEXT_CLIP_TOKENS, _TRIGGER_PERCENT, _TARGET_PERCENT, _KEEP_CALLS and _GAP_CALLS
 // (tests do). Dependency-free; nothing here throws into pi or keeps it alive.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
