@@ -609,8 +609,12 @@ private struct ComputerUseStandIn {
     init() throws {
         directory = try makeScratchDirectory("computer-use")
         let node = try #require(StagedPiEngine.found).node.path
+        let script = directory.appendingPathComponent("driver.js")
+        try Self.script.write(to: script, atomically: true, encoding: .utf8)
+        // A shell wrapper, not a `#!<node>` line: the kernel splits a shebang at whitespace, and a checkout's path (so the
+        // staged node's) may have a space, as one under Application Support does.
         let driver = directory.appendingPathComponent("driver")
-        try ("#!" + node + "\n" + Self.script).write(to: driver, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexec \(PiLaunch.quoted(node)) \(PiLaunch.quoted(script.path)) \"$@\"\n".write(to: driver, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: driver.path)
     }
 

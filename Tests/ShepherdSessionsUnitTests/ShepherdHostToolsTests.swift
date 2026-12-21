@@ -101,9 +101,12 @@ struct ShepherdHostToolsTests {
         #expect(ToolCallCancellation.current == nil)
     }
 
-    @Test func theToolsReadTheLaunchsEnvironmentOverTheHostsWithoutTheHostsOwnShepherdVariables() {
+    /// A host started from another agent's shell carries that agent's settings: none of them is the thread's.
+    @Test func theToolsReadOnlyTheLaunchsEnvironmentAndWhatAProcessNeedsToRun() {
         let environment = ShepherdHostTools.environment(launch: ["SHEPHERD_PANES": "1", "PATH": "/launch"],
-                                                        host: ["PATH": "/host", "HOME": "/Users/fixture", "SHEPHERD_DESIGN_ID": "d1"])
+                                                        host: ["PATH": "/host", "HOME": "/Users/fixture", "SHEPHERD_DESIGN_ID": "d1",
+                                                               "SHEPHERD_COMPUTER_USE": "/elsewhere/driver", "SHEPHERD_DEFER_TOOLS": "1",
+                                                               "NODE_OPTIONS": "--require /elsewhere.js", "CUA_DRIVER_RS_HOME": "/elsewhere"])
         #expect(environment == ["SHEPHERD_PANES": "1", "PATH": "/launch", "HOME": "/Users/fixture"])
     }
 }

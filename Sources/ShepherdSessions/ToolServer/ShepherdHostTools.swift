@@ -24,11 +24,17 @@ final class ShepherdHostTools: @unchecked Sendable {
         self.send = send
     }
 
-    /// What the tools read as the thread's environment: the launch's own over the host's, as the tool server Kestrel started
-    /// read its process's. None of the host's own Shepherd variables: only the launch says what the thread is.
+    /// What the tools read as the thread's environment: its launch's, which alone says which tools it gets and how they run.
+    /// The host adds only what any process it starts (the computer use driver) needs to run, never a setting: whatever
+    /// else the host's own environment holds (a host started from another agent's shell holds that agent's `SHEPHERD_*`)
+    /// is not the thread's.
     static func environment(launch: [String: String], host: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        host.filter { !$0.key.hasPrefix("SHEPHERD_") }.merging(launch) { $1 }
+        host.filter { processBasics.contains($0.key) }.merging(launch) { $1 }
     }
+
+    /// What a process needs from its parent to run as the person: who and where they are, and their locale.
+    static let processBasics: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
+                                             "TMPDIR", "TZ", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]
 
     /// The thread's tools for its launch environment, as the registration that offers them. Blocking (computer use may
     /// start its driver to read its list): never on the server's queues. `tools` replaces the list, for tests.
