@@ -40,26 +40,12 @@ struct ProjectPausedBanner: View {
     let stopping: Bool
 
     var body: some View {
-        HStack(spacing: SHLeadMetrics.bannerGap) {
-            Image(systemName: "pause").font(.system(size: SHLeadMetrics.bannerGlyph)).foregroundStyle(Color.sh.textSecondary)
-                .accessibilityHidden(true)
-            Text(stopping ? "Paused. Stopping threads at a safe point. Messages wait until you resume."
-                          : "Paused. Threads stopped at a safe point and nothing new starts. Messages wait until you resume.")
-                .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(Color.sh.textPrimary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Resume") { Task { _ = await vm.logicalProjects.setPaused(ref, false) } }
-                .buttonStyle(SHLeadSecondaryButton())
-                .disabled(vm.logicalProjects.busy.contains(ref) || stopping)
+        ProjectStateBanner(symbol: "pause",
+                           text: stopping ? "Paused. Stopping threads at a safe point. Messages wait until you resume."
+                                          : "Paused. Threads stopped at a safe point and nothing new starts. Messages wait until you resume.",
+                           action: "Resume", disabled: vm.logicalProjects.busy.contains(ref) || stopping) {
+            Task { _ = await vm.logicalProjects.setPaused(ref, false) }
         }
-        .padding(SHLeadMetrics.bannerPadding)
-        .frame(minHeight: SHLeadMetrics.bannerHeight)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.m)
-        .padding(.horizontal, SHLeadMetrics.bannerInset)
-        .padding(.top, SHLeadMetrics.bannerTop)
-        .accessibilityElement(children: .contain)
     }
 }
 
@@ -70,17 +56,35 @@ struct ProjectArchivedBanner: View {
     let ref: LogicalProjectRef
 
     var body: some View {
+        ProjectStateBanner(symbol: "archivebox",
+                           text: "Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept.",
+                           action: "Unarchive", disabled: vm.logicalProjects.busy.contains(ref)) {
+            Task { _ = await vm.logicalProjects.setArchived(ref, false) }
+        }
+    }
+}
+
+/// The one banner over a Project's conversation (Paused, Archived): its glyph, the line, and the button that undoes the state, on a
+/// raised card with a strong hairline.
+private struct ProjectStateBanner: View {
+    let symbol: String
+    let text: String
+    let action: String
+    let disabled: Bool
+    let perform: () -> Void
+
+    var body: some View {
         HStack(spacing: SHLeadMetrics.bannerGap) {
-            Image(systemName: "archivebox").font(.system(size: SHLeadMetrics.bannerGlyph)).foregroundStyle(Color.sh.textSecondary)
+            Image(systemName: symbol).font(.system(size: SHLeadMetrics.bannerGlyph)).foregroundStyle(Color.sh.textSecondary)
                 .accessibilityHidden(true)
-            Text("Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept.")
+            Text(text)
                 .font(.sh(.ui, weight: .regular))
                 .foregroundStyle(Color.sh.textPrimary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Unarchive") { Task { _ = await vm.logicalProjects.setArchived(ref, false) } }
+            Button(action, action: perform)
                 .buttonStyle(SHLeadSecondaryButton())
-                .disabled(vm.logicalProjects.busy.contains(ref))
+                .disabled(disabled)
         }
         .padding(SHLeadMetrics.bannerPadding)
         .frame(minHeight: SHLeadMetrics.bannerHeight)
