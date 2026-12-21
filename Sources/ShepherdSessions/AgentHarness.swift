@@ -51,16 +51,18 @@ public struct AgentHarnessLaunch: Sendable {
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
         // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
         // where a person watches, the goal controller, and a title while the thread's name is open.
-        // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't.
+        // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't; nor does a Project's
+        // coordinator, which pi starts with its status and Project extensions only and which works through the Project's tools.
         let sideChat = agent.sideChatOf != nil
-        if !isAutomation, !sideChat { env[AskExtension.environmentKey] = "1" }
-        env[GoalExtension.environmentKey] = sideChat ? "" : "1"
+        let coordinator = agent.coordinatorFor != nil
+        if !isAutomation, !sideChat, !coordinator { env[AskExtension.environmentKey] = "1" }
+        env[GoalExtension.environmentKey] = sideChat || coordinator ? "" : "1"
         // Settings ▸ Agents ▸ Load rarely used tools on demand (`KestrelDeferred`); a design's agent works from all of them.
-        if settings.deferTools, agent.designID == nil { env["SHEPHERD_DEFER_TOOLS"] = "1" }
+        if settings.deferTools, agent.designID == nil, !coordinator { env["SHEPHERD_DEFER_TOOLS"] = "1" }
         // Settings ▸ Agents ▸ Image reading model, for when the thread switches to a model that can't view pictures.
         if !settings.visionModel.isEmpty { env["SHEPHERD_VISION_MODELS"] = settings.visionModel }
-        env["SHEPHERD_GOALS_ENABLED"] = settings.goals && !sideChat ? "1" : "0"
-        if !agent.nameIsFinal {
+        env["SHEPHERD_GOALS_ENABLED"] = settings.goals && !sideChat && !coordinator ? "1" : "0"
+        if !agent.nameIsFinal, !coordinator {
             env["SHEPHERD_NEEDS_NAME"] = "1"
             if !settings.textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = settings.textGenerationModel }
         }

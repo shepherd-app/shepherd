@@ -109,7 +109,8 @@ struct KestrelSessionsTests {
         let answered = try await sideThread.settled("the side chat's answer") { $0.messages.count == 4 }
         #expect(answered.messages.map { $0.blocks.last?.text } == ["hello", "ok", "hello", "ok"])
         let tools = Set(try await offered(sideThread, after: answered))
-        #expect(tools.isSuperset(of: ["read", "search"]) && tools.isSubset(of: ["read", "search", "skill"]), "a side chat only reads: \(tools)")
+        // `read_output` reads back a long result of its own reads.
+        #expect(tools.isSuperset(of: ["read", "search"]) && tools.isSubset(of: ["read", "search", "read_output", "skill"]), "a side chat only reads: \(tools)")
     }
 
     /// Locate Folder… for a space whose folder moved, and moving a thread to another space, take its conversation along: Kestrel

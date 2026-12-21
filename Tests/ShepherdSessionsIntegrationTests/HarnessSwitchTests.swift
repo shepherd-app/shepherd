@@ -12,9 +12,11 @@ import ShepherdTestSupport
 @Suite("A thread changing harness", .integrationTimeLimit,
        .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
 struct HarnessSwitchTests {
-    /// This test host has no pi engine, so pi can't start: the thread stays on Kestrel, as it was, and says why.
+    /// This test host has no pi engine, so pi can't start: the thread stays on Kestrel, as it was, and says why. Its own
+    /// missing engine, not the process's: another suite may have put a stand-in pi in the process's place.
     @Test func aThreadWhoseNewHarnessCannotStartStaysWhereItWasAndSaysWhy() async throws {
-        let kestrel = try await KestrelHost.launch()
+        let kestrel = try await KestrelHost.launch(pi: PiSetup(engine: .missing(app: URL(fileURLWithPath: "/nonexistent/Shepherd.app")),
+                                                               home: try makeScratchDirectory("no-pi").appendingPathComponent("pi")))
         defer { kestrel.stop() }
         kestrel.host.server.setHarnesses(["kestrel": true])
         let thread = try await kestrel.startThread()
@@ -167,6 +169,32 @@ struct HarnessSwitchEngineTests {
         let switchAt = try #require(rows.firstIndex(of: "switch"))
         #expect(rows[switchAt - 1] == "toolResult" && rows[switchAt + 1] == "assistant",
                 "it moved after a call's result, before the next request: \(rows)")
+    }
+
+    /// A kind of thread only pi used to run (a side chat, like a Project's coordinator or an automation's run) moves to
+    /// Kestrel too, and stays what it is there: a side chat only reads.
+    @Test func aSideChatMovesToKestrelAndStillOnlyReads() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: "fixture/fixture")
+        _ = try await thread.send("hello", from: try await thread.ready())
+        _ = try await thread.settled("pi's reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        let hosting = ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: nil, thinking: .off, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        let sideID = try await host.host.server.startSideChat(of: thread.agent.id, question: "why?", hosting: hosting)
+        let side = try host.thread(sideID)
+        #expect(host.host.server.state.agents.first { $0.id == sideID }?.engine == nil, "a pi thread's side chat starts on pi")
+        let onPi = try await side.settled("the side chat's answer on pi") { $0.messages.last?.blocks.last?.text == "ok" && !$0.running }
+
+        let result = try await HandOff.pick("kestrel:fixture/fixture", side, onPi)
+        #expect(result.failureCode == nil, "\(result)")
+        #expect(host.host.server.state.agents.first { $0.id == sideID }?.engine == .kestrel)
+        let onKestrel = try await HandOff.snapshot(side, "the side chat on Kestrel") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
+        _ = try await side.send("call no_such_tool {}", from: onKestrel)
+        let listed = try await side.settled("Kestrel's tools listed") { $0.messages.last?.blocks.last?.text.hasPrefix("Not offered:") == true }
+        let tools = Set(try #require(listed.messages.last?.blocks.last?.text).dropFirst("Not offered: ".count).split(separator: ",").map(String.init))
+        #expect(tools.isSuperset(of: ["read", "search"]) && tools.isSubset(of: ["read", "search", "read_output", "skill"]), "it only reads: \(tools)")
     }
 
     /// The person moves a running pi thread to a Kestrel that can't start: the turn continues on pi, nothing lost, and the
