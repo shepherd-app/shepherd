@@ -640,6 +640,6 @@
   },
   "patch": {
     "file": "pi-engine-patches/skills.json",
-    "sha256": "103b7d8616a0f089086a5bf1198ed54ed4f534eee5578bfcf3d194f362df351b"
+    "sha256": "62faf462f17f29191a32b71aefef34fbb03b1013d41d39607e078829cfe50cbd"
   }
 }

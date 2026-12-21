@@ -791,6 +791,31 @@
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "after": "d1ca414960c76d99375fd1816b4257f89a4a57293a3d608e35180bb58abab26e",
       "source": "compaction-memory.js"
+    },
+    {
+      "path": "dist/core/compaction/compaction.js",
+      "before": "8a2fe48e5d783b1e3f679cf625d1b691db3a17f7c3df3bbd537888b07df08feb",
+      "after": "294187d7633ff13773401c0a5a42f3b7654152345c63fc1bec287755db166610",
+      "edits": [
+        {
+          "old": "import { combineUsage } from \"../usage-totals.js\";",
+          "new": "import { combineUsage } from \"../usage-totals.js\";\nimport { windowedSummary } from \"./shepherd-windowed-summary.js\";"
+        },
+        {
+          "old": "    // Use update prompt if we have a previous summary, otherwise initial prompt\n    let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;\n    if (customInstructions) {\n        basePrompt = `${basePrompt}\\n\\nAdditional focus: ${customInstructions}`;\n    }\n    // Serialize conversation to text so model doesn't try to continue it\n    // Convert to LLM messages first (handles custom types like bashExecution, custom, etc.)\n    const llmMessages = convertToLlm(currentMessages);\n    const conversationText = serializeConversation(llmMessages);\n    // Build the prompt with conversation wrapped in tags\n    let promptText = `<conversation>\\n${conversationText}\\n</conversation>\\n\\n`;\n    if (previousSummary) {\n        promptText += `<previous-summary>\\n${previousSummary}\\n</previous-summary>\\n\\n`;\n    }\n    promptText += basePrompt;\n    const completionOptions = createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId);\n    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks);",
+          "new": "    const conversationText = serializeConversation(convertToLlm(currentMessages));\n    const render = (conversationText, previousSummary) => {\n        // Use update prompt if we have a previous summary, otherwise initial prompt\n        let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;\n        if (customInstructions) {\n            basePrompt = `${basePrompt}\\n\\nAdditional focus: ${customInstructions}`;\n        }\n        // Build the prompt with conversation wrapped in tags\n        let promptText = `<conversation>\\n${conversationText}\\n</conversation>\\n\\n`;\n        if (previousSummary) {\n            promptText += `<previous-summary>\\n${previousSummary}\\n</previous-summary>\\n\\n`;\n        }\n        promptText += basePrompt;\n        return promptText;\n    };\n    const options = createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId);\n    const response = await windowedSummary(model, conversationText, previousSummary, render,\n        (prompt, maxTokens) => completeSummarization(model, buildSummarizationContext(prompt),\n            maxTokens ? { ...options, maxTokens } : options, streamFn, retry, callbacks), signal);"
+        },
+        {
+          "old": "    let promptText = `# Conversation\\n${conversationText}\\n\\n# Instructions\\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;\n    if (customInstructions) {\n        promptText = `${promptText}\\n\\nAdditional focus: ${customInstructions}`;\n    }\n    const response = await completeSummarization(model, buildSummarizationContext(promptText), createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);",
+          "new": "    const render = (conversationText, previousSummary) => {\n        let promptText = `# Conversation\\n${conversationText}\\n\\n# Instructions\\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;\n        if (customInstructions) {\n            promptText = `${promptText}\\n\\nAdditional focus: ${customInstructions}`;\n        }\n        if (previousSummary) promptText += \"\\n\\nUpdate this earlier turn summary with the conversation above, retaining prior progress:\\n\" + previousSummary;\n        return promptText;\n    };\n    const options = createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId);\n    const response = await windowedSummary(model, conversationText, undefined, render,\n        (prompt, maxTokens) => completeSummarization(model, buildSummarizationContext(prompt),\n            maxTokens ? { ...options, maxTokens } : options, streamFn, retry, callbacks), signal);"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/compaction/shepherd-windowed-summary.js",
+      "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "after": "2e3a63ed5f8bbeb744f3bf17290634020f34d76c8c6c344ee90ede146060055e",
+      "source": "windowed-summary.js"
     }
   ]
 }
