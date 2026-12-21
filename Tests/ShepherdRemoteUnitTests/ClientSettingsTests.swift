@@ -112,6 +112,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     private var extensionRows = [HostExtension(id: "your-extensions/added/acme-login", name: "acme-login", subtitle: "Added from https://example.invalid/acme/pi-login",
                                                on: true, added: true)]
     private var pendingPrompt: HostSignInPrompt?
+    private var kestrelSignedIn = false
     private var configLog: [RemoteHostConfigRequest] = []
     var configRequests: [RemoteHostConfigRequest] { lock.withLock { configLog } }
     func showPrompt(_ prompt: HostSignInPrompt) { lock.withLock { pendingPrompt = prompt } }
@@ -131,7 +132,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             log.append("inventory.\(request)")
             switch request {
             case .harnessAccounts("kestrel"):
-                return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: .notSignedIn)])
+                return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: kestrelSignedIn ? .signedIn : .notSignedIn)])
             case .providers:
                 var rows = [HostProviderStatus(id: "anthropic", name: "Anthropic", badge: "Subscription", auth: signedIn ? .signedIn : .notSignedIn)]
                 if extensionRows.contains(where: { $0.name == "acme-login" }) {
@@ -163,6 +164,12 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             case .extensionAddGit(let url):
                 extensionRows.append(HostExtension(id: "your-extensions/added/acme-tools", name: "acme-tools", subtitle: "Added from \(url)", on: true, added: true))
                 return .extensions(extensionRows)
+            case .harnessAccount("kestrel", "openai", .signIn):
+                kestrelSignedIn = true
+                return .signIn(HostSignInProgress(id: id, phase: .done, name: "OpenAI"))
+            case .harnessAccount("kestrel", "openai", .signOut):
+                kestrelSignedIn = false
+                return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: .notSignedIn)])
             case .providerSignIn:
                 return .signIn(HostSignInProgress(id: id, phase: .waiting, name: "Anthropic", authorizationURL: "https://claude.ai", wantsCode: true, prompt: pendingPrompt))
             case .signIn:
@@ -296,6 +303,23 @@ struct ClientSettingsTests {
         #expect(config.progress(on: host, page: .providers)?.name == "Anthropic")
         config.forget(host: host.id)
         #expect(config.kestrel[host.id] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func signingOutClearsTheCompletedKestrelLogin(fromAnotherDevice: Bool) async {
+        let client = FakeConfigClient()
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client,
+                                capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability,
+                                               RemoteProtocol.harnessAccountsCapability])
+        let config = ClientHostConfig()
+        await config.perform(.harnessAccount(harness: "kestrel", provider: "openai", action: .signIn), on: host)
+        await config.refresh(.kestrel, on: host)
+        #expect(config.progress(on: host, page: .kestrel)?.phase == .done)
+        let device = fromAnotherDevice ? ClientHostConfig() : config
+        await device.perform(.harnessAccount(harness: "kestrel", provider: "openai", action: .signOut), on: host)
+        if fromAnotherDevice { await config.refresh(.kestrel, on: host) }
+        #expect(config.kestrel[host.id]?.first?.auth == .notSignedIn)
+        #expect(config.progress(on: host, page: .kestrel) == nil)
     }
 
     @Test func aHostsConfigurationIsReadOnlyUntilItAdvertisesHostConfig() async {

@@ -21,6 +21,7 @@ public final class ClientHostConfig {
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
     private var loginPage: [UUID: Page] = [:]
+    private var kestrelLoginProvider: [UUID: String] = [:]
 
     public func progress(on host: SettingsHost, page: Page) -> HostSignInProgress? {
         loginPage[host.id] == page ? signIns[host.id] : nil
@@ -45,6 +46,7 @@ public final class ClientHostConfig {
         extensions[host] = nil
         signIns[host] = nil
         loginPage[host] = nil
+        kestrelLoginProvider[host] = nil
         problems[host] = nil
     }
 
@@ -75,7 +77,7 @@ public final class ClientHostConfig {
             let result = try await client.hostInventory(request)
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if page == .kestrel, case .providers(let rows) = result {
-                kestrel[host.id] = rows
+                updateKestrel(rows, on: host)
                 return
             }
             switch result {
@@ -88,6 +90,15 @@ public final class ClientHostConfig {
         } catch {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             problems[host.id] = settingsProblem(error)
+        }
+    }
+
+    /// A completed sign-in can still be visible when this device or another signs out.
+    private func updateKestrel(_ rows: [HostProviderStatus], on host: SettingsHost) {
+        kestrel[host.id] = rows
+        if progress(on: host, page: .kestrel)?.phase == .done, let provider = kestrelLoginProvider[host.id],
+           !rows.contains(where: { $0.id == provider && $0.isSignedIn }) {
+            clearSignIn(on: host)
         }
     }
 
@@ -133,7 +144,7 @@ public final class ClientHostConfig {
             // An answer already on the wire must not reopen a cancelled or replaced login.
             if case .signIn(let id, _) = request, signIns[host.id]?.id != id { return nil }
             if isKestrel, case .providers(let rows) = result {
-                kestrel[host.id] = rows
+                updateKestrel(rows, on: host)
                 return result
             }
             switch result {
@@ -143,6 +154,7 @@ public final class ClientHostConfig {
             case .extensions(let value): extensions[host.id] = value
             case .signIn(let value):
                 if let page { loginPage[host.id] = page }
+                if case .harnessAccount(_, let provider, .signIn) = request { kestrelLoginProvider[host.id] = provider }
                 signIns[host.id] = value
             case .mcpEntry, .subagent: break
             }
