@@ -12,6 +12,7 @@ struct HarnessModelField: View {
     let resetTitle: String
     var hostID: UUID?
     var imagesOnly = false
+    var explicitHarness = false
     var minWidth: CGFloat = 0
     var piOnly = false
     var onChoose: ((String) -> Void)?
@@ -22,6 +23,8 @@ struct HarnessModelField: View {
 
     private var owner: UUID? { hostID == PageHost.localID ? nil : hostID }
 
+    private var catalogID: String { selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection }
+
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, bare) = AgentEngine.parse(selection)
@@ -30,7 +33,7 @@ struct HarnessModelField: View {
 
     var body: some View {
         Button {
-            picker.open(nil, recent: RecentModels.load().map(\.id), current: selection)
+            picker.open(nil, recent: RecentModels.load().map(\.id), current: catalogID)
             presented = true
         } label: {
             SHPopupLabel(label, mono: !selection.isEmpty).frame(minWidth: minWidth)
@@ -42,8 +45,9 @@ struct HarnessModelField: View {
             HarnessPicker(state: picker, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
                           resetTitle: resetTitle, choose: { choice in
                 presented = false
-                selection = choice
-                onChoose?(choice)
+                let value = explicitHarness && !choice.isEmpty && AgentEngine.parse(choice).engine == .pi ? "pi:" + choice : choice
+                selection = value
+                onChoose?(value)
                 if !choice.isEmpty { RecentModels.record(choice, thread: nil) }
             }, chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: { engine in
                 presented = false
@@ -58,7 +62,7 @@ struct HarnessModelField: View {
                 let models = Self.catalog(listing ?? ModelListing(models: [], defaultModel: nil),
                                           imagesOnly: imagesOnly, piOnly: piOnly,
                                           enabled: owner == nil ? context?.harnesses : nil)
-                picker.update(models, current: selection)
+                picker.update(models, current: catalogID)
             }
         }
     }

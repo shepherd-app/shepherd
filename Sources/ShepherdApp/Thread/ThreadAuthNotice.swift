@@ -1,6 +1,9 @@
 import SwiftUI
 import ShepherdUI
 import ShepherdSessions
+import ShepherdProtocol
+import ShepherdCore
+import ShepherdRemote
 
 /// What the end of a local agent's thread says about signing in (PiAuthStates,
 /// AgentNotSignedIn): not signed in.
@@ -49,25 +52,40 @@ struct ThreadAuthActions {
 struct ThreadAuthNoticeView: View {
     let notice: ThreadAuthNotice
     let actions: ThreadAuthActions?
-    @State private var models: [String] = []
+    @Environment(\.modelPickerContext) private var context
+    @State private var picker = HarnessPickerState()
+    @State private var presented = false
 
     var body: some View {
         switch notice {
         case .notSignedIn(let provider, let model, let at):
-            let usable = models.filter { provider == nil || !$0.hasPrefix(provider! + "/") }
             SHAgentNotSignedInCard(provider: ThreadAuthNotice.providerName(provider), model: model,
                                    reason: ThreadAuthNotice.reason(provider: provider, available: provider.map { actions?.providerKnown($0) ?? ThreadAuthNotice.known($0) }),
-                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }) {
-                if usable.isEmpty {
-                    Text("No other model is signed in")
-                } else {
-                    ForEach(usable, id: \.self) { id in
-                        Button(id) { actions?.useModel(id) }
+                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }, customPicker: true) {
+                Button("Use another model") {
+                    picker.open(nil, recent: RecentModels.load().map(\.id), current: nil)
+                    presented = true
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $presented) {
+                    HarnessPicker(state: picker, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
+                                  choose: { id in
+                        presented = false
+                        actions?.useModel(id)
+                    }, chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: {
+                        presented = false
+                        context?.openSettings($0, nil)
+                    }, close: { presented = false })
+                    .task {
+                        var list: ModelListing
+                        if let context { list = await context.listing().forNewThreads }
+                        else { list = ModelListing(models: await actions?.models() ?? [], defaultModel: nil) }
+                        guard !Task.isCancelled else { return }
+                        // A missing Pi account doesn't exclude the same provider on another harness.
+                        if let provider { list.models.removeAll { $0.hasPrefix(provider + "/") } }
+                        picker.update(HarnessModelPicker(listing: list, on: context?.harnesses), current: nil)
                     }
                 }
-            }
-            .task(id: notice) {
-                models = await actions?.models() ?? []
             }
         }
     }

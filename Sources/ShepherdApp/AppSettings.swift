@@ -204,7 +204,12 @@ final class AppSettings {
 
     @ObservationIgnored var onDiagnosticsChange: ((Bool) -> Void)?
 
-    /// Empty means "whatever pi picks" — Shepherd never invents a model id.
+    // An explicit Settings pick supersedes the last thread, without adding an unused model to Recent.
+    func preferNewThreadModel(_ id: String) {
+        LastNewThreadModel.setOpening(id, host: nil, defaults: store)
+    }
+
+    /// Empty leaves the choice to the host.
     var defaultModel: String {
         didSet {
             store.set(defaultModel, forKey: Key.defaultModel)

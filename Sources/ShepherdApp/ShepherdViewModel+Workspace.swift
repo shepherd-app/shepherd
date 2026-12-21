@@ -514,7 +514,22 @@ extension ShepherdViewModel {
 
     /// "Use another model": an agent not signed in starts again on `model`.
     func useAnotherModel(_ agentID: AgentID, model: String) {
-        retryAgentStart(agentID, model: model)
+        let choice = AgentEngine.parse(model)
+        guard choice.engine != .pi else {
+            retryAgentStart(agentID, model: choice.model)
+            return
+        }
+        // A stopped Pi process cannot use another harness's ID as a Pi launch override.
+        Task {
+            do {
+                let result = try await nativeThread(agentID, request: .setModel(
+                    expectedSessionID: "", generation: "", operationID: UUID(), model: model))
+                if case .failure(let code, let message) = result {
+                    throw RemoteHostClientError.rejected(code: code, message: message)
+                }
+                if case .accepted = result { notSignedIn[agentID] = nil }
+            } catch { fail("Couldn’t switch models", error) }
+        }
     }
 }
 

@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdSessions
 import ShepherdProtocol
+import ShepherdRemote
 
 // MARK: Agents
 
@@ -11,9 +12,6 @@ struct AgentModelGroups: View {
     /// This Mac's pi: its catalog and settings.json give the model choices and pi's default.
     let pi: PiSetup
     @Bindable private var settings: AppSettings
-    @State private var modelOptions: [String] = []
-    /// The models pi's catalog does not call text-only, for the image reading pick.
-    @State private var imageModelOptions: [String] = []
     /// pi's own default from its settings.json, read with the catalog (never in `body`).
     @State private var piDefaultModel: String?
 
@@ -23,22 +21,12 @@ struct AgentModelGroups: View {
         self.settings = settings ?? .shared
     }
 
-    /// "Use the agent’s default · gpt-6-astra", or without the model while it is unknown.
-    private var agentDefault: String { "Use the agent’s default" + (piDefaultModel.map { " · \($0)" } ?? "") }
-
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             SettingsGroup(title: "Defaults for new threads") {
                 SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
-                    SHPopupMenu(settings.defaultModel.isEmpty ? "Use the agent’s default" : settings.defaultModel,
-                                mono: !settings.defaultModel.isEmpty, minWidth: 0) {
-                        Button(agentDefault) { settings.defaultModel = "" }
-                        Divider()
-                        ForEach(modelOptions, id: \.self) { id in
-                            Button(id) { settings.defaultModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Default model")
+                    HarnessModelField(title: "Default model", selection: $settings.defaultModel,
+                                      resetTitle: "Use the agent’s default", onChoose: settings.preferNewThreadModel)
                 }
                 SettingsRow(title: "Thinking") {
                     SHPopupMenu(settings.defaultThinking.title, minWidth: 0) {
@@ -55,38 +43,17 @@ struct AgentModelGroups: View {
             }
             SettingsGroup(title: "Small jobs") {
                 SettingsRow(title: "Titles and commit messages") {
-                    SHPopupMenu(settings.textGenerationModel.isEmpty ? "Automatic" : settings.textGenerationModel,
-                                mono: !settings.textGenerationModel.isEmpty, minWidth: 0) {
-                        Button("Automatic") { settings.textGenerationModel = "" }
-                        Divider()
-                        ForEach(modelOptions, id: \.self) { id in
-                            Button(id) { settings.textGenerationModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Text generation model")
+                    HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", explicitHarness: true)
                 }
                 SettingsRow(title: "Describe images for", subtitle: "Used when a thread’s model can’t see images") {
-                    SHPopupMenu(settings.visionModel.isEmpty ? "Automatic" : settings.visionModel,
-                                mono: !settings.visionModel.isEmpty, minWidth: 0) {
-                        Button("Automatic") { settings.visionModel = "" }
-                        Divider()
-                        ForEach(imageModelOptions, id: \.self) { id in
-                            Button(id) { settings.visionModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Image reading model")
+                    HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, explicitHarness: true)
                 }
             }
         }
         .shControlScale(.settings)
         .task {
             let pi = pi
-            let (entries, fallback) = await Task.detached(priority: .userInitiated) {
-                (pi.catalog.entriesOrConfigured(), PiConfig.defaultModel(in: pi.home))
-            }.value
-            modelOptions = entries.map(\.id)
-            imageModelOptions = entries.filter { $0.images != false }.map(\.id)
-            if let fallback { piDefaultModel = fallback }
+            piDefaultModel = await Task.detached(priority: .userInitiated) { PiConfig.defaultModel(in: pi.home) }.value
         }
     }
 }

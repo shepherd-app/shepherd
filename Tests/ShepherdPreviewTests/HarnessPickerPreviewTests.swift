@@ -60,6 +60,20 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    @Test func modelOnlySettings() async throws {
+        let catalog = HarnessModelField.catalog(Self.listing(kestrel: true), imagesOnly: false, piOnly: false)
+        for (key, reset) in [("automatic", "Automatic"), ("inherit", "Inherit from the thread")] {
+            let state = HarnessPickerState(catalog, recent: [], current: "kestrel:openai-codex/gpt-6")
+            try await Preview.render("settings-model-picker-\(key)", size: CGSize(width: 600, height: 448)) {
+                HarnessPicker(state: state, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
+                              resetTitle: reset, choose: { _ in }, chooseThinking: { _ in }, chooseSpeed: { _ in },
+                              openSettings: { _ in }, close: {})
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.sh.bgWindow)
+            }
+        }
+    }
+
     /// Five harnesses (PickerMacMany): Codex chosen with Fast, one on with nothing signed in.
     func manyHarnesses() async throws {
         let entries = [("codex:openai-codex/gpt-6-codex", "400K", true), ("codex:openai-codex/gpt-6", "400K", true),

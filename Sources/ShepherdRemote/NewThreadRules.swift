@@ -571,9 +571,14 @@ public enum LastNewThreadModel {
     /// How many the picker's Recent keeps.
     public static let recentLimit = 4
 
+    public static func setOpening(_ model: String, host: UUID?, defaults: UserDefaults = .standard) {
+        if model.isEmpty { defaults.removeObject(forKey: key(host)) }
+        else { defaults.set(model, forKey: key(host)) }
+    }
+
     public static func record(_ model: String, host: UUID?, defaults: UserDefaults = .standard) {
         guard !model.isEmpty else { return }
-        defaults.set(model, forKey: key(host))
+        setOpening(model, host: host, defaults: defaults)
         let recent = [model] + recent(host: host, defaults: defaults).filter { $0 != model }
         defaults.set(Array(recent.prefix(recentLimit)), forKey: recentKey(host))
     }

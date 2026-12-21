@@ -133,6 +133,22 @@ struct ModelPickerTests {
                            + [HarnessModelPicker.Entry(id: "kestrel:openai-codex/gpt-6", context: "400K", fast: true)])
     }
 
+    @MainActor @Test func modelOnlyFieldsKeepOwnerScopeAndFilterByQualifiedImageCapability() {
+        let pi = "openai/gpt", kestrel = "kestrel:openai/gpt"
+        var owner = ModelListing(models: [pi], defaultModel: pi, withoutImages: [pi], newThreadModels: [pi, kestrel])
+        owner.enabledHarnesses = ["pi", "kestrel"]
+        let images = HarnessModelField.catalog(owner, imagesOnly: true, piOnly: false)
+        #expect(images.offersModels(.kestrel))
+        #expect(!images.offersModels(.pi))
+        let state = HarnessPickerState(images, recent: [pi, kestrel], current: kestrel)
+        #expect(state.tab == .harness(.kestrel))
+        #expect(state.sections.flatMap(\.rows).map(\.id) == [kestrel])
+        owner.enabledHarnesses = ["pi"]
+        let text = HarnessModelField.catalog(owner, imagesOnly: false, piOnly: false)
+        #expect(text.offersModels(.pi))
+        #expect(!text.offersModels(.kestrel))
+    }
+
     @MainActor @Test func projectModelsKeepHarnessSpecificCapabilitiesAndIdentity() async {
         let pi = "provider/shared", kestrel = "kestrel:" + pi
         let listing = ModelListing(models: [pi], defaultModel: pi, thinkingLevels: [pi: ["low", "high"], kestrel: ["low", "medium"]],

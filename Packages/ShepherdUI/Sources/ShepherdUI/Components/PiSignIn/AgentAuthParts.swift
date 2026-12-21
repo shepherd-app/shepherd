@@ -50,18 +50,20 @@ public struct SHAgentNotSignedInCard<Models: View>: View {
     let time: String?
     let signIn: () -> Void
     let models: Models?
+    var customPicker = false
 
     /// `reason` follows "This agent uses `model`." ("Anthropic’s sign-in was skipped when your pi
     /// came over, so the agent is waiting for you. Your message is kept."). `models` is Use another
     /// model's menu; nil leaves the button out.
     public init(provider: String, model: String?, reason: String, time: String? = nil, signIn: @escaping () -> Void,
-                @ViewBuilder models: () -> Models) {
+                customPicker: Bool = false, @ViewBuilder models: () -> Models) {
         self.provider = provider
         self.model = model
         self.reason = reason
         self.time = time
         self.signIn = signIn
         self.models = models()
+        self.customPicker = customPicker
     }
 
     public var body: some View {
@@ -87,7 +89,9 @@ public struct SHAgentNotSignedInCard<Models: View>: View {
                 .padding(.top, M.noticeGap)
             HStack(spacing: M.footerGap) {
                 Spacer(minLength: 0)
-                if let models {
+                if let models, customPicker {
+                    models
+                } else if let models {
                     Menu { models } label: {
                         Text("Use another model")
                             .font(.shSans(M.noticeTitleSize))
