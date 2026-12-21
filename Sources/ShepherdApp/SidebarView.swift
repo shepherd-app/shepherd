@@ -189,7 +189,7 @@ private struct SidebarItemView: View, Equatable {
                              badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.displayedSubtitle,
                              fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
                              unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
-                         childHost: row.childHost, groupMember: row.groupMember)
+                             childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
                     .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)

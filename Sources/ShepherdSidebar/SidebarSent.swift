@@ -180,10 +180,14 @@ public enum SidebarSent {
                         row.accessory = .none
                     }
                     row.subtitle = .init(words)
+                    row.sentSummary = words.replacingOccurrences(of: ", ", with: " · ")
+                    row.accessibilityLabel += ", " + words
+                    row.help += " · " + words
                 }
                 // Still in its own group only where it waits on you.
                 if infos[id] != nil, nests(row), row.section != .needsYou { continue }
                 if let kids = children[id]?.sorted(by: { $0.at < $1.at }) {
+                    row.hasBranch = true
                     if kids.count > foldsAbove { row.fold = SidebarFold(key: foldKey(id)) }
                     out.append(row)
                     for (index, child) in kids.enumerated() {

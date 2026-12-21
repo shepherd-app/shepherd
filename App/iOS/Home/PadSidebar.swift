@@ -163,7 +163,7 @@ struct SidebarItem: View, Equatable {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
                          subtitle: row.displayedSubtitle, fold: fold, unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
-                         childHost: row.childHost, groupMember: row.groupMember)
+                         childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                 .equatable()
         }
         .buttonStyle(.plain)

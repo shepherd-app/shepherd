@@ -105,11 +105,17 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var fleetNested = false
     /// The vertical branch continues through this row to a sibling below it.
     public var continuesBranch = false
+    public var hasBranch = false
+    public var showsBranch: Bool { hasBranch && fold?.open != false }
+    var sentSummary: String?
     /// Presentation only: retain the full sent summary for help and assistive technology.
     public var childHost: String?
     public var childStatus: SHSidebarRow.Subtitle?
 
     public var displayedSubtitle: SHSidebarRow.Subtitle? {
+        if let sentSummary {
+            return showsBranch ? nil : .init(sentSummary)
+        }
         if let childStatus { return childStatus }
         if !groupMember, let group, subtitle?.text == "In \(group.name)" { return nil }
         return subtitle

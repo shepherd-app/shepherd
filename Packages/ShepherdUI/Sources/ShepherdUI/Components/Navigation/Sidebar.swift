@@ -636,6 +636,7 @@ public struct SHSidebarRow: View, Equatable {
     let badge: Badge?
     let elbow: Bool
     let continuesBranch: Bool
+    let showsBranch: Bool
     let childHost: String?
     let groupMember: Bool
     let subtitle: Subtitle?
@@ -654,7 +655,8 @@ public struct SHSidebarRow: View, Equatable {
     public init(_ title: String, leading: Leading, selected: Bool = false, dimmed: Bool = false, accessory: Accessory = .none,
                 hasGoal: Bool = false, nested: Bool = false, badge: Badge? = nil, elbow: Bool = false, subtitle: Subtitle? = nil,
                 fold: Fold? = nil, unseen: Bool = false, context: ThreadContext? = nil, continuesBranch: Bool = false,
-                childHost: String? = nil, groupMember: Bool = false) {
+                childHost: String? = nil, groupMember: Bool = false, showsBranch: Bool = false) {
+        self.showsBranch = showsBranch
         self.childHost = childHost
         self.groupMember = groupMember
         self.continuesBranch = continuesBranch
@@ -684,7 +686,8 @@ public struct SHSidebarRow: View, Equatable {
     public nonisolated static func == (a: SHSidebarRow, b: SHSidebarRow) -> Bool {
         a.title == b.title && a.leading == b.leading && a.selected == b.selected && a.dimmed == b.dimmed
             && a.accessory == b.accessory && a.hasGoal == b.hasGoal && a.nested == b.nested && a.badge == b.badge && a.elbow == b.elbow
-            && a.continuesBranch == b.continuesBranch && a.childHost == b.childHost && a.groupMember == b.groupMember
+            && a.showsBranch == b.showsBranch && a.continuesBranch == b.continuesBranch
+            && a.childHost == b.childHost && a.groupMember == b.groupMember
             && a.context == b.context && a.subtitle == b.subtitle && a.fold == b.fold && a.unseen == b.unseen
     }
 
@@ -791,13 +794,13 @@ public struct SHSidebarRow: View, Equatable {
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
-        let groupInset = groupMember ? guide + SH.Space.xs : 0
+        let selectionInset = groupMember || elbow ? guide + SH.Space.xs : 0
         VStack(alignment: .leading, spacing: SH.Space.xxs) {
             HStack(spacing: density.sidebarRowGap) {
                 let titleColumn = VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(threadFont)
-                        .anchorPreference(key: SHBranchTitle.self, value: .bounds) { elbow ? $0 : nil }
+                        .anchorPreference(key: SHBranchAnchor.self, value: .bounds) { elbow ? $0 : nil }
                         .foregroundStyle(.sh.textPrimary)
                         // From the accessibility sizes the title wraps and its accessory goes under it, so neither is cut.
                         .lineLimit(stacked ? 3 : 1)
@@ -831,14 +834,17 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
             }
-            if hasDetails { contextLine(context, stacked: stacked) }
+            if hasDetails {
+                contextLine(context, stacked: stacked)
+                    .anchorPreference(key: SHBranchAnchor.self, value: .bounds) { showsBranch ? $0 : nil }
+            }
         }
-        .padding(.leading, elbow ? childInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
+        .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
         .padding(.vertical, hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
-        .padding(.leading, groupInset)
+        .padding(.leading, selectionInset)
         .overlay(alignment: .leading) {
             if groupMember {
                 Rectangle().fill(Color.sh.lineSubtle).frame(width: 1)
@@ -847,17 +853,31 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .overlayPreferenceValue(SHBranchTitle.self) { title in
-            if elbow, let title {
+        .overlayPreferenceValue(SHBranchAnchor.self) { anchor in
+            if let anchor {
                 GeometryReader { proxy in
-                    // Each child owns its part of the trunk so lazy loading never breaks the line.
-                    SHThreadBranch(continues: continuesBranch, titleCenter: proxy[title].midY)
-                        .stroke(Color.sh.textPrimary.opacity(0.12), lineWidth: 1)
-                        .frame(width: childInset - guide - SH.Space.s)
-                        .padding(.leading, guide)
+                    // Adjacent rows meet at their edges, even as lazy loading removes a sibling.
+                    let bounds = proxy[anchor]
+                    Path { path in
+                        if showsBranch {
+                            path.move(to: CGPoint(x: guide, y: min(bounds.maxY + 2.5, proxy.size.height)))
+                            path.addLine(to: CGPoint(x: guide, y: proxy.size.height))
+                        } else if elbow {
+                            let turn = CGPoint(x: guide, y: bounds.midY)
+                            let end = CGPoint(x: childInset - 5.5, y: bounds.midY)
+                            path.move(to: CGPoint(x: guide, y: 0))
+                            path.addArc(tangent1End: turn, tangent2End: end, radius: 3)
+                            path.addLine(to: end)
+                            if continuesBranch {
+                                path.move(to: CGPoint(x: guide, y: turn.y - 3))
+                                path.addLine(to: CGPoint(x: guide, y: proxy.size.height))
+                            }
+                        }
+                    }
+                    .stroke(Color.sh.textPrimary.opacity(0.12), lineWidth: 1)
                 }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
@@ -867,29 +887,11 @@ public struct SHSidebarRow: View, Equatable {
     }
 }
 
-private struct SHBranchTitle: PreferenceKey {
+/// Bounds of the parent's second line or the child's title in GXSidebarSent.
+private struct SHBranchAnchor: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
-    }
-}
-
-/// The GXSidebarSent elbow turns toward the title, not the center of the two-line row.
-private struct SHThreadBranch: Shape {
-    let continues: Bool
-    let titleCenter: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let turn = CGPoint(x: rect.minX, y: rect.minY + titleCenter)
-        var path = Path()
-        path.move(to: rect.origin)
-        path.addArc(tangent1End: turn, tangent2End: CGPoint(x: rect.maxX, y: turn.y), radius: 3)
-        path.addLine(to: CGPoint(x: rect.maxX, y: turn.y))
-        if continues {
-            path.move(to: CGPoint(x: rect.minX, y: turn.y - 3))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        }
-        return path
     }
 }
 
