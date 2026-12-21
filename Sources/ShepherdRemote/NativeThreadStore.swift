@@ -2766,9 +2766,12 @@ public final class NativeThreadStore {
         attachedFiles.removeAll { $0.id == id }
     }
 
-    /// Keep unsupported/refused Continue visible so its explanation is not silently hidden.
+    /// A settled reply anchors recovery, but only the harness knows whether it can safely continue.
     public func canRetry(_ row: NativeThreadRow, running: Bool) -> Bool {
-        row.offersRetry && !running && (supports("retry") || supports("send"))
+        guard row.offersRetry, !running, supports("checkpointRecovery"), let snapshot,
+              !snapshot.running, snapshot.dialogs.isEmpty, let recovery = snapshot.checkpointRecovery,
+              recovery.version == 1, recovery.refusal == nil, recovery.checkpoint != nil else { return false }
+        return rows.last == row
     }
 
     /// Reports a notification action's refusal in the same visible thread notice.
@@ -2798,7 +2801,7 @@ public final class NativeThreadStore {
             notice = "That reply changed. Use Continue on the current interrupted reply."; return
         }
         guard supports("checkpointRecovery") else {
-            notice = "Continue requires an updated host and Pi engine with message-free checkpoint recovery support."
+            notice = "This thread doesn’t support message-free checkpoint recovery."
             return
         }
         guard let displayed = snapshot, let checkpoint = displayed.checkpointRecovery?.checkpoint else {

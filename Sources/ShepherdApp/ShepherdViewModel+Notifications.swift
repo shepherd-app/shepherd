@@ -183,7 +183,7 @@ extension ShepherdViewModel {
         guard !thread.running else { store.reportActionNotice("Wait for the current operation before continuing."); return }
         guard thread.supportedActions.contains("checkpointRecovery"),
               let checkpoint = thread.checkpointRecovery?.checkpoint else {
-            store.reportActionNotice(thread.checkpointRecovery?.refusalMessage ?? "Continue requires an updated host and Pi engine with message-free checkpoint recovery support.")
+            store.reportActionNotice(thread.checkpointRecovery?.refusalMessage ?? "This thread doesn’t support message-free checkpoint recovery.")
             return
         }
         guard let recovery, AgentBanners.matchesRecovery(recovery, in: thread) else {

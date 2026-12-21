@@ -106,7 +106,7 @@ extension RPCThreadState {
     /// pi's error for an assistant reply with no text and no tool call (the engine's
     /// `normalizeEmptyCompletion`, mirrored by the status extension for older engines).
     static let emptyCompletionError = "The provider returned no answer or tool call. Retry to continue the interrupted turn."
-    static let recoveryUnsupported = "Continue requires an updated host and Pi engine with message-free checkpoint recovery support. Nothing was resent."
+    static let recoveryUnsupported = "This thread doesn’t support message-free checkpoint recovery. Nothing was resent."
 
     func cancelRecovery() {
         guard let pending = recoveryPending else { return }
