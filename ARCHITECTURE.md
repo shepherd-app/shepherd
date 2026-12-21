@@ -165,7 +165,7 @@ Start at these files, then follow the code. There is no per-feature doc.
 | Terminals | `ShepherdSessions/PTYSession.swift`, `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
 | Issues & PRs | `ShepherdSessions/Forge/`, `ShepherdApp/Forge/`; threads' pull request links and close on merge in `ShepherdSessions/PullRequestLinks.swift` |
 | Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, [pi engine](docs/pi-engine.md) |
-| Other harnesses (Settings ▸ Harnesses) | `ShepherdSessions/AgentHarness.swift` (the contract: a process that serves one thread in pi's RPC wire, and its models), `KestrelLaunch.swift`; Kestrel itself is the `KestrelRPC` package product, served by this executable given `--kestrel-rpc` (`ShepherdApp/ShepherdKestrel.swift`). A thread keeps its harness (`Agent.engine`); the New thread picker's model names it (`AgentEngine.qualified`) |
+| Other harnesses (Settings ▸ Harnesses) | `ShepherdSessions/AgentHarness.swift` (the contract: a process that serves one thread in pi's RPC wire, and its models), `KestrelLaunch.swift`; Kestrel itself is the `KestrelRPC` package product, served by this executable given `--kestrel-rpc` (`ShepherdApp/ShepherdKestrel.swift`). A thread keeps its harness (`Agent.engine`); the New thread picker's model names it (`AgentEngine.qualified`). Settings ▸ Tools ▸ MCP servers reach a harness thread as `KestrelMCP` reads them from what a pi thread there would be launched with (`SessionServer.mcpLaunch`) |
 
 ## Where new code belongs
 

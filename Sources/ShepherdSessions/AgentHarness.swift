@@ -21,6 +21,9 @@ public struct AgentHarnessLaunch: Sendable {
     /// Settings ▸ Agents ▸ Threads can start threads.
     public var threadsStartThreads = false
     public var toolEnvironment: [String: String] = [:]
+    /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
+    /// tools are not among them.
+    public var mcp = KestrelMCP.Servers()
 
     /// Resolve access in the host. Native tools need the same policy as Pi, but no extension scripts.
     static func tools(for agent: Agent, settings: AgentLaunchSettings, isAutomation: Bool,
@@ -150,7 +153,7 @@ public struct KestrelHarness: AgentHarness {
                                   instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
                                   socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
                                   promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads,
-                                  toolEnvironment: launch.toolEnvironment)
+                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp)
     }
 }
 

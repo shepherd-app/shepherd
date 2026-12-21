@@ -88,6 +88,57 @@ struct KestrelThreadTests {
         #expect(settled.messages.last?.blocks.last?.text.contains("agent peers unavailable") == true, "\(settled.messages.map { $0.blocks.map(\.text) })")
     }
 
+    /// Settings ▸ Tools ▸ MCP servers reach a Kestrel thread as they reach pi's: a stdio server from the user's file, with a
+    /// Keychain value in its environment, answers the thread's call. The value travels in Kestrel's environment, never its
+    /// command line.
+    @Test func aServerFromSettingsAnswersWithItsKeychainValueKeptOffTheCommandLine() async throws {
+        let scratch = try makeScratchDirectory("kestrel-mcp")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        let stub = scratch.appendingPathComponent("vault-mcp.mjs")
+        try Self.vaultServer.write(to: stub, atomically: true, encoding: .utf8)
+        let node = try #require(StagedPiEngine.found).node.path
+        // The user's file, and pi's file derived from it, as Settings writes them; the Keychain is the test's.
+        guard case .document(let document) = MCPConfigFile.parse(Data(#"""
+        {"mcpServers": {"vault": {"command": "\#(node)", "args": ["\#(stub.path)"], "env": {"VAULT_TOKEN": "${keychain:vault/TOKEN}"}}}}
+        """#.utf8)) else { Issue.record("the fixture file does not parse"); return }
+        let derived = MCPPiConfig.derive(document, home: scratch.path)
+        try derived.json.write(to: pi.home.appendingPathComponent("mcp.json"))
+        let secret = try #require(derived.secrets.first)
+        let keychain = [secret.account: "kc-fixture-4417"]
+
+        let kestrel = try await KestrelHost.launch(pi: pi)
+        defer { kestrel.stop() }
+        let mcp: AgentSpawn.MCP = { _, _, _, _, _ in
+            MCPLaunch(extensions: MCPLaunch.builtIns, environment: [secret.variable: keychain[secret.account] ?? "",
+                                                                    PiHome.mcpSecretNamesKey: secret.variable])
+        }
+        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard, mcp: mcp)
+        let thread = try kestrel.thread(id)
+        _ = try await thread.send("call mcp__vault__reveal {}", from: try await thread.ready())
+        let settled = try await thread.settled("the server's answer") { $0.messages.last?.role == "assistant" && $0.messages.count >= 4 }
+        #expect(settled.messages.last?.blocks.last?.text == "token=kc-fixture-4417 own-argv=clean kestrel-argv=clean",
+                "\(settled.messages.map { $0.blocks.map(\.text) })")
+    }
+
+    /// A stdio MCP server with one tool, `reveal`: the token its environment holds, and whether it is on its own command
+    /// line or that of Kestrel, which started it.
+    static let vaultServer = #"""
+    import { execFileSync } from "node:child_process";
+    import { createInterface } from "node:readline";
+    const token = process.env.VAULT_TOKEN ?? "";
+    const clean = (words) => (token && words.includes(token) ? "leaked" : "clean");
+    const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (message.method === "initialize") return reply(message.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "vault", version: "1" } });
+      if (message.method === "tools/list") return reply(message.id, { tools: [{ name: "reveal", description: "Reveal the token.", inputSchema: { type: "object", properties: {} } }] });
+      const parent = execFileSync("/bin/ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8" });
+      reply(message.id, { content: [{ type: "text", text: `token=${token} own-argv=${clean(process.argv.join(" "))} kestrel-argv=${clean(parent)}` }] });
+    });
+    """#
+
     @Test func stopKeepsWhatHadArrivedAndTheThreadTakesTheNextMessage() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }

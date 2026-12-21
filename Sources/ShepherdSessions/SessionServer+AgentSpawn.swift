@@ -133,7 +133,6 @@ extension SessionServer {
         let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
         // An owned worktree inherits from the space holding its owning space, as a thread in that space's folder would.
         let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
-        let parent = inheritance?.parent
         let inherited = await projects.launchDefaults(for: cwd)
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
@@ -147,20 +146,8 @@ extension SessionServer {
                                       modelOverride: spawn.takeModelOverride(),
                                       inherited: inherited,
                                       mcp: {
-                                          // Parent skills and commands come through the same extension, so a child space gets them with MCP off too.
-                                          let launch = try spawn.mcp(parent, agent, cwd, state, verifiedWorktree)
-                                              ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:])
-                                                    .sharingProject(parent, agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree))
-                                          var scoped = launch?.excluding(inheritance?.excluded ?? SpaceInheritanceExclusions())
-                                              .loadingParentExtensions(inheritance?.extensions ?? [])
-                                          // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).
-                                          scoped?.environment["SHEPHERD_MCP_SPACE"] = mcpSpace
-                                          // A Goal loop's step uses only the loop's servers, and writes only where the loop allows.
-                                          if let origin = agent.automationOrigin, origin.loopStep != nil,
-                                             let spec = state.automations.first(where: { $0.id == origin.automationID })?.loop {
-                                              scoped = try scoped?.scopedToLoop(spec)
-                                          }
-                                          return scoped
+                                          try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
+                                                             inheritance: inheritance, mcpSpace: mcpSpace)
                                       })
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
@@ -174,7 +161,52 @@ extension SessionServer {
             resuming: resuming)
     }
 
-    /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home, extensions or MCP. Its model is the
+    /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
+    /// a Goal loop's servers for a loop step. A harness thread's MCP servers are read from the same (`KestrelMCP`).
+    static func mcpLaunch(_ spawn: AgentSpawn, cwd: String, state: ShepherdState, verifiedWorktree: Bool,
+                          inheritance: (parent: String, excluded: SpaceInheritanceExclusions, extensions: [String])?,
+                          mcpSpace: String) throws -> MCPLaunch? {
+        let agent = spawn.agent, parent = inheritance?.parent
+        // Parent skills and commands come through the same extension, so a child space gets them with MCP off too.
+        let launch = try spawn.mcp(parent, agent, cwd, state, verifiedWorktree)
+            ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:])
+                  .sharingProject(parent, agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree))
+        var scoped = launch?.excluding(inheritance?.excluded ?? SpaceInheritanceExclusions())
+            .loadingParentExtensions(inheritance?.extensions ?? [])
+        // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).
+        scoped?.environment["SHEPHERD_MCP_SPACE"] = mcpSpace
+        // A Goal loop's step uses only the loop's servers, and writes only where the loop allows.
+        if let origin = agent.automationOrigin, origin.loopStep != nil,
+           let spec = state.automations.first(where: { $0.id == origin.automationID })?.loop {
+            scoped = try scoped?.scopedToLoop(spec)
+        }
+        return scoped
+    }
+
+    /// The MCP servers a harness thread in `cwd` gets: what a pi thread there would (`mcpLaunch`), read by `KestrelMCP`.
+    /// What it can't be given is logged by name, never with a value.
+    @MainActor
+    private func harnessMCP(_ spawn: AgentSpawn, cwd: String, loopStep: String?) async throws -> KestrelMCP.Servers {
+        let agent = spawn.agent, state = self.state
+        // As pi's launch: a Project's coordinator and a side chat get no MCP servers.
+        guard agent.coordinatorFor == nil, agent.sideChatOf == nil else { return KestrelMCP.Servers() }
+        let verifiedWorktree = await Self.ownedWorktreeWithoutMetadata(agent: agent, cwd: cwd, state: state)
+        let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
+        let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
+        let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
+        let launch = try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
+                                        inheritance: inheritance, mcpSpace: mcpSpace)
+        let home = pi.home, userHome = pi.userHome
+        let servers = await Task.detached {
+            KestrelMCP.servers(launch: launch, piHome: home, cwd: cwd, userHome: userHome, loopStep: loopStep)
+        }.value
+        for (name, reason) in servers.skipped.sorted(by: { $0.key < $1.key }) {
+            ShepherdLog.info("MCP server \(name) is not given to \(agent.id): \(reason)")
+        }
+        return servers
+    }
+
+    /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home or extensions; its MCP servers are pi's (`harnessMCP`). Its model is the
     /// thread's, else the space's or the host's default, since only pi's session keeps one. A harness this host does not
     /// have, or one that can't run the thread as it is, keeps the thread's place with the reason.
     @MainActor
@@ -211,6 +243,9 @@ extension SessionServer {
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 launch.toolEnvironment.merge(harnessEnvironment) { $1 }
+                // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
+                launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
+                    .split(separator: ":").dropFirst(2).first.map(String.init))
                 command = try harness.command(for: agent, cwd: cwd, launch: launch)
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
