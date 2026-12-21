@@ -1,0 +1,84 @@
+[
+ {
+  "id": "fizzbuzz",
+  "prompt": "Create fizzbuzz.py that prints the numbers 1 to 15, one per line, printing Fizz for multiples of 3, Buzz for multiples of 5 and FizzBuzz for multiples of both.",
+  "files": {},
+  "check": "printf '1\\n2\\nFizz\\n4\\nBuzz\\nFizz\\n7\\n8\\nFizz\\nBuzz\\n11\\nFizz\\n13\\n14\\nFizzBuzz\\n' > /tmp/kpbench-fizz.$$ && /usr/bin/python3 fizzbuzz.py | diff -q /tmp/kpbench-fizz.$$ -"
+ },
+ {
+  "id": "fix-add",
+  "prompt": "calc.py's add function returns the wrong result. Fix it without changing its signature.",
+  "files": {
+   "calc.py": "def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n"
+  },
+  "check": "/usr/bin/python3 -c 'import calc; assert calc.add(2, 3) == 5 and calc.add(-1, 1) == 0 and calc.mul(3, 4) == 12'"
+ },
+ {
+  "id": "rename",
+  "prompt": "Rename the function get_val to get_value everywhere in this folder, keeping main.py working.",
+  "files": {
+   "utils.py": "def get_val(d, key):\n    return d.get(key, 0)\n",
+   "main.py": "from utils import get_val\n\nprint(get_val({'a': 1}, 'a'))\n"
+  },
+  "check": "! grep -rqw get_val --include=*.py . && /usr/bin/python3 main.py | grep -qx 1"
+ },
+ {
+  "id": "palindrome",
+  "prompt": "Implement is_palindrome in strings_util.py so that test_strings_util.py passes. Ignore case and non-alphanumeric characters.",
+  "files": {
+   "strings_util.py": "def is_palindrome(text):\n    raise NotImplementedError\n",
+   "test_strings_util.py": "from strings_util import is_palindrome\n\nassert is_palindrome('A man, a plan, a canal: Panama')\nassert is_palindrome('')\nassert not is_palindrome('hello')\nassert is_palindrome('No lemon, no melon')\nprint('passed')\n"
+  },
+  "check": "/usr/bin/python3 test_strings_util.py"
+ },
+ {
+  "id": "json-port",
+  "prompt": "In config.json, change port to 8080. Keep every other setting as it is.",
+  "files": {
+   "config.json": "{\n  \"host\": \"localhost\",\n  \"port\": 3000,\n  \"debug\": true,\n  \"workers\": 4\n}\n"
+  },
+  "check": "/usr/bin/python3 -c 'import json; d=json.load(open(\"config.json\")); assert d == {\"host\": \"localhost\", \"port\": 8080, \"debug\": True, \"workers\": 4}'"
+ },
+ {
+  "id": "count-lines",
+  "prompt": "Count the lines in data.txt and write just that number to count.txt.",
+  "files": {
+   "data.txt": "record 0\nrecord 1\nrecord 2\nrecord 3\nrecord 4\nrecord 5\nrecord 6\nrecord 7\nrecord 8\nrecord 9\nrecord 10\nrecord 11\nrecord 12\nrecord 13\nrecord 14\nrecord 15\nrecord 16\nrecord 17\nrecord 18\nrecord 19\nrecord 20\nrecord 21\nrecord 22\nrecord 23\nrecord 24\nrecord 25\nrecord 26\nrecord 27\nrecord 28\nrecord 29\nrecord 30\nrecord 31\nrecord 32\nrecord 33\nrecord 34\nrecord 35\nrecord 36\nrecord 37\nrecord 38\nrecord 39\nrecord 40\nrecord 41\nrecord 42\nrecord 43\nrecord 44\nrecord 45\nrecord 46\nrecord 47\nrecord 48\nrecord 49\nrecord 50\nrecord 51\nrecord 52\nrecord 53\nrecord 54\nrecord 55\nrecord 56\nrecord 57\nrecord 58\nrecord 59\nrecord 60\nrecord 61\nrecord 62\nrecord 63\nrecord 64\nrecord 65\nrecord 66\nrecord 67\nrecord 68\nrecord 69\nrecord 70\nrecord 71\nrecord 72\nrecord 73\nrecord 74\nrecord 75\nrecord 76\nrecord 77\nrecord 78\nrecord 79\nrecord 80\nrecord 81\nrecord 82\nrecord 83\nrecord 84\nrecord 85\nrecord 86\nrecord 87\nrecord 88\nrecord 89\nrecord 90\nrecord 91\nrecord 92\nrecord 93\nrecord 94\nrecord 95\nrecord 96\nrecord 97\nrecord 98\nrecord 99\nrecord 100\nrecord 101\nrecord 102\nrecord 103\nrecord 104\nrecord 105\nrecord 106\nrecord 107\nrecord 108\nrecord 109\nrecord 110\nrecord 111\nrecord 112\nrecord 113\nrecord 114\nrecord 115\nrecord 116\nrecord 117\nrecord 118\nrecord 119\nrecord 120\nrecord 121\nrecord 122\nrecord 123\nrecord 124\nrecord 125\nrecord 126\nrecord 127\nrecord 128\nrecord 129\nrecord 130\nrecord 131\nrecord 132\nrecord 133\nrecord 134\nrecord 135\nrecord 136\n"
+  },
+  "check": "test \"$(tr -d ' \\n' < count.txt)\" = 137"
+ },
+ {
+  "id": "sort-names",
+  "prompt": "Write the names in names.txt to sorted.txt in alphabetical order, one per line.",
+  "files": {
+   "names.txt": "Mara\nCyrus\nInez\nBoris\nAda\nTheo\nLena\nOtto\n"
+  },
+  "check": "printf 'Ada\\nBoris\\nCyrus\\nInez\\nLena\\nMara\\nOtto\\nTheo\\n' | diff -q - sorted.txt"
+ },
+ {
+  "id": "greet-script",
+  "prompt": "Create an executable shell script greet.sh that takes a name as its first argument and prints Hello, <name>!",
+  "files": {},
+  "check": "test -x greet.sh && test \"$(./greet.sh Ada)\" = 'Hello, Ada!'"
+ },
+ {
+  "id": "unused-import",
+  "prompt": "Remove the unused imports from report.py without changing what it prints.",
+  "files": {
+   "report.py": "import os\nimport sys\nimport json\nimport re\n\n\ndef summary(items):\n    return json.dumps({'count': len(items)})\n\n\nprint(summary([1, 2, 3]))\n"
+  },
+  "check": "! grep -Eq '^import (os|sys|re)$' report.py && grep -q '^import json' report.py && test \"$(/usr/bin/python3 report.py)\" = '{\"count\": 3}'"
+ },
+ {
+  "id": "find-class",
+  "prompt": "Find which file in this folder defines the class Router and write just that file's name (for example x.py) to answer.txt.",
+  "files": {
+   "app.py": "from net import Client\n\nclient = Client()\n",
+   "net.py": "class Client:\n    pass\n\n\nclass Server:\n    pass\n",
+   "routing.py": "import re\n\n\nclass Route:\n    pass\n\n\nclass Router:\n    def __init__(self):\n        self.routes = []\n",
+   "models.py": "class User:\n    pass\n",
+   "views.py": "def index():\n    return 'Router is used elsewhere'\n"
+  },
+  "check": "test \"$(tr -d ' \\n' < answer.txt)\" = routing.py"
+ }
+]

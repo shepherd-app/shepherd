@@ -1382,6 +1382,13 @@ public final class SessionServer: @unchecked Sendable {
     var beforeOffQueueDecode: (() -> Void)?
     /// Tests only: handed to every RPC session this server creates afterwards (`RPCSession.dropsSignal`).
     var dropsSignal: ((pid_t, Int32) -> Bool)?
+    /// Tests only (the harness benchmark, `scripts/bench`): told of each RPC engine this server starts afterwards, and on
+    /// its session queue of each event the engine sends, when it arrived and when the thread's state had taken it.
+    var rpcProbe: RPCProbe?
+    struct RPCProbe {
+        var launched: (SessionID, pid_t, CreateSessionParams) -> Void
+        var event: (SessionID, RPCEvent, ContinuousClock.Instant, ContinuousClock.Instant) -> Void
+    }
     /// Tests only: what this host tells a remote client it can do, to stand in for an older host.
     /// Set before a client connects.
     var advertisedCapabilities = RemoteProtocol.capabilities
@@ -11168,6 +11175,8 @@ public final class SessionServer: @unchecked Sendable {
             let sid = session.id
             session.beforeOffQueueDecode = beforeOffQueueDecode
             session.dropsSignal = dropsSignal
+            let probe = rpcProbe
+            probe?.launched(sid, session.processIdentifier, launch)
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
             thread.projectInputMark = inputMark
             thread.stallBound = threadStallBound
@@ -11317,6 +11326,8 @@ public final class SessionServer: @unchecked Sendable {
                 })
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
+                let arrived = probe == nil ? nil : ContinuousClock.now
+                defer { if let probe, let arrived { probe.event(sid, event, arrived, .now) } }
                 switch event {
                 case .toolRequest(let id, let name, let arguments):
                     thread?.hostTools?.call(id: id, name: name, arguments: arguments)
