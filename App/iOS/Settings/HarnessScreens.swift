@@ -6,11 +6,13 @@ import ShepherdRemote
 // Settings ▸ Harnesses on iPhone, iPad and iPhone Duo (HarnessRailPhone, HarnessRailPhoneKestrel and the Mac's Pi and Kestrel
 // pages): one page per harness, each with its switch (`harnesses.v1`), then the accounts that harness runs on. Pi's are the host's
 // providers (`hostInventory.v1`); Kestrel's are its own store (`harnessAccounts.v1`), so signing in to one never signs in to the other.
-// A host that predates `harnesses.v1` has no Harnesses group: its providers stay on Models, as they were.
+// A host that predates `harnesses.v1` keeps providers on Models but can still offer Pi's instruction file.
 
 extension SettingsStore {
     /// Some host offers harnesses (`harnesses.v1`), connected or not: the list shows Harnesses, and Models leaves the providers to Pi.
     var showsHarnesses: Bool { hosts.contains { $0.supports(.harnesses) } }
+
+    var showsPi: Bool { showsHarnesses || hosts.contains { $0.supports(.instructions) } }
 
     /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
     /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
@@ -34,6 +36,7 @@ struct PiScreen: View {
         ScrollViewReader { proxy in
             SettingsPageScaffold("Pi", store: store) {
                 HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
+                InstructionsFileSection(store: store, file: .appendSystem)
                 if store.harnessLayout {
                     ProviderSections(store: store, onPi: true) {
                         // Providers come from extensions, further down this page.
@@ -41,7 +44,7 @@ struct PiScreen: View {
                     }
                     PiExtensionSections(store: store).id(Self.extensionsID)
                     PiEngineSections(store: store)
-                } else {
+                } else if store.showsHarnesses {
                     // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
                     ProviderSections(store: store)
                 }

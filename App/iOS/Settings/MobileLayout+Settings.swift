@@ -102,10 +102,6 @@ extension MobileLayout {
     /// The iPad page's sides, and between its blocks.
     static let instructionsPadSides: CGFloat = 20
     static let instructionsPadSpacing: CGFloat = SH.Space.xl
-    /// The files as tabs: 22pt apart, names in mono 13, a 2pt underline.
-    static let instructionsTabSpacing: CGFloat = 22
-    static let instructionsTabTextSize: CGFloat = 13
-    static let instructionsTabUnderline: CGFloat = 2
     /// History's popover.
     static let instructionsHistoryWidth: CGFloat = 360
     static let instructionsHistoryMaxHeight: CGFloat = 440
