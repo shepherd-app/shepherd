@@ -237,7 +237,8 @@ enum ClientStateChecks {
         }
         check(settings.defaultsValue == HostSettingsPresentation.defaultsValue(value)
               && settings.extensionsValue == HostSettingsPresentation.extensionsValue(value)
-              && settings.agentVersion == HostSettingsPresentation.agentVersion(value),
+              && settings.agentVersion == (settings.showsHarnesses ? nil : HostSettingsPresentation.agentVersion(value))
+              && settings.listFootVersion(page: .pi) == HostSettingsPresentation.agentVersion(value, namingPi: true),
               "Settings and More summaries follow the host the phone reads")
     }
 

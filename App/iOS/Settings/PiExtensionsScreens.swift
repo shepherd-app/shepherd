@@ -3,10 +3,10 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-// Settings ▸ Tools ▸ Extensions on the iPhone and the iPad: the pi extensions in the host's pi home
-// (`hostExtensions.v1`), as the Mac's Settings ▸ Tools ▸ Extensions lists them. Each has its switch
+// Settings ▸ Pi ▸ Extensions on the iPhone and the iPad (Tools on a host that predates `harnesses.v1`): the pi extensions
+// in the host's pi home (`hostExtensions.v1`), as the Mac's Settings ▸ Pi ▸ Extensions lists them. Each has its switch
 // and Remove; one is added from a Git repository the host clones (no file picking here). A provider
-// one registers appears in Models ▸ Sign-in, which reads again after each change.
+// one registers appears in Pi's Subscriptions, which read again after each change.
 
 /// The host's extensions with their switches, and Add from a Git repository. Draws nothing for a
 /// host that doesn't serve them.
@@ -70,7 +70,7 @@ struct PiExtensionSections: View {
                         .disabled(busy)
                     if busy { SHBusyLabel("Adding…") }
                 }
-                SettingsFootnote("Extensions run with your account’s access on \(host.name). Providers they add appear in Models ▸ Sign-in; agents load them when they start or on /reload.")
+                SettingsFootnote("Extensions run with your account’s access on \(host.name). Agents load them when they start or on /reload.")
             }
             .task(id: Load(host: host.id, generation: store.refreshes)) { await config.refresh(.extensions, on: host) }
             .alert("Add from a Git repository", isPresented: Binding(get: { store.addingExtension }, set: { store.addingExtension = $0 })) {

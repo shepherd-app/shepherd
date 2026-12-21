@@ -168,6 +168,12 @@ extension FixtureData {
                 HostSettings.BundledExtension(id: "review", name: "Diff review tool", on: true),
                 HostSettings.BundledExtension(id: "nativeSubagents", name: "Native subagents", on: false),
                 HostSettings.BundledExtension(id: "subagents", name: "Subagent display", on: true),
+                HostSettings.BundledExtension(id: "mcp", name: "MCP servers", on: true),
+                HostSettings.BundledExtension(id: "browser", name: "Browser tools", on: true),
+                HostSettings.BundledExtension(id: "usage", name: "Subscription usage", on: true),
+                HostSettings.BundledExtension(id: "context", name: "Trim old tool output from the model's context", on: true),
+                HostSettings.BundledExtension(id: "deferTools", name: "Defer rarely used tools", on: true),
+                HostSettings.BundledExtension(id: "codemode", name: "Codemode", on: true),
             ],
             installedExtensions: ["npm:@example/pi-tools@1.0.0", "~/pi/checks.ts"],
             updatePiDaily: true

@@ -73,7 +73,7 @@ private struct SettingsList: View {
         let designs = MobileDesigns.of(hosts).model
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
-        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses)
+        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout)
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {
@@ -81,7 +81,7 @@ private struct SettingsList: View {
                 if !pad { SettingsHeading("Settings") }
                 SettingsSearchCapsule(placeholder: "Search settings", text: $selection.searchQuery, focus: $searching)
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    SettingsSearchResults(hits: hits, pad: pad, selection: selection) { page, row in
+                    SettingsSearchResults(hits: hits, harnesses: store.settings?.harnesses ?? [], pad: pad, selection: selection) { page, row in
                         if pad { selection.select(page, row: row) } else { navigator.open(.settings(page.route)) }
                     }
                 } else {

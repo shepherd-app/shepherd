@@ -30,6 +30,9 @@ struct HooksScreen: View {
                 if let page = state?.page { store.hookEditor = ClientHookEditor(adding: page.snapshot) }
             }
         } content: {
+            if let gap = HarnessSupport.note(.hooks, among: store.settings?.harnesses ?? []) {
+                SettingsFootnote(gap)
+            }
             if inColumn {
                 HStack(spacing: SH.Space.l) {
                     HookSegments(selection: $selection.hooksSources, options: [(false, "Hooks"), (true, "Sources")], label: "Show", pad: true)

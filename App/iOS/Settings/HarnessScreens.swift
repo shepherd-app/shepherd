@@ -12,6 +12,10 @@ extension SettingsStore {
     /// Some host offers harnesses (`harnesses.v1`), connected or not: the list shows Harnesses, and Models leaves the providers to Pi.
     var showsHarnesses: Bool { hosts.contains { $0.supports(.harnesses) } }
 
+    /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
+    /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
+    var harnessLayout: Bool { settingsHost.map { $0.supports(.harnesses) } ?? showsHarnesses }
+
     /// The settings host's own entry for a harness, once its settings are read.
     func harness(_ id: String) -> HostSettings.Harness? { settings?.harnesses.first { $0.id == id } }
 
@@ -19,15 +23,29 @@ extension SettingsStore {
     func harnessValue(_ id: String) -> String? { harness(id).map { $0.on ? "On" : "Off" } }
 }
 
-/// Settings ▸ Pi: its switch, then the host's providers, keys and custom providers.
+/// Settings ▸ Pi (SplitPhonePi): everything that is pi's own. Its switch, the host's providers, keys and custom providers
+/// (Subscription usage ends Subscriptions), its extensions, its / menu, context and tools, and its native subagents.
 struct PiScreen: View {
     @Environment(MobileHosts.self) private var hosts
+    static let extensionsID = "settings.pi.extensions"
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        SettingsPageScaffold("Pi", store: store) {
-            HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
-            ProviderSections(store: store)
+        ScrollViewReader { proxy in
+            SettingsPageScaffold("Pi", store: store) {
+                HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
+                if store.harnessLayout {
+                    ProviderSections(store: store, onPi: true) {
+                        // Providers come from extensions, further down this page.
+                        withSHAnimation(.scroll) { proxy.scrollTo(Self.extensionsID, anchor: .top) }
+                    }
+                    PiExtensionSections(store: store).id(Self.extensionsID)
+                    PiEngineSections(store: store)
+                } else {
+                    // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
+                    ProviderSections(store: store)
+                }
+            }
         }
     }
 }
@@ -41,6 +59,9 @@ struct KestrelScreen: View {
         SettingsPageScaffold("Kestrel", store: store) {
             HarnessSwitchSection(store: store, harness: "kestrel", name: "Kestrel")
             KestrelAccountSections(store: store)
+            if let kestrel = store.harness("kestrel"), let footnote = HarnessSupport.pageFootnote(harness: kestrel) {
+                SettingsFootnote(footnote)
+            }
         }
     }
 }

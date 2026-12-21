@@ -352,8 +352,12 @@ struct SubagentProfileScreen: View {
 }
 
 /// Settings ▸ Pi, after its switch (Models on a host that predates `harnesses.v1`): each provider of the host's pi and whether it is signed in; never a value.
+/// On Pi, Subscription usage ends Subscriptions and Add a provider scrolls to Pi's Extensions.
 struct ProviderSections: View {
     let store: SettingsStore
+    var onPi = false
+    /// Scrolls to Pi's Extensions; nil opens Tools, where a host that predates `harnesses.v1` keeps them.
+    var addProvider: (() -> Void)? = nil
     @Environment(MobileNavigator.self) private var navigator
     @State private var keyFor: String?
     /// The key form adds a key beside the saved one (Add key) rather than replacing it.
@@ -419,6 +423,7 @@ struct ProviderSections: View {
                                         }
                                     }
                                 }
+                                if onPi, badge == "Subscription" { PiUsageRow(store: store) }
                             }
                         }
                     }
@@ -441,8 +446,8 @@ struct ProviderSections: View {
                             .buttonStyle(.settingsPill)
                         }
                         if config.servesExtensions(host) {
-                            // Providers come from extensions, added in Settings ▸ Tools.
-                            Button("Add a provider") { navigator.open(.settings(.tools)) }
+                            // Providers come from extensions: Pi's, or Tools' on a host that predates harnesses.
+                            Button("Add a provider") { if let addProvider { addProvider() } else { navigator.open(.settings(.tools)) } }
                                 .buttonStyle(.settingsLink)
                         }
                     }

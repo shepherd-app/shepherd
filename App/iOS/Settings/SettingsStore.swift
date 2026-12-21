@@ -184,12 +184,14 @@ final class SettingsStore {
         FleetDeviceList.trail(fleetRows).map(SettingsRow.Trailing.value) ?? .none
     }
 
-    /// About's agent: "agent 0.87.1", from the settings host.
-    var agentVersion: String? { HostSettingsPresentation.agentVersion(settings) }
+    /// About's agent: "agent 0.87.1", from the settings host; nil where a host offers harnesses, whose pages each show their own.
+    var agentVersion: String? { showsHarnesses ? nil : HostSettingsPresentation.agentVersion(settings) }
 
-    /// The iPad list's foot names the program beside Pi and Models ("pi 0.87.1"), where the Mac keeps Shepherd's pi.
+    /// The iPad list's foot names pi beside Pi ("pi 0.87.1"; beside Models too on a host that predates harnesses), where the Mac
+    /// keeps Shepherd's pi; elsewhere, where a host offers harnesses, no harness's version.
     func listFootVersion(page: SettingsPage) -> String? {
-        HostSettingsPresentation.agentVersion(settings, namingPi: page == .models || page == .pi)
+        if showsHarnesses { return page == .pi ? HostSettingsPresentation.agentVersion(settings, namingPi: true) : nil }
+        return HostSettingsPresentation.agentVersion(settings, namingPi: page == .models || page == .pi)
     }
 
     /// The app's host (its thread lists, its models), for a Settings host.

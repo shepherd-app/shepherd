@@ -196,20 +196,30 @@ private struct SpaceOverview: View {
                     }
                     .tint(Color.sh.textSecondary)
                 }
-                if let settings = files[.pi] {
-                    SettingsSection("Pi settings") { SpaceFileLinks(files: settings, model: model) }
-                }
-                SettingsSection("Skills and extensions") {
+                // SplitSpace: what every harness's threads in the space use, then what only pi's read.
+                SettingsSection("Skills and tools") {
                     SettingsCard {
                         sectionLink(.skills, count: files[.skills]?.count ?? 0)
-                        sectionLink(.extensions, count: files[.extensions]?.count ?? 0)
+                        if model.canManageResources { sectionLink(.prompts) }
                         sectionLink(.mcp, count: model.context?.mcpServers)
+                        if model.canManageResources { sectionLink(.agents, gap: .subagentProfiles) }
                     }
                 }
-                if model.canManageResources {
-                    SettingsSection("More resources") {
-                        SettingsCard { sectionLink(.prompts); sectionLink(.agents) }
+                SettingsSection("Pi") {
+                    SettingsCard {
+                        ForEach(files[.pi] ?? [], id: \.path) { file in
+                            NavigationLink {
+                                SpaceFileScreen(file: file.path, model: model)
+                                    .environment(\.spaceSettingsConnection, connection)
+                            } label: {
+                                SettingsNavRow("Settings", note: file.exists ? file.path : "\(file.path) · Not created", value: "Edit")
+                            }
+                            .buttonStyle(.shRow(radius: 0))
+                            .disabled(model.busy)
+                        }
+                        sectionLink(.extensions, count: files[.extensions]?.count ?? 0)
                     }
+                    SettingsFootnote("Only Pi threads in this space read these.")
                 }
             } else if model.busy {
                 SHBusyLabel("Loading…").frame(maxWidth: .infinity)
@@ -218,12 +228,19 @@ private struct SpaceOverview: View {
         .refreshable { if connection?.host?.isConnected == true { await model.load() } }
     }
 
-    private func sectionLink(_ section: SpaceConfigurationSection, count: Int? = nil) -> some View {
+    /// The space's host's harnesses, for what one that is on doesn't run yet.
+    private var harnesses: [HostSettings.Harness] {
+        guard let connection, let host = connection.host else { return [] }
+        return connection.store.hostSettings.settings(of: host)?.harnesses ?? []
+    }
+
+    private func sectionLink(_ section: SpaceConfigurationSection, count: Int? = nil, gap: HarnessFeature? = nil) -> some View {
         NavigationLink {
             SpaceSectionScreen(model: model, name: name, section: section)
                 .environment(\.spaceSettingsConnection, connection)
         } label: {
-            SettingsNavRow(section.title, note: count.map { $0 == 0 ? "None" : "\($0) in this space" })
+            SettingsNavRow(section.title, note: count.map { $0 == 0 ? "None" : "\($0) in this space" },
+                           value: gap.flatMap { HarnessSupport.note($0, among: harnesses) })
         }
         .buttonStyle(.shRow(radius: 0))
         .disabled(model.busy)
