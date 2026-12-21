@@ -48,6 +48,8 @@ final class RPCSession: @unchecked Sendable {
     /// (`SHEPHERD_AGENT_ID`), and the server knows the pi speaks for it before any pane holds it
     /// (`SessionServer.isPiProcess`).
     let launchAgentID: AgentID?
+    /// The host's launch choice, never a model supplied by an extension request.
+    let textGenerationModel: String?
     let hasGoalController: Bool
     private(set) var exitCode: Int32?
     /// The signal that ended pi; nil for an exit with a code, and while it runs.
@@ -192,6 +194,7 @@ final class RPCSession: @unchecked Sendable {
         self.workBudget = workBudget
         self.cwd = params.cwd
         self.launchAgentID = params.env?["SHEPHERD_AGENT_ID"].map { AgentID(rawValue: $0) }
+        self.textGenerationModel = params.env?["SHEPHERD_TEXT_GENERATION_MODELS"]
         self.hasGoalController = params.env?[GoalExtension.environmentKey] == "1"
         guard !params.command.isEmpty else { throw SpawnError(message: "rpc session needs a command") }
         let argv = params.command

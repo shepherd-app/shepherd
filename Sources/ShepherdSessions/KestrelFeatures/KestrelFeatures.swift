@@ -367,8 +367,8 @@ final class KestrelFeatures {
     }
 
     /// One reply from the thread's model outside the conversation (`complete`); nil when it has none.
-    func complete(prompt: String, systemPrompt: String, model: String?, tools: [RPCHostTool] = [],
-                  timeout: TimeInterval = 60, completion: @escaping (JSONValue?) -> Void) {
+    static func complete(session: RPCSession?, prompt: String, systemPrompt: String, model: String?, tools: [RPCHostTool] = [],
+                         timeout: TimeInterval = 60, completion: @escaping (JSONValue?) -> Void) {
         guard let session else { completion(nil); return }
         var fields: [String: JSONValue] = ["prompt": .string(prompt), "systemPrompt": .string(systemPrompt)]
         if let model { fields["model"] = .string(model) }

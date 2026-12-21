@@ -17,7 +17,7 @@ struct ExtensionMessageTests {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
              .helloChildren, .stopBashProcesses, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
-             .sendPaneInput, .readPane, .requestReview, .app, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
+             .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
              .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 91
+    static let caseCount = 92
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -92,6 +92,7 @@ struct ExtensionMessageTests {
         .app(id: 11, agentID: agent, action: .logs, name: "Web app", lines: 40),
         .app(id: 12, agentID: agent, action: .save, name: "Web app", lines: nil,
              edit: AppToolEdit(rename: "Web", command: "pnpm dev", folder: "web", opens: .browser, address: "http://localhost:5173", quickAction: true)),
+        .generateTitle(id: 15, agentID: agent, prompt: "Fix the badge"),
         .listAgents(id: 16, agentID: agent),
         .listAgents(id: 17, agentID: agent, details: true),
         .peerMessageReceived(agentID: agent, deliveryID: 42),
@@ -482,7 +483,7 @@ struct ExtensionReplyTests {
 
     static func caseName(_ reply: ExtensionReply) -> String {
         switch reply {
-        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .appResult, .loopResult, .automations,
+        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .generatedTitle, .appResult, .loopResult, .automations,
              .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
@@ -490,7 +491,7 @@ struct ExtensionReplyTests {
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 50
+    static let caseCount = 51
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -546,6 +547,7 @@ struct ExtensionReplyTests {
         .panes(id: 3, panes: [pane]),
         .paneOpened(id: 4, pane: pane),
         .paneContent(id: 5, paneID: pane.id, lines: ["$ npm run dev", "listening on :3000"]),
+        .generatedTitle(id: 6, text: "Fix sidebar badge"),
         .reviewResult(id: 7, text: "Looks good.\n\nSummary: ready to merge."),
         .appResult(id: 8, text: "Apps in payments:\n- Web app: running · port 3000"),
         .loopResult(id: 150, text: "Recorded 1 suggestion; Solutions starts from the top one. You can stop here."),

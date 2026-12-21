@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import Testing
 @testable import ShepherdSessions
@@ -102,6 +103,36 @@ struct PiLaunchTests {
         #expect(row.line.argv == ["/bin/zsh", "-l", "-c", row.script] + row.positional)
     }
 
+    @Test(arguments: ["", "pi:anthropic/mini", "anthropic/mini", "kestrel:anthropic/mini", "kestrel:openai/mini"])
+    func kestrelTitlesUseTheThreadOnlyForAutomaticOrTheirOwnProvider(_ setting: String) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_MODEL": "anthropic/large", "SHEPHERD_TEXT_GENERATION_MODELS": setting,
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        let namer = try #require(features.namer)
+        var external: TextGeneration?
+        namer.generateExternal = { choice, _, finish in external = choice; finish(nil) }
+        namer.opening("Fix a badge")
+        if setting.isEmpty || setting == "kestrel:anthropic/mini" {
+            #expect(external == nil)
+        } else {
+            let picked = try #require(external)
+            #expect(picked.engine == (setting.hasPrefix("kestrel:") ? .kestrel : .pi))
+            #expect(picked.model == (setting.hasPrefix("kestrel:") ? "openai/mini" : "anthropic/mini"))
+        }
+    }
+
     /// A draft runs on the text generation model from Settings; Automatic takes the first of the
     /// environment's list (the namer's), else Haiku. The picked model is the one on the line.
+    @Test func textGenerationSelection() throws {
+        let env = ["SHEPHERD_TEXT_GENERATION_MODELS": "cheap/mini,other/model"]
+        #expect(TextGeneration("") == nil)
+        #expect(LoginShell.draftModel("", environment: [:]) == "anthropic/claude-haiku-4-5")
+        #expect(LoginShell.draftModel("", environment: env) == "cheap/mini")
+        for setting in ["pi:provider/vendor/model:free", "provider/vendor/model:free"] {
+            let choice = try #require(TextGeneration(LoginShell.draftModel(setting, environment: env)))
+            #expect(choice.engine == .pi && choice.model == "provider/vendor/model:free")
+        }
+        let native = try #require(TextGeneration("kestrel:openai-codex/mini"))
+        #expect(native.engine == .kestrel && native.model == "openai-codex/mini")
+    }
 }
