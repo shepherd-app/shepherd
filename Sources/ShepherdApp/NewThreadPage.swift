@@ -518,7 +518,8 @@ struct NewThreadPage: View {
                                   menu = nil
                                   vm.openHarnessSettings(engine, hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
                               }, close: { menu = nil; composing = true })
-                    .equatable()
+                    // The rail can change during insertion. Comparing the same mutable
+                    // picker reference can replay the opening tab when the animation ends.
                     .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }
         }
