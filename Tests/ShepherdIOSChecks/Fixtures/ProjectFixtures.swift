@@ -25,7 +25,7 @@ enum ProjectFixtures {
         func picker(_ task: ProjectTaskID?) -> FixtureScreen {
             var owner = ProjectFixtureBackend(picker: true).host
             owner.newThreadModels = owner.models + ["kestrel:openai/gpt-5"]
-            owner.contexts = ["anthropic/claude-opus": "200K", "openai/gpt-5": "400K"]
+            owner.contexts = ["anthropic/claude-opus": "200K", "openai/gpt-5": "400K", "kestrel:openai/gpt-5": "400K"]
             let route = task.map { ProjectsRoute.task(ref, $0) } ?? .project(ref)
             return FixtureScreen(name: task == nil ? "project-picker" : "project-worker-picker", hosts: [owner], tab: .projects, prepare: { app in
                 SidebarAutomationsCheck.enableAccessibility()
@@ -37,8 +37,9 @@ enum ProjectFixtures {
                     MobileHarnessPicker.active?.loading == false
                 }
                 let picker = MobileHarnessPicker.active
-                check(picker?.picker?.tabs == [.recent, .harness(.pi)], "Projects only offer the owner's own harness")
-                check(picker?.sections.flatMap(\.rows).first(where: \.isCurrent)?.id == "anthropic/claude-opus", "Project picker checks its own model")
+                check(picker?.picker?.tabs == [.recent, .harness(.pi), .harness(.kestrel)], "Projects offer every enabled harness")
+                let current = task == nil ? "anthropic/claude-opus" : "kestrel:openai/gpt-5"
+                check(picker?.sections.flatMap(\.rows).first(where: \.isCurrent)?.id == current, "Project picker checks its own model")
             })
         }
         return [
@@ -286,6 +287,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                     var worker = Agent(id: id, name: task.title, spaceID: FixtureData.shepherdSpace.id,
                                        tabID: TabID(), status: .blocked)
                     worker.projectWorkerFor = project.id
+                    if picker { worker.engine = .kestrel }
                     state.agents.append(worker)
                 }
             }
@@ -425,6 +427,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
             ] + wakeups)
             if picker, worker {
                 snapshot = FixtureData.snapshot([FixtureData.user("w1", "Check the release target.")])
+                snapshot.model = "openai/gpt-5"
                 snapshot.supportedActions += ["setModel", "setThinking", "setServiceTier"]
                 snapshot.serviceTiers = ["standard", "fast"]
             }

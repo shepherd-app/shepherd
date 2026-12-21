@@ -276,7 +276,7 @@ struct ThreadComposer: View {
     }
 
     private func modelPicker(_ style: ThreadModelPicker.Style, store: NativeThreadStore, state: ComposerState, host: MobileHost?, live: Bool) -> some View {
-        ThreadModelPicker(style: style, host: host, store: store, state: state, engine: hosts.agent(ref)?.engine ?? .pi,
+        ThreadModelPicker(style: style, host: host, store: store, state: state, engine: project?.engine ?? hosts.agent(ref)?.engine ?? .pi,
                           project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings)
     }
 
@@ -352,7 +352,7 @@ struct ThreadComposer: View {
             if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: conversation?.model.map { $0.modelID(store) ?? "Default model" } ?? store.model,
+                ModelChip(model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true

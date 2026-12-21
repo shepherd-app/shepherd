@@ -4,8 +4,8 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
-/// New thread's picker (PickerPhone, PickerIPad), from a composer's model chip. An ordinary thread can switch harnesses.
-/// A Project conversation or worker keeps its owner's catalog and actions, with the same search, Recent and pinned settings.
+/// New thread's picker (PickerPhone, PickerIPad), from a composer's model chip. Project conversations
+/// and workers switch harnesses like ordinary threads. Only Orchestrator leads have a separate catalog.
 struct ThreadModelPicker: View {
     enum Style { case sheet, popover }
 
@@ -47,9 +47,8 @@ struct ThreadModelPicker: View {
     }
 
     private var current: String? {
-        if let conversation { return conversation.modelID(store) }
-        guard let model = store.model, !model.isEmpty else { return nil }
-        return project == nil ? engine.qualified(model) : model
+        if let conversation { return conversation.modelID(store, engine: engine) }
+        return ProjectConversationModel.liveModel(store, engine: engine)
     }
 
     private var canChangeModel: Bool {
@@ -59,8 +58,8 @@ struct ThreadModelPicker: View {
     }
 
     private var levels: [NativeThinkingLevel] {
-        if let conversation { return conversation.levels(store, listing: listing, allLevels: allLevels) }
-        let offered = NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions, model: store.model,
+        if let conversation { return conversation.levels(store, engine: engine, listing: listing, allLevels: allLevels) }
+        let offered = NativeThinkingLevel.offered(thinking: store.thinking, supportedActions: store.supportedActions, model: current,
                                                   listing: listing ?? state.models, levels: store.thinkingLevels)
         return offered ? store.thinkingLevels : []
     }
@@ -90,11 +89,9 @@ struct ThreadModelPicker: View {
     private func choose(_ id: String) {
         guard canChangeModel, let listing, listing.models.contains(id) else { return }
         close()
-        if let conversation {
-            Task { await conversation.pickModel(id, store: store, listing: listing, allLevels: allLevels) }
-        } else {
-            let change = project == nil ? HarnessModelPicker.threadModelChange(for: id, on: engine) : id
-            Task { [store] in await store.setModel(change) }
+        Task {
+            await ProjectConversationModel.pickModel(id, conversation: conversation, store: store, engine: engine,
+                                                     listing: listing, allLevels: allLevels)
         }
     }
 
@@ -128,9 +125,8 @@ struct ThreadModelPicker: View {
 
     private func adopt(_ source: ModelListing) {
         failure = nil
-        let listing = project == nil ? source.everyHarness : source
+        let (listing, next) = ProjectConversationModel.picker(source, lead: conversation?.lead)
         self.listing = listing
-        let next = project == nil ? HarnessModelPicker(listing: listing) : ProjectConversationModel.picker(listing)
         if next != models { models = next }
     }
 }
