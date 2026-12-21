@@ -141,6 +141,28 @@ struct KestrelDesignAgentTests {
         #expect(words.hasPrefix("Not offered:") && words.contains("board_render") && !words.contains("canvas_update"), "\(words)")
     }
 
+    /// A Kestrel helper whose model can't view images gets a rendered board's words without the picture, and pi's note on
+    /// why, as a pi helper's bridge does for its own model (`pictureForModel`): Kestrel's model list says which can't.
+    @Test func aKestrelHelperWhoseModelCantViewImagesGetsTheWordsAlone() async throws {
+        let kestrel = try await KestrelHost.launch(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true},"#
+                                                   + #"{"provider":"fixture","id":"plain","images":false}]}"#)
+        defer { kestrel.stop() }
+        Self.render(kestrel)
+        try Self.drafter(kestrel.host.server.pi.files.sharedSubagents)
+        var settings = AgentLaunchSettings()
+        settings.nativeSubagents = true
+        let (design, thread) = try await Self.design(kestrel, launch: settings)
+        _ = try await kestrel.host.server.writeDesignBoard(design, path: try DesignTests.path("A.dc.html"), source: DesignTests.board(), baseRevision: nil)
+        let ready = try await thread.ready()
+
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": Self.call("board_render", ["path": "A.dc.html"]), "agent": "drafter",
+                                                                    "model": "kestrel:fixture/plain"]), from: ready)
+        let done = try await thread.settled("the helper's result") { HostChildrenTests.row($0)?.state == "complete" && $0.messages.count >= 3 }
+        let output = try #require(HostChildrenTests.row(done)).output ?? ""
+        #expect(output.hasPrefix("A.dc.html · 390×844") && output.hasSuffix(HostChildren.pictureWithheld), "\(output)")
+        #expect(!output.contains(" image]") && !output.contains(" images]"), "no picture reached the model: \(output)")
+    }
+
     /// The same through a pi helper: its bridge registers the relayed tool, and the call comes up its channel to the parent.
     @Test func aPiHelperUsesItsKestrelDesignAgentsToolsThroughIt() async throws {
         let staged = try #require(StagedPiEngine.found)

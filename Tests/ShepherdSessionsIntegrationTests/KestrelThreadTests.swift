@@ -606,8 +606,11 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
+    /// `listedModels`: what the engine's `--list-models` prints (Kestrel's model list, JSON), in place of the providers this
+    /// Mac has, which the scripted provider's are not among.
     static func launch(pi: PiSetup = .app, environment: [String: String] = [:],
-                       catalog: ModelListing = ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture")) async throws -> KestrelHost {
+                       catalog: ModelListing = ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture"),
+                       listedModels: String? = nil) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -623,8 +626,19 @@ struct KestrelHost {
         let first = try #require(String(data: output.fileHandleForReading.availableData, encoding: .utf8)?.split(separator: "\n").first)
         let port = try #require((try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])?["port"] as? Int)
 
-        var engine = KestrelEngine(command: [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path],
-                                   home: directory.appendingPathComponent("kestrel", isDirectory: true))
+        var command = [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path]
+        if let listedModels {
+            let script = directory.appendingPathComponent("kestrel-engine")
+            try """
+                #!/bin/sh
+                if [ "$*" = --list-models ]; then printf '%s\\n' '\(listedModels)'; exit 0; fi
+                exec '\(command[0])' "$@"
+
+                """.write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            command = [script.path]
+        }
+        var engine = KestrelEngine(command: command, home: directory.appendingPathComponent("kestrel", isDirectory: true))
         engine.endpointProviders = ["fixture"]
         engine.shepherdTools = true
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",

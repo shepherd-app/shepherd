@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 
 /// A design agent's helpers use its design tools through it, as pi's children extension relays them (`shepherd-children.ts`,
@@ -6,6 +7,8 @@ import ShepherdProtocol
 /// design agent's own thread holds, so each call runs in the host as the parent's, on the parent's connection. A pi helper's
 /// bridge registers a proxy for each tool its profile lists (`SHEPHERD_CHILD_RELAY`) and asks with an `input` request titled
 /// `shepherd-relay:v1:<call>`; a Kestrel helper is offered them as host tools (`register_tools`) and asks with `tool_request`.
+/// A picture (board_render) reaches a helper only when its model can view one: a pi helper's bridge drops it for its own
+/// model (`pictureForModel`), and the host does the same for a Kestrel helper, by Kestrel's model list.
 /// Only `ChildProfiles.designRelayedTools` are ever relayed: comment_reply and markup_propose are the agent's own voice toward
 /// the viewer, and checkpoint_restore rewinds every board, siblings' work included.
 extension HostChildren {
@@ -21,6 +24,10 @@ extension HostChildren {
     static let maxRelayBytes = 1024 * 1024
     static let maxRelayCalls = 8
     static let relayedNote = " (Relayed: your parent draws this design and runs the call for you.)"
+
+    /// What pi's children extension tells a helper whose model can't view images in place of a relayed picture
+    /// (`pictureForModel` in `shepherd-children.ts`).
+    static let pictureWithheld = "This helper's model can't view images, so the picture is not attached. Read the board's markup instead."
 
     /// The words pi's design extension gives each relayed tool beside its description (`promptSnippet`), which a pi helper
     /// is handed with it.
@@ -42,6 +49,15 @@ extension HostChildren {
         "system_read": "List the design systems, or read one system's tokens, components and README",
         "system_write": "Write a design system built from the project, or install one in this design",
     ]
+
+    /// A relayed result for a helper on `model` (`provider/id`, as Kestrel's list names it): pi's `pictureForModel`. A
+    /// picture is for a model that can view one; a model `listing` says can't gets the words alone and why. A model the
+    /// list doesn't name gets the result as it is.
+    static func pictureForModel(_ content: [ToolContent], model: String, listing: ModelListing) -> [ToolContent] {
+        guard listing.withoutImages?.contains(model) == true else { return content }
+        let words = content.filter { if case .image = $0 { false } else { true } }
+        return words.count == content.count ? content : words + [.text(Self.pictureWithheld)]
+    }
 
     /// Why a profile's design tools can't be given to a helper of this parent, or nil when they can (`designToolsProblem`).
     func designToolsProblem(_ names: [String]) -> String? {
@@ -130,13 +146,21 @@ extension HostChildren {
     func serveRelayedTool(_ run: Run, _ event: [String: Any]) {
         guard let id = event["id"] as? String, !id.isEmpty else { return }
         let arguments = event["arguments"] as? [String: Any] ?? [:]
-        startRelayed(run, callID: "tool-" + id, name: event["toolName"] as? String, arguments: arguments) { [weak run] result in
+        let model = AgentEngine.parse(lock.withLock { run.model }).model
+        startRelayed(run, callID: "tool-" + id, name: event["toolName"] as? String, arguments: arguments) { [weak self, weak run] result in
             let (content, isError): ([[String: Any]], Bool) = switch result {
-            case .success(let content): (content.map(\.json), false)
+            case .success(let content): ((self?.forKestrelHelper(content, model: model) ?? content).map(\.json), false)
             case .failure(let message): ([["type": "text", "text": message]], true)
             }
             _ = run?.process?.send(["type": "tool_response", "id": id, "content": content, "isError": isError])
         }
+    }
+
+    /// A relayed result as a Kestrel helper on `model` gets it (`pictureForModel`). Kestrel's list is asked only when a
+    /// picture came back: it may start a process.
+    private func forKestrelHelper(_ content: [ToolContent], model: String) -> [ToolContent] {
+        guard content.contains(where: { if case .image = $0 { true } else { false } }) else { return content }
+        return Self.pictureForModel(content, model: model, listing: host.kestrelModels())
     }
 
     /// Kestrel stopped waiting for a relayed call (`tool_cancel`): it is dropped.

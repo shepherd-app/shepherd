@@ -59,6 +59,9 @@ final class HostChildren: @unchecked Sendable {
         var deliver: (_ content: String, _ triggerTurn: Bool) -> Bool
         /// The parent design agent's relayed design tools (`HostChildren+DesignRelay`); nil for a parent that draws no design.
         var designRelay: () -> DesignRelay? = { nil }
+        /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
+        /// view a relayed picture. Blocking: asked on a relayed call's own thread.
+        var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
     }
 
     static let maxRuns = 64

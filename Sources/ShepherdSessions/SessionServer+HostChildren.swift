@@ -42,6 +42,7 @@ extension SessionServer {
         if let bound = childStallBound { configuration.stallBound = bound }
         let transcript = kestrel.map { $0.sessionFile(sessionID: owner, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript") }
         let catalog = modelCatalog
+        let kestrelHarness = harnesses[.kestrel], offer = harnessOffer
         let runtime = HostChildren(configuration: configuration, host: HostChildren.Host(
             parentModel: { [weak self] in
                 guard let self else { return (nil, nil) }
@@ -76,7 +77,8 @@ extension SessionServer {
                 }
                 return true
             },
-            designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil }))
+            designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
+            kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
         HostChildren.register(runtime)
         DispatchQueue.global(qos: .utility).async { runtime.restore() }
         return runtime
