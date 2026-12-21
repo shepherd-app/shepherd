@@ -1,7 +1,7 @@
 import Foundation
 import ShepherdProtocol
 
-/// Explicit project OAuth work. The bridge uses pi's MCP implementation and host credential store.
+/// Explicit project OAuth work. The pi bridge and native fallback share the host credential store.
 actor ProjectMCPService {
     static let timeout: TimeInterval = 300
     private let pi: PiSetup
@@ -15,7 +15,8 @@ actor ProjectMCPService {
         var started: ContinuousClock.Instant
         var directory: String
         var file: String
-        var bridge: PiSignInBridge
+        var bridge: PiSignInBridge?
+        var callback: MCPOAuth.Callback?
         var result: ProjectMCPResult
         var submittedRedirect = false
         var task: Task<Void, Never>?
@@ -39,7 +40,8 @@ actor ProjectMCPService {
                 guard redirect.utf8.count <= 8192 else { throw ProjectFileError("invalid", "The redirect URL is too long.") }
                 // A device can retry after losing the reply; the bridge receives the callback once.
                 runs[id]?.submittedRedirect = true
-                run.bridge.send(.answer(id: "redirect", value: redirect))
+                run.bridge?.send(.answer(id: "redirect", value: redirect))
+                run.callback?.submit(redirect)
             }
             return runs[id]?.result ?? run.result
         case .approveProject:
@@ -88,37 +90,79 @@ actor ProjectMCPService {
             let preparation = UUID()
             preparing[preparation] = Preparation(owner: owner, namespace: namespace)
             defer { preparing[preparation] = nil }
-            if let problem = await Task.detached(operation: { [pi] in pi.prepare() }).value {
+            let package = pi.engine.version == nil ? nil : pi.engine.packageDirectory
+            if package != nil, let problem = await Task.detached(operation: { [pi] in pi.prepare() }).value {
                 throw ProjectFileError("pi", problem.message)
             }
             guard preparing[preparation] != nil, !Task.isCancelled else { throw CancellationError() }
             let deadline = started + .seconds(timeout)
             guard ContinuousClock.now < deadline else { throw ProjectFileError("timeout", "The sign-in preparation timed out.") }
             if runs.count >= 16, let completed = runs.first(where: { $0.value.result.phase != .waiting })?.key { remove(completed) }
-            guard let package = pi.engine.packageDirectory else { throw ProjectFileError("pi", "Shepherd's pi SDK is unavailable.") }
-            let script = try ProjectMCPScript.install(in: pi.home)
-            let sdk = URL(fileURLWithPath: package).appendingPathComponent(BundledPiEngine.libraryPath).path
-            let bridge = PiSignInBridge(line: PiLaunch.signInBridge(node: pi.engine.node, script: script.path, sdk: sdk, home: pi.files))
             let id = UUID()
-            runs[id] = Run(owner: owner, namespace: namespace, loginServer: isLogin ? server : nil, started: started,
-                           directory: directory, file: file, bridge: bridge, result: .init(id: id, phase: .waiting))
-            runs[id]?.task = Task { [weak self] in
-                for await reply in bridge.replies { await self?.hear(reply, id: id) }
-                await self?.ended(id)
+            var run = Run(owner: owner, namespace: namespace, loginServer: isLogin ? server : nil, started: started,
+                          directory: directory, file: file, result: .init(id: id, phase: .waiting))
+            if let package {
+                let script = try ProjectMCPScript.install(in: pi.home)
+                let sdk = URL(fileURLWithPath: package).appendingPathComponent(BundledPiEngine.libraryPath).path
+                let command = isLogin ? "login" : "logout"
+                let payload: [String: Any] = ["server": server, "config": entry, "shared": file == ".mcp.json", "directory": directory, "space": space, "command": command]
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let bridge = PiSignInBridge(line: PiLaunch.signInBridge(node: pi.engine.node, script: script.path, sdk: sdk, home: pi.files))
+                run.bridge = bridge
+                run.task = Task { [weak self] in
+                    for await reply in bridge.replies { await self?.hear(reply, id: id) }
+                    await self?.ended(id)
+                }
+                bridge.send(.answer(id: "config", value: String(decoding: data, as: UTF8.self)))
+            } else {
+                let signIn = try nativeSignIn(server, entry: entry, directory: directory, file: file, space: space)
+                remember(directory, file, server, url, KestrelMCPCredentials.Stored.normalized(signIn.url))
+                let callback = MCPOAuth.Callback()
+                run.callback = callback
+                let onURL: @Sendable (URL) -> Void = { [weak self] url in
+                    Task { await self?.authorize(id, url: url) }
+                }
+                run.task = Task.detached { [weak self, home = pi.home, timeout] in
+                    do {
+                        try Task.checkCancellation()
+                        if isLogin {
+                            try await MCPOAuth.login(signIn, piHome: home, timeout: timeout, callback: callback, onURL: onURL)
+                        } else {
+                            try MCPOAuth.logout(signIn, piHome: home)
+                        }
+                        await self?.finish(id, message: nil)
+                    } catch {
+                        let failure = error as? MCPOAuth.Failure ?? .request
+                        await self?.finish(id, message: failure.rawValue)
+                    }
+                }
             }
-            runs[id]?.expiry = Task { [weak self] in
+            run.expiry = Task { [weak self] in
                 try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled else { return }
                 await self?.finish(id, message: "Signing in didn't finish within 300 seconds.")
                 try? await Task.sleep(for: .seconds(30))
                 await self?.remove(id)
             }
-            let command = isLogin ? "login" : "logout"
-            let payload: [String: Any] = ["server": server, "config": entry, "shared": file == ".mcp.json", "directory": directory, "space": space, "command": command]
-            let data = try JSONSerialization.data(withJSONObject: payload)
-            bridge.send(.answer(id: "config", value: String(decoding: data, as: UTF8.self)))
-            return runs[id]!.result
+            runs[id] = run
+            return run.result
         }
+    }
+
+    private func nativeSignIn(_ name: String, entry: [String: Any], directory: String, file: String, space: String) throws -> KestrelMCP.SignIn {
+        // As in the bridge, an explicit sign-in selects only HTTP fields, even on a disabled server.
+        let shared = file == ".mcp.json"
+        let config = entry.filter { $0.key == "url" || $0.key == "headers" || (!shared && $0.key == "oauth") }
+        let candidate = KestrelMCP.Candidate(name: name, entry: config, source: shared ? .repo : .space)
+        guard space.hasPrefix("/"), config["oauth"] == nil || config["oauth"] is [String: Any],
+              config["headers"] == nil || config["headers"] is [String: String],
+              let server = try? NativeMCP.server(candidate, home: pi.files, cwd: directory,
+                                                 environment: ["SHEPHERD_MCP_SPACE": space], timeout: timeout),
+              case .http(_, let headers, let signIn?) = server.endpoint,
+              !headers.values.contains(where: { $0.hasPrefix("!") }) else {
+            throw ProjectFileError("invalid", "Check the MCP server's URL and OAuth settings.")
+        }
+        return signIn
     }
 
     private static func json(_ url: URL) -> [String: Any] {
@@ -154,15 +198,24 @@ actor ProjectMCPService {
         return parts.url?.standardized.absoluteString
     }
 
+    private func remember(_ directory: String, _ file: String, _ name: String, _ raw: String, _ url: String) {
+        if resolvedURLs.count >= 128 { resolvedURLs.removeAll() }
+        resolvedURLs[directory + "\n" + file + "\n" + name + "\n" + raw] = url
+    }
+
+    private func authorize(_ id: UUID, url: URL) {
+        guard runs[id]?.result.phase == .waiting else { return }
+        runs[id]?.result.authorizationURL = url.absoluteString
+    }
+
     private func hear(_ reply: PiSignInReply, id: UUID) {
         switch reply {
-        case .authURL(let url, _): runs[id]?.result.authorizationURL = url.absoluteString
+        case .authURL(let url, _): authorize(id, url: url)
         case .info(let message):
             guard let data = message.data(using: .utf8),
                   let info = try? JSONSerialization.jsonObject(with: data) as? [String: String],
                   let name = info["server"], let raw = info["rawURL"], let url = info["resolvedURL"], let run = runs[id] else { return }
-            if resolvedURLs.count >= 128 { resolvedURLs.removeAll() }
-            resolvedURLs[run.directory + "\n" + run.file + "\n" + name + "\n" + raw] = url
+            remember(run.directory, run.file, name, raw, url)
         case .done: finish(id, message: nil)
         case .failed(let failure): finish(id, message: failure.reason)
         default: break
@@ -176,12 +229,14 @@ actor ProjectMCPService {
         run.result.phase = message == nil ? .done : .failed
         run.result.message = message
         run.result.authorizationURL = nil
-        run.bridge.close()
+        run.bridge?.close()
+        run.task?.cancel()
+        run.callback = nil
         runs[id] = run
     }
     private func remove(_ id: UUID) {
         guard let run = runs.removeValue(forKey: id) else { return }
-        run.bridge.close(); run.expiry?.cancel(); run.task?.cancel()
+        run.bridge?.close(); run.expiry?.cancel(); run.task?.cancel()
     }
     func cancelAll() {
         preparing.removeAll()

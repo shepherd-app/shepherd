@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
+import ShepherdCore
 
 /// The composer slot at the bottom of `ThreadScreen` (thread track): a question in the field's
 /// place while pi asks one (or a subagent's, once its row's Answer is tapped); otherwise the
@@ -55,6 +56,14 @@ struct ThreadComposer: View {
     @State private var projectSends = 0
 
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
+    /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
+    private var pickerPopover: Bool { navigator.layout == .pad }
+
+    /// Settings ▸ Pi or Settings ▸ Kestrel, from the picker's "Sign in to another provider" or an empty harness.
+    private func openHarnessSettings(_ engine: AgentEngine) {
+        presentation.choosingModel = false
+        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
+    }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
     var body: some View {
@@ -239,40 +248,48 @@ struct ThreadComposer: View {
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
         // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
-        .task(id: ModelsAsk(session: host?.session, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
+        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
             if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
         }
         .sheet(isPresented: Binding(get: { presentation.showingContext }, set: { presentation.showingContext = $0 }).whenActive(detailActive)) {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }
         }
         // The conversation's own catalog and picks (an Orchestrator's lead), read once the composer is up.
-        .task(id: conversation?.models == nil ? nil : host?.session) { _ = await conversation?.models?.load() }
-        .sheet(isPresented: Binding(get: { presentation.choosingModel }, set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
-            ModelPickerSheet(host: host, current: conversation?.model ?? store.model, currentLevels: { store.snapshot?.thinkingLevels }, choose: { model in
-                Task {
-                    // A Project's conversation model is its owner's setting: saved first, then the running coordinator's, so the
-                    // two never disagree (the Mac's `ProjectConversationModel`). A conversation with its own picks has no
-                    // running thread to set it on: the next message carries it.
-                    if let conversation {
-                        guard await conversation.chooseModel(model), conversation.models == nil, store.supports("setModel") else { return }
+        .task(id: conversation?.model?.lead == nil ? nil : host?.modelCatalogID) { _ = await conversation?.model?.lead?.load() }
+        .sheet(isPresented: Binding(get: { presentation.choosingModel && !pickerPopover },
+                                    set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
+            NavigationStack {
+                modelPicker(.sheet, store: store, state: state, host: host, live: live)
+                    .navigationTitle("Model")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        // A symbol, as New thread's: iPhone Duo's closed display puts it in its column with the sheet's bars.
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button { presentation.choosingModel = false } label: { Label("Done", systemImage: "checkmark") }
+                        }
                     }
-                    await store.setModel(model)
-                }
-            }, listing: conversation?.models?.catalog, reload: conversation?.models?.load) {
-                if let models = conversation?.models {
-                    ConversationModelSettings(models: models, live: live)
-                } else if conversation == nil {
-                    // The coordinator's thinking level is the Project's, which its owner applies before each message it delivers.
-                    ModelSettingsSections(store: store, state: state, live: live)
-                }
             }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Color.sh.bgWindow)
         }
+    }
+
+    private func modelPicker(_ style: ThreadModelPicker.Style, store: NativeThreadStore, state: ComposerState, host: MobileHost?, live: Bool) -> some View {
+        ThreadModelPicker(style: style, host: host, store: store, state: state, engine: project?.engine ?? hosts.agent(ref)?.engine ?? .pi,
+                          project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings)
     }
 
     /// Asks the catalog again for a new connection, or once the thread reports a thinking level.
     private struct ModelsAsk: Hashable {
         var session: UUID?
         var thinking: Bool
+    }
+
+    private func offersModel(_ store: NativeThreadStore) -> Bool {
+        guard let conversation else { return store.model != nil || store.supportedActions.contains("setModel") }
+        guard let model = conversation.model else { return false }
+        return model.lead == nil || model.current != nil
     }
 
     // MARK: Pill
@@ -332,13 +349,21 @@ struct ThreadComposer: View {
         let micLeads = stacked && plus.drawn
         let trailingView = HStack(spacing: 0) {
             if dictates && !micLeads { micView }
-            if conversation?.offersModel ?? (store.model != nil || store.supportedActions.contains("setModel")) {
+            if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: conversation?.model ?? store.model,
-                          thinking: (wide && !compact) || stacked ? (conversation?.models?.thinking ?? store.thinking).map(NativeThinkingLevel.title) : nil,
+                ModelChip(model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
+                          thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true
+                }
+                // On iPad (and an open iPhone Duo) a thread's picker is New thread's popover (PickerIPad), from the chip.
+                .popover(isPresented: Binding(get: { presentation.choosingModel && pickerPopover },
+                                              set: { presentation.choosingModel = $0 }).whenActive(detailActive), arrowEdge: .bottom) {
+                    modelPicker(.popover, store: store, state: state, host: host, live: live)
+                        .presentationCompactAdaptation(.popover)
+                        .presentationBackground(Color.sh.bgRaised)
+                        .accessibilityLabel("Model")
                 }
                 // A design's chat keeps its model whole ("claude-opus Medium"): the field gives way first.
                 .fixedSize(horizontal: designChat, vertical: false)

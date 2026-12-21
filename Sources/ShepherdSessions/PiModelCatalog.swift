@@ -42,7 +42,8 @@ public final class PiModelCatalog: @unchecked Sendable {
     private let timeout: TimeInterval
     private let environment: [String: String]
     private let lock = NSLock()
-    private var cached: (fingerprint: [Double], entries: [Entry], defaultModel: String?)?
+    private var cached: (fingerprint: String, entries: [Entry], defaultModel: String?)?
+    private var generation = 0
     private var refreshTimer: DispatchSourceTimer?
 
     public convenience init(home: PiHome, ready: @escaping @Sendable () -> Bool) {
@@ -64,8 +65,20 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// errors. Blocking — call off the main thread and off the server queue.
     public func modelIDs() -> [String] { entries().map(\.id) }
 
+    /// A managed home can contain settings from an earlier installation. Those files alone
+    /// must not advertise a default, offer configured models or trigger a background Pi launch.
+    private var available: Bool {
+        #if SHEPHERD_MANAGED_ENGINES
+        let engine = files.engine
+        return engine.managedRoot == nil || engine.version != nil
+        #else
+        return true
+        #endif
+    }
+
     /// The shared pre-creation listing, with the same speed support rules as a running thread.
     public func listing() -> ModelListing {
+        guard available else { return ModelListing(models: [], defaultModel: nil) }
         let entries = entriesOrConfigured()
         var listing = ModelListing(entries: entries, defaultModel: PiConfig.defaultModel(in: home) ?? lock.withLock { cached?.defaultModel },
                                    levelMaps: PiConfig.thinkingLevelMaps(in: home))
@@ -82,18 +95,23 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// pi's catalog, or models.json's models when pi cannot be asked. Blocking, like `entries()`.
     public func entriesOrConfigured() -> [Entry] {
         let asked = entries()
-        return asked.isEmpty ? PiConfig.modelEntries(in: home) : asked
+        return asked.isEmpty && available ? PiConfig.modelEntries(in: home) : asked
     }
 
     /// Forgets the kept catalog, so the next ask runs pi again.
     public func invalidate() {
-        lock.withLock { cached = nil }
+        lock.withLock {
+            generation += 1
+            cached = nil
+        }
     }
 
     /// Blocking, like `modelIDs()`.
     public func entries() -> [Entry] {
-        let fingerprint = self.fingerprint()
-        if let cached = lock.withLock({ cached }), cached.fingerprint == fingerprint { return cached.entries }
+        guard available else { return [] }
+        let fingerprint = changeKey
+        let (kept, request) = lock.withLock { (cached, generation) }
+        if let kept, kept.fingerprint == fingerprint { return kept.entries }
 
         guard ready() else { return [] }
         let line = PiLaunch.listModels(home: files)
@@ -105,7 +123,9 @@ public final class PiModelCatalog: @unchecked Sendable {
 
         let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
-        lock.withLock { cached = (fingerprint, entries, Self.parseDefaultModel(output)) }
+        lock.withLock {
+            if request == generation { cached = (fingerprint, entries, Self.parseDefaultModel(output)) }
+        }
         return entries
     }
 
@@ -114,7 +134,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// engine's bundled catalog. Agents run `PI_OFFLINE`, so nothing else refreshes it. Blocking,
     /// like `entries()`. False when pi couldn't run or a provider's catalog failed.
     @discardableResult public func refresh() -> Bool {
-        guard ready() else { return false }
+        guard available, ready() else { return false }
         let line = PiLaunch.refreshModels(home: files)
         return (try? BoundedCommand.run(line.argv, environment: environment, timeout: max(timeout, 30), outputLimit: 1 << 20))?.status == 0
     }
@@ -141,7 +161,14 @@ public final class PiModelCatalog: @unchecked Sendable {
     }
 
     /// Changes whenever a kept catalog would be asked again (`fingerprint`): cheap, nothing is run.
-    public var changeKey: String { fingerprint().map { String($0) }.joined(separator: ",") }
+    public var changeKey: String {
+        let key = fingerprint().map { String($0) }.joined(separator: ",")
+        #if SHEPHERD_MANAGED_ENGINES
+        let engine = files.engine
+        if engine.managedRoot != nil { return key + ":" + (engine.version ?? "") }
+        #endif
+        return key
+    }
 
     /// The modification dates of what the catalog depends on in the home (-1 while missing).
     private func fingerprint() -> [Double] {

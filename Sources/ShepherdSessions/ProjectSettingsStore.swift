@@ -196,6 +196,24 @@ public final class ProjectSettingsStore: @unchecked Sendable {
         }
     }
 
+    /// Resolve a new thread's harness before creating its agent. A resumed session never switches
+    /// harness because a space setting changed. Only registered space folders supply settings.
+    public func startupModel(for directory: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                try? load()
+                let path = absolute(directory)
+                guard let root = try? validatedRoot(path) else { continuation.resume(returning: nil); return }
+                let own = (try? resourceSettings(root: root)) ?? [:]
+                if own["defaultModel"] != nil || own[SpaceInheritedDefaults.startupKey] != nil {
+                    continuation.resume(returning: SpaceInheritedDefaults.startupModel(in: own))
+                } else {
+                    continuation.resume(returning: parentSettings(of: path).flatMap { SpaceInheritedDefaults.startupModel(in: $0.settings) })
+                }
+            }
+        }
+    }
+
     /// The startup model and thinking a space's agents take from its parent spaces when its own
     /// settings leave them unset (slice 4 inheritance). Parents are the folders that hold it, as for
     /// shared MCP: Shepherd's organization alone never grants configuration across unrelated folders.
@@ -205,8 +223,10 @@ public final class ProjectSettingsStore: @unchecked Sendable {
                 try? load()
                 guard let parent = parentSettings(of: absolute(cwd)) else { continuation.resume(returning: nil); return }
                 let own = (try? resourceSettings(root: URL(fileURLWithPath: absolute(cwd)))) ?? nil
-                let model = own?["defaultModel"] == nil
-                    ? parent.settings["defaultProvider"].flatMap { provider in parent.settings["defaultModel"].map { provider + "/" + $0 } } : nil
+                // These flags are for an already chosen harness, never a qualified startup pick.
+                let inherited = SpaceInheritedDefaults.startupModel(in: parent.settings).map(AgentEngine.parse)
+                let model = own?["defaultModel"] == nil && own?[SpaceInheritedDefaults.startupKey] == nil && inherited?.engine == .pi
+                    ? inherited?.model : nil
                 let thinking = own?["defaultThinkingLevel"] == nil ? parent.settings["defaultThinkingLevel"] : nil
                 continuation.resume(returning: model == nil && thinking == nil ? nil : SpaceInheritedDefaults(model: model, thinking: thinking))
             }
@@ -221,6 +241,13 @@ public final class ProjectSettingsStore: @unchecked Sendable {
         var merged: [String: String] = [:]
         for ancestor in ancestors {
             guard let root = try? validatedRoot(ancestor), let settings = (try? resourceSettings(root: root)) ?? nil else { continue }
+            // A nearer pick replaces the entire model, even across harnesses. Thinking inherits independently.
+            if settings[SpaceInheritedDefaults.startupKey] != nil {
+                merged["defaultProvider"] = nil
+                merged["defaultModel"] = nil
+            } else if settings["defaultModel"] != nil {
+                merged[SpaceInheritedDefaults.startupKey] = nil
+            }
             for key in SpaceInheritedDefaults.keys {
                 if let value = settings[key] as? String, !value.trimmingCharacters(in: .whitespaces).isEmpty { merged[key] = value }
             }

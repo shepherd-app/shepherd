@@ -1,4 +1,6 @@
 import Foundation
+import ShepherdCore
+import ShepherdProtocol
 
 /// The space Settings form (ProjectSettings board) over a space's pi `settings.json`. The file stays
 /// the truth: the form reads values out of the editor's draft and writes them back into it, so
@@ -6,12 +8,12 @@ import Foundation
 /// An unset key follows `inherited`: the host's global settings over pi's documented defaults.
 enum SpaceSettingsForm {
     struct Option: Hashable { var value: String; var label: String }
-    enum Control: Equatable { case dropdown([Option]), segments([Option]), field, number, stepper }
+    enum Control: Equatable { case model(resetTitle: String), dropdown([Option]), segments([Option]), field, number, stepper }
 
     struct Row: Equatable, Identifiable {
         var key: String
         var label: String
-        var description: String
+        var description: String?
         var control: Control
         /// What the control shows: "" for an unset dropdown or segment ("Follow global"), else the space's value.
         var value: String
@@ -29,7 +31,6 @@ enum SpaceSettingsForm {
 
     struct Group: Equatable, Identifiable {
         var title: String
-        var note: String
         var rows: [Row]
         var tools = false
         var id: String { title }
@@ -135,9 +136,7 @@ enum SpaceSettingsForm {
     // MARK: Rows
 
     static func model(_ object: [String: Any]) -> String? {
-        guard let provider = object["defaultProvider"] as? String, !provider.isEmpty,
-              let model = object["defaultModel"] as? String, !model.isEmpty else { return nil }
-        return provider + "/" + model
+        SpaceInheritedDefaults.startupModel(in: object)
     }
 
     static func display(_ value: Any?, options: [Option]? = nil) -> String {
@@ -150,14 +149,14 @@ enum SpaceSettingsForm {
     }
 
     /// The form's groups for the space's settings `object`, unset values following `inherited`
-    /// (named `inheritedName`, "Global"). `models` are `provider/model` ids to offer.
+    /// (named `inheritedName`, "Global").
     /// `parent` is the nearest parent space's name and the inheritable keys (`SpaceInheritedDefaults.keys`)
     /// its ancestors set: the startup model and thinking follow it, everything else follows global.
     static func groups(_ object: [String: Any], inherited globalInherited: [String: Any], inheritedName globalName: String = "Global",
-                       parent: (name: String, settings: [String: Any])? = nil, models: [String]) -> [Group] {
+                       parent: (name: String, settings: [String: Any])? = nil) -> [Group] {
         var inherited = globalInherited, inheritedName = globalName
         var follow = "Follow " + inheritedName.lowercased()
-        func row(_ key: String, _ label: String, _ description: String, _ control: Control) -> Row {
+        func row(_ key: String, _ label: String, _ description: String?, _ control: Control) -> Row {
             let raw = value(key, in: object), base = value(key, in: inherited)
             var options: [Option]?
             if case .dropdown(let list) = control { options = list } else if case .segments(let list) = control { options = list }
@@ -175,40 +174,37 @@ enum SpaceSettingsForm {
             if model(parent.settings) != nil { inherited = merged(inherited, parent.settings.filter { $0.key != "defaultThinkingLevel" }); inheritedName = parent.name }
         }
         let baseModel = model(inherited)
-        var modelIDs = models
-        if let current = model(object), !modelIDs.contains(current) { modelIDs.append(current) }
-        var modelRow = row("defaultModel", "Startup model", "The model new threads in this space start with.",
-                           .dropdown([Option(value: "", label: "\(follow) · \(baseModel ?? "pi's choice")")] + modelIDs.map { Option(value: $0, label: $0) }))
+        var modelRow = row("defaultModel", "Startup model", nil, .model(resetTitle: "\(follow) · \(baseModel ?? "Automatic")"))
         modelRow.value = model(object) ?? ""
-        modelRow.overridden = object["defaultModel"] != nil || object["defaultProvider"] != nil
-        modelRow.source = (modelRow.overridden ? "Space override" : "Inherited from \(inheritedName)") + " · \(inheritedName): \(baseModel ?? "pi's choice")"
+        modelRow.overridden = object["defaultModel"] != nil || object["defaultProvider"] != nil || object[SpaceInheritedDefaults.startupKey] != nil
+        modelRow.source = (modelRow.overridden ? "Space override" : "Inherited from \(inheritedName)") + " · \(inheritedName): \(baseModel ?? "Automatic")"
         if let parent {
             inherited = globalInherited; inheritedName = globalName
             if let level = parent.settings["defaultThinkingLevel"] { inherited["defaultThinkingLevel"] = level; inheritedName = parent.name }
         }
         let baseLevel = thinkingLevels.first { $0.0 == inherited["defaultThinkingLevel"] as? String }?.1 ?? display(inherited["defaultThinkingLevel"])
-        let thinking = row("defaultThinkingLevel", "Thinking level", "Default reasoning effort for new sessions.",
+        let thinking = row("defaultThinkingLevel", "Thinking level", nil,
                            .dropdown([Option(value: "", label: "\(follow) · \(baseLevel)")] + thinkingLevels.map { Option(value: $0.0, label: $0.1) }))
         inherited = globalInherited; inheritedName = globalName; follow = "Follow " + globalName.lowercased()
-        var toolsRow = row("defaultTools", "Built-in tools", "Choose whether this space follows inherited tool selection.",
+        var toolsRow = row("defaultTools", "Built-in tools", nil,
                            .segments([Option(value: "", label: follow.capitalizedFirst), Option(value: "project", label: "Space selection")]))
         toolsRow.value = toolsRow.overridden ? "project" : ""
         let tri = [Option(value: "", label: follow.capitalizedFirst), Option(value: "true", label: "On"), Option(value: "false", label: "Off")]
         return [
-            Group(title: "Model and thinking", note: "Choose how new agents start in this space.", rows: [modelRow, thinking]),
-            Group(title: "Built-in tools", note: "Pi’s built-in file and shell tools, selected per space.", rows: [toolsRow], tools: true),
-            Group(title: "Compaction", note: "Keep room in the context window without losing recent work.", rows: [
-                row("compaction.enabled", "Automatic compaction", "Compact the context when it approaches the limit.", .segments(tri)),
-                row("compaction.reserveTokens", "Reserved tokens", "Space to leave available for the next response.", .number),
-                row("compaction.keepRecentTokens", "Recent tokens to keep", "Recent context to retain during compaction.", .number),
+            Group(title: "Model and thinking", rows: [modelRow, thinking]),
+            Group(title: "Built-in tools", rows: [toolsRow], tools: true),
+            Group(title: "Compaction", rows: [
+                row("compaction.enabled", "Automatic compaction", "Summarize context near the token limit.", .segments(tri)),
+                row("compaction.reserveTokens", "Reserved tokens", "For the next response.", .number),
+                row("compaction.keepRecentTokens", "Recent tokens to keep", nil, .number),
             ]),
-            Group(title: "Retry", note: "Retry transient provider errors.", rows: [
+            Group(title: "Retry", rows: [
                 row("retry.enabled", "Automatic retry", "Retry requests after a temporary failure.", .segments(tri)),
-                row("retry.maxRetries", "Maximum retries", "Number of retries before reporting an error.", .stepper),
+                row("retry.maxRetries", "Maximum retries", nil, .stepper),
             ]),
-            Group(title: "Shell", note: "Shell configuration only. No commands run in this form.", rows: [
-                row("shellPath", "Shell path", "Use an absolute executable path. Leave blank to inherit.", .field),
-                row("shellCommandPrefix", "Command prefix", "One-line prefix for shell commands. Leave blank to inherit.", .field),
+            Group(title: "Shell", rows: [
+                row("shellPath", "Shell path", "Absolute path. Leave blank to inherit.", .field),
+                row("shellCommandPrefix", "Command prefix", "One line. Leave blank to inherit.", .field),
             ]),
         ]
     }
@@ -217,8 +213,12 @@ enum SpaceSettingsForm {
     static func applying(_ key: String, _ input: String, control: Control, to object: [String: Any], inherited: [String: Any]) -> [String: Any] {
         if key == "defaultModel" {
             var next = setting("defaultProvider", to: nil, in: setting("defaultModel", to: nil, in: object))
-            if let slash = input.firstIndex(of: "/"), slash != input.startIndex {
-                next["defaultProvider"] = String(input[..<slash]); next["defaultModel"] = String(input[input.index(after: slash)...])
+            next[SpaceInheritedDefaults.startupKey] = nil
+            let (engine, bare) = AgentEngine.parse(input)
+            if engine != .pi {
+                next[SpaceInheritedDefaults.startupKey] = input
+            } else if let slash = bare.firstIndex(of: "/"), slash != bare.startIndex {
+                next["defaultProvider"] = String(bare[..<slash]); next["defaultModel"] = String(bare[bare.index(after: slash)...])
             }
             return next
         }

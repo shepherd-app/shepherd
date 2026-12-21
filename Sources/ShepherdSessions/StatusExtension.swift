@@ -205,9 +205,9 @@ public enum StatusExtension {
             env["SHEPHERD_EXT_CHILDREN"] = childrenExtensionPath
             env.merge(childEnvironment) { _, value in value }
         }
-        if namerExtensionPath != nil && needsName {
-            env["SHEPHERD_NEEDS_NAME"] = "1"
-            // Settings ▸ Agents ▸ Text generation model; the namer still falls back to the agent's own model.
+        if namerExtensionPath != nil {
+            if needsName { env["SHEPHERD_NEEDS_NAME"] = "1" }
+            // A final thread can still /resume an unnamed session.
             if !textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = textGenerationModel }
         }
         // Settings ▸ Agents ▸ Image reading model: shepherd-vision describes each image for a
@@ -243,8 +243,12 @@ public enum StatusExtension {
         env.merge(ServiceTierExtension.environment(for: agentID, in: home)) { _, value in value }
         // Keep the controller loaded so the experiment can change without restarting pi.
         env[GoalExtension.environmentKey] = "1"
+        // Agents ▸ Subagents: Shepherd's profiles, beside the home.
+        env["SHEPHERD_SUBAGENTS_DIR"] = home.sharedSubagents.path
         // Hooks: the runtime reads trust.json from here; a coordinator runs none.
         env[HooksExtension.environmentKey] = HooksExtension.directory(in: home).path
+        // The home whose This Mac hook files the runtime reads: the one Settings ▸ Hooks lists, never what pi inherited.
+        env[HookCatalog.homeOverrideEnvKey] = HookCatalog.home(fallback: home.userHome)
         env["SHEPHERD_GOALS_ENABLED"] = goalsEnabled ? "1" : "0"
         if let projectContext {
             env["SHEPHERD_PROJECT_CONTEXT"] = projectContext.json

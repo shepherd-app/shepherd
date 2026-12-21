@@ -14,7 +14,7 @@ struct FleetCredentialsPreviewTests {
     func signInPageInAFleet() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .models
+        workspace.vm.settingsSection = .pi
         workspace.vm.showSettings = true
         try await Preview.renderMatrix("fleet-sign-in", size: CGSize(width: 1180, height: 900), ready: { true }) {
             RootView(vm: workspace.vm)

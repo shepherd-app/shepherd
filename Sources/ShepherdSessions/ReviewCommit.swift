@@ -213,16 +213,27 @@ public enum ReviewCommitGit {
     /// A message drafted from the diff of `paths` by the text generation model (`model`, "" for
     /// Automatic), else the plain one written from the file list.
     @MainActor public static func draftMessage(root: String, paths: [String], model: String, pi: PiSetup,
-                                        runner: @escaping Runner) async -> (title: String, body: String, drafted: Bool) {
+                                        kestrel: KestrelEngine? = .app, runner: @escaping Runner) async -> (title: String, body: String, drafted: Bool) {
         let wanted = Set(paths)
         let files = (try? await Task.detached { try GitDiff.load(cwd: root, reference: nil) }.value) ?? []
         let chosen = files.filter { file in [file.oldPath, file.newPath, file.displayPath].contains { $0.map(wanted.contains) ?? false } }
         let fallback = reviewCommitFallbackMessage(reviewCommitFiles(chosen) { _ in "" })
-        guard !chosen.isEmpty, await Task.detached(priority: .userInitiated, operation: { pi.prepare() == nil }).value else {
+        guard !chosen.isEmpty,
+              let choice = TextGeneration(LoginShell.draftModel(model, environment: ProcessInfo.processInfo.environment)) else {
             return (fallback.title, fallback.body, false)
         }
-        let output = await runner(LoginShell.draftCommand(prompt: prompt(context: promptContext(chosen)), model: model, home: pi.files), root)
-        guard output.status == 0, let message = reviewCommitMessage(fromModel: output.stdout) else {
+        let request = prompt(context: promptContext(chosen))
+        let text: String?
+        if choice.engine == .kestrel {
+            text = await choice.nativeReply(prompt: request, title: false, kestrel: kestrel, cwd: root)
+        } else if choice.engine == .pi, !choice.model.isEmpty,
+                  await Task.detached(priority: .userInitiated, operation: { pi.prepare() == nil }).value {
+            let output = await runner(LoginShell.draftCommand(prompt: request, model: choice.model, home: pi.files), root)
+            text = output.status == 0 ? output.stdout : nil
+        } else {
+            text = nil
+        }
+        guard let text, let message = reviewCommitMessage(fromModel: text) else {
             return (fallback.title, fallback.body, false)
         }
         return (message.title, String(message.body.prefix(4_000)), true)

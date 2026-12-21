@@ -55,10 +55,10 @@ struct ProjectMCPSettings: View {
     /// A parent or child space draws its servers by where each comes from.
     private var sourced: Bool { parent != nil || children > 0 }
 
-    private var explanation: String {
-        if parent != nil { return "Parent servers stay shared. Additions and overrides here apply only to \(space)." }
-        if children > 0 { return "Servers defined here apply to \(space) and its \(children) child \(children == 1 ? "space" : "spaces"), unless overridden." }
-        return "Configure servers for this space. Changes apply to new threads on \(model.selected?.host.name ?? "this host")."
+    private var explanation: String? {
+        if parent != nil { return "Additions and overrides apply only to \(space)." }
+        if children > 0 { return nil }
+        return "Changes apply to new threads on \(model.selected?.host.name ?? "this host")."
     }
 
     var body: some View {
@@ -73,7 +73,7 @@ struct ProjectMCPSettings: View {
                                        open: model.inheritanceParent == nil ? nil : ("Open \(parent)", { Task { await model.openInheritanceParent() } }),
                                        disabled: model.saving)
             } else if children > 0 {
-                SpaceInheritanceBanner(title: "Shared with child spaces", message: "Saved MCP servers flow down to child spaces that have not overridden them.")
+                SpaceInheritanceBanner(title: "Shared with child spaces", message: "\(children) child \(children == 1 ? "space inherits" : "spaces inherit") these servers unless overridden.")
             }
             if let problem = model.mcpTrustError {
                 SHInlineProblem(problem).accessibilityLabel(problem)
@@ -86,7 +86,7 @@ struct ProjectMCPSettings: View {
                 SpaceSection(title: "", footnote: footnote) { EmptyView() } content: {
                     filterRow
                     if visible.isEmpty {
-                        SpaceEmpty(query.isEmpty ? "No servers in this file yet. Add a server to get started." : "No servers match your search.")
+                        SpaceEmpty(query.isEmpty ? "No servers in this file." : "No servers match your search.")
                     }
                     SpaceMCPList(rows: visible, details: model.mcp.details, editable: model.mcpEditable, expanded: expanded,
                                  rowActions: rowActions, detailActions: detailActions)
@@ -148,10 +148,10 @@ struct ProjectMCPSettings: View {
 
     private var footnote: String {
         sourced
-            ? "Credentials stay on \(model.selected?.host.name ?? "this host"). Parent configuration is inherited without copying sign-in sessions or secret values."
+            ? "Credentials stay on \(model.selected?.host.name ?? "this host"). Sign-in sessions and secrets aren’t inherited."
             : model.mcp.native
-            ? "Added spaces are trusted automatically. Sign-in credentials stay on the space's host; live status belongs to its threads."
-            : "This file is used when Also use a repo’s .mcp.json is on in MCP settings. Its tools use Search. Sign-in credentials stay on the space's host."
+            ? "Added spaces are trusted automatically. Credentials stay on the space’s host."
+            : "Requires “Also use a repo’s .mcp.json” in MCP settings. Tools use Search. Credentials stay on the space’s host."
     }
 
     /// The filter row inside the card (`gspc-filter`): search, then Reload.
@@ -184,7 +184,7 @@ struct ProjectMCPSettings: View {
             }.padding(.horizontal, SH.Space.xs)
             if defined.isEmpty && supplied.isEmpty {
                 SpaceSection("") {
-                    SpaceEmpty(query.isEmpty ? "No servers here yet. Add a server to get started." : "No servers match your search.")
+                    SpaceEmpty(query.isEmpty ? "No servers here." : "No servers match your search.")
                 }
             }
             if !defined.isEmpty {

@@ -1,0 +1,706 @@
+import Darwin
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+extension HostChildren {
+    // MARK: - Records
+
+    func fileChanges(_ run: Run) -> [[String: Any]] {
+        run.files.prefix(32).map { ["path": $0.path, "added": $0.added, "removed": $0.removed] }
+    }
+
+    /// The helper's own session id, from its file's first line once it has one.
+    func sessionID(_ run: Run) -> String? {
+        if let id = run.sessionID { return id }
+        guard run.engine == .pi, let handle = FileHandle(forReadingAtPath: run.sessionFile) else {
+            return run.engine == .kestrel ? "session" : nil
+        }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 4096)) ?? Data()
+        if let line = head.split(separator: 10).first, let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
+            run.sessionID = object["id"] as? String
+        }
+        return run.sessionID
+    }
+
+    func summary(_ run: Run) -> [String: Any] {
+        var value: [String: Any] = ["id": run.id, "role": run.role, "state": run.state, "task": run.task, "startedAt": run.startedAt,
+                                    "model": run.model, "cwd": run.cwd, "delivery": run.delivery, "settled": run.settled, "thinking": run.thinking,
+                                    "context": run.context, "tools": run.tools, "sessionFile": run.sessionFile, "output": run.output,
+                                    "needsReply": run.needsReply, "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens,
+                                    "files": fileChanges(run), "added": run.added, "removed": run.removed]
+        func put(_ key: String, _ item: Any?) { if let item { value[key] = item } }
+        put("name", run.name); put("endedAt", run.endedAt); put("currentTool", run.currentTool); put("latestTool", run.latestTool)
+        put("workflowId", run.workflowID); put("error", run.error); put("stopReason", run.lastStop); put("omittedInFlight", run.omittedInFlight)
+        put("contextPercent", run.contextPercent); put("lastActivity", run.lastActivity); put("questionOptions", run.questionOptions)
+        put("questionText", run.questionText); put("questionShort", run.questionShort); put("attempt", run.attempt); put("questionID", run.questionID)
+        put("exitCode", run.exitCode.map { Int($0) }); put("toolCallID", run.toolCallID); put("stepIndex", run.stepIndex)
+        return value
+    }
+
+    /// What start, resume and cancel hand back: the record with its task cut short and a little of its output.
+    func brief(_ run: Run) -> [String: Any] {
+        var value = summary(run)
+        value["task"] = Self.clip(run.task, 200)
+        value["output"] = run.output.isEmpty ? run.output : Self.clip(run.output, 1000)
+        if run.output.utf8.count > 1000 { value["outputNote"] = "Cut short here; shepherd_child_result has the whole output." }
+        return value
+    }
+
+    func forParent(_ run: Run) -> [String: Any] {
+        var value = summary(run)
+        if run.needsReply, run.questionID != nil { value["parentAction"] = Self.parentAction(run) }
+        return value
+    }
+
+    /// The row the thread draws (`ChildRun`).
+    func card(_ run: Run) -> [String: Any] {
+        let workflow = run.workflowID.flatMap { workflows[$0] }
+        var value: [String: Any] = ["runID": run.id, "label": "\(run.name ?? run.role): \(Self.clip(run.task, 100))", "state": run.state,
+                                    "startedAt": run.startedAt, "needsAttention": run.needsReply, "asyncDir": run.dir.path,
+                                    "role": run.role, "model": run.model, "thinking": run.thinking,
+                                    "context": workflow?.async == true ? "async" : "background",
+                                    "turns": run.turns, "toolCalls": run.toolCalls, "tokens": run.tokens, "paused": run.paused,
+                                    "task": Self.clip(run.task, 600), "sessionFile": run.sessionFile, "cwd": run.cwd]
+        func put(_ key: String, _ item: Any?) { if let item { value[key] = item } }
+        put("attempt", run.attempt); put("name", run.name); put("endedAt", run.endedAt); put("currentTool", run.currentTool)
+        put("attentionText", run.needsReply ? Self.clip(run.questionText ?? run.output, 160) : nil)
+        if let workflow, let index = run.stepIndex { value["step"] = ["index": index, "total": max(workflow.claims.count, index)] }
+        put("contextPercent", run.contextPercent); put("lastActivity", run.lastActivity)
+        if run.needsReply {
+            var question: [String: Any] = ["text": run.questionText ?? Self.clip(run.output, 600)]
+            question["options"] = run.questionOptions
+            question["short"] = run.questionShort
+            value["question"] = question
+        }
+        if run.state == "complete" {
+            value["result"] = ["files": run.files.count, "added": run.added, "removed": run.removed, "tools": run.toolCalls, "tokens": run.tokens]
+            value["output"] = Self.clip(run.output, 600)
+            put("summary", Self.summarize(run.output))
+        }
+        if run.state == "failed" {
+            value["exitReason"] = [run.exitCode.flatMap { $0 != 0 ? "exit \($0)" : nil }, run.error.map { Self.clip($0, 200) }]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        put("toolCallID", run.toolCallID)
+        put("projectScope", run.projectScope.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) })
+        if !run.files.isEmpty { value["files"] = fileChanges(run) }
+        if ["complete", "failed", "stopped"].contains(run.state) { put("sessionID", sessionID(run)) }
+        return value
+    }
+
+    /// Publishes the parent's rows, coalesced, the live and asking first; at most twenty.
+    func publish() {
+        lock.withLock {
+            guard active, configuration.display, !publishPending else { syncTick(); return }
+            publishPending = true
+            ticks.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.flushRows() }
+            syncTick()
+        }
+    }
+
+    func flushRows(force: Bool = false) {
+        let rows: [ChildRun] = lock.withLock {
+            publishPending = false
+            let sorted = order.compactMap { runs[$0] }.sorted { a, b in
+                if a.live != b.live { return a.live }
+                if a.needsReply != b.needsReply { return a.needsReply }
+                return a.startedAt > b.startedAt
+            }.prefix(20)
+            let cards = sorted.map(card)
+            guard let data = try? JSONSerialization.data(withJSONObject: cards, options: [.sortedKeys]),
+                  let decoded = try? JSONDecoder().decode([ChildRun].self, from: data) else { return [] }
+            if !force && data == lastRows { return decoded }
+            lastRows = data
+            return decoded
+        }
+        host.publish(rows)
+        // The host keeps rows that are settled, asking nothing and have a transcript; others need refreshing.
+        lock.withLock {
+            let kept = rows.allSatisfy { $0.isTerminal && !$0.needsAttention && $0.sessionFile != nil }
+            if !kept, refresh == nil, active {
+                let source = DispatchSource.makeTimerSource(queue: ticks)
+                source.schedule(deadline: .now() + 5, repeating: 5)
+                source.setEventHandler { [weak self] in self?.flushRows(force: true) }
+                source.resume()
+                refresh = source
+            } else if kept, let source = refresh {
+                source.cancel()
+                refresh = nil
+            }
+        }
+    }
+
+    /// Writes the helper's status file beside its session, as the inspector and a restore read it, and republishes.
+    func save(_ run: Run) {
+        lock.withLock {
+            admission.notify()
+            var status = summary(run)
+            status["runId"] = run.id
+            status["owner"] = run.owner
+            if let notice = run.controlNotice { status["controlNotice"] = notice }
+            if let request = run.controlRequestID { status["controlRequestID"] = request }
+            status["steps"] = [["label": run.task, "agent": run.role, "model": run.model, "status": run.state, "sessionFile": run.sessionFile,
+                                "startedAt": run.startedAt, "endedAt": run.endedAt as Any? ?? NSNull(),
+                                "recentTools": run.currentTool.map { [["tool": $0]] } ?? []]]
+            do {
+                let data = try JSONSerialization.data(withJSONObject: status, options: [.withoutEscapingSlashes])
+                try PiHome.write(data, to: run.dir.appendingPathComponent("status.json"), mode: 0o600)
+            } catch { run.error = "Cannot persist child status: \(Self.clip(String(describing: error)))" }
+        }
+        publish()
+    }
+
+    // MARK: - The parent's record of its helpers
+
+    var index: URL { configuration.root.appendingPathComponent("host-\(configuration.owner).jsonl") }
+
+    func appendIndex(_ entry: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: entry, options: [.withoutEscapingSlashes]) else { return }
+        try? FileManager.default.createDirectory(at: configuration.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(index.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let line = data + Data([10])
+        _ = line.withUnsafeBytes { write(fd, $0.baseAddress, line.count) }
+    }
+
+    func descriptor(_ run: Run) -> [String: Any] {
+        var value = summary(run)
+        value["owner"] = run.owner
+        value["engine"] = run.engine.rawValue
+        value["profileSource"] = run.profileSource
+        value["systemPromptMode"] = run.systemPromptMode
+        value["inheritProjectContext"] = run.inheritProjectContext
+        value["skills"] = run.skills
+        value["extensions"] = run.extensions
+        value["queueRequestID"] = run.queueRequestID
+        value["projectScope"] = run.projectScope.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+        value.removeValue(forKey: "output")
+        value.removeValue(forKey: "files")
+        return value.compactMapValues { $0 is NSNull ? nil : $0 }
+    }
+
+    /// The helpers this parent's conversation started before, as the pi runtime restores them at session start: settled
+    /// ones as they were, and one that was running when the host last stopped as stopped, to be resumed explicitly.
+    func restore() {
+        guard let data = FileManager.default.contents(atPath: index.path) else { return }
+        let entries = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        lock.withLock {
+            for entry in entries where entry["kind"] as? String == "dropped" {
+                if let id = entry["id"] as? String { noteDropped(id, sessionFile: entry["sessionFile"] as? String ?? "") }
+            }
+            for entry in entries where entry["kind"] as? String == "child" {
+                guard let data = entry["child"] as? [String: Any], let id = data["id"] as? String, id.wholeMatch(of: #/native-[\w-]+/#) != nil,
+                      let role = data["role"] as? String, runs.count < Self.maxRuns, dropped[id] == nil, runs[id] == nil else { continue }
+                let dir = configuration.root.appendingPathComponent(id, isDirectory: true)
+                guard let raw = FileManager.default.contents(atPath: dir.appendingPathComponent("status.json").path),
+                      let status = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { continue }
+                let engine = AgentEngine(rawValue: data["engine"] as? String ?? "pi")
+                let run = Run(id: id, dir: dir, owner: configuration.owner, role: role, name: data["name"] as? String,
+                              model: data["model"] as? String ?? "", engine: engine, cwd: data["cwd"] as? String ?? configuration.cwd,
+                              thinking: data["thinking"] as? String ?? "off", task: data["task"] as? String ?? "",
+                              context: data["context"] as? String ?? "fresh", delivery: data["delivery"] as? String ?? "continue",
+                              tools: data["tools"] as? [String] ?? [], sessionFile: ChildLauncher.sessionFile(dir: dir, engine: engine).path)
+                run.profileSource = data["profileSource"] as? String
+                run.systemPromptMode = data["systemPromptMode"] as? String
+                run.inheritProjectContext = data["inheritProjectContext"] as? Bool
+                run.skills = data["skills"] as? [String] ?? []
+                run.extensions = data["extensions"] as? [String] ?? []
+                run.workflowID = data["workflowId"] as? String
+                run.toolCallID = data["toolCallID"] as? String
+                run.stepIndex = data["stepIndex"] as? Int
+                run.projectScope = (data["projectScope"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                    .flatMap { try? JSONDecoder().decode(ProjectChildScope.self, from: $0) }
+                run.output = Self.clip(status["output"] as? String)
+                run.error = status["error"] as? String
+                run.needsReply = status["needsReply"] as? Bool == true
+                run.lastStop = status["stopReason"] as? String
+                run.turns = status["turns"] as? Int ?? 0
+                run.toolCalls = status["toolCalls"] as? Int ?? 0
+                run.tokens = status["tokens"] as? Int ?? 0
+                run.contextPercent = status["contextPercent"] as? Double
+                run.added = status["added"] as? Int ?? 0
+                run.removed = status["removed"] as? Int ?? 0
+                run.files = (status["files"] as? [[String: Any]] ?? []).compactMap { file in
+                    (file["path"] as? String).map { ($0, file["added"] as? Int ?? 0, file["removed"] as? Int ?? 0) }
+                }
+                if var activity = status["lastActivity"] as? [String: Any] {
+                    if activity["kind"] as? String == "running" { activity["kind"] = "tool" }
+                    run.lastActivity = activity
+                }
+                run.questionOptions = status["questionOptions"] as? [String]
+                run.questionText = status["questionText"] as? String
+                run.questionShort = Self.shortReason(status["questionShort"])
+                run.attempt = status["attempt"] as? String
+                run.questionID = status["questionID"] as? String
+                run.exitCode = (status["exitCode"] as? Int).map(Int32.init)
+                if let available = status["tools"] as? [String] { run.tools = run.tools.filter(available.contains) }
+                let state = status["state"] as? String ?? "stopped"
+                let interrupted = !["complete", "failed", "stopped"].contains(state) && !leaseAlive(run)
+                run.state = ["complete", "failed", "stopped"].contains(state) ? state : "stopped"
+                run.startedAt = status["startedAt"] as? Double ?? run.startedAt
+                run.endedAt = status["endedAt"] as? Double
+                run.latestTool = status["latestTool"] as? String
+                runs[id] = run
+                order.append(id)
+                if interrupted {
+                    run.endedAt = run.endedAt ?? Self.now()
+                    run.error = "Interrupted with previous parent; explicit resume required"
+                    save(run)
+                }
+            }
+        }
+        publish()
+    }
+
+    func noteDropped(_ id: String, sessionFile: String) {
+        if dropped[id] == nil { droppedOrder.append(id) }
+        dropped[id] = sessionFile
+        while droppedOrder.count > 512 { dropped.removeValue(forKey: droppedOrder.removeFirst()) }
+    }
+
+    // MARK: - Writer lease
+
+    private func leaseAlive(_ run: Run) -> Bool {
+        guard let data = FileManager.default.contents(atPath: run.dir.appendingPathComponent("writer/owner.json").path),
+              let lease = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let pid = lease["pid"] as? Int else { return false }
+        return kill(pid_t(pid), 0) == 0 || errno != ESRCH
+    }
+
+    func takeWriter(_ run: Run) throws {
+        let lease = run.dir.appendingPathComponent("writer", isDirectory: true)
+        if mkdir(lease.path, 0o700) != 0 {
+            guard errno == EEXIST else { throw Failure(String(cString: strerror(errno))) }
+            if leaseAlive(run) { throw Failure("Child session already has a live writer") }
+            throw Failure("Child has an interrupted writer lease at \(lease.path). Verify the old process has exited before removing that lease directory; automatic crash recovery is disabled.")
+        }
+        run.token = UUID().uuidString.lowercased()
+        writeLease(run, pid: getpid())
+    }
+
+    func writeLease(_ run: Run, pid: Int32) {
+        let data = (try? JSONSerialization.data(withJSONObject: ["pid": Int(pid), "token": run.token ?? ""])) ?? Data()
+        try? PiHome.write(data, to: run.dir.appendingPathComponent("writer/owner.json"), mode: 0o600)
+    }
+
+    func releaseWriter(_ run: Run) {
+        let lease = run.dir.appendingPathComponent("writer/owner.json")
+        if let data = FileManager.default.contents(atPath: lease.path) {
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object["token"] as? String == run.token else { return }
+            unlink(lease.path)
+        }
+        rmdir(run.dir.appendingPathComponent("writer").path)
+    }
+
+    // MARK: - Talking to a helper
+
+    /// One command to the helper, answered by its `response`; throws its error, or a timeout.
+    @discardableResult
+    func command(_ run: Run, _ type: String, _ fields: [String: Any] = [:], timeout: TimeInterval = 10) throws -> [String: Any]? {
+        let id = UUID().uuidString.lowercased()
+        let gate = ChildGate()
+        let process: ChildProcess = try lock.withLock {
+            guard let process = run.process, !run.exited else { throw Failure("Child is not running") }
+            guard run.waiting.count < 20 else { throw Failure("Child command queue is full") }
+            run.waiting[id] = (gate, nil)
+            return process
+        }
+        var frame = fields
+        frame["id"] = id
+        frame["type"] = type
+        guard process.send(frame) else {
+            lock.withLock { run.waiting[id] = nil }
+            throw Failure("Child is not running")
+        }
+        let arrived = gate.wait(timeout: timeout)
+        let result = lock.withLock { run.waiting.removeValue(forKey: id)?.result }
+        guard arrived, let result else { throw Failure("Child \(type) acknowledgement timed out") }
+        switch result {
+        case .success(let data): return data
+        case .failure(let failure): throw failure
+        }
+    }
+
+    func cancel(_ run: Run, reason: String = "Cancelled") { stop(run, reason: reason, sweep: true) }
+
+    /// Stops the helper's process (asking first, then signals) and waits for it to close.
+    func stop(_ run: Run, reason: String = "Cancelled", sweep: Bool = false) {
+        let gate: ChildGate? = lock.withLock {
+            if let stopping = run.stopping { return stopping }
+            guard run.process != nil else {
+                if run.preparing { run.cancelled = true }
+                return nil
+            }
+            run.cancelled = true; run.paused = false; run.error = reason; run.state = "running"
+            let gate = ChildGate()
+            run.stopping = gate
+            let attempt = run.attempt
+            Thread.detachNewThread { [weak self] in
+                guard let self else { return }
+                _ = try? self.command(run, "clear_queue", timeout: 0.5)
+                _ = try? self.command(run, "abort", timeout: 1)
+                let process = self.lock.withLock { run.exited ? nil : run.process }
+                if let process {
+                    for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
+                    process.signal(SIGTERM)
+                    if !run.closed.wait(timeout: 0.5) {
+                        for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
+                        process.signal(SIGKILL)
+                    }
+                }
+                run.closed.wait()
+                if sweep, let attempt { self.host.sweep(attempt) }
+                gate.open()
+            }
+            return gate
+        }
+        gate?.wait()
+    }
+
+    /// A stopped helper that finished its turn to ask has no process: Stop closes its question instead.
+    func dismissQuestion(_ run: Run, sweep: Bool = true) {
+        lock.withLock {
+            guard run.process == nil, run.needsReply else { return }
+            if sweep, !run.cancelled, let attempt = run.attempt { host.sweep(attempt) }
+            run.needsReply = false; run.questionID = nil; run.questionText = nil; run.questionShort = nil; run.questionOptions = nil
+            run.state = "stopped"; run.error = "Cancelled"; run.endedAt = run.endedAt ?? Self.now()
+            dropNotice(run.id)
+            save(run)
+        }
+    }
+
+    /// A stopped or failed helper's last answer goes with its error; one that failed before any work says it was its model.
+    func noticeBody(_ run: Run) -> String {
+        let body: String
+        if let error = run.error, !error.isEmpty, !run.output.isEmpty, run.output != error {
+            body = "\(error)\nIts last message before that:\n\(run.output)"
+        } else {
+            body = run.error.flatMap { $0.isEmpty ? nil : $0 } ?? (run.output.isEmpty ? "No text result" : run.output)
+        }
+        let idle = run.state == "failed" && run.lastStop == "error" && run.toolCalls == run.launchCounts.toolCalls && run.turns - run.launchCounts.turns <= 1
+        return idle ? "\(body)\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named." : body
+    }
+
+    func finish(_ run: Run, code: Int32?, signal: Int32?) {
+        lock.withLock {
+            guard !run.exited else { return }
+            run.exited = true
+            run.drainTimer?.cancel()
+            run.exitCode = code
+            let stderr = run.process?.stderr ?? ""
+            if run.cancelled && !run.stalled { run.state = "stopped" }
+            else if run.stalled || !run.settled || run.error != nil || (code != nil && code != 0) || signal != nil {
+                run.state = "failed"
+                if run.error?.isEmpty ?? true {
+                    let how = signal.map { "SIG\(String(cString: strsignal($0)).uppercased())" } ?? code.map(String.init) ?? "null"
+                    run.error = "Child exited before clean settlement (\(how))\(stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : ": \(stderr)")"
+                }
+            } else { run.state = "complete" }
+            for (id, waiter) in run.waiting where waiter.result == nil {
+                run.waiting[id] = (waiter.gate, .failure(Failure(run.error ?? "Child exited")))
+                waiter.gate.open()
+            }
+            run.endedAt = Self.now(); run.currentTool = nil; run.paused = false
+            if run.lastActivity?["kind"] as? String == "running" { run.lastActivity?["kind"] = "tool" }
+            releaseWriter(run)
+            run.process = nil
+            for call in run.relays.values { call.cancel() }
+            run.relays = [:]
+            save(run)
+            run.closed.open()
+            let notice = "\(run.state)\n\(noticeBody(run))\nSession: \(run.sessionFile)"
+            if run.state == "complete" && run.needsReply && run.questionNotified { return }
+            notify(run, notice)
+        }
+    }
+
+    /// One frame from a helper (the pi runtime's `receive`).
+    func receive(_ run: Run, _ event: [String: Any]) {
+        lock.withLock {
+            guard !run.exited else { return }
+            run.lastOutputAt = Self.now()
+            switch event["type"] as? String {
+            case "response":
+                guard let id = event["id"] as? String, let waiter = run.waiting[id] else { return }
+                let result: Result<[String: Any]?, Failure> = event["success"] as? Bool == true
+                    ? .success(event["data"] as? [String: Any]) : .failure(Failure(Self.clip(event["error"] as? String ?? "failed")))
+                run.waiting[id] = (waiter.gate, result)
+                waiter.gate.open()
+            case "tool_execution_start":
+                let name = Self.clip(event["toolName"] as? String, 160)
+                run.currentTool = name; run.latestTool = name
+                let args = event["args"] as? [String: Any]
+                if let id = event["toolCallId"] as? String { run.toolArgs[id] = args ?? [:] }
+                var activity: [String: Any] = ["kind": "running", "tool": Self.clip(event["toolName"] as? String, 80), "at": Self.now()]
+                activity["preview"] = Self.toolPreview(args)
+                run.lastActivity = activity
+                saveSoon(run)
+            case "tool_execution_end":
+                run.currentTool = nil
+                run.toolCalls += 1
+                let id = event["toolCallId"] as? String ?? ""
+                let args = run.toolArgs.removeValue(forKey: id)
+                let name = event["toolName"] as? String ?? ""
+                let result = event["result"] as? [String: Any]
+                let text = (result?["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                let isError = event["isError"] as? Bool == true
+                let diff = name == "edit" && !isError ? Self.editDiff(args) : nil
+                if let diff { run.added += diff.added; run.removed += diff.removed }
+                if ["edit", "write"].contains(name), !isError, let path = args?["path"] as? String {
+                    if let index = run.files.firstIndex(where: { $0.path == path }) {
+                        run.files[index].added += diff?.added ?? 0; run.files[index].removed += diff?.removed ?? 0
+                    } else if run.files.count < 32 {
+                        run.files.append((path, diff?.added ?? 0, diff?.removed ?? 0))
+                    }
+                }
+                var activity: [String: Any] = ["kind": "tool", "tool": Self.clip(name, 80), "at": Self.now()]
+                activity["preview"] = Self.toolPreview(args, text)
+                if let diff { activity["diff"] = ["added": diff.added, "removed": diff.removed] }
+                run.lastActivity = activity
+                if name == "shepherd_parent_message" {
+                    // pi carries the record as the result's details; a harness that has none, as its text.
+                    let details = (result?["details"] as? [String: Any])
+                        ?? (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+                    if let message = details?["shepherdParentMessage"] as? String {
+                        run.needsReply = details?["needsReply"] as? Bool == true
+                        run.questionID = run.needsReply ? "\(run.attempt ?? "")/\(id)" : nil
+                        run.questionOptions = run.needsReply ? (details?["options"] as? [Any])?.compactMap { $0 as? String }.prefix(6).map { $0 } : nil
+                        run.output = Self.clip(message)
+                        run.questionText = run.needsReply ? Self.clip(run.output, 600) : nil
+                        run.questionShort = run.needsReply ? Self.shortReason(details?["short"]) : nil
+                        if run.needsReply {
+                            run.questionNotified = true
+                            notifyQuestion(run)
+                        }
+                    }
+                    save(run)
+                } else { saveSoon(run) }
+            case "message_end":
+                guard let message = event["message"] as? [String: Any], message["role"] as? String == "assistant" else { return }
+                let text = (message["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                let stop = message["stopReason"] as? String
+                if !text.isEmpty || !["error", "aborted"].contains(stop ?? "") { run.output = Self.clip(text) }
+                if !run.cancelled {
+                    run.error = ["error", "aborted"].contains(stop ?? "") ? Self.clip((message["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stop) : nil
+                }
+                run.lastStop = stop
+                run.turns += 1
+                if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Double { run.tokens += Int(total) }
+                else if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Int { run.tokens += total }
+                Thread.detachNewThread { [weak self] in
+                    guard let self, let stats = try? self.command(run, "get_session_stats", timeout: 2),
+                          let percent = (stats["contextUsage"] as? [String: Any])?["percent"] as? Double, percent.isFinite else { return }
+                    self.lock.withLock { run.contextPercent = percent }
+                    self.saveSoon(run)
+                }
+                save(run)
+            case "extension_ui_request":
+                let method = event["method"] as? String
+                if method == "notify" {
+                    if let message = event["message"] as? String {
+                        if relayCancel(run, message) { return }
+                        if let data = (try? JSONSerialization.jsonObject(with: Data(message.utf8))) as? [String: Any],
+                           let tools = data["shepherdChildTools"] as? [String] { run.availableTools = tools }
+                    }
+                } else if method == "input", (event["title"] as? String)?.hasPrefix(Self.relayTitle) == true {
+                    // A design tool its profile listed, relayed through this parent (`HostChildren+DesignRelay`).
+                    serveRelay(run, event)
+                } else if ["select", "confirm", "input", "editor"].contains(method ?? "") {
+                    run.process?.send(["type": "extension_ui_response", "id": event["id"] ?? "", "cancelled": true])
+                    let title = Self.clip(event["title"] as? String, 200)
+                    Thread.detachNewThread { [weak self] in
+                        self?.stop(run, reason: "Child requested unsupported human interaction (\(method!)): \(title). \(Self.uiRefusal)")
+                    }
+                }
+            case "tool_request":
+                // A Kestrel helper's relayed design tool (`HostChildren+DesignRelay`).
+                serveRelayedTool(run, event)
+            case "tool_cancel":
+                cancelRelayedTool(run, event)
+            case "agent_settled":
+                guard !run.cancelled, !run.settled else { return }
+                run.settled = true
+                if run.lastStop == "length" { run.error = run.error ?? "Incomplete answer: child reached its output token limit; resume to continue" }
+                else if run.lastStop != "stop" { run.error = run.error ?? "Child settled without a final assistant response" }
+                // EOF shuts RPC down and flushes its session. Resume only after it exits.
+                run.process?.closeInput()
+                let drain = DispatchWorkItem { [weak self] in
+                    Thread.detachNewThread { self?.stop(run, reason: "Child did not exit after settlement") }
+                }
+                run.drainTimer = drain
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: drain)
+            default:
+                break
+            }
+        }
+    }
+
+    /// A busy helper's tool starts and ends save at most every 250 ms; transitions and questions save at once.
+    func saveSoon(_ run: Run) {
+        ticks.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.save(run) }
+    }
+
+    // MARK: - Notices to the parent
+
+    func current(_ run: Run) -> Bool { active && run.owner == configuration.owner }
+
+    func notify(_ run: Run, _ message: String) {
+        guard current(run), run.workflowID == nil, !scopeClosed(run.projectScope) else { return }
+        let content = "Child \(run.id) (\(Self.title(run))): \(Self.clip(message))\nAttempt: \(run.attempt ?? "unknown")\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome."
+        enqueueNotice(run.id, content, wake: run.delivery != "report")
+    }
+
+    /// A question goes to the parent in either delivery and wakes an idle one; it notifies once.
+    func notifyQuestion(_ run: Run) {
+        guard current(run), run.workflowID == nil, !scopeClosed(run.projectScope) else { return }
+        enqueueNotice(run.id, "\(Self.askLine(run))\nDo not acknowledge receipt: act on it.", wake: true, question: true)
+    }
+
+    func enqueueNotice(_ id: String, _ content: String, wake: Bool = true, question: Bool = false) {
+        lock.withLock {
+            if pending[id] == nil { pendingOrder.append(id) }
+            pending[id] = Notice(content: content, wake: wake, question: question)
+        }
+        ticks.async { [weak self] in self?.flushNotices() }
+    }
+
+    func dropNotice(_ id: String) {
+        lock.withLock {
+            pending.removeValue(forKey: id)
+            pendingOrder.removeAll { $0 == id }
+        }
+    }
+
+    /// Everything waiting, delivered together while the parent is idle, the instructions for its questions said once.
+    func flushNotices() {
+        let delivery: (String, Bool)? = lock.withLock {
+            guard active, !parentWorking, !parentInterrupted, !pending.isEmpty else { return nil }
+            let notices = pendingOrder.compactMap { pending[$0] }
+            let content = notices.map(\.content).joined(separator: "\n\n") + (notices.contains { $0.question } ? "\n\n\(Self.parentQuestionGuide)" : "")
+            let trigger = !userInputWaiting && notices.contains { $0.wake }
+            if trigger { noteContinuation(pendingOrder.filter { pending[$0]?.wake == true }) }
+            pending.removeAll(); pendingOrder.removeAll()
+            if trigger { parentWorking = true }
+            return (content, trigger)
+        }
+        guard let (content, trigger) = delivery else { return }
+        if !host.deliver(content, trigger) { lock.withLock { if trigger { parentWorking = false } } }
+    }
+
+    // MARK: - The parent's run
+
+    /// What the parent's harness reports (`RPCEvent`), as the pi runtime's hooks see its own pi.
+    func parentEvent(_ event: RPCEvent) {
+        switch event {
+        case .agentStart:
+            lock.withLock { parentWorking = true; parentInterrupted = false; userInputWaiting = false }
+        case .messageStart(let message) where message.role == "user":
+            noteUserMessage(message.timestamp)
+        case .messageEnd(let message) where message.role == "assistant":
+            lock.withLock { lastParentStop = message.stopReason }
+        case .agentSettled:
+            lock.withLock {
+                parentWorking = false
+                if lastParentStop == "aborted" { parentInterrupted = true }
+            }
+            parentSettledForProject()
+            ticks.async { [weak self] in self?.flushNotices() }
+        default:
+            break
+        }
+    }
+
+    /// The person wrote while the parent works: a waiting `workflow` yields to it.
+    func parentInput() {
+        lock.withLock { parentInputVersion += 1; userInputWaiting = true }
+    }
+
+    /// Stop on the parent's thread stops the helpers its running tool calls started.
+    func parentStopped(explicit: Bool) {
+        guard explicit else { return }
+        let (live, flows): ([Run], [Workflow]) = lock.withLock {
+            (order.compactMap { runs[$0] }.filter { $0.toolCallID != nil && $0.workflowID == nil && $0.starting?.isOpen == false },
+             workflowOrder.compactMap { workflows[$0] }.filter { !$0.async })
+        }
+        for run in live { Thread.detachNewThread { [weak self] in self?.cancel(run) } }
+        for workflow in flows { cancelWorkflow(workflow) }
+    }
+
+    // MARK: - The tick
+
+    func syncTick() {
+        lock.withLock {
+            let live = active && runs.values.contains { $0.live }
+            if live, timer == nil {
+                let source = DispatchSource.makeTimerSource(queue: ticks)
+                source.schedule(deadline: .now() + 1, repeating: 1)
+                source.setEventHandler { [weak self] in self?.tick() }
+                source.resume()
+                timer = source
+            } else if !live, let source = timer {
+                source.cancel()
+                timer = nil
+            }
+            if active {
+                for run in runs.values where watchers[run.id] == nil { watchControls(run) }
+            }
+        }
+    }
+
+    func tick() {
+        let snapshot: [Run] = lock.withLock { order.compactMap { runs[$0] } }
+        let now = Self.now()
+        for run in snapshot {
+            let limit = lock.withLock { queuedLimit(run, now: now) }
+            let stalled = limit == nil ? lock.withLock { stalledReason(run, now: now) } : nil
+            if stalled != nil { lock.withLock { run.stalled = true } }
+            if let reason = limit ?? stalled {
+                Thread.detachNewThread { [weak self] in self?.stop(run, reason: reason) }
+            } else { controls(run) }
+        }
+        publish()
+    }
+
+    /// A user-started queued helper's bounds.
+    func queuedLimit(_ run: Run, now: Double) -> String? {
+        guard run.queueRequestID != nil, run.live else { return nil }
+        if now - run.startedAt >= 30 * 60 * 1000 { return "Queued subagent reached its 30-minute limit" }
+        if run.turns >= 256 { return "Queued subagent reached its 256-turn limit" }
+        if run.tokens >= 1_000_000 { return "Queued subagent reached its 1,000,000-token limit" }
+        return nil
+    }
+
+    /// A running helper that has written nothing for the bound, with no tool running, not paused and not asking, is stuck.
+    func stalledReason(_ run: Run, now: Double) -> String? {
+        guard run.state == "running", run.process != nil, !run.exited, run.stopping == nil, !run.paused, run.currentTool == nil, !run.needsReply else { return nil }
+        let bound = configuration.stallBound
+        guard now - run.lastOutputAt >= bound * 1000 else { return nil }
+        let span = bound >= 60 ? "\(Int((bound / 60).rounded())) minutes" : "\(Int(bound.rounded())) seconds"
+        return "No response from the model in \(span), so Shepherd stopped waiting. Start it again to retry."
+    }
+
+    // MARK: - Shutting down
+
+    /// The parent's thread ended: every helper and workflow stops, as when pi's session shuts down.
+    func shutdown() {
+        let (all, flows): ([Run], [Workflow]) = lock.withLock {
+            active = false
+            pending.removeAll(); pendingOrder.removeAll()
+            timer?.cancel(); timer = nil
+            refresh?.cancel(); refresh = nil
+            for watcher in watchers.values { watcher.cancel() }
+            watchers.removeAll()
+            return (order.compactMap { runs[$0] }, Array(workflows.values))
+        }
+        for workflow in flows { workflow.cancellation.cancel() }
+        for workflow in flows { workflow.done.wait(timeout: 10) }
+        let group = DispatchGroup()
+        for run in all {
+            group.enter()
+            Thread.detachNewThread { [weak self] in self?.stop(run, reason: "Parent session ended"); group.leave() }
+        }
+        _ = group.wait(timeout: .now() + 10)
+    }
+}

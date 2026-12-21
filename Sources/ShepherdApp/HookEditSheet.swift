@@ -259,7 +259,7 @@ struct HookEditSheet: View {
                 }
                 HookHelp(!editor.matcherValid ? "This isn’t a regular expression Shepherd can read."
                          : [.preToolUse, .postToolUse, .permissionRequest].contains(editor.event)
-                         ? "A regular expression on the tool name. Claude Code’s names work too: Edit|Write matches the agent’s edit and write. Leave it empty to match every tool."
+                         ? "Match tool names with a regular expression, such as Edit|Write. Leave blank for all tools."
                          : "A regular expression on the \(hint.lowercased()). Leave it empty to match every time.", failed: !editor.matcherValid)
             }
         } else {
@@ -312,7 +312,7 @@ struct HookEditSheet: View {
     private var jsonPane: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             SettingsSheetLabel(title: "JSON", openIn: $editor.jsonText, file: "hook.json")
-            HookHelp("This hook’s entry in \(editor.targetLabel.replacingOccurrences(of: " · ", with: "/")). The same shape works in .claude/settings.json and .codex/hooks.json.")
+            HookHelp(editor.targetLabel)
             TextEditor(text: $editor.jsonText)
                 .font(.sh(.code))
                 .scrollContentBackground(.hidden)
@@ -576,7 +576,7 @@ struct HookReadOnlyNote: View {
     var body: some View {
         HStack(spacing: SH.Space.m) {
             Image(systemName: "lock").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            Text("This hook is in \(label). Shepherd reads that file but doesn’t write it; edit it in an editor.")
+            Text("\(label) is read-only here. Open the file to edit it.")
                 .font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let open { Button("Open file", action: open).buttonStyle(.sh(.secondary, size: .s)) }

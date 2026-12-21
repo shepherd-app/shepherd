@@ -88,6 +88,8 @@ struct HostInventoryPresentationTests {
         let ready = ProjectSummary(directory: "/r", name: "repo", displayPath: "~/repo", summary: "AGENTS.md · 2 skills")
         let broken = ProjectSummary(directory: "/g", name: "gone", displayPath: "~/gone", summary: "directory unavailable", minimal: true, error: "not found")
         #expect(P.spaceLine(ready) == "AGENTS.md · 2 skills" && P.spaceLine(broken) == "not found")
+        let configured = ProjectSummary(directory: "/c", name: "configured", displayPath: "~/configured", summary: "AGENTS.md · pi settings · 1 extension")
+        #expect(P.spaceLine(configured) == "AGENTS.md · harness settings · 1 extension")
         #expect(P.tone(ready) == .done && P.tone(broken) == .failed)
     }
 

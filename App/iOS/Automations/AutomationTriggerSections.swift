@@ -29,7 +29,7 @@ struct AutomationTriggerSections: View {
     let scheduleNote: String?
     let hostName: String
     let threads: [AutomationThreads.Choice]
-    let models: [String]
+    let models: ModelListing
     var parts: Parts = .all
 
     var body: some View {
@@ -245,11 +245,8 @@ struct AutomationTriggerSections: View {
 
     private var pins: some View {
         Section {
-            Picker("Model", selection: $form.model) {
-                Text("Default").tag("")
-                ForEach(models.contains(form.model) || form.model.isEmpty ? models : [form.model] + models, id: \.self) { model in
-                    Text(model).tag(model)
-                }
+            LabeledContent("Model") {
+                HarnessModelField(title: "Model", selection: $form.model, resetTitle: "Default", listing: models)
             }
             Picker("Thinking", selection: $form.thinking) {
                 Text("Default").tag("")

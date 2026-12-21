@@ -1,11 +1,10 @@
 # Shepherd
 
-A native Mac app, with an iPhone and iPad client, for running and supervising many
-[pi](https://github.com/earendil-works/pi-coding-agent) coding agents at once.
+Run coding agents on your Mac and supervise them from Mac, iPhone or iPad. Choose
+[Pi](https://github.com/earendil-works/pi-coding-agent) or [Kestrel](https://github.com/bailycase/kestrel)
+for each thread. The harness runs the agent loop; Shepherd manages the workspace and the tools.
 
-Shepherd organizes work around agents, not chats. Each agent is a real `pi` process that Shepherd
-owns. It has a status, a name it gives itself, and a space it works in. Every agent renders as a
-native thread: its transcript, tool calls, questions, and subagents, with a composer for
+Each agent has a status, a name it gives itself, and a space it works in. Its thread shows its transcript, tool calls, questions, and subagents, with a composer for
 follow-ups. The sidebar is where you supervise. It groups threads by who needs you, who is
 working, and who is done.
 
@@ -24,11 +23,11 @@ coherent over covering every use case.
 - **Spaces and threads.** A space is a project folder; its threads nest beneath it in the
   sidebar. Start one with ⌘N and describe the task. It names itself from your prompt and reports
   whether it is working, waiting on you, or done. ⇧⌘↓ jumps to the next thread that needs you.
-- **Native threads.** Each agent is `pi --mode rpc` behind a SwiftUI thread:
+- **Native threads.** Both harnesses use the same SwiftUI thread:
   - activity lines: one line per stretch of tool work, live while it runs and a recap when it
     ends ("Explored 7 files, edited 2 files and ran tests"), that expands to its calls and their output
   - a changes card at the end of every turn that edited files, one click from the review pane
-  - timed thinking, questions answered in place, pi's slash commands, model and thinking
+  - timed thinking, questions answered in place, slash commands, model and thinking
     pickers, and image attachments
   - messages sent while a turn runs wait in a queue above the composer, where each can be
     edited, reordered, or deleted; Steer now (⌘↩) stops the agent and sends at once
@@ -90,17 +89,28 @@ Settings ▸ Experiments holds features that are off until you turn them on:
 Shepherd and Shepherd Nightly run their agents in a background service, so quitting the app
 leaves them working. Turn Shepherd off in System Settings ▸ General ▸ Login Items & Extensions to stop that;
 agents then run inside the app and stop when you quit it. Either way, relaunching brings the
-workspace back with each agent resumed in its pi session.
+workspace back with each thread on its saved harness.
 
 ## Requirements
 
 - A Mac with Apple silicon, on macOS 26 or later. Intel Macs are not supported.
-- Nothing else: Shepherd ships its own [pi](https://github.com/earendil-works/pi-coding-agent) and
-  runs it in its own folder, with its own sign-ins. A pi you installed yourself stays yours:
-  Shepherd never runs it or changes its files. At its first launch Shepherd copies that pi's
-  logins and settings into its own once (Settings ▸ Models ▸ Your pi imports them again);
-  otherwise, sign in once in Settings ▸ Models.
+- The standard Mac build includes both harnesses. You don't need to install either CLI.
 - To build from source: Xcode with the macOS 26 SDK.
+
+## Choose a harness
+
+Pi is on by default. To try Kestrel, enable it in **Settings ▸ Kestrel** and sign in there.
+**Settings ▸ Pi** manages Pi accounts separately. Picking the same model on another harness
+doesn't transfer your sign-in.
+
+Open the model picker in a new or existing thread. Choose a harness on the left, then a
+model. If you switch mid-turn, Shepherd waits for a safe handoff point and continues the
+conversation on the new harness. Your thread, transcript and working folder stay together.
+A subagent can use a different harness from its parent.
+
+Use **Settings ▸ Models** for defaults, titles and commit messages, and image descriptions.
+**Settings ▸ Instructions** edits the shared `AGENTS.md`. Kestrel reads it before the repo
+root's `AGENTS.md`. The `APPEND_SYSTEM.md` editor lives in **Settings ▸ Pi** and affects Pi only.
 
 ## Install
 
@@ -122,7 +132,8 @@ The iPhone and iPad client is distributed through internal TestFlight builds.
 
 ## Build from source
 
-First run `python3 scripts/pi_engine.py stage` to stage the bundled engine, and repeat after
+Xcode resolves Kestrel through Swift Package Manager. For the standard build, run
+`python3 scripts/pi_engine.py stage` to stage Pi, and repeat after
 its pin changes. See [docs/pi-engine.md](docs/pi-engine.md). Then open `Shepherd.xcodeproj`,
 pick a scheme, choose My Mac, and Run. There are three Mac schemes, so that a development build
 never shares state with your everyday copy. The Dev build also has its own bundle id

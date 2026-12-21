@@ -220,7 +220,7 @@ public final class WorktreeQueries {
                 let fallback = reviewCommitFallbackMessage(reviewCommitFiles(files) { _ in "" }.filter { $0.paths.contains(where: wanted.contains) })
                 return .commitMessage(title: fallback.title, body: fallback.body, drafted: false)
             }
-            let message = await ReviewCommitGit.draftMessage(root: root, paths: paths, model: defaults.textGenerationModel, pi: server.pi) { await LoginShell.run($0, cwd: $1, timeout: 45) }
+            let message = await ReviewCommitGit.draftMessage(root: root, paths: paths, model: defaults.textGenerationModel, pi: server.pi, kestrel: server.kestrelEngine) { await LoginShell.run($0, cwd: $1, timeout: 45) }
             return .commitMessage(title: message.title, body: message.body, drafted: message.drafted)
         case .commit(let id, let options):
             if let existing = operations[id] {
@@ -329,7 +329,8 @@ extension SessionServer {
             let cwd = tab.layout.leaves.first { $0.agentID == agentID }?.cwd ?? tab.layout.firstLeaf.cwd
             if case .search(let text) = query {
                 let matches = await PaletteContentSearch.search(query: text, agents: [(agentID, agent.effectivePiSessionID, cwd)],
-                                                                sessionsRoot: pi.sessionsRoot)
+                                                                sessionsRoot: pi.sessionsRoot,
+                                                                kestrel: kestrelEngine.map { ($0.home, agent.engine == .kestrel ? [agentID] : []) })
                 return .search(snippet: matches.first?.snippet)
             }
             let pullRequest = if case .review(pullRequest: true) = query { true } else { false }

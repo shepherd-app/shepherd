@@ -131,6 +131,7 @@ final class AppSettings {
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
         static let threadGroupsEnabled = "shepherd.experiments.threadGroups"
+        static let harnesses = "shepherd.agent.harnesses"
         static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
         static let captureSendTo = "shepherd.capture.sendTo"
         static let captureKeepVideo = "shepherd.capture.keepVideo"
@@ -158,7 +159,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, harnesses, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -203,7 +204,12 @@ final class AppSettings {
 
     @ObservationIgnored var onDiagnosticsChange: ((Bool) -> Void)?
 
-    /// Empty means "whatever pi picks" — Shepherd never invents a model id.
+    // An explicit Settings pick supersedes the last thread, without adding an unused model to Recent.
+    func preferNewThreadModel(_ id: String) {
+        LastNewThreadModel.setOpening(id, host: nil, defaults: store)
+    }
+
+    /// Empty leaves the choice to the host.
     var defaultModel: String {
         didSet {
             store.set(defaultModel, forKey: Key.defaultModel)
@@ -295,7 +301,7 @@ final class AppSettings {
         if on { hiddenSlashCommands.remove(name) } else { hiddenSlashCommands.insert(name) }
     }
 
-    /// Settings ▸ Agents ▸ Trim old tool output from the model's context: agents get
+    /// Settings ▸ Pi ▸ Trim old tool output from the model's context: agents get
     /// `shepherd-context.ts` (`SHEPHERD_EXT_CONTEXT`), which clips any one tool result in what the
     /// model is sent and, as the context fills, clears the oldest tool output, file contents,
     /// reasoning payloads and screenshots (docs/context-budget.md). The thread keeps all of it.
@@ -316,7 +322,7 @@ final class AppSettings {
         }
     }
 
-    /// Settings ▸ Agents ▸ Defer rarely used tools: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
+    /// Settings ▸ Pi ▸ Load rarely used tools on demand: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
     /// other-thread, automation and review tools stay out of every request. Codemode scripts call them;
     /// where codemode is off, pi's `tool_search` loads them (docs/context-budget.md, Deferred tools).
     /// Off sends them all, as before. Agents launched after a change follow it.
@@ -353,7 +359,7 @@ final class AppSettings {
         }
     }
 
-    /// Settings ▸ Agents ▸ Compact at: the share of a model's window past which pi compacts on its
+    /// Settings ▸ Pi ▸ Compact at: the share of a model's window past which pi compacts on its
     /// own (`PiCompactionThreshold.choices`); nil is pi's own default. Written into Shepherd's pi
     /// home through `onCompactAtChange`, which a new agent reads at its start.
     var compactAtPercent: Int? {
@@ -400,7 +406,7 @@ final class AppSettings {
         didSet { store.set(piBrowserExtension, forKey: Key.piBrowserExtension) }
     }
 
-    /// Settings ▸ Tools ▸ Built in ▸ Subscription usage: Sign-in loads `shepherd-usage.mjs`, which
+    /// Settings ▸ Pi ▸ Subscriptions ▸ Subscription usage: Sign-in loads `shepherd-usage.mjs`, which
     /// reads Anthropic's and OpenAI Codex's limits with the signed-in token. Agents never load it.
     var piUsageExtension: Bool {
         didSet { store.set(piUsageExtension, forKey: Key.piUsageExtension) }
@@ -765,6 +771,27 @@ final class AppSettings {
     }
     @ObservationIgnored var onThreadGroupsChange: ((Bool) -> Void)?
 
+    /// Settings ▸ Harnesses: each harness the person switched, by id. One not here is as it ships: pi on, the others
+    /// off. A harness that is off offers no models; a thread keeps the one it started on.
+    var harnesses: [String: Bool] {
+        didSet {
+            store.set(harnesses, forKey: Key.harnesses)
+            hostPreferences?.update { $0.experiments.harnesses = harnesses }
+            if harnesses != oldValue { onHarnessesChange?(harnesses) }
+        }
+    }
+    @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
+
+    /// The rows of Settings ▸ Harnesses.
+    var harnessManager: HarnessManager? = .shared
+    var harnessRows: [HostSettings.Harness] {
+        AgentHarnesses.rows(switched: harnesses).map { row in
+            guard let harnessManager else { return row }
+            var installed = row
+            installed.on = harnessManager.state(row.id).version != nil && (harnesses[row.id] ?? true)
+            return installed
+        }
+    }
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.
@@ -858,6 +885,7 @@ final class AppSettings {
         experiments.designTool = designToolEnabled
         experiments.computerUse = computerUseEnabled
         experiments.threadGroups = threadGroupsEnabled
+        experiments.harnesses = harnesses
         return experiments
     }
 
@@ -986,6 +1014,7 @@ final class AppSettings {
         designToolEnabled = store.bool(forKey: Key.designToolEnabled)
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
         threadGroupsEnabled = store.bool(forKey: Key.threadGroupsEnabled)
+        harnesses = store.dictionary(forKey: Key.harnesses) as? [String: Bool] ?? [:]
         screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
         captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
         captureKeepVideo = store.string(forKey: Key.captureKeepVideo).flatMap(CaptureKeep.init(rawValue:)) ?? .week
@@ -1098,6 +1127,7 @@ final class AppSettings {
         designToolEnabled = false
         computerUseEnabled = false
         threadGroupsEnabled = false
+        harnesses = [:]
         screenCaptureEnabled = false
         captureSendTo = .current
         captureKeepVideo = .week
@@ -1234,7 +1264,7 @@ final class AppSettings {
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
-        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled),
+        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled), take(\.harnesses),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.

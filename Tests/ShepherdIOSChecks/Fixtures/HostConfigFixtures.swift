@@ -10,21 +10,54 @@ extension FixtureCatalog {
     static var hostConfig: [FixtureScreen] {
         [
             FixtureScreen(name: "settings-experiments-hosts", hosts: FixtureData.configuredHosts(), routes: [.settings(.experiments)], tab: .settings),
+            // Settings ▸ Harnesses: Pi (its switch, the providers that moved from Models) and Kestrel (its switch, its own subscriptions
+            // and keys); Studio has Kestrel on.
+            FixtureScreen(name: "settings-pi", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings),
+            FixtureScreen(name: "settings-kestrel", hosts: FixtureData.configuredHosts(), routes: [.settings(.kestrel)], tab: .settings),
+            // Kestrel signed in to OpenAI, one key saved and one from the environment.
+            FixtureScreen(name: "settings-kestrel-signed-in", hosts: FixtureData.configuredHosts(kestrel: FixtureData.kestrelSignedIn),
+                          routes: [.settings(.kestrel)], tab: .settings),
+            // A host that predates `harnesses.v1` (or `harnessAccounts.v1`): the providers stay on Models; Kestrel says it can't sign in here.
+            FixtureScreen(name: "settings-models-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
+                          routes: [.settings(.models)], tab: .settings),
+            FixtureScreen(name: "settings-kestrel-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessAccountsCapability]),
+                          routes: [.settings(.kestrel)], tab: .settings),
             FixtureScreen(name: "settings-agents-subagents", hosts: FixtureData.configuredHosts(), routes: [.settings(.agents)], tab: .settings),
             // Agents' foot: the Subagents card ends with Profiles, which opens them.
             FixtureScreen(name: "settings-agents-profiles", hosts: FixtureData.configuredHosts(), routes: [.settings(.agents)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-mcp", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings),
-            // Tools' Extensions: the pi extensions added in Shepherd or copied from the host's pi, each with its switch.
-            FixtureScreen(name: "settings-extensions", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            // Tools' foot (SplitTools): how the agent uses the servers, and Shepherd's tools for every harness.
+            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+                          prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // A host that predates `harnesses.v1` keeps pi's extensions and switches on Tools and Agents.
+            FixtureScreen(name: "settings-tools-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
+                          routes: [.settings(.tools)], tab: .settings, prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            FixtureScreen(name: "settings-agents-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
+                          routes: [.settings(.agents)], tab: .settings),
+            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, Context and tools, Subagents.
+            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
+                          prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // "subagent" (SplitPhoneSearch): Pi's switches, Agents' Profiles (not on Kestrel yet), a space's profiles.
+            FixtureScreen(name: "settings-search-subagent", hosts: FixtureData.configuredHosts(), routes: [.settings(.root)], tab: .settings,
+                          prepare: { app in app.navigator.settingsSelection.searchQuery = "subagent" },
+                          verify: { _ in
+                              let hits = SettingsSearch.hits(for: "subagent", showsHooks: true).map { "\($0.page.title): \($0.rows.joined(separator: ", "))" }
+                              let expected = ["Agents: Profiles", "Pi: Native subagents, Show subagent runs", "Spaces: Subagent profiles"]
+                              FixtureCheck.report(Set(hits) == Set(expected)
+                                  ? "FIXTURE CHECK ok: settings search lists each page's own subagent rows"
+                                  : "FIXTURE CHECK FAILED: settings search found \(hits)")
+                          }),
+            // Pi's Extensions: the pi extensions added in Shepherd or copied from the host's pi, each with its switch.
+            FixtureScreen(name: "settings-extensions", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // Its two dialogs: Add from a Git repository, and Remove…'s confirmation.
-            FixtureScreen(name: "settings-extensions-add", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-extensions-add", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { app in
                               await TriggerFlowCheck.scrollDown(holding: nil)
                               SettingsStore.of(app.hosts).addingExtension = true
                           }),
-            FixtureScreen(name: "settings-extensions-remove", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-extensions-remove", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
                           prepare: { app in
                               await TriggerFlowCheck.scrollDown(holding: nil)
                               SettingsStore.of(app.hosts).removingExtension = HostExtension(
@@ -37,7 +70,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-subagents", hosts: FixtureData.configuredHosts(), routes: [.settings(.subagents)], tab: .settings),
             FixtureScreen(name: "settings-subagent-edit", hosts: FixtureData.configuredHosts(),
                           routes: [.settings(.subagents), .settings(.subagent("reviewer.md"))], tab: .settings),
-            FixtureScreen(name: "settings-signin-accounts", hosts: FixtureData.configuredHosts(), routes: [.settings(.models)], tab: .settings),
+            FixtureScreen(name: "settings-signin-accounts", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings),
         ]
     }
 }
@@ -45,24 +78,53 @@ extension FixtureCatalog {
 extension FixtureData {
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and
     /// an inventory of servers, profiles and accounts.
-    static func configuredHosts() -> [FixtureHostData] {
+    static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut, without removed: [String] = []) -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             guard host.id == studio else { return host }
             var settings = hostSettings()
             settings.goalsEnabled = true
+            if let kestrel = settings.harnesses.firstIndex(where: { $0.id == "kestrel" }) { settings.harnesses[kestrel].on = true }
             settings.subagentDefaults = HostSettings.SubagentDefaults(concurrency: 6, model: "anthropic/claude-sonnet", thinking: .low, context: .fork)
             host.hostSettings = settings
+            if !removed.isEmpty { host.capabilities = host.defaultCapabilities.filter { !removed.contains($0) } }
             host.reply = { request in
                 guard case .hostInventory(let id, let inventory) = request else { return nil }
-                return .hostInventory(id: id, result: FixtureData.inventory(inventory))
+                return .hostInventory(id: id, result: FixtureData.inventory(inventory, kestrel: kestrel))
             }
             return host
         }
     }
 
-    static func inventory(_ request: RemoteHostInventoryRequest) -> RemoteHostInventoryResult {
+    /// Kestrel's own store (`harnessAccounts.v1`), nothing signed in: OpenAI and Google Cloud offered, one key set from the environment.
+    static let kestrelSignedOut: [HostProviderStatus] = [
+        HostProviderStatus(id: "openai", name: "OpenAI", badge: "Subscription", auth: .notSignedIn,
+                           signIn: HostProviderSignIn(id: "openai", name: "OpenAI", oauth: "ChatGPT")),
+        HostProviderStatus(id: "gemini", name: "Google Cloud", badge: "Subscription", auth: .notSignedIn,
+                           signIn: HostProviderSignIn(id: "gemini", name: "Google Cloud", oauth: "Google")),
+        HostProviderStatus(id: "openai-api", name: "OpenAI API", badge: "API key", auth: .notSignedIn,
+                           signIn: HostProviderSignIn(id: "openai-api", name: "OpenAI API", apiKey: "key")),
+        HostProviderStatus(id: "anthropic", name: "Anthropic", badge: "API key", auth: .apiKey,
+                           signIn: HostProviderSignIn(id: "anthropic", name: "Anthropic", apiKey: "key")),
+        HostProviderStatus(id: "kimi", name: "Kimi", badge: "API key", auth: .notSignedIn,
+                           signIn: HostProviderSignIn(id: "kimi", name: "Kimi", apiKey: "key")),
+        HostProviderStatus(id: "deepseek", name: "DeepSeek", badge: "API key", auth: .environment, detail: "DEEPSEEK_API_KEY",
+                           signIn: HostProviderSignIn(id: "deepseek", name: "DeepSeek", apiKey: "key")),
+    ]
+
+    /// The same with OpenAI signed in through ChatGPT.
+    static let kestrelSignedIn: [HostProviderStatus] = kestrelSignedOut.map { row in
+        guard row.id == "openai", row.badge == "Subscription" else { return row }
+        var row = row
+        row.auth = .signedIn
+        row.detail = "ChatGPT Plus · sam.rivera@example.com"
+        return row
+    }
+
+    static func inventory(_ request: RemoteHostInventoryRequest, kestrel: [HostProviderStatus] = kestrelSignedOut) -> RemoteHostInventoryResult {
         switch request {
+        case .harnessAccounts:
+            return .providers(kestrel)
         case .mcp:
             return .mcp(HostMCPInventory(servers: [
                 HostMCPServer(name: "linear", kind: .remote, endpoint: "https://mcp.linear.app/mcp", status: .connected, signIn: "Signed in",

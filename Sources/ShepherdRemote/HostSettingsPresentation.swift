@@ -16,12 +16,9 @@ public enum HostSettingsPresentation {
         String(settings.bundledExtensions.filter(\.on).count + settings.installedExtensions.count)
     }
 
-    /// Instructions' value: which files hold anything ("AGENTS.md, APPEND"), or "None".
+    /// Pi's system addendum is separate from shared instructions.
     public static func instructionsValue(_ snapshot: InstructionsSnapshot) -> String {
-        let held = [(InstructionFile.agents, "AGENTS.md"), (.appendSystem, "APPEND")]
-            .filter { !snapshot[$0.0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map(\.1)
-        return held.isEmpty ? "None" : held.joined(separator: ", ")
+        snapshot.agents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "None" : InstructionFile.agents.fileName
     }
 
     /// Experiments' value: "1 on" or "Off" (Suggested instructions is the one experiment).
@@ -43,9 +40,9 @@ public enum HostSettingsPresentation {
         case "review": "Lets agents open the review pane with `review_diff`."
         case "nativeSubagents": "Helpers, agent files and workflows. Needs agent 0.85.1 or later."
         case "subagents": "Shows subagent runs in their thread. Off doesn't stop them running."
-        case "mcp": "Lets agents use the host's MCP servers, through pi's own MCP. Servers on Search are called from codemode scripts, or loaded with a tool search where codemode is off."
+        case "mcp": "Use the host’s MCP servers. Servers on Search use codemode scripts or, when codemode is off, tool search."
         case "browser": "Lets agents open, read, click through and photograph pages in their thread's Browser on the host."
-        case "usage": "Shows Anthropic's and OpenAI Codex's limits in Sign-in, read on the host with the signed-in account. Agents never load it."
+        case "usage": "Shows subscription limits in Sign-in using the host’s signed-in account. Agents never load this extension."
         case "context": "Clips one huge tool result and, as the context fills, replaces the oldest tool output, file contents, reasoning and screenshots with a line saying what they were. The thread keeps all of it."
         case "deferTools": "Keeps the browser, other-thread, automation and review tools out of every request until the model calls one from a codemode script, or loads it with a tool search."
         case "designReferences": "Lets a thread read the design pieces you hand it with `design_get`. Only a thread you sent one to gets the tool."

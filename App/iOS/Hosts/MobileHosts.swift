@@ -33,7 +33,11 @@ final class MobileHost: Identifiable {
     private(set) var closingAgents: Set<AgentID> = []
     /// A new value for every connection that finishes its handshake; nil while none is live.
     /// Work tied to one connection (a thread's poll loop) keys on it.
-    fileprivate(set) var session: UUID?
+    fileprivate(set) var session: UUID? {
+        didSet { modelCatalogID = session }
+    }
+    /// The catalog can also change during a connection (a sign-in or a harness switch).
+    fileprivate(set) var modelCatalogID: UUID?
     /// Retargeting or replacing credentials invalidates Project drafts' cached authority.
     fileprivate(set) var projectBinding = UUID()
     fileprivate(set) var capabilities: Set<String> = []
@@ -202,7 +206,8 @@ final class MobileHosts {
 
     /// What the phone tells a host it reads: the client's list, and previews of idle threads
     /// (`nativeThreadPreviewCapability`), so Home reads a thread without starting its pi.
-    static let clientCapabilities = RemoteProtocol.clientCapabilities + [RemoteProtocol.nativeThreadPreviewCapability, RemoteProtocol.fleetFollowCapability]
+    static let clientCapabilities = RemoteProtocol.clientCapabilities + [RemoteProtocol.nativeThreadPreviewCapability, RemoteProtocol.fleetFollowCapability,
+                                                                       RemoteProtocol.harnessAccountsCapability]
 
     /// Where the phone keeps its preferences: the hosts' records here, and Settings' own
     /// (`SettingsStore`).
@@ -705,6 +710,12 @@ final class MobileHosts {
             MainActor.assumeIsolated {
                 guard let host, host.attempt == attempt, host.phase == .connected, host.capabilities != capabilities else { return }
                 host.capabilities = capabilities
+            }
+        }
+        client.onSettingsChanged = { [weak host] page in
+            MainActor.assumeIsolated {
+                guard page == .harnessAccounts, let host, host.attempt == attempt, host.session != nil else { return }
+                host.modelCatalogID = UUID()
             }
         }
         client.onNativeThreadChanged = { [weak self, weak host] agentID in

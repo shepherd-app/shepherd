@@ -38,6 +38,8 @@ test("automatic candidates are the cheapest signed-in models that take images", 
   assert.deepEqual(visionCandidates([blind, cheap], ["muse/blind"], hasAuth), []);
   assert.deepEqual(visionCandidates([blind, cheap], ["cheap/sees"], hasAuth), [cheap]);
   assert.deepEqual(visionCandidates([blind, cheap], ["sees"], hasAuth), [cheap]);
+  assert.deepEqual(visionCandidates([blind, cheap], ["pi:cheap/sees"], hasAuth), [cheap]);
+  assert.deepEqual(visionCandidates([blind, cheap], ["kestrel:cheap/sees"], hasAuth), []);
 });
 
 test("describeImages swaps each image for words and hands over the nearby text", async () => {
@@ -82,6 +84,37 @@ function rigged(complete, options) {
   return { context: handlers.get("context"), entries, completions, ctx };
 }
 
+test("an explicit Kestrel pick sends the picture over RPC, never to Pi's same-named provider", async () => {
+  const saved = { ...process.env };
+  try {
+    process.env.SHEPHERD_VISION_MODELS = "kestrel:cheap/sees";
+    const script = `require('readline').createInterface({ input: process.stdin }).once('line', line => {
+      const request = JSON.parse(line);
+      if (request.images[0].data !== '${image.data}' || !request.message.includes('See this?')) process.exit(1);
+      console.log(JSON.stringify({ type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Kestrel saw red.' }] }] }));
+    });`;
+    process.env.SHEPHERD_VISION_COMMAND = JSON.stringify([process.execPath, "-e", script, "--"]);
+    const event = { messages: [{ role: "user", content: [{ type: "text", text: "See this?" }, image] }] };
+    const run = async (options) => {
+      const { context, completions, ctx } = rigged(() => {}, options);
+      const result = await context(event, ctx(blind));
+      assert.deepEqual(completions, []);
+      return result.messages[0].content[1].text;
+    };
+    assert.match(await run(), /Kestrel saw red/);
+    process.env.SHEPHERD_VISION_COMMAND = JSON.stringify([process.execPath, "-e", "process.stdin.resume()", "--"]);
+    assert.match(await run({ describeTimeoutMs: 100 }), /omitted/);
+    process.env.SHEPHERD_VISION_COMMAND = JSON.stringify(["/nonexistent/shepherd-kestrel-engine"]);
+    assert.match(await run(), /omitted/);
+    delete process.env.SHEPHERD_VISION_COMMAND;
+    assert.match(await run(), /omitted/);
+  } finally {
+    for (const key of ["SHEPHERD_VISION_MODELS", "SHEPHERD_VISION_COMMAND"]) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+  }
+});
+
 test("a blind model is sent a description once per image, remembered in the session", async () => {
   const { context, entries, completions, ctx } = rigged(async () => ({ content: [{ type: "text", text: "A red Delete button." }] }));
   const event = () => ({ messages: [{ role: "user", content: [{ type: "text", text: "See this?" }, image] }] });
@@ -100,6 +133,38 @@ test("a blind model is sent a description once per image, remembered in the sess
 
 // A 16x16 red PNG (pi resizes attachments on the way in, and a 1x1 fails that).
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII=";
+
+test("the Kestrel host helper reads a Pi-only image model, never a text-only one", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "sh-pi-reader-"));
+  const requests = [];
+  const fake = await startProvider({ onRequest: ({ body }) => {
+    requests.push(body);
+    return { outputText: "A red button." };
+  } });
+  try {
+    const model = (id, input) => ({ id, name: id, input, contextWindow: 64000, maxTokens: 2048 });
+    fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: { fixture: {
+      baseUrl: `http://127.0.0.1:${fake.port}/v1`, apiKey: "fixture", api: "openai-completions",
+      models: [model("blind", ["text"]), model("reader", ["text", "image"])] } } }));
+    const describe = async model => {
+      const child = spawn(process.execPath, [path.join(root, "Extensions/shepherd-pi-vision.mjs"), pkg, home], {
+        cwd: home, env: { HOME: home, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1" },
+      });
+      child.stdin.end(JSON.stringify({ model, system: "Describe only", prompt: "Button?", data: PNG, mimeType: "image/png" }));
+      let output = "";
+      child.stdout.on("data", chunk => output += chunk);
+      return await new Promise(resolve => child.on("close", code => resolve({ code, output })));
+    };
+    assert.deepEqual(await describe("fixture/reader"), { code: 0, output: JSON.stringify("A red button.") });
+    assert.deepEqual(await describe("fixture/blind"), { code: 1, output: "" });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].model, "reader");
+    assert.match(JSON.stringify(requests[0].messages), /data:image\/png;base64,/);
+  } finally {
+    await fake.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("a real pi: the blind model is sent the description, the session keeps the image", { timeout: 90000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-vision-"));

@@ -25,11 +25,8 @@ final class SubagentDefinitionsModel {
     private(set) var original: SubagentDefinitionsStore.File?
     var filename = ""
     var draft = ""
-    /// Models Shepherd's pi can run, for the form's Model popup. Read when a profile opens.
-    private(set) var modelChoices: [String] = []
     var confirmation: Confirmation?
     @ObservationIgnored private var starter = ""
-    @ObservationIgnored var models: @Sendable () -> [String] = { [] }
     @ObservationIgnored private var restoreExpected: [String: String] = [:]
     @ObservationIgnored private var afterDiscard: (() -> Void)?
     @ObservationIgnored var settings: AppSettings = .shared
@@ -42,8 +39,6 @@ final class SubagentDefinitionsModel {
     init(store: SubagentDefinitionsStore) { self.store = store }
     convenience init(pi: PiSetup) {
         self.init(store: SubagentDefinitionsStore(pi: pi, parserSource: ChildrenExtension.configSource))
-        let catalog = pi.catalog
-        models = { Array(Set(catalog.entriesOrConfigured().map(\.id))).sorted() }
     }
     var dirty: Bool { editing && (original == nil || draft != original?.text) }
     var canSave: Bool { editing && dirty && !busy && SubagentDefinitionsStore.acceptsFilename(filename) }
@@ -86,7 +81,6 @@ final class SubagentDefinitionsModel {
         original = nil; filename = "new-subagent.md"; problem = nil; editing = true
         starter = "---\nname: new-subagent\ndescription: Describe the assigned task.\ntools: [read, grep, find, ls]\n---\n\nWrite the instructions this subagent should follow.\n"
         draft = starter
-        loadModels()
     }
 
     /// Puts the form back to what is on disk (or to the starter of a new file).
@@ -94,11 +88,6 @@ final class SubagentDefinitionsModel {
         guard editing, !busy else { return }
         draft = original?.text ?? starter
         problem = nil
-    }
-
-    private func loadModels() {
-        let models = models
-        Task { modelChoices = await Task.detached(priority: .userInitiated) { models() }.value }
     }
 
     func open(_ definition: Definition) async {
@@ -109,7 +98,6 @@ final class SubagentDefinitionsModel {
             let store = store
             original = try await Task.detached(priority: .userInitiated) { try store.open(definition.file) }.value
             filename = definition.file; draft = original!.text; editing = true
-            loadModels()
         } catch { problem = String(describing: error) }
     }
 

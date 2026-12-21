@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+@testable import ShepherdSessions
+import ShepherdTestKit
+
+/// A thread's conversation carried between pi's session and another harness's (`HarnessHistory`).
+@Suite("A conversation carried between harnesses")
+struct HarnessHistoryTests {
+    private func scratch() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("harness-history-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func jsonl(_ objects: [[String: Any]]) throws -> Data {
+        var data = Data()
+        for object in objects {
+            data.append(try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+            data.append(10)
+        }
+        return data
+    }
+
+    private func entry(_ id: String, _ parent: String?, _ type: String, _ fields: [String: Any]) -> [String: Any] {
+        var entry = fields
+        entry["type"] = type
+        entry["id"] = id
+        entry["parentId"] = parent ?? NSNull()
+        entry["timestamp"] = "2026-01-01T00:00:0\(id.last!).000Z"
+        return entry
+    }
+
+    /// pi's session: a question, a reply calling a tool with sealed reasoning, the result, a summary that kept the result,
+    /// and an abandoned branch the current one doesn't hold.
+    private var piSession: [[String: Any]] {
+        [["type": "session", "version": 3, "id": "s", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/work"],
+         entry("e1", nil, "message", ["message": ["role": "user", "content": "read it", "timestamp": 1_000.0]]),
+         entry("e2", "e1", "message", ["message": ["role": "assistant", "timestamp": 1_001.0, "stopReason": "toolUse", "api": "anthropic-messages",
+                                                   "provider": "anthropic", "model": "claude",
+                                                   "content": [["type": "thinking", "thinking": "", "thinkingSignature": "{\"type\":\"reasoning\",\"summary\":[{\"text\":\"plan it\"}]}"],
+                                                               ["type": "thinking", "thinking": "x", "redacted": true, "thinkingSignature": "sealed"],
+                                                               ["type": "toolCall", "id": "call_1", "name": "read", "arguments": ["path": "a"]]]]]),
+         entry("e3", "e2", "message", ["message": ["role": "toolResult", "toolCallId": "call_1", "toolName": "read", "isError": false,
+                                                   "content": [["type": "text", "text": "contents"]], "timestamp": 1_002.0]]),
+         entry("e9", "e1", "message", ["message": ["role": "user", "content": "abandoned", "timestamp": 999.0]]),
+         entry("e4", "e3", "compaction", ["summary": "read a", "firstKeptEntryId": "e2", "tokensBefore": 500]),
+         entry("e5", "e4", "message", ["message": ["role": "user", "content": "go on", "timestamp": 1_005.0]])]
+    }
+
+    @Test func piSessionBecomesASeedWithItsBranchAndItsModelsContextAndNoSeals() throws {
+        // The abandoned entry is written last but is not the leaf: put the current branch's newest last.
+        var lines = piSession
+        let abandoned = lines.remove(at: 4)
+        lines.insert(abandoned, at: 2)
+        let seed = try #require(HarnessHistory.seed(piSession: try jsonl(lines)))
+        let object = try #require(try JSONSerialization.jsonObject(with: seed) as? [String: Any])
+        let messages = try #require(object["messages"] as? [[String: Any]])
+        #expect(messages.map { $0["role"] as? String } == ["user", "assistant", "toolResult", "compactionSummary", "user"])
+        #expect(!String(decoding: seed, as: UTF8.self).contains("sealed"))
+        #expect(!String(decoding: seed, as: UTF8.self).contains("abandoned"))
+        let reply = try #require(messages[1]["content"] as? [[String: Any]])
+        #expect(reply.map { $0["type"] as? String } == ["thinking", "toolCall"], "the redacted block is dropped")
+        #expect(reply.first?["thinking"] as? String == "plan it", "an encrypted reply's readable summary stays")
+        #expect(reply.first?["thinkingSignature"] == nil)
+        // pi's model was last given the summary, what it kept, and what followed.
+        let context = try #require(object["context"] as? [[String: Any]])
+        #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult", "user"])
+    }
+
+    @Test func aTranscriptAppendsToPisSessionOnlyWhatIsNewer() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        #expect(PiSessionFile.seedIfMissing(sessionID: "s1", cwd: cwd, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: "s1", cwd: cwd, sessionsRoot: root))
+        // pi's own part, then the other harness's: the earlier two it took from pi, then its own.
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: jsonl([entry("a1", nil, "message", ["message": ["role": "user", "content": "start", "timestamp": 1_000.0]]),
+                                            entry("a2", "a1", "message", ["message": ["role": "assistant", "stopReason": "stop", "timestamp": 1_001.0,
+                                                                                      "content": [["type": "text", "text": "hi"]]]]),
+                                            entry("a3", "a2", "custom", ["customType": "shepherd.goal", "data": ["kept": true]])]))
+        try handle.close()
+        let transcript = root.appendingPathComponent("t.harness-transcript")
+        try jsonl([
+            ["role": "user", "content": [["type": "text", "text": "start"]], "timestamp": 1_000.0],
+            ["role": "assistant", "stopReason": "stop", "content": [["type": "text", "text": "hi"]], "timestamp": 1_001.0],
+            ["role": "user", "content": [["type": "text", "text": "list"]], "timestamp": 2_000.0],
+            ["role": "assistant", "stopReason": "toolUse", "api": "openai-completions", "provider": "anthropic", "model": "claude",
+             "content": [["type": "thinking", "thinking": "look"], ["type": "toolCall", "id": "c1", "name": "shell", "arguments": ["command": "ls"]]],
+             "usage": ["input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2], "timestamp": 2_001.0],
+            ["role": "toolResult", "toolCallId": "c1", "toolName": "shell", "isError": false, "content": [["type": "text", "text": "a.txt"]], "timestamp": 2_002.0],
+            ["role": "compactionSummary", "summary": "listed files", "tokensBefore": 300, "keptMessages": 2, "timestamp": 2_003.0],
+        ]).write(to: transcript)
+
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root, model: "anthropic/claude") == 4)
+        let entries = try (try Data(contentsOf: file)).split(separator: 10).map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        let added = Array(entries.suffix(5))
+        #expect(added.map { $0["type"] as? String } == ["message", "message", "message", "compaction", "model_change"])
+        #expect(added[0]["parentId"] as? String == "a3", "the new entries continue pi's branch, its extensions' entries kept")
+        let reply = try #require(added[1]["message"] as? [String: Any])
+        #expect(reply["api"] as? String == "kestrel:openai-completions", "pi never replays another harness's reply as its own model's")
+        #expect(added[3]["firstKeptEntryId"] as? String == added[1]["id"] as? String, "the summary keeps the two latest messages")
+        #expect(added[4]["provider"] as? String == "anthropic" && added[4]["modelId"] as? String == "claude")
+        #expect(added.allSatisfy { ($0["timestamp"] as? String)?.hasSuffix("Z") == true })
+
+        // Again: nothing newer, so only the model is said again.
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root, model: nil) == 0)
+        #expect(try Data(contentsOf: file).split(separator: 10).count == entries.count)
+
+        // pi reads it back as its context: the summary, what it kept, and nothing before.
+        let seed = try #require(HarnessHistory.seed(piSession: try Data(contentsOf: file)))
+        let context = try #require((try JSONSerialization.jsonObject(with: seed) as? [String: Any])?["context"] as? [[String: Any]])
+        #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult"])
+    }
+
+    /// The harness taking pi's conversation is told its own tool names, after everything it takes, unseen; the note never
+    /// comes back to pi, whose model has names of its own.
+    @Test func kestrelIsToldItsToolNamesAndTheNoteStaysThere() throws {
+        let seed = try #require(HarnessHistory.seed(piSession: try jsonl(piSession)))
+        let noted = HarnessHistory.withNote(seed, text: HarnessHistory.kestrelNote(readOnly: false))
+        let object = try #require(try JSONSerialization.jsonObject(with: noted) as? [String: Any])
+        for key in ["messages", "context"] {
+            let rows = try #require(object[key] as? [[String: Any]])
+            let note = try #require(rows.last)
+            #expect(HarnessHistory.isNote(note) && note["display"] as? Bool == false, "\(key)")
+            let newest = rows.dropLast().compactMap { $0["timestamp"] as? Double }.max() ?? 0
+            #expect((note["timestamp"] as? Double ?? 0) > newest, "newer than everything it follows")
+            #expect(((note["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("shell for commands (Pi's bash, find and ls)") == true)
+        }
+        #expect(HarnessHistory.kestrelNote(readOnly: true).contains("read, and search (Pi's grep)"))
+        // A conversation that called no tool has no names to copy.
+        let talk = try #require(HarnessHistory.seed(piSession: try jsonl([piSession[0], piSession[1]])))
+        #expect(HarnessHistory.withNote(talk, text: "note") == talk)
+
+        // Kestrel's transcript, with the note it was given, back to pi: everything but the note.
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let transcript = root.appendingPathComponent("t.harness-transcript")
+        try jsonl([["role": "user", "content": [["type": "text", "text": "start"]], "timestamp": 1_000.0],
+                   ["role": "custom", "customType": HarnessHistory.noteType, "display": false, "content": [["type": "text", "text": "names"]], "timestamp": 1_001.0],
+                   ["role": "custom", "customType": "shepherd.other", "display": false, "content": [["type": "text", "text": "kept"]], "timestamp": 1_002.0]])
+            .write(to: transcript)
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s2", cwd: cwd, sessionsRoot: root, model: nil) == 2)
+        let file = try #require(PiSessionFile.file(sessionID: "s2", cwd: cwd, sessionsRoot: root))
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(HarnessHistory.noteType))
+        #expect(HarnessHistory.seed(transcript: transcript).map { String(decoding: $0, as: UTF8.self).contains(HarnessHistory.noteType) } == false)
+    }
+
+    @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ThreadOriginStore(directory: directory)
+        let mark = ThreadOriginStore.HarnessSwitch(at: 1_500, harness: "Kestrel", model: "anthropic/claude")
+        let done = DispatchSemaphore(value: 0)
+        store.update(sessionID: "s", change: .harnessSwitch(mark), generation: 0) { _ in done.signal() }
+        done.wait()
+        // A thread's own save keeps it.
+        store.save(sessionID: "s", records: [], questions: [], generation: store.loadSession(sessionID: "s").generation)
+        store.flush()
+        let reread = ThreadOriginStore(directory: directory).loadSession(sessionID: "s")
+        #expect(reread.switches == [mark])
+        let row = RPCThreadState.message(mark)
+        #expect(row.role == "custom" && row.blocks.first?.text == "Switched to Kestrel · anthropic/claude")
+        #expect(RPCThreadState.isRecordRow(row))
+    }
+}

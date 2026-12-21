@@ -104,7 +104,7 @@ struct SkillsSettings: View {
                 }
             }
             outsideGroups(outsideItems(hosts, groups: groups))
-            SettingsGroup(title: "Options", footnote: "Every thread and automation in the fleet gets the same skills.") {
+            SettingsGroup(title: "Options") {
                 SettingsRow(title: "Show in the / menu") {
                     SettingsSwitch(label: "Skills in the / menu", isOn: $settings.skillsInSlashMenu)
                 }
@@ -153,16 +153,16 @@ struct SkillsSettings: View {
         for item in items {
             switch item {
             case .group(let title):
-                groups.append(OutsideGroup(id: item.id, title: SkillsPresentation.groupTitle(title.kind), folder: title.folder))
+                groups.append(OutsideGroup(id: item.id, title: title.kind == .packages ? "Packages" : "External skills", folder: title.folder))
             case .skill(let row, let local):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "From your pi")) }
+                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
                 groups[groups.count - 1].skills.append(row)
                 groups[groups.count - 1].local = local
             case .problem(let text):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "From your pi")) }
+                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
                 groups[groups.count - 1].problems.append(text)
             case .note(let text):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "From your pi")) }
+                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
                 groups[groups.count - 1].notes.append(text)
             }
         }
@@ -173,7 +173,7 @@ struct SkillsSettings: View {
         guard let reference = model.reference(in: hosts) else { return [] }
         guard let pi = model.pi(in: hosts) else {
             // This Mac always reports them (tests may not); a remote host too old to says so.
-            return reference.id == ShepherdViewModel.thisMacSkills ? [] : [.note(SkillsPresentation.piNotReported(reference.name))]
+            return reference.id == ShepherdViewModel.thisMacSkills ? [] : [.note("Update Shepherd on \(reference.name) to see external skills.")]
         }
         let local = pi.host.id == ShepherdViewModel.thisMacSkills
         var items: [OutsideItem] = []
@@ -187,9 +187,15 @@ struct SkillsSettings: View {
         }
         if let problem = pi.skills.problem {
             items.append(.group(OutsideGroupTitle(kind: .setup, count: nil, folder: nil, opensFolder: false)))
-            items.append(.problem(SkillsPresentation.piProblem(problem)))
+            let message = switch PiSkills.Problem(rawValue: problem) {
+            case .piNotFound: "External skills unavailable. Check the harness installation."
+            case .nodeNotFound: "Node is required to list external skills."
+            case .piUnsupported: "Update the harness to list external skills."
+            case .timedOut: "Listing external skills timed out."
+            case .failed, nil: "Couldn’t read external skills."
+            }
+            items.append(.problem(message))
         }
-        if filter == .all { items.append(.note(SkillsPresentation.repositorySkillsNote)) }
         return items
     }
 
@@ -200,7 +206,7 @@ struct SkillsSettings: View {
         case .updates: return "Every skill is up to date."
         case .all:
             if case .loading = model.state(of: hosts[0]) { return "Reading skills…" }
-            return "No skills yet. Browse skills.sh, or add them from a repo."
+            return "No skills installed"
         }
     }
 }
@@ -324,7 +330,7 @@ private struct PiSkillListRow: View, Equatable {
 
     var body: some View {
         let _ = SHRenderProbe.tick("skills.row")
-        SettingsRow(title: row.skill.name, subtitle: row.skill.shadowedBy.map(SkillsPresentation.shadowNote) ?? row.skill.summary) {
+        SettingsRow(title: row.skill.name, subtitle: row.skill.shadowedBy.map { "Overridden by \(SkillsPresentation.folder(of: $0))" } ?? row.skill.summary) {
             SettingsValue(text: "Read-only")
         }
     }
@@ -357,7 +363,7 @@ private struct SkillDetailPage: View {
                                   options: [(.automatic, "Automatically"), (.slashOnly, SkillsPresentation.slashOption(skill.name))])
             }
             SettingsRow(title: "Source") {
-                SettingsValue(text: SkillsPresentation.source(skill, recordsUnavailable: model.recordsProblem(in: hosts) != nil))
+                SettingsValue(text: skill.copiedFrom != nil && skill.source == nil ? "Imported" : SkillsPresentation.source(skill, recordsUnavailable: model.recordsProblem(in: hosts) != nil))
             }
             if let source = skill.source {
                 SettingsRow(title: "Installed") {

@@ -229,7 +229,7 @@ struct LoopMCPSourcePage: View {
 /// Each step's model and thinking over the loop's own (a cheap triage model for Suggest, say).
 struct LoopStepModelsPage: View {
     @Binding var loop: LoopSpecForm
-    let models: [String]
+    let hostID: UUID?
 
     var body: some View {
         LoopPageTitle("Step models")
@@ -237,14 +237,10 @@ struct LoopStepModelsPage: View {
             let own = loop.stepModel(step)
             SheetRow(LoopWords.title(step)) {
                 HStack(spacing: SH.Space.m) {
-                    SHPopupMenu(own?.model ?? "The loop's model", mono: own?.model != nil, minWidth: 0) {
-                        Button("The loop's model") { loop.setStepModel(step, model: nil, thinking: own?.thinking) }
-                        if !models.isEmpty { Divider() }
-                        ForEach(models, id: \.self) { model in
-                            Button(model) { loop.setStepModel(step, model: model, thinking: own?.thinking) }
-                        }
-                    }
-                    .accessibilityLabel("\(LoopWords.title(step)) model")
+                    HarnessModelField(title: "\(LoopWords.title(step)) model", selection: Binding(
+                        get: { loop.stepModel(step)?.model ?? "" },
+                        set: { loop.setStepModel(step, model: $0, thinking: loop.stepModel(step)?.thinking) }
+                    ), resetTitle: "The loop's model", hostID: hostID)
                     SHPopupMenu("Thinking: " + (own?.thinking?.title.lowercased() ?? "the loop's"), minWidth: 0) {
                         Button("The loop's") { loop.setStepModel(step, model: own?.model, thinking: nil) }
                         Divider()

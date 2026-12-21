@@ -10,6 +10,27 @@ import ShepherdTestSupport
 /// time, and a host without one has none to share.
 @Suite("Remote host settings", .integrationTimeLimit)
 struct RemoteHostSettingsTests {
+    @Test func harnessChangesReachOnlyClientsThatOptIn() async throws {
+        let host = try RemoteHost()
+        defer { host.stop() }
+        let mobile = try await host.typed(capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.harnessAccountsCapability])
+        defer { mobile.disconnect() }
+        let older = try await host.typed(capabilities: [])
+        defer { older.disconnect() }
+        let received = Locked<[RemoteSettingsPage]>([])
+        let unexpected = Locked<[RemoteSettingsPage]>([])
+        mobile.onSettingsChanged = { page in received.withValue { $0.append(page) } }
+        older.onSettingsChanged = { page in unexpected.withValue { $0.append(page) } }
+
+        host.server.settingsChanged(.hooks)
+        host.server.settingsChanged(.harnessAccounts)
+        host.server.setHarnesses(["pi": false])
+        try await eventually("account change and switch reach the phone") { received.current.count >= 2 }
+        _ = try await older.listModels()
+        #expect(received.current == [.harnessAccounts, .harnessAccounts])
+        #expect(unexpected.current.isEmpty)
+    }
+
     @Test func aClientReadsAndChangesTheSettingsTheHostsGUIKeeps() async throws {
         let host = try RemoteHost()
         defer { host.stop() }

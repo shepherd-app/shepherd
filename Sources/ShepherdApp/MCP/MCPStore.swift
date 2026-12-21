@@ -41,7 +41,7 @@ final class MCPStore {
             let home = pi.files
             let authFile = home.directory.appendingPathComponent("mcp-auth.json")
             return Dependencies(file: MCPConfigFile(url: ShepherdPaths.mcpConfigURL()), secrets: MCPSecrets.forApp(),
-                                http: URLSessionHTTP(), cli: PiMCPCLI(home: home),
+                                http: URLSessionHTTP(), cli: PiMCPCLI(home: home, openURL: openURL),
                                 preparePi: { await Task.detached(priority: .userInitiated) { pi.prepare()?.message }.value },
                                 authData: { try? Data(contentsOf: authFile) },
                                 openURL: openURL, copy: copy, now: { Date() }, userHome: home.userHome,
@@ -465,11 +465,15 @@ final class MCPStore {
 
     /// Deletes the entry, its Keychain items and pi's sign-in.
     func remove(_ name: String) {
+        let url = entry(name).flatMap { signsInWithOAuth($0) ? $0.url : nil }
         guard perform({ $0.remove(name) }) else { return }
         dependencies.secrets.removeAll(forServer: name)
         secretCache.removeAll()
         forget(name)
-        Task { [weak self] in _ = await self?.runCLI(["logout", name], timeout: 15, onLine: nil) }
+        Task { [weak self] in
+            guard let self, let environment = await self.prepareEnvironment() else { return }
+            _ = await self.dependencies.cli.logoutRemoved(name, url: url, environment: environment)
+        }
     }
 
     private func forget(_ name: String) {
@@ -585,12 +589,20 @@ final class MCPStore {
     /// with the environment pi would start with. Nil, with the reason on the page, when the home
     /// isn't safe to use.
     func runCLI(_ arguments: [String], timeout: TimeInterval, onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult? {
+        guard let environment = await prepareEnvironment() else { return nil }
+        return await dependencies.cli.run(arguments, environment: environment, timeout: timeout, onLine: onLine)
+    }
+
+    private func prepareEnvironment() async -> [String: String]? {
         if let reason = await dependencies.preparePi() {
             problem = reason
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         let environment = launchEnvironment()
-        return await dependencies.cli.run(arguments, environment: environment, timeout: timeout, onLine: onLine)
+        // A failed write would resolve the sign-in against a stale server or endpoint.
+        guard problem?.hasPrefix(Self.writeProblem) != true else { return nil }
+        return environment
     }
 
     private func finishList(_ parsed: MCPPiReport?, failure: String?) {

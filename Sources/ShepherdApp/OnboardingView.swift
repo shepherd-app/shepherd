@@ -91,6 +91,10 @@ struct OnboardingView: View {
     private var model: OnboardingModel { vm.onboarding }
     @State private var pairing: FoundMac?
     @State private var browsing = false
+    @State private var login: HostProviderStatus?
+    private var preferredHarness: String? {
+        vm.settings.harnessManager?.preferred(in: vm.harnessesOn.map { $0.id.rawValue })
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,10 +102,19 @@ struct OnboardingView: View {
             ZStack {
                 switch model.step {
                 case .welcome: welcome
-                case .signIn: signIn
+                case .harnesses:
+                    if let manager = vm.settings.harnessManager { harnesses(manager) }
+                case .signIn:
+                    if model.signInHarness == "kestrel" { kestrelSignIn }
+                    else { signIn }
                 case .space: space
                 case .fleet: fleet
-                case .ready: ready
+                case .ready:
+                    if let reason = finishWithoutThread {
+                        heading("You’re ready", Text(reason), top: AppLayout.onboardingMarkTop)
+                    } else {
+                        ready
+                    }
                 }
             }
             .id(model.step)
@@ -119,6 +132,9 @@ struct OnboardingView: View {
         .shPopover()
         .shAnimation(.content, value: model.step)
         .accessibilityElement(children: .contain).accessibilityLabel("Welcome to Shepherd")
+        .onChange(of: preferredHarness, initial: true) { _, selected in
+            if vm.settings.harnessManager != nil { model.selectHarness(selected) }
+        }
         .sheet(item: $pairing) { mac in
             FleetPairSheet(model: vm.fleet, candidate: mac) { pairing = nil }.dialogSheetFrame()
         }
@@ -161,9 +177,28 @@ struct OnboardingView: View {
         }.padding(.horizontal, SH.Space.xxl).frame(height: AppLayout.onboardingFoot)
     }
 
+    private var installedHarness: Bool {
+        guard let manager = vm.settings.harnessManager else { return true }
+        return manager.preferred(in: vm.harnessesOn.map { $0.id.rawValue }) != nil
+    }
+
+    private var finishWithoutThread: String? {
+        guard vm.settings.harnessManager != nil else { return nil }
+        if !installedHarness { return "Install a harness in Settings to start a thread on this Mac." }
+        if model.addedSpace == nil { return "Add a space to start your first thread." }
+        return nil
+    }
+
+    private var installing: Bool {
+        guard let manager = vm.settings.harnessManager else { return false }
+        return vm.settings.harnessRows.contains { manager.state($0.id).busy && manager.state($0.id).version == nil }
+    }
+
     private var skipTitle: String? {
-        switch model.step {
-        case .signIn, .space: "Skip"
+        if model.step == .harnesses && installing { return nil }
+        return switch model.step {
+        case .harnesses, .signIn, .space: "Skip"
+        case .ready where vm.settings.harnessManager != nil && finishWithoutThread == nil: "Skip"
         case .fleet: "Not now"
         default: nil
         }
@@ -173,15 +208,16 @@ struct OnboardingView: View {
         switch model.step {
         case .welcome: "Get started"
         case .space: "Add space"
-        case .ready: "Start thread"
+        case .ready: finishWithoutThread == nil ? "Start thread" : "Done"
         default: "Continue"
         }
     }
 
     private var primaryEnabled: Bool {
         switch model.step {
+        case .harnesses: installedHarness && !installing
         case .space: model.selection != nil && !model.adding
-        case .ready: !model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.addedSpace != nil
+        case .ready: finishWithoutThread != nil || (!model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.addedSpace != nil)
         default: true
         }
     }
@@ -202,7 +238,7 @@ struct OnboardingView: View {
                 if id != nil { model.next() }
             }
         case .ready:
-            startThread()
+            if finishWithoutThread == nil { startThread() } else { finish() }
         default:
             model.next()
         }
@@ -210,10 +246,10 @@ struct OnboardingView: View {
 
     private func startThread() {
         guard let id = model.addedSpace else { return }
-        vm.newThread.choose(host: nil, space: id, vm: vm)
-        vm.newThread.prompt = model.prompt
+        let prompt = model.prompt, harness = model.signInHarness
         finish()
-        vm.newThread.send(vm)
+        vm.openNewThread(in: id)
+        vm.newThread.startFromSetup(prompt, harness: harness, vm: vm)
     }
 
     /// Ends setup: the window shows what is there, and the first-launch hold on restored agents is over.
@@ -263,6 +299,47 @@ struct OnboardingView: View {
         }
     }
 
+    private func harnesses(_ manager: HarnessManager) -> some View {
+        let lead = "Install one or both on this Mac. You can change this later in Settings."
+        return VStack(spacing: 0) {
+            heading("Choose your harnesses", Text(lead), balance: lead)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(vm.settings.harnessRows, id: \.id) { row in
+                        let state = manager.state(row.id)
+                        if row.id != "pi" {
+                            Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
+                        }
+                        HStack(spacing: SH.Space.l) {
+                            SHHarnessLogo(id: row.id)
+                                .frame(width: AppLayout.onboardingIconGlyph, height: AppLayout.onboardingIconGlyph)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                                Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
+                                Text(state.downloadDetail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            }
+                            Spacer(minLength: SH.Space.m)
+                            if state.version != nil {
+                                Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                            } else if state.busy {
+                                SHBusyLabel("Preparing \(row.name)…")
+                            } else if state.available == nil {
+                                Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    .accessibilityLabel("Check for \(row.name) again")
+                            } else {
+                                Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    .accessibilityLabel("Install \(row.name)")
+                            }
+                        }.padding(.vertical, SH.Space.l)
+                        if let error = state.error { SHInlineProblem(error).padding(.bottom, SH.Space.s) }
+                    }
+                }
+            }
+            .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
+        }
+        .task { manager.refresh() }
+    }
+
     private var providers: [(id: String, title: String, detail: String)] {
         [("anthropic", "Claude Pro or Max", "With your Claude Pro or Max subscription"),
          ("openai-codex", "ChatGPT Plus or Pro", "With your ChatGPT subscription"),
@@ -272,6 +349,48 @@ struct OnboardingView: View {
     private func signedIn(_ provider: String) -> Bool {
         guard let survey = vm.yourPi.survey else { return false }
         return !survey.missingSignIns(for: ["\(provider)/any"]).contains(provider)
+    }
+
+    private var kestrelSignIn: some View {
+        VStack(spacing: 0) {
+            heading("Sign in to Kestrel", Text("You can also sign in later in Settings."))
+            if let local = vm.localHost, let client = local.settingsClient {
+                let host = SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
+                let config = vm.harnessAccountConfig
+                VStack(spacing: SH.Space.xs) {
+                    if let rows = config.kestrel[host.id] {
+                        ForEach(rows.filter { $0.badge == "Subscription" }) { row in
+                            OnboardingRow(title: row.name, detail: row.detail) {
+                                OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
+                            } trailing: {
+                                if row.isSignedIn {
+                                    Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
+                                } else {
+                                    Button("Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                        .accessibilityLabel("Sign in to \(row.name)")
+                                }
+                            }
+                        }
+                        let keys = rows.filter { $0.badge == "API key" }
+                        if !keys.isEmpty {
+                            OnboardingRow(title: "Use an API key") {
+                                OnboardingIcon(symbol: "person.badge.key", on: keys.contains(where: \.isSignedIn))
+                            } trailing: {
+                                Menu("Add") {
+                                    ForEach(keys) { key in Button(key.name) { login = key } }
+                                }.fixedSize()
+                            }
+                        }
+                    } else if let problem = config.problems[host.id] {
+                        SHInlineProblem(problem)
+                        Button("Retry") { Task { await config.refresh(.kestrel, on: host) } }
+                    } else { SHBusyLabel("Loading accounts…") }
+                }
+                .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
+                .task(id: vm.harnessAccountsRevision) { await config.refresh(.kestrel, on: host) }
+                .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0) }
+            } else { SHBusyLabel("Connecting…") }
+        }
     }
 
     private var signIn: some View {
@@ -294,7 +413,7 @@ struct OnboardingView: View {
                 OnboardingRow(title: "Use an API key", detail: "Anthropic, OpenAI, Google, OpenRouter and \(max(0, PiSignInCatalog.keyPages.count - 4)) more") {
                     OnboardingIcon(symbol: "person.badge.key", on: false)
                 } trailing: {
-                    Button("Add") { vm.settingsSection = .models; vm.showSettings = true }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                    Button("Add") { vm.settingsSection = .pi; vm.showSettings = true }.buttonStyle(SpaceLinkStyle(tone: .strong))
                         .accessibilityLabel("Add an API key")
                 }
             }.padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)

@@ -156,6 +156,7 @@ struct RootView: View {
         .background { MainWindowReader() }
         .shDensity(appearance.sidebarRowDensity)
         .environment(\.threadCommands, vm.threadCommands)
+        .environment(\.modelPickerContext, vm.modelPickerContext)
         .environment(\.presentImages, ImageViewerPresenter(model: vm))
         .environment(\.hookPresenter, HookPresenter(model: vm))
         .environment(\.threadReaderPins, vm.threadReaderPins)

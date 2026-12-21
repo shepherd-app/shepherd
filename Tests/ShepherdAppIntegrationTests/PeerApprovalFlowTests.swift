@@ -58,7 +58,7 @@ struct PeerApprovalFlowTests {
         }
     }
 
-    /// The real Extensions page has no peer permission row.
+    /// Tools ▸ Shepherd tools has no peer permission row.
     @MainActor
     static func checkingSettings() async throws {
         AccessibilityNode.enable()
@@ -66,7 +66,7 @@ struct PeerApprovalFlowTests {
         defer { app.stop() }
         app.settings.designToolEnabled = true
         let window = OffscreenWindow(size: CGSize(width: 900, height: 1400), dark: true,
-                                     ScrollView { ExtensionsSettings(settings: app.settings).padding(32) }
+                                     ScrollView { ShepherdToolsSettings(settings: app.settings).padding(32) }
                                          .background(Color.sh.bgWindow))
         defer { window.close() }
         window.layout()
@@ -77,7 +77,6 @@ struct PeerApprovalFlowTests {
         let switches: [(String, ReferenceWritableKeyPath<AppSettings, Bool>)] = [
             ("Terminals and agent tools", \.piPanesExtension),
             ("Diff review tool", \.piReviewExtension),
-            ("MCP servers", \.piMCPExtension),
             ("Browser tools", \.piBrowserExtension),
             ("Design references", \.piDesignReferences),
         ]

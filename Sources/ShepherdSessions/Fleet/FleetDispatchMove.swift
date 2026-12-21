@@ -12,6 +12,8 @@ struct FleetMoveSource: Sendable {
     var transcript: URL?
     /// The folder pi runs in: the thread's worktree, or its subfolder.
     var cwd: String
+    /// A Kestrel thread's: where Kestrel keeps its conversation, which the move packs into one file (`KestrelSessionFile.pack`).
+    var kestrelHome: URL? = nil
 }
 
 /// Moving a thread to another Mac (`fleet.move.v1`, `FleetMoveWire.swift`), the sending side. A move is a dispatch of `kind: .move`
@@ -70,8 +72,12 @@ extension FleetDispatch {
         if let problem = target.problems(needsXcode: needsXcode(probe)).first {
             return refuse(FleetDispatchCode.hostNotReady, "\(target.name) isn't ready: \(problem) isn't installed.", problem)
         }
-        // Its pi there would refuse the thread's model.
-        if target.lacks(model: agent.model), let model = agent.model {
+        // Another harness's thread goes only to a Mac that runs it from that harness's own files.
+        if !agent.runsOnPi, capabilities(of: target.hostID)?.contains(RemoteProtocol.fleetMoveHarnessCapability) != true {
+            return refuse(FleetDispatchCode.targetOld, "\(target.name) runs a Shepherd that can't take a \(agent.engine?.rawValue.capitalized ?? "") thread yet. Update it.")
+        }
+        // Its pi there would refuse the thread's model. Another harness's models are its own, which that Mac's harness checks as it starts.
+        if agent.runsOnPi, target.lacks(model: agent.model), let model = agent.model {
             return refuse(FleetDispatchCode.modelMissing, "\(target.name) has no model \(model): its provider isn't installed or signed in there. The thread stays here.", model)
         }
         // A thread another Mac sent work to follows its sender, which has to know how.
@@ -178,7 +184,18 @@ extension FleetDispatch {
             let unpushed = FleetDispatchGit.run(["rev-list", "--count", "HEAD", "--not", "--remotes"], in: cwd)
             var copy: (ref: FleetBlobRef, url: URL, messages: Int)?
             var copyFailed = false
-            if let file = source.transcript {
+            if let home = source.kestrelHome {
+                // A Kestrel thread's session and transcript, as one file.
+                let packed = outgoing.appendingPathComponent("kestrel-\(id.uuidString.lowercased())")
+                do {
+                    try FileManager.default.createDirectory(at: outgoing, withIntermediateDirectories: true)
+                    if try KestrelSessionFile.pack(sessionID: source.sessionID, cwd: source.cwd, home: home, into: packed) {
+                        copy = try Self.copyTranscript(packed, id: id, into: outgoing)
+                        copy?.messages = KestrelSessionFile.messageCount(sessionID: source.sessionID, cwd: source.cwd, home: home)
+                    }
+                } catch { copyFailed = true }
+                try? FileManager.default.removeItem(at: packed)
+            } else if let file = source.transcript {
                 do { copy = try Self.copyTranscript(file, id: id, into: outgoing) } catch { copyFailed = true }
             }
             let read = MoveRead(pin: pinned, key: key, branch: branch, status: status, unpushed: unpushed, transcript: copy, transcriptFailed: copyFailed)
@@ -276,7 +293,7 @@ extension FleetDispatch {
             thinking: agent.thinkingLevel?.rawValue, serviceTier: agent.serviceTier == .standard ? nil : agent.serviceTier.rawValue,
             pushMuted: agent.pushMuted, dispatchedFrom: agent.dispatchedFrom, startedBy: agent.startedBy, dispatch: liveInboundDispatch(of: agent.id)?.record,
             branch: record.branch, worktreeBase: agent.worktreeBase, lastActiveAt: agent.lastActiveAt, movedAt: now, messages: info.messages ?? 0,
-            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0)
+            uncommittedFiles: info.uncommittedFiles ?? 0, unpushedCommits: info.unpushedCommits ?? 0, engine: agent.runsOnPi ? nil : agent.engine)
     }
 
     // MARK: Progress and the hand over

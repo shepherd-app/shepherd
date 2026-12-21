@@ -1,4 +1,7 @@
 import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 import Testing
@@ -124,22 +127,120 @@ struct ModelPickerTests {
     }
 
 
-    @MainActor @Test func aPickerOpenedBeforeTheCatalogShowsRecentWhileItLoads() {
-        let state = ModelPickerState(catalog: nil, recent: ["openai/gpt-5"], current: nil)
-        #expect(state.loading)
-        #expect(state.list.options.map(\.id) == ["openai/gpt-5"])
-
-        state.update(Self.catalog)
-
-        #expect(!state.loading)
-        #expect(state.list.options.count == 4)
+    /// New thread's picker where Kestrel is on and pi has the catalog's models.
+    private static var harnesses: HarnessModelPicker {
+        HarnessModelPicker(entries: catalog.models.map { HarnessModelPicker.Entry(id: $0.id, context: $0.context, fast: $0.fast) }
+                           + [HarnessModelPicker.Entry(id: "kestrel:openai-codex/gpt-6", context: "400K", fast: true)])
     }
 
-    @MainActor @Test func typingRederivesTheListFromTheCatalog() {
-        let state = ModelPickerState(catalog: Self.catalog, recent: [], current: nil)
-        state.query = "claude"
-        #expect(state.list.options.map(\.id) == ["anthropic/claude-opus-4-5", "anthropic/claude-haiku-4-5"])
-        state.query = ""
-        #expect(state.list.options.count == 4)
+    @MainActor @Test func modelOnlyFieldsKeepOwnerScopeAndFilterByQualifiedImageCapability() {
+        let pi = "openai/gpt", kestrel = "kestrel:openai/gpt"
+        var owner = ModelListing(models: [pi], defaultModel: pi, withoutImages: [pi], newThreadModels: [pi, kestrel])
+        owner.enabledHarnesses = ["pi", "kestrel"]
+        let images = HarnessModelField.catalog(owner, imagesOnly: true, piOnly: false)
+        #expect(images.offersModels(.kestrel))
+        #expect(!images.offersModels(.pi))
+        let state = HarnessPickerState(images, recent: [pi, kestrel], current: kestrel)
+        #expect(state.tab == .harness(.kestrel))
+        #expect(state.sections.flatMap(\.rows).map(\.id) == [kestrel])
+        owner.enabledHarnesses = ["pi"]
+        let text = HarnessModelField.catalog(owner, imagesOnly: false, piOnly: false)
+        #expect(text.offersModels(.pi))
+        #expect(!text.offersModels(.kestrel))
+    }
+
+    @MainActor @Test func projectModelsKeepHarnessSpecificCapabilitiesAndIdentity() async {
+        let pi = "provider/shared", kestrel = "kestrel:" + pi
+        let listing = ModelListing(models: [pi], defaultModel: pi, thinkingLevels: [pi: ["low", "high"], kestrel: ["low", "medium"]],
+                                   serviceTiers: [kestrel: ["standard", "fast"]], newThreadModels: [pi, kestrel], enabledHarnesses: ["pi", "kestrel"])
+        let catalog = await ModelCatalog.derive(listing.everyHarness, hostTakesAllLevels: true)
+        #expect(catalog.model(kestrel)?.fast == true)
+        #expect(catalog.model(pi)?.fast == false)
+        var saved: String?, level: String?
+        let owner = ProjectConversationModel(current: pi, choose: { id, clamped in
+            saved = id; level = clamped
+            return id != "missing/model"
+        }, chooseThinking: { _ in true })
+        #expect(await owner.savePick(kestrel, on: .pi, thinking: "high", catalog: catalog) == kestrel)
+        #expect(saved == kestrel && level == "medium")
+        #expect(await owner.savePick(kestrel, on: .kestrel, thinking: "medium", catalog: catalog) == pi)
+        #expect(saved == kestrel && level == nil)
+        #expect(await owner.savePick(pi, on: .kestrel, thinking: "low", catalog: catalog) == "pi:" + pi)
+        #expect(saved == pi && level == nil)
+        #expect(await owner.savePick("missing/model", on: .pi, thinking: nil, catalog: catalog) == nil)
+        #expect(ProjectModelSource.current(saved: kestrel, live: pi, settingsOnly: true, harness: .pi) == kestrel)
+        #expect(ProjectModelSource.current(saved: pi, live: pi, settingsOnly: false, harness: .kestrel) == kestrel)
+        #expect(ProjectModelSource.current(saved: pi, live: kestrel, settingsOnly: false, harness: .kestrel) == kestrel)
+        #expect(ProjectModelSource.current(saved: pi, live: pi, settingsOnly: true, harness: .kestrel) == pi)
+        #expect(ProjectModelSource.current(saved: kestrel, live: "pi:" + pi, settingsOnly: false, harness: .kestrel) == pi)
+    }
+
+    @MainActor @Test func projectWorkerCatalogRequiresTheExecutorsOriginalBinding() {
+        let host = UUID(), binding = UUID()
+        let destination = ProjectHostReference.remote(hostID: host, bindingID: binding)
+        #expect(ProjectThreadModels.workerHome(owner: .host(host), destination: .local) { _ in nil } == .host(host))
+        #expect(ProjectThreadModels.workerHome(owner: .local, destination: destination) { $0 == host ? binding : nil } == .host(host))
+        #expect(ProjectThreadModels.workerHome(owner: .local, destination: destination) { _ in UUID() } == nil)
+        let owner = LogicalProjectHome.host(UUID())
+        #expect(ProjectThreadModels.workerHome(owner: owner, destination: destination) { _ in binding } == owner)
+        #expect(ProjectThreadModels.workerHome(owner: .local, destination: nil) { _ in binding } == nil)
+    }
+
+    @MainActor @Test func aPickerOpenedBeforeTheModelsArriveSaysItIsLoading() {
+        let state = HarnessPickerState(nil, recent: ["openai/gpt-5"], current: "kestrel:openai-codex/gpt-6")
+        #expect(state.loading && state.sections.isEmpty)
+        state.update(Self.harnesses, current: "kestrel:openai-codex/gpt-6")
+        #expect(!state.loading)
+        #expect(state.tab == .harness(.kestrel), "it opens on the current model's harness")
+        #expect(state.rail.map(\.title) == ["Recent", "Pi", "Kestrel"])
+        #expect(state.sections.flatMap(\.rows).map(\.id) == ["kestrel:openai-codex/gpt-6"])
+        #expect(state.signIn == HarnessModelPicker.signInRow)
+    }
+
+    @MainActor @Test func anEarlyClickSurvivesCatalogReplacementUntilDismissed() {
+        let both = HarnessModelPicker(entries: [.init(id: "a/m"), .init(id: "kestrel:a/m")])
+        let state = HarnessPickerState()
+        state.open(both, recent: [], current: "a/m")
+        state.choose(tab: "harness:kestrel")
+        state.update(nil, current: "a/m")
+        state.update(HarnessModelPicker(entries: [.init(id: "a/m")]), current: "a/m")
+        #expect(state.tab == .harness(.pi))
+        state.update(both, current: "a/m")
+        #expect(state.tab == .harness(.kestrel))
+        state.open(both, recent: [], current: "a/m")
+        #expect(state.tab == .harness(.pi))
+    }
+
+    @MainActor @Test func typingRederivesTheListAcrossHarnesses() {
+        let state = HarnessPickerState(Self.harnesses, recent: [], current: nil)
+        state.query = "gpt"
+        #expect(state.sections.map(\.title) == ["Pi · OpenAI", "Pi · OpenRouter", "Kestrel · OpenAI"])
+        #expect(state.rail.map(\.count) == [nil, 2, 1])
+        #expect(state.signIn == nil, "a search has no sign-in row")
+        state.choose(tab: "recent")
+        #expect(state.query.isEmpty && state.tab == .recent)
+    }
+
+    @MainActor @Test func aHarnessWithNothingSignedInShowsItsEmptyPage() {
+        let state = HarnessPickerState(HarnessModelPicker(entries: [.init(id: "openai/gpt-5")], on: [.init(.pi), .init(.kestrel)]),
+                                       recent: [], current: "openai/gpt-5")
+        state.choose(tab: "harness:kestrel")
+        #expect(state.empty?.title == "Nothing signed in for Kestrel")
+        #expect(state.empty?.action == "Open Settings ▸ Kestrel")
+        #expect(state.signIn == nil && state.settingsEngine == .kestrel)
+    }
+
+    /// The picker under a page's card takes the room down to the page's bottom; only where that is short of its least height and
+    /// there is more above does it open over the card, with that room.
+    @Test func thePickerTakesTheRoomUnderTheCardAndOpensAboveOnlyWhereThatIsShort() {
+        var room = PickerRoom()
+        room.below = 330
+        room.above = 230
+        #expect(!room.opensAbove && room.maxHeight == 330)
+        room.below = SHHarnessPickerMetrics.leastHeight - 1
+        room.above = 400
+        #expect(room.opensAbove && room.maxHeight == 400)
+        room.above = room.below - 1
+        #expect(!room.opensAbove && room.maxHeight == room.below)
     }
 }

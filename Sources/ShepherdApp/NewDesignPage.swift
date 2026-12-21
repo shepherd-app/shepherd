@@ -25,10 +25,12 @@ struct NewDesignPage: View {
     @State private var capturingPage = false
     @State private var pageAddress = ""
     @State private var menu: ChipMenu?
-    @State private var picker: ModelPickerState?
+    /// The model picker's room under the card, or over it (`PickerRoom`).
+    @State private var pickerRoom = PickerRoom()
+    @State private var picker = HarnessPickerState()
     @State private var dismissal = ComposerMenuDismissal()
 
-    private enum ChipMenu: Equatable { case models, settings }
+    private enum ChipMenu: Equatable { case settings }
 
     private var draft: NewDesignState { vm.newDesign }
 
@@ -79,6 +81,7 @@ struct NewDesignPage: View {
             .contentShape(Rectangle())
             .onTapGesture { if menu != nil { menu = nil } }
         }
+        .coordinateSpace(.named("new-design-page"))
         .background(Color.sh.bgWindow)
         .shAnimation(.content, value: draft.notice)
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
@@ -140,11 +143,13 @@ struct NewDesignPage: View {
                 .accessibilityLabel("Attach a screenshot or file")
             Spacer(minLength: SH.Space.m)
             if draft.host == nil {
-                Button { menu = menu == .settings ? nil : .settings } label: {
-                    SHModelSettingsLabel(model: NewThreadRules.shortModel(draft.model),
-                                         thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title)
+                Button { openModels() } label: {
+                    // The harness leads the chip on its own ("Kestrel gpt-6"), as on New thread: the name is the model as its harness knows it.
+                    SHModelSettingsLabel(model: NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
+                                         thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title,
+                                         harness: draft.harnessName)
                 }
-                .buttonStyle(.shComposerChip(active: menu == .settings || menu == .models))
+                .buttonStyle(.shComposerChip(active: menu == .settings))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
                 .help(draft.model.isEmpty ? "Model settings: the default" : "Model settings: \(draft.model)")
             }
@@ -163,58 +168,58 @@ struct NewDesignPage: View {
             draft.attach(providers)
             return true
         }
-        .overlay(alignment: .bottomLeading) { menus }
+        .onGeometryChange(for: PickerRoom.self) { PickerRoom($0, in: "new-design-page") } action: { pickerRoom = $0 }
+        .overlay(alignment: .bottomTrailing) { menus }
     }
 
     // MARK: Menus
 
-    /// The open menu, under the card as on New thread: its top-leading corner 8pt below the
-    /// card's bottom-leading one, over the cards beneath.
+    /// The model picker, under the card as on New thread: its top-trailing corner 8pt below the card's bottom-trailing one,
+    /// over the cards beneath, as tall as the room there allows (`PickerRoom`). It offers what New thread does, every harness that
+    /// is on: a design's agent runs on any.
     private var menus: some View {
-        ZStack(alignment: .topLeading) {
-            switch menu {
-            case .models:
-                if let picker {
-                    ModelPicker(state: picker, maxHeight: SHComposerMetrics.modelPickerMaxHeight) { id in
-                        menu = nil
-                        composing = true
-                        RecentModels.record(id, thread: nil)
-                        draft.setModel(id)
-                    } close: { menu = nil; composing = true }
-                    .shTransition(.overlay, anchor: .topLeading)
-                }
-            case .settings:
+        ZStack(alignment: .topTrailing) {
+            if menu == .settings {
                 let levels = draft.thinkingLevels()
-                SHModelSettings(models: ModelCatalog.settingsModels(catalog: draft.catalog, current: draft.model, recent: RecentModels.load().map(\.id)),
-                                searchModels: draft.catalog?.settingsSearchModels ?? [],
-                                thinking: NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
-                                    SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
-                                }, currentThinking: draft.thinking.clamped(to: levels).rawValue, speeds: [], currentSpeed: "standard",
-                                chooseModel: { model in
-                                    RecentModels.record(model.id, thread: nil)
-                                    draft.setModel(model.id)
-                                    menu = nil
-                                    composing = true
-                                }, chooseThinking: { id in
-                                    if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) }
-                                }, chooseSpeed: { _ in }, allModels: openModels, close: { menu = nil; composing = true })
-                    .shTransition(.overlay, anchor: .topLeading)
-            case nil:
-                EmptyView()
+                HarnessPicker(state: picker,
+                              thinking: NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
+                                  SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
+                              },
+                              currentThinking: draft.thinking.clamped(to: levels).rawValue, speeds: [], currentSpeed: "standard",
+                              maxHeight: pickerRoom.maxHeight,
+                              choose: { id in
+                                  menu = nil
+                                  composing = true
+                                  RecentModels.record(id, thread: nil)
+                                  draft.setModel(id)
+                              }, chooseThinking: { id in
+                                  if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) }
+                              }, chooseSpeed: { _ in }, openSettings: { engine in
+                                  menu = nil
+                                  vm.openHarnessSettings(engine)
+                              }, close: { menu = nil; composing = true })
+                    .equatable()
+                    .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }
         }
         .fixedSize()
         .background { ComposerMenuRegion(dismissal: dismissal) }
-        .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
+        .pickerPlacement(pickerRoom)
         .shAnimation(.overlay, value: menu)
+        .onChange(of: draft.harnessPicker) { _, _ in
+            if menu == .settings { picker.update(draft.harnessPicker, current: draft.model) }
+        }
     }
 
+    /// The chip: the picker opens on the current model's harness, every harness's models read again as it opens.
     private func openModels() {
-        guard menu != .models else { menu = nil; return }
-        picker = ModelPickerState(catalog: draft.catalog, recent: RecentModels.load().map(\.id),
-                                  current: draft.model.isEmpty ? nil : draft.model,
-                                  currentLevel: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).rawValue)
-        menu = .models
+        guard menu != .settings else { menu = nil; return }
+        picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
+        menu = .settings
+        Task {
+            await draft.refreshModels(vm)
+            picker.update(draft.harnessPicker, current: draft.model)
+        }
     }
 
     // MARK: Starting points

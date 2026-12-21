@@ -34,6 +34,10 @@ extension SessionServer {
               let leaf = agent.paneID.flatMap({ tab.layout.leaf(withID: $0) }) else { return nil }
         let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
         let session = agent.effectivePiSessionID
+        // A Kestrel thread's conversation is Kestrel's two files, packed as the move reads them (`KestrelSessionFile.pack`).
+        if agent.engine == .kestrel {
+            return FleetMoveSource(sessionID: session, transcript: nil, cwd: cwd, kestrelHome: kestrelEngine?.home)
+        }
         return FleetMoveSource(sessionID: session, transcript: PiSessionFile.file(sessionID: session, cwd: cwd, sessionsRoot: pi.sessionsRoot), cwd: cwd)
     }
 
@@ -80,7 +84,17 @@ extension SessionServer {
         let sessionID = request.piSessionID ?? agentID.rawValue
         let root = pi.sessionsRoot
         let note = moved.note
-        let installed = await Task.detached { () -> Bool in
+        // A Kestrel thread's conversation arrives packed, and Kestrel makes it its own for this folder (`KestrelSessionFile.install`).
+        let (engine, model) = request.model.map(AgentEngine.parse) ?? (.pi, "")
+        if engine == .kestrel {
+            guard let kestrel = kestrelEngine else { throw RemoteCreateAgentError("This Mac's Shepherd doesn't have Kestrel, which this thread runs on.") }
+            if let packed = moved.transcript {
+                do {
+                    try await Task.detached { try KestrelSessionFile.install(packed, engine: kestrel, sessionID: sessionID, cwd: cwd, note: note) }.value
+                } catch { throw RemoteCreateAgentError("This Mac couldn't keep the conversation: \(error)") }
+            }
+        }
+        let installed = engine == .kestrel ? true : await Task.detached { () -> Bool in
             var source = moved.transcript
             if source == nil {
                 // A thread that never ran has no conversation: pi's own header for it is the start of one.
@@ -135,7 +149,11 @@ extension SessionServer {
                 state.agents[index].lastFailure = nil
                 state.agents[index].name = request.name ?? state.agents[index].name
                 state.agents[index].nameIsFinal = moved.nameIsFinal
-                state.agents[index].model = request.model ?? state.agents[index].model
+                // The harness the thread runs on comes back with it (`AgentEngine.qualified`).
+                if let named = request.model.map(AgentEngine.parse) {
+                    state.agents[index].model = named.model.isEmpty ? state.agents[index].model : named.model
+                    state.agents[index].engine = named.engine == .pi ? nil : named.engine
+                }
                 state.agents[index].thinkingLevel = request.thinking ?? state.agents[index].thinkingLevel
                 state.agents[index].serviceTier = request.serviceTier ?? state.agents[index].serviceTier
                 state.agents[index].piSessionID = request.piSessionID

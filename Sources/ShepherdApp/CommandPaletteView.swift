@@ -28,7 +28,9 @@ struct CommandPaletteView: View {
             contentSearch: { query, existing in
                 let targets = vm.paletteSearchTargets
                 let root = vm.pi.sessionsRoot
-                let matches = await PaletteContentSearch.search(query: query, agents: targets, sessionsRoot: root)
+                let kestrel = Set(vm.state.agents.filter { $0.engine == .kestrel }.map(\.id))
+                let matches = await PaletteContentSearch.search(query: query, agents: targets, sessionsRoot: root,
+                                                                kestrel: (KestrelEngine.appHome, kestrel))
                 guard !Task.isCancelled else { return [] }
                 let local = vm.paletteContentRows(matches: matches, excluding: existing)
                 return local + (await vm.remoteContentRows(query: query, excluding: existing))

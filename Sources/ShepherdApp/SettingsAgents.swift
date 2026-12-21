@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdSessions
 import ShepherdProtocol
+import ShepherdRemote
 
 // MARK: Agents
 
@@ -11,9 +12,6 @@ struct AgentModelGroups: View {
     /// This Mac's pi: its catalog and settings.json give the model choices and pi's default.
     let pi: PiSetup
     @Bindable private var settings: AppSettings
-    @State private var modelOptions: [String] = []
-    /// The models pi's catalog does not call text-only, for the image reading pick.
-    @State private var imageModelOptions: [String] = []
     /// pi's own default from its settings.json, read with the catalog (never in `body`).
     @State private var piDefaultModel: String?
 
@@ -23,22 +21,12 @@ struct AgentModelGroups: View {
         self.settings = settings ?? .shared
     }
 
-    /// "Use the agent’s default · gpt-6-astra", or without the model while it is unknown.
-    private var agentDefault: String { "Use the agent’s default" + (piDefaultModel.map { " · \($0)" } ?? "") }
-
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             SettingsGroup(title: "Defaults for new threads") {
-                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? agentDefault : nil) {
-                    SHPopupMenu(settings.defaultModel.isEmpty ? "Use the agent’s default" : settings.defaultModel,
-                                mono: !settings.defaultModel.isEmpty, minWidth: 0) {
-                        Button(agentDefault) { settings.defaultModel = "" }
-                        Divider()
-                        ForEach(modelOptions, id: \.self) { id in
-                            Button(id) { settings.defaultModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Default model")
+                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
+                    HarnessModelField(title: "Default model", selection: $settings.defaultModel,
+                                      resetTitle: "Use the agent’s default", onChoose: settings.preferNewThreadModel)
                 }
                 SettingsRow(title: "Thinking") {
                     SHPopupMenu(settings.defaultThinking.title, minWidth: 0) {
@@ -55,54 +43,32 @@ struct AgentModelGroups: View {
             }
             SettingsGroup(title: "Small jobs") {
                 SettingsRow(title: "Titles and commit messages") {
-                    SHPopupMenu(settings.textGenerationModel.isEmpty ? "Automatic" : settings.textGenerationModel,
-                                mono: !settings.textGenerationModel.isEmpty, minWidth: 0) {
-                        Button("Automatic") { settings.textGenerationModel = "" }
-                        Divider()
-                        ForEach(modelOptions, id: \.self) { id in
-                            Button(id) { settings.textGenerationModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Text generation model")
+                    HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", explicitHarness: true)
                 }
                 SettingsRow(title: "Describe images for", subtitle: "Used when a thread’s model can’t see images") {
-                    SHPopupMenu(settings.visionModel.isEmpty ? "Automatic" : settings.visionModel,
-                                mono: !settings.visionModel.isEmpty, minWidth: 0) {
-                        Button("Automatic") { settings.visionModel = "" }
-                        Divider()
-                        ForEach(imageModelOptions, id: \.self) { id in
-                            Button(id) { settings.visionModel = id }
-                        }
-                    }
-                    .accessibilityLabel("Image reading model")
+                    HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, explicitHarness: true)
                 }
             }
         }
         .shControlScale(.settings)
         .task {
             let pi = pi
-            let (entries, fallback) = await Task.detached(priority: .userInitiated) {
-                (pi.catalog.entriesOrConfigured(), PiConfig.defaultModel(in: pi.home))
-            }.value
-            modelOptions = entries.map(\.id)
-            imageModelOptions = entries.filter { $0.images != false }.map(\.id)
-            if let fallback { piDefaultModel = fallback }
+            piDefaultModel = await Task.detached(priority: .userInitiated) { PiConfig.defaultModel(in: pi.home) }.value
         }
     }
 }
 
+/// Settings ▸ Agents (SplitAgents): how Shepherd runs agents on every harness. The queue, the threads a thread starts, and
+/// the subagent profiles. How many subagents run and what they start with are pi's own, on Settings ▸ Pi.
 struct AgentSettings: View {
-    /// This Mac's pi: its catalog names the subagent model choices.
-    let pi: PiSetup
     @Bindable private var settings: AppSettings
     /// The profiles' names, for Profiles' hint; empty until the list is read.
     var profiles: [String] = []
-    /// Opens Settings ▸ Subagents (the profiles).
+    /// Opens Settings ▸ Agents ▸ Profiles.
     let editProfiles: () -> Void
 
     /// Tests and previews may supply isolated settings.
-    init(pi: PiSetup, settings: AppSettings? = nil, profiles: [String] = [], editProfiles: @escaping () -> Void = {}) {
-        self.pi = pi
+    init(settings: AppSettings? = nil, profiles: [String] = [], editProfiles: @escaping () -> Void = {}) {
         self.settings = settings ?? .shared
         self.profiles = profiles
         self.editProfiles = editProfiles
@@ -116,8 +82,8 @@ struct AgentSettings: View {
                                       options: [(NativeQueueMode.oneAtATime, "One per turn"), (.all, "All at once")])
                 }
             }
-            SettingsGroup(title: "Threads a thread starts") {
-                SettingsRow(title: "Threads can start threads", subtitle: "Three deep at most") {
+            SettingsGroup(title: "Child threads") {
+                SettingsRow(title: "Threads can start threads", subtitle: "Up to three levels") {
                     SettingsSwitch(label: "Threads can start threads", isOn: $settings.threadsStartThreads)
                 }
                 SettingsRow(title: "Where they work") {
@@ -125,27 +91,13 @@ struct AgentSettings: View {
                                       options: [(SpawnPlace.checkout, "Same checkout"), (.worktree, "New worktree")])
                 }
             }
-            SettingsGroup(title: "Context", footnote: "Changes reach running agents when they next start.") {
-                SettingsRow(title: "Compact at") {
-                    SHPopupMenu(Self.compactAtTitle(settings.compactAtPercent, defaultLabel: "Default"), minWidth: 0) {
-                        Button(Self.compactAtTitle(nil, defaultLabel: "Default")) { settings.compactAtPercent = nil }
-                        ForEach(PiCompactionThreshold.choices, id: \.self) { percent in
-                            Button(Self.compactAtTitle(percent)) { settings.compactAtPercent = percent }
-                        }
-                    }
-                    .accessibilityLabel("Compact at")
-                }
-                SettingsRow(title: "Trim old tool output") {
-                    SettingsSwitch(label: "Trim old tool output from the model's context", isOn: $settings.trimToolOutput)
-                }
-                SettingsRow(title: "Load rarely used tools on demand") {
-                    SettingsSwitch(label: "Defer rarely used tools", isOn: $settings.deferTools)
-                }
-                SettingsRow(title: "Codemode", subtitle: "Batch tool calls in one script") {
-                    SettingsSwitch(label: "Codemode", isOn: $settings.codemode)
+            SettingsGroup(title: "Subagents") {
+                SettingsDrillRow(title: "Profiles", subtitle: profiles.isEmpty ? nil : profiles.joined(separator: ", "),
+                                 accessibilityName: HarnessSupport.note(.subagentProfiles, among: settings.harnessRows).map { "Profiles, \($0)" },
+                                 action: editProfiles) {
+                    HarnessGapNote(feature: .subagentProfiles, harnesses: settings.harnessRows)
                 }
             }
-            NativeSubagentSettings(pi: pi, settings: settings, profiles: profiles, editProfiles: editProfiles)
         }
     }
 

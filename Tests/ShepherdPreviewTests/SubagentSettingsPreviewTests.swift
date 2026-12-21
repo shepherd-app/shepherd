@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 import ShepherdTestSupport
@@ -49,23 +51,30 @@ struct SubagentSettingsPreviewTests {
             let provider = ["claude", "gpt", "gemini", "qwen", "glm"][i % 5]
             return "custom/\(provider)-\(["opus", "sonnet", "haiku", "mini", "pro", "flash"][i % 6])-\(i / 6)"
         }
-        let workspace = try PreviewWorkspace()
+        let current = "kestrel:anthropic/claude-opus-5"
+        let all = ids + [current]
+        let listing = ModelListing(models: ids, defaultModel: nil, newThreadModels: all)
+        let workspace = try PreviewWorkspace(modelCatalog: { listing })
         defer { workspace.stop() }
         let store = try SubagentFixtures.store(in: workspace.dir, populated: true)
         let model = SubagentDefinitionsModel(store: store)
-        model.models = { ids }
         workspace.vm.madeSubagentDefinitions = model
         workspace.vm.settingsSection = .subagents; workspace.vm.showSettings = true
         await model.refresh()
         await model.open(try #require(model.definitions.first { $0.file == "api-review.md" }))
+        model.form.set("model", scalar: current)
         try await Preview.renderMatrix("subagents-model-field", size: CGSize(width: 1440, height: 900),
-                                       ready: { model.loaded && !model.busy && !model.modelChoices.isEmpty }) {
+                                       ready: { model.loaded && !model.busy }) {
             RootView(vm: workspace.vm)
         }
         for (name, query) in [("all", ""), ("search", "gemini-flash")] {
-            let sections = SubagentModelField.sections(choices: ids, query: query, current: ids[7])
-            try await Preview.renderMatrix("subagents-model-picker-\(name)", size: CGSize(width: 480, height: 520), ready: { true }) {
-                SHModelPicker(query: .constant(query), sections: sections, selection: .constant(0), onChoose: { _ in }, onClose: {})
+            let picker = HarnessModelPicker(entries: all.map { .init(id: $0) })
+            let state = HarnessPickerState(picker, recent: [], current: ids[7])
+            state.query = query
+            try await Preview.renderMatrix("subagents-model-picker-\(name)", size: CGSize(width: 600, height: 520), ready: { true }) {
+                HarnessPicker(state: state, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
+                              resetTitle: "Inherit from the thread", choose: { _ in },
+                              chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
                     .padding()
             }
         }

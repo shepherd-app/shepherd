@@ -152,6 +152,32 @@ public enum SessionRuntime: String, Codable, Hashable, Sendable {
     case rpc
 }
 
+/// The agent harness a thread runs on, by its id. Each saves the conversation in its own format; a thread moves between
+/// them, its conversation carried across, when a model on another harness is picked for it (`SessionServer+HarnessSwitch`).
+/// Open, so a thread on a harness this build does not have keeps its id (and says so when started).
+public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
+    public var rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// The pi engine Shepherd ships.
+    public static let pi = AgentEngine(rawValue: "pi")
+    /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
+    public static let kestrel = AgentEngine(rawValue: "kestrel")
+
+    /// `model` ("provider/id") as the New thread picker lists it for this harness: pi's bare, as ever; another's led by its id
+    /// ("kestrel:anthropic/claude-sonnet"). Picking a model so picks its harness.
+    public func qualified(_ model: String) -> String { self == .pi ? model : rawValue + ":" + model }
+
+    /// The harness a listed model names and the model as that harness knows it. A bare id is pi's. Only a lead before
+    /// the provider counts: a model id keeps its own colons ("openrouter/vendor/model:free").
+    public static func parse(_ listed: String) -> (engine: AgentEngine, model: String) {
+        guard let colon = listed.firstIndex(of: ":"), colon != listed.startIndex,
+              !listed[..<colon].contains("/"),
+              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (.pi, listed) }
+        return (AgentEngine(rawValue: String(listed[..<colon])), String(listed[listed.index(after: colon)...]))
+    }
+}
+
 public struct Agent: Codable, Hashable, Sendable, Identifiable {
     public var id: AgentID
     /// Sidebar title. Starts as the agent's opening prompt (truncated) and is
@@ -267,6 +293,13 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// The named group the person or an agent put this thread in (Settings ▸ Experiments ▸ Thread groups). Threads on different
     /// Macs share a group by its id, so every device that lists them draws one group. Persisted, written only when set.
     public var group: ThreadGroup? = nil
+    /// The harness this thread runs on now: set when it is created, and when a model on another harness is picked for it
+    /// (the thread moves there, `SessionServer+HarnessSwitch`). nil is pi. Persisted, written only when set, and sent to every
+    /// client with the rest of the state.
+    public var engine: AgentEngine? = nil
+
+    /// Whether pi runs this thread: Shepherd's extensions report its status and name it. Any other harness has neither.
+    public var runsOnPi: Bool { engine == nil || engine == .pi }
 
     /// What the host says of the latest completion: true once it was opened on some device, false
     /// while it wasn't, nil when the host doesn't track it (an older host: each device decides).
@@ -341,7 +374,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group
+        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +430,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         movedFrom = try? c.decodeIfPresent(MovedFrom.self, forKey: .movedFrom)
         sideChatOf = try? c.decodeIfPresent(AgentID.self, forKey: .sideChatOf)
         group = try? c.decodeIfPresent(ThreadGroup.self, forKey: .group)
+        engine = (try? c.decodeIfPresent(AgentEngine.self, forKey: .engine)) ?? nil
         // `runtime` is ignored: agents from the terminal era ("terminal") relaunch over RPC in
         // the same pi session, which is the whole migration.
     }
@@ -440,6 +474,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(movedFrom, forKey: .movedFrom)
         try c.encodeIfPresent(sideChatOf, forKey: .sideChatOf)
         try c.encodeIfPresent(group, forKey: .group)
+        try c.encodeIfPresent(engine, forKey: .engine)
         // Older remote clients default a missing runtime to terminal and would try to attach a
         // PTY that does not exist.
         try c.encode(SessionRuntime.rpc, forKey: .runtime)

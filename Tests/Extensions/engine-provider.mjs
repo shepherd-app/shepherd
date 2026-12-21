@@ -4,12 +4,19 @@
 // last user message, so one pi can be driven through every turn shape:
 //
 //   "tool …"    one bash call (`echo hi`); the turn ends with "tool done" once the result is back
+//   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
+//   "recall …"  each earlier user message it was sent, as "read: a | b"
+//   "system a | b"  whether the system prompt holds each of a and b, as "yes,no"
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
 //   "work N …"  N bash calls (`sleep 1`), one a turn, then "worked": a long first run
+//   "work N as <tool> …"  the same, each call by that name (offered or not, as a model copying a name from its history
+//               would) running `sleep 1; echo ran-<i>`
 //   propose_title  the namer's request: "Worked fixture title" once it lists the agent's
 //               tool calls (<work>), else "Quick fixture title"
+//   goal continuation  a goal's hidden "Continue work on the entire current goal…" calls goal_finish (met, "all done")
+//               when it is offered
 //   compaction  pi's summarization request (its prompt wraps the conversation in <conversation>)
 //               is answered with a fixed summary
 //   otherwise   "ok"
@@ -22,10 +29,24 @@ const usage = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 };
 
 const server = http.createServer(async (req, res) => {
   let raw = "";
-  for await (const chunk of req) raw += chunk;
+  try {
+    for await (const chunk of req) raw += chunk;
+  } catch (error) {
+    // Stopping a thread can cancel an in-flight title request before its body arrives.
+    // Keep serving the next thread in the same benchmark or handoff test.
+    if (!req.complete && error.code === "ECONNRESET") return;
+    throw error;
+  }
   const body = JSON.parse(raw);
-  const last = body.messages.at(-1);
-  const text = textOf(body.messages.filter((message) => message.role === "user").at(-1));
+  // A harness's note on a moved thread (HarnessHistory.noteType, shepherd-status.ts withHarnessNote) is context, not the
+  // person asking or a turn of the conversation: what is asked is the latest other user message.
+  const isNote = (message) => message.role === "user" && textOf(message).startsWith("[Shepherd] This thread moved here");
+  const conversation = body.messages.filter((message) => !isNote(message));
+  const last = conversation.at(-1);
+  const users = body.messages.filter((message) => message.role === "user");
+  const asked = users.filter((message) => !isNote(message)).at(-1);
+  const text = textOf(asked);
+  const sinceAsked = body.messages.slice(body.messages.lastIndexOf(asked) + 1);
   const chunk = (delta, finish, extra) => `data: ${JSON.stringify({ id: "engine", object: "chat.completion.chunk", created: 1, model: body.model,
     choices: [{ index: 0, delta, finish_reason: finish ?? null }], ...(extra ? { usage: extra } : {}) })}\n\n`;
   let closed = false;
@@ -43,10 +64,60 @@ const server = http.createServer(async (req, res) => {
       function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
     return finish("tool_calls");
   }
+  if (text.startsWith("Continue work on the entire current goal") && last.role === "user"
+    && body.tools?.some((tool) => tool.function?.name === "goal_finish")) {
+    res.write(chunk({ tool_calls: [{ index: 0, id: "call_goal_finish", type: "function",
+      function: { name: "goal_finish", arguments: JSON.stringify({ outcome: "met", summary: "all done" }) } }] }));
+    return finish("tool_calls");
+  }
+  if (text.startsWith("Context for this image:\nvision probe")) {
+    const seen = last.content.some(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,"));
+    res.write(chunk({ content: `${body.model} saw ${seen ? "a picture" : "no picture"}` }));
+    return finish("stop");
+  }
+  if (text.startsWith("vision probe")) {
+    res.write(chunk({ content: `reader: ${text}` }));
+    return finish("stop");
+  }
   if (text.startsWith("composer probe")) {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
     return finish("stop");
+  }
+  // "recall …" says each earlier user message it was sent, so a test sees what the model read (context a harness added
+  // reads as a user message).
+  if (/^recall/.test(text)) {
+    const earlier = users.filter(message => message !== asked).map(textOf);
+    res.write(chunk({ content: `read: ${earlier.join(" | ")}` }));
+    return finish("stop");
+  }
+  // "system a | b" says whether the system prompt holds each of a and b ("yes,no"), so a test sees what the harness told the
+  // model before the run.
+  const systemQuery = /^system (.+)$/s.exec(text);
+  if (systemQuery && last.role === "user") {
+    const prompt = body.messages.filter(message => message.role === "system" || message.role === "developer").map(textOf).join("\n");
+    res.write(chunk({ content: systemQuery[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
+    return finish("stop");
+  }
+  // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the
+  // tool answered and how many pictures came with it.
+  const previous = conversation.at(-2);
+  if (last.role === "user" && Array.isArray(last.content) && previous?.role === "tool") {
+    const pictures = last.content.filter(part => part.type === "image_url" && /^data:image\/png;base64,./.test(part.image_url?.url ?? "")).length;
+    if (pictures > 0) {
+      res.write(chunk({ content: `${textOf(previous)} [${pictures} image${pictures === 1 ? "" : "s"}]` }));
+      return finish("stop");
+    }
+  }
+  // "call <tool> <json>" calls that tool once and says what it answered, or the tools offered when it is not among them.
+  const named = /^call ([a-z_]+) (\{.*\})$/s.exec(text);
+  if (named) {
+    const offered = (body.tools ?? []).map(t => t.function.name);
+    const answer = content => { res.write(chunk({ content })); return finish("stop"); };
+    if (last.role === "tool") return answer(textOf(last));
+    if (!offered.includes(named[1])) return answer(`Not offered: ${offered.join(",")}`);
+    res.write(chunk({ tool_calls: [{ index: 0, id: `call_${named[1]}`, type: "function", function: { name: named[1], arguments: named[2] } }] }));
+    return finish("tool_calls");
   }
   // Run the real extension and wire, without relying on a model to decide which tool to call.
   const delegate = /^delegate replay ([\da-f-]+)$/.exec(text);
@@ -63,16 +134,16 @@ const server = http.createServer(async (req, res) => {
     res.write(chunk({ tool_calls: [{ index: 0, id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }));
     return finish("tool_calls");
   }
-  const work = /^work (\d+)/.exec(text);
+  const work = /^work (\d+)(?: as ([a-z_]+))?/.exec(text);
   if (work) {
-    const done = body.messages.slice(body.messages.findLastIndex((message) => message.role === "user") + 1)
-      .filter((message) => message.role === "tool").length;
+    const done = sinceAsked.filter((message) => message.role === "tool").length;
     if (done >= Number(work[1])) {
       res.write(chunk({ content: "worked" }));
       return finish("stop");
     }
+    const command = work[2] ? `sleep 1; echo ran-${done}` : "sleep 1";
     res.write(chunk({ tool_calls: [{ index: 0, id: `work_${done}`, type: "function",
-      function: { name: "bash", arguments: JSON.stringify({ command: "sleep 1" }) } }] }));
+      function: { name: work[2] ?? "bash", arguments: JSON.stringify({ command }) } }] }));
     return finish("tool_calls");
   }
   const lastTool = body.messages.filter(message => message.role === "assistant").at(-1)?.tool_calls?.at(-1)?.function?.name;

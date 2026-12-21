@@ -300,6 +300,14 @@ private struct WorkerThread: View {
     let task: ProjectTaskRow
 
     var body: some View {
+        let ref = LogicalProjectRef(home: home, id: projectID)
+        let project = vm.logicalProjects.project(ref)
+        let worker = project?.tasks.first { $0.id == task.id && $0.workerAgentID == task.workerAgentID }
+        let executor = ProjectThreadModels.workerHome(owner: home, destination: worker?.destination) { host in
+            vm.remoteHosts.allConnections.first { $0.id == host }?.config.bindingID
+        }
+        // The remote owner's placed worker isn't an agent on the owner, even if an id there matches.
+        let viaOwner = home != .local && worker?.destination != .local
         ThreadView(store: vm.projectWorkerStore(home, task.workerAgentID), active: true, isFocused: false,
                    request: vm.projectWorkerRequest(LogicalProjectRef(home: home, id: projectID), task: task.id),
                    commandKey: ThreadCommandCenter.key(local: task.workerAgentID), agentName: task.title,
@@ -312,14 +320,16 @@ private struct WorkerThread: View {
                        vm.openProjectWorkerThread(LogicalProjectRef(home: home, id: projectID), task: task, inspecting: run.runID, steer: true)
                    },
                    allowsLocalFiles: home == .local, retainedInput: vm.threadStores.input(for: task.workerAgentID))
+            .modifier(ProjectThreadModels(vm: vm, home: executor, agent: viaOwner ? nil : task.workerAgentID,
+                                          fallback: worker?.model ?? project?.settings.threadModel))
             .environment(\.projectWorkerThread, ProjectWorkerThreadStyle(assignmentOperations: task.assignmentOperations,
                                                                           composerHidden: task.group == .resolved,
                                                                           answerHeld: task.answerHeld))
             .environment(\.shUserBubbleMetrics, .lead)
             .environment(\.shProseHalfLeading, true)
             // A worker's login that no longer works offers Sign in again, as an ordinary thread does (this Mac's own workers only).
-            .environment(\.turnErrorSignIn, home == .local ? { [vm, agent = task.workerAgentID] in
-                vm.openSignIn(vm.provider(of: agent), origin: .agentCard)
+            .environment(\.turnErrorSignIn, executor == .local ? { [vm, agent = task.workerAgentID] in
+                vm.openSignIn(vm.provider(of: agent), origin: .agentCard, agentID: agent)
             } : nil)
             .id(task.workerAgentID.rawValue)
     }

@@ -85,6 +85,42 @@ struct DesignPreviewTests {
         }
     }
 
+    /// New design with a Kestrel model picked: the chip names the harness before the model, as New thread's does.
+    @Test func newDesignOnKestrel() async throws {
+        let (workspace, _, _) = try await designWorkspace()
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        workspace.server.harnesses[.kestrel] = ListedKestrel()
+        workspace.server.setHarnesses(["kestrel": true])
+        workspace.settings.harnesses = ["kestrel": true]
+        vm.openNewDesign()
+        await vm.loadDesignSystems()
+        await vm.newDesign.refreshModels(vm)
+        #expect(vm.newDesign.listing?.models.contains("kestrel:openai-codex/gpt-6") == true)
+        vm.newDesign.setModel("kestrel:openai-codex/gpt-6")
+        vm.newDesign.setThinking(.high)
+        vm.newDesign.brief = "A checkout funnel dashboard: revenue, conversion and drop-off by step."
+        #expect(vm.newDesign.harnessName == "Kestrel")
+        try await Preview.render("app-window-new-design-kestrel", size: Self.dzWindowSize) {
+            RootView(vm: vm)
+        }
+    }
+
+    /// Kestrel as a host lists it, for the pickers.
+    private struct ListedKestrel: AgentHarness {
+        var id: AgentEngine { .kestrel }
+        var name: String { "Kestrel" }
+        var note: String { "Experimental" }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing {
+            ModelListing(models: ["openai-codex/gpt-6"], defaultModel: "openai-codex/gpt-6", thinkingLevels: ["openai-codex/gpt-6": ["off", "low", "medium", "high"]],
+                         contexts: ["openai-codex/gpt-6": "400K"], withoutImages: [])
+        }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/usr/bin/true"], env: [:])
+        }
+    }
+
     /// The canvas at its fitted zoom beside the design agent's chat, the first board selected.
     @Test func designScreen() async throws {
         let (workspace, checkout, agent) = try await designWorkspace()

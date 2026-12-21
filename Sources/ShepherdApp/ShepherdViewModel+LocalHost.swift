@@ -112,6 +112,7 @@ extension ShepherdViewModel {
         case .hooks: hooks.reload()
         case .mcp: mcp.reload()
         case .apps: apps.reload()
+        case .harnessAccounts: harnessAccountsRevision &+= 1
         // The list, unless a profile is open in the editor: its draft is the person's.
         case .subagents: if !subagentDefinitions.editing { await subagentDefinitions.refresh() }
         case .slashCommands:

@@ -65,8 +65,8 @@ struct MCPSettings<Extras: View>: View {
                             MCPListRow(row: row, hint: hint(row), tone: tone(row), actions: rowActions(row.name)).equatable()
                         }
                     }
-                    SettingsGroup(title: "How the agent uses them", trailing: store.configPath) {
-                        SettingsRow(title: "Also use a repo’s .mcp.json", subtitle: "Off: only these servers, in every repo") {
+                    SettingsGroup(title: "Configuration", trailing: store.configPath) {
+                        SettingsRow(title: "Also use a repo’s .mcp.json", subtitle: "When off, all repos use only the servers above") {
                             SettingsSwitch(label: "Also use a repo’s .mcp.json", isOn: projectConfig)
                         }
                     }
@@ -102,7 +102,7 @@ struct MCPSettings<Extras: View>: View {
         }
         .sheet(item: Binding(get: { removing.map(MCPName.init) }, set: { removing = $0?.name })) { item in
             DialogSheet(title: "Remove \(item.name)?",
-                        subtitle: "It comes out of mcp.json for every tool that reads it, and its Keychain secrets and sign-in are deleted.",
+                        subtitle: "This removes the server from mcp.json for all tools and deletes its Keychain secrets and sign-in.",
                         actions: [
                             DialogAction("Cancel", kind: .cancel) { removing = nil },
                             DialogAction("Remove", kind: .destructive) {
@@ -218,7 +218,7 @@ struct MCPSettings<Extras: View>: View {
     }
 
     private var emptyMessage: String {
-        "No MCP servers yet. Add one, or import them from Claude Desktop, Cursor or VS Code."
+        "No MCP servers yet."
     }
 
     private func importFile() {
@@ -419,7 +419,7 @@ struct MCPChooseToolsSheet: View {
         let entry = store.entry(name)
         let tools = entry.flatMap(store.toolNames(of:)) ?? []
         SHSettingsSheet("Choose \(name)’s tools",
-                        subtitle: "The agent sees and calls only the tools you tick, searched or declared as the server’s tool exposure says.",
+                        subtitle: "The agent can see and call only selected tools.",
                         width: AppLayout.mcpToolsSheetWidth) {
             Toggle(isOn: $all) {
                 Text("All tools, including ones it adds later").font(.shSans(SHSettingsSheetMetrics.textSize)).foregroundStyle(Color.sh.textPrimary)

@@ -35,9 +35,9 @@ extension SessionServer {
     }
 
     /// A coordinator's per-task model: one this owner lists, or nil for the Project's thread model.
-    func projectTaskModel(_ model: String?) throws -> String? {
+    func projectTaskModel(_ model: String?, listing: ModelListing) throws -> String? {
         guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else { return nil }
-        guard model.utf8.count <= 512, modelListing().models.contains(model) else {
+        guard model.utf8.count <= 512, listing.models.contains(model) else {
             throw LogicalProjectsError("project_model", "Model \(model) is not available on this owner. Omit it to use the Project's thread model.")
         }
         return model
@@ -47,7 +47,7 @@ extension SessionServer {
     /// each id must name one of its human messages' stored images, within one native send's limits. Their bytes reach only a thread on
     /// this owner (a remote assignment carries text alone), and only a model the catalog does not list as text-only; either refuses
     /// here rather than send the turn without the images.
-    func projectAttachments(_ p: Project, ids: [UUID]?, host: ProjectHostReference, model: String?) throws -> [ProjectAttachment]? {
+    func projectAttachments(_ p: Project, ids: [UUID]?, host: ProjectHostReference, model: String?, listing: ModelListing) throws -> [ProjectAttachment]? {
         guard let ids, !ids.isEmpty else { return nil }
         guard ids.count <= NativeImage.maxPerSend, Set(ids).count == ids.count else {
             throw LogicalProjectsError("invalid_attachment", "Attach at most \(NativeImage.maxPerSend) distinct images.")
@@ -68,7 +68,6 @@ extension SessionServer {
         guard found.reduce(0, { $0 + $1.byteCount }) <= NativeImage.maxBytesPerSend else {
             throw LogicalProjectsError("invalid_attachment", "Attached images exceed 5 MiB together. Attach fewer.")
         }
-        let listing = modelListing()
         if let model = model ?? p.settings.threadModel ?? listing.defaultModel, listing.withoutImages?.contains(model) == true {
             throw LogicalProjectsError("project_model_images", "Model \(model) takes no image input. Name an image-capable model, or describe the images in the prompt.")
         }

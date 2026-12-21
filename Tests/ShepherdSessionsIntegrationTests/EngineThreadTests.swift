@@ -733,7 +733,7 @@ final class RealPi: @unchecked Sendable {
         """
 
     /// `history`: session entries (`{"type":"message",...}`) saved after the header, as a resumed thread's.
-    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, standalonePiSentinels: Bool = false, visionModel: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
+    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, standalonePiSentinels: Bool = false, visionModel: Bool = false, on sharedHost: ScratchServer? = nil, environment: [String: String] = [:]) async throws -> RealPi {
         let directory = try sharedHost?.dir.appendingPathComponent("pi-\(UUID())") ?? makeScratchDirectory("real-pi")
         let setup = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("support/pi"),
                             userHome: directory.appendingPathComponent("home").path)
@@ -817,6 +817,7 @@ final class RealPi: @unchecked Sendable {
                 .reduce(Data(), +).write(to: sessionFile)
             let agentID = AgentID()
             var env = (status || nativeChildren || namer) ? ["SHEPHERD_AGENT_ID": agentID.rawValue, "SHEPHERD_SOCKET": host.socketPath] : [:]
+            env.merge(environment) { $1 }
             var installed = status ? [try StatusExtension.installedPath()] : []
             // As AgentLaunch starts every agent: the slash commands Shepherd ships, which the status extension hands pi.
             if status { env["SHEPHERD_PROMPTS_DIR"] = try ShippedPrompts.installedDirectory() }

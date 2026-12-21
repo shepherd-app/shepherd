@@ -48,6 +48,21 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-instructions", routes: [.settings(.instructions)], tab: .settings),
             FixtureScreen(name: "settings-instructions-edit", routes: [.settings(.instructions), .settings(.instructionsFile(.agents))],
                           tab: .settings, prepare: { app in await FixtureData.draft(app, .agents, adding: "- Always run `sqlc vet` after a query change.") }),
+            FixtureScreen(name: "settings-pi-edit", routes: [.settings(.pi), .settings(.instructionsFile(.appendSystem))],
+                          tab: .settings, prepare: { app in
+                              await FixtureData.draft(app, .appendSystem, adding: "- Keep examples concise.")
+                          }, verify: { app in
+                              let store = SettingsStore.of(app.hosts)
+                              let model = store.instructions
+                              let pages = SettingsSearch.hits(for: "APPEND_SYSTEM.md", showsHooks: true).map(\.page)
+                              let legacy = SettingsSearch.hits(for: "System prompt", showsHooks: true, showsHarnesses: false, showsPi: true).map(\.page)
+                              let saves = model.history(.appendSystem, in: store.hosts)
+                              let scoped = pages == [.pi] && legacy == [.pi] && store.instructionsValue == "AGENTS.md"
+                                  && model.isEdited(.appendSystem) && !model.isEdited(.agents)
+                                  && saves.count == 2 && saves.allSatisfy { $0.file == .appendSystem }
+                              FixtureCheck.report(scoped ? "FIXTURE CHECK ok: Pi owns the addendum, draft and history"
+                                  : "FIXTURE CHECK FAILED: Pi instruction scope, search, draft or history")
+                          }),
             // No Mac to read them from: "Add a Mac in Settings ▸ Fleet to start."
             FixtureScreen(name: "settings-instructions-empty", hosts: [], routes: [.settings(.instructions)], tab: .settings),
             // Agent skills on every host (skills.v1): the list, pdf's detail with its update,
@@ -90,6 +105,17 @@ extension FixtureCatalog {
                               selection.select(.models, row: "Image reading model")
                           },
                           verify: { app in
+                              let aliases: [(String, SettingsPage, String)] = [
+                                  ("Claude Code", .hooks, ".claude/settings.json"), ("config.toml", .hooks, ".codex/hooks.json"),
+                                  ("Pi settings", .spaces, "Harness settings"), ("compaction", .spaces, "Context and tools"),
+                                  ("Fetch before creating", .git, "Fetch first"), ("Waiting for you", .experiments, "Waiting"),
+                                  ("Child threads", .agents, "Threads can start threads"), ("queue", .agents, "Send queued messages"),
+                              ]
+                              let matched = aliases.allSatisfy { query, page, row in
+                                  SettingsSearch.hits(for: query, showsHooks: true).contains { $0.page == page && $0.rows.contains(row) }
+                              }
+                              FixtureCheck.report(matched ? "FIXTURE CHECK ok: settings aliases show current labels"
+                                  : "FIXTURE CHECK FAILED: settings aliases did not match current labels")
                               let hits = SettingsSearch.hits(for: "model", showsHooks: true)
                               let selection = app.navigator.settingsSelection
                               let selected = hits.flatMap { page, rows in rows.filter { selection.isSelected(page, row: $0) } }
@@ -161,11 +187,19 @@ extension FixtureData {
         HostSettings(
             shepherdVersion: "0.4.2", piVersion: pi, defaultModel: "anthropic/claude-opus", defaultThinking: .medium,
             queueDelivery: .all, mergePRAutomatically: true, mergeMethod: .squash, closeOnMerge: true, backgroundService: true,
+            harnesses: [HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+                        HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "0.1.17", on: false)],
             bundledExtensions: [
                 HostSettings.BundledExtension(id: "panes", name: "Panes and agent tools", on: true),
                 HostSettings.BundledExtension(id: "review", name: "Diff review tool", on: true),
                 HostSettings.BundledExtension(id: "nativeSubagents", name: "Native subagents", on: false),
                 HostSettings.BundledExtension(id: "subagents", name: "Subagent display", on: true),
+                HostSettings.BundledExtension(id: "mcp", name: "MCP servers", on: true),
+                HostSettings.BundledExtension(id: "browser", name: "Browser tools", on: true),
+                HostSettings.BundledExtension(id: "usage", name: "Subscription usage", on: true),
+                HostSettings.BundledExtension(id: "context", name: "Trim old tool output from the model's context", on: true),
+                HostSettings.BundledExtension(id: "deferTools", name: "Defer rarely used tools", on: true),
+                HostSettings.BundledExtension(id: "codemode", name: "Codemode", on: true),
             ],
             installedExtensions: ["npm:@example/pi-tools@1.0.0", "~/pi/checks.ts"],
             updatePiDaily: true
@@ -182,6 +216,10 @@ extension FixtureData {
                                         savedAt: start / 1000 - 7_200, summary: "Added “Migrations are reversible.”", origin: "iPhone"),
                 InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000002")!, file: .agents,
                                         savedAt: start / 1000 - 180_000, summary: "Synced from Studio", origin: "Studio"),
+                InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000003")!, file: .appendSystem,
+                                        savedAt: start / 1000 - 3_600, summary: "Added “Keep replies short.”", origin: "Studio"),
+                InstructionHistoryEntry(id: UUID(uuidString: "1A5E0000-0000-4000-8000-000000000004")!, file: .appendSystem,
+                                        savedAt: start / 1000 - 86_400, summary: "Added migration guidance", origin: "iPad"),
             ]
         )
     }
@@ -229,7 +267,7 @@ extension FixtureData {
                                           suggestedAt: now - 600),
                     InstructionSuggestion(line: "- Don't skip or retry a flaky test; find the race.",
                                           reason: "The ledger test failed twice before the shared clock turned up.",
-                                          file: .agents, source: SuggestionSource(kind: .thread, name: "Fix flaky ledger test"),
+                                          file: .appendSystem, source: SuggestionSource(kind: .thread, name: "Fix flaky ledger test"),
                                           suggestedAt: now - 86_400),
                 ])
             case buildBox:
@@ -251,6 +289,10 @@ extension FixtureData {
     @MainActor static func draft(_ app: MobileApp, _ file: InstructionFile, adding line: String) async {
         let store = SettingsStore.of(app.hosts)
         await store.refresh()
+        // The page may already be refreshing. setText ignores drafts until a host has answered.
+        await FixtureCheck.wait("the saved \(file.fileName) before editing", seconds: 12) {
+            store.instructions.saved(file, in: store.hosts) != nil && !store.instructions.busy
+        }
         let text = store.instructions.text(file, in: store.hosts)
         store.instructions.setText(text + line + "\n", file: file, in: store.hosts)
     }

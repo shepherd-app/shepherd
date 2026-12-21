@@ -56,7 +56,8 @@ struct ModelCatalog: Sendable {
         settingsSearchModels = models.map { SHModelOption(id: $0.id, title: $0.id, fast: $0.fast) }
         index = Dictionary(models.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var providers: [String: Set<String>] = [:]
-        for model in models { providers[model.title, default: []].insert(model.provider) }
+        // Within a harness: Kestrel's gpt-6 beside pi's is told apart by the harness, not the provider.
+        for model in models { providers[Self.nameKey(model.id), default: []].insert(model.provider) }
         ambiguous = Set(providers.filter { $0.value.count > 1 }.keys)
     }
 
@@ -65,7 +66,13 @@ struct ModelCatalog: Sendable {
     func model(_ id: String) -> Model? { index[id].map { models[$0] } }
 
     /// Whether another provider offers a model of the same short name.
-    func isAmbiguous(_ id: String) -> Bool { ambiguous.contains(nativeModelShortName(id)) }
+    func isAmbiguous(_ id: String) -> Bool { ambiguous.contains(Self.nameKey(id)) }
+
+    /// A model's short name with its harness ("kestrel:gpt-6"; pi's bare): what two of one harness's providers can share.
+    private static func nameKey(_ id: String) -> String {
+        let (engine, model) = AgentEngine.parse(id)
+        return engine.qualified(nativeModelShortName(model))
+    }
 
     /// The row's title where no provider header says which it is: the short name, or the whole id
     /// when another provider offers the same name.
@@ -98,7 +105,8 @@ struct ModelCatalog: Sendable {
                 row.title = title(id)
                 return row
             }
-            return words.isEmpty
+            // One the catalog lacks still shows, unless it is another harness's: this list offers pi's.
+            return words.isEmpty && AgentEngine.parse(id).engine == .pi
                 ? SHModelOption(id: id, title: nativeModelShortName(id), subtitle: subtitle(id, catalog: nil), isCurrent: id == current,
                                currentLevel: id == current ? currentTitle : nil)
                 : nil
@@ -161,68 +169,8 @@ struct ModelCatalog: Sendable {
     }
 }
 
-/// An open model picker: its query, highlight, and list. Made when the picker opens (Recent read
-/// then), and the list derived again only when the query or the catalog changes, never while
-/// drawing.
-@MainActor @Observable
-final class ModelPickerState {
-    var query = "" {
-        didSet { if query != oldValue { rebuild() } }
-    }
-    var selection = 0
-    private(set) var list: SHModelList
-    private(set) var loading: Bool
-    @ObservationIgnored private var catalog: ModelCatalog
-    @ObservationIgnored private let recent: [String]
-    @ObservationIgnored private let current: String?
-    @ObservationIgnored private let currentLevels: [String]?
-    @ObservationIgnored private let currentLevel: String?
-
-    /// `currentLevel`: the thinking level the thread (or the draft) uses now, bold in its model's row. `currentLevels`: the levels pi reports for the thread's `current` model (the snapshot's),
-    /// nil from a host that does not say.
-    init(catalog: ModelCatalog?, recent: [String], current: String?, currentLevels: [String]? = nil, currentLevel: String? = nil) {
-        self.currentLevel = currentLevel
-        self.catalog = catalog ?? .empty
-        self.recent = recent
-        self.current = current
-        self.currentLevels = currentLevels
-        list = self.catalog.list(query: "", recent: recent, current: current, currentLevels: currentLevels, currentLevel: currentLevel)
-        loading = self.catalog.isEmpty
-    }
-
-    /// The catalog arrived (or changed) while the picker was open.
-    func update(_ catalog: ModelCatalog) {
-        self.catalog = catalog
-        rebuild()
-    }
-
-    private func rebuild() {
-        list = catalog.list(query: query, recent: recent, current: current, currentLevels: currentLevels, currentLevel: currentLevel)
-        loading = catalog.isEmpty
-    }
-}
-
-/// The model picker over `SHModelPicker`: Recent (up to 4), then one section per provider, with
-/// the picker's chord in its search row. Equal while it shows the same picker in the same room:
-/// its query, highlight and list reach it through the state's observation, so a composer redraw
-/// for something else (the field losing focus to the search) leaves its list alone.
-struct ModelPicker: View, Equatable {
-    @Bindable var state: ModelPickerState
-    var maxHeight: CGFloat?
-    let choose: (String) -> Void
-    let close: () -> Void
-
-    static func == (a: Self, b: Self) -> Bool { a.state === b.state && a.maxHeight == b.maxHeight }
-
-    var body: some View {
-        SHModelPicker(query: $state.query, list: state.list, loading: state.loading, selection: $state.selection, maxHeight: maxHeight,
-                      shortcut: KeybindingsStore.shared.display(.modelPicker), onChoose: { choose($0.id) }, onClose: close)
-            // The board's headers are the providers' names: Anthropic, OpenAI.
-            .headerNames { $0 == "Recent" ? $0 : NativeTurnError.providerName($0) }
-    }
-}
-
-/// The last models picked in any thread, newest first (the model picker's Recent group).
+/// The last models picked in any thread, on any harness, newest first (the model picker's Recent). Each picker shows the ones it
+/// offers: every harness's where its thread may switch, a conversation's own catalog's otherwise.
 enum RecentModels {
     struct Item: Codable, Equatable {
         var id: String
@@ -239,6 +187,7 @@ enum RecentModels {
     }
 
     static func record(_ id: String, thread: String?, at date: Date = Date(), defaults: UserDefaults = .standard) {
+        guard !id.isEmpty else { return }
         var items = load(defaults).filter { $0.id != id }
         items.insert(Item(id: id, at: date, thread: thread), at: 0)
         if let data = try? JSONEncoder().encode(Array(items.prefix(limit))) { defaults.set(data, forKey: key) }

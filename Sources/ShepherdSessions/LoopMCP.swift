@@ -3,7 +3,8 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// The host's MCP client for Goal loops, with no model: one tool call for an MCP metric's reading or
-/// an MCP source's poll. It runs pi's own MCP runtime (`Extensions/shepherd-loop-mcp.mjs` on the
+/// an MCP source's poll. Without a bundled SDK it uses the native client; otherwise it runs
+/// pi's own MCP runtime (`Extensions/shepherd-loop-mcp.mjs` on the
 /// engine's node, as `pi mcp list` does), so a call reaches the servers a thread in the loop's folder
 /// would load, with the same Keychain values (`context.environment`) and the same sign-ins, refreshed
 /// as a thread refreshes them. Nothing here knows a service.
@@ -175,6 +176,9 @@ public enum LoopMCP {
     }
 
     static func call(_ request: Request, context: Context, pi: PiSetup) async throws(Failure) -> Data {
+        guard pi.engine.version != nil, pi.engine.packageDirectory != nil else {
+            return try await NativeMCP.call(request, context: context, home: pi.files)
+        }
         let script: URL
         do { script = try PiSignInScript.install(in: pi.home, name: "shepherd-loop-mcp.mjs") } catch {
             throw Failure("Shepherd couldn't install its MCP helper: \(error)")

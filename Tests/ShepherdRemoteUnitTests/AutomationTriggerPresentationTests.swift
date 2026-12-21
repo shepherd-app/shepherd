@@ -166,6 +166,18 @@ struct AutomationTriggerPresentationTests {
         #expect(AutomationTriggerForm(AutomationSettings(of: automation)).settings.serviceTier == "", "unset is the default speed")
     }
 
+    @Test func theModelPinKeepsItsHarnessAndDefaultClearsIt() throws {
+        var automation = Automation(name: "Review", prompt: "Check changes", cwd: "/project")
+        var form = AutomationTriggerForm()
+        form.model = "kestrel:openai/gpt-5"
+        try form.settings.apply(to: &automation)
+        var reopened = AutomationTriggerForm(AutomationSettings(of: automation))
+        #expect(reopened.model == "kestrel:openai/gpt-5")
+        reopened.model = ""
+        try reopened.settings.apply(to: &automation)
+        #expect(automation.model == nil)
+    }
+
     @Test func theFormChecksWhatTheHostWouldRefuse() {
         var form = AutomationTriggerForm()
         form.kind = .schedule

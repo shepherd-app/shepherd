@@ -161,8 +161,14 @@ extension FixtureCatalog {
             // the turn with no second tap.
             FixtureScreen(name: "composer-focus-rotate", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FollowFixture.focusRotateAndCheck),
-            // The model picker, from the host's catalog: each model's thinking levels under its name.
+            // The thread's model picker, New thread's (PickerPhone, PickerIPad), on a host with only pi: Pi's models by provider.
             FixtureScreen(name: "models", hosts: ThreadFixtures.levels(ThreadFixtures.hosts()), routes: [.thread(preview)],
+                          prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
+            // A pi thread's picker where the host has Kestrel on: it opens on Pi, Kestrel a tap away (a pick there switches harness).
+            FixtureScreen(name: "thread-models-harnesses", hosts: ThreadFixtures.harnesses(kestrelThread: false), routes: [.thread(preview)],
+                          prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
+            // A Kestrel thread's picker (the boards' state): on Kestrel, gpt-6 checked, its Thinking and Speed pinned under the list.
+            FixtureScreen(name: "thread-models-kestrel", hosts: ThreadFixtures.harnesses(kestrelThread: true), routes: [.thread(preview)],
                           prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
         ] + ResponseVisibilityFixtures.screens
     }
@@ -218,6 +224,42 @@ enum ThreadFixtures {
 
     /// Studio's catalog with a model that takes no thinking level and one models.json gives
     /// Extra high and Max.
+    /// The thread's host with Kestrel on, as New thread's harness fixture has it (`NewThreadFixtures.harnessHosts`): pi's models and
+    /// Kestrel's. With `kestrelThread`, the preview thread runs on Kestrel's gpt-6 at Medium, Standard or Fast.
+    static func harnesses(kestrelThread: Bool) -> [FixtureHostData] {
+        var hosts = hosts()
+        let kestrel = ["openai-codex/gpt-6", "openai-codex/gpt-6-mini", "openai-codex/gpt-6-astra", "anthropic/claude-opus-5",
+                       "anthropic/claude-sonnet-5", "deepseek/deepseek-v4"]
+        hosts[0].models = ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5", "anthropic/claude-haiku-5", "openai-codex/gpt-6",
+                           "openai-codex/gpt-6-mini", "openrouter/deepseek/deepseek-v4"]
+        hosts[0].newThreadModels = hosts[0].models + kestrel.map { "kestrel:" + $0 }
+        hosts[0].contexts = ["anthropic/claude-opus-5": "200K", "anthropic/claude-sonnet-5": "1M", "anthropic/claude-haiku-5": "200K",
+                             "openai-codex/gpt-6": "400K", "openai-codex/gpt-6-mini": "400K", "openrouter/deepseek/deepseek-v4": "128K",
+                             "kestrel:openai-codex/gpt-6": "400K", "kestrel:openai-codex/gpt-6-mini": "400K",
+                             "kestrel:openai-codex/gpt-6-astra": "1M", "kestrel:anthropic/claude-opus-5": "200K",
+                             "kestrel:anthropic/claude-sonnet-5": "1M", "kestrel:deepseek/deepseek-v4": "128K"]
+        hosts[0].serviceTiers = ["openai-codex/gpt-6": ["standard", "fast"], "kestrel:openai-codex/gpt-6": ["standard", "fast"],
+                                 "kestrel:openai-codex/gpt-6-astra": ["standard", "fast"]]
+        var thinking = Dictionary(uniqueKeysWithValues: kestrel.map { ("kestrel:" + $0, ["low", "medium", "high", "xhigh"]) })
+        thinking["openai-codex/gpt-6"] = ["low", "medium", "high", "xhigh"]
+        hosts[0].thinkingLevels = thinking
+        guard var snapshot = hosts[0].threads[FixtureData.preview] else { return hosts }
+        if kestrelThread {
+            if let index = hosts[0].state.agents.firstIndex(where: { $0.id == FixtureData.preview }) { hosts[0].state.agents[index].engine = .kestrel }
+            snapshot.model = "openai-codex/gpt-6"
+            snapshot.thinking = "medium"
+            snapshot.thinkingLevels = ["low", "medium", "high", "xhigh"]
+            snapshot.serviceTier = "standard"
+            snapshot.serviceTiers = ["standard", "fast"]
+            snapshot.supportedActions += ["setServiceTier"]
+        } else {
+            snapshot.model = "anthropic/claude-opus-5"
+            snapshot.thinking = "high"
+        }
+        hosts[0].threads[FixtureData.preview] = snapshot
+        return hosts
+    }
+
     static func levels(_ hosts: [FixtureHostData]) -> [FixtureHostData] {
         var hosts = hosts
         hosts[0].withoutThinking = ["anthropic/claude-haiku"]

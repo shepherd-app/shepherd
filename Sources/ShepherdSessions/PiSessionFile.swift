@@ -116,14 +116,15 @@ public enum PiSessionFile {
     }
 
     /// The agent's thread as its session file holds it, to show while pi starts
-    /// (`PiSessionPreview`); nil when pi has no file for the session yet. File work: call it off
+    /// (`PiSessionPreview`), or a Kestrel thread's as its transcript holds it; nil when neither has a file for the session yet. File work: call it off
     /// the main actor.
     public static func preview(
         sessionID: String,
         cwd: String,
         sessionsRoot: URL
     ) -> NativeThreadSnapshot? {
-        guard let url = file(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) else { return nil }
+        // A Kestrel thread's conversation is in Kestrel's own files (`KestrelSessionFile`); a session id names one thread.
+        guard let url = file(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) else { return KestrelSessionFile.preview(sessionID: sessionID, cwd: cwd) }
         return PiSessionPreview.snapshot(file: url, sessionID: sessionID, originStore: previewOrigins)
     }
 

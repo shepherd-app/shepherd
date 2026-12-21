@@ -18,14 +18,6 @@ extension ProjectResource.Kind {
         switch self { case .skill: .skills; case .prompt: .slashCommands; case .agent: .agents; case .extension: .extensions }
     }
     var addLabel: String { self == .extension ? "Add extension" : "New \(singular)" }
-    func subtitle(_ space: String) -> String {
-        switch self {
-        case .skill: "Space skills, with global skills inherited."
-        case .prompt: "Commands available in \(space). Disabled commands cannot run."
-        case .agent: "Profiles for this space, plus your global subagents."
-        case .extension: "Space integrations. Global extensions stay separate."
-        }
-    }
 }
 
 /// The Resources tab (ProjectResources board and its per-kind boards): one kind's space and
@@ -33,6 +25,8 @@ extension ProjectResource.Kind {
 struct SpaceResourcesView: View {
     @Bindable var model: SpaceResourcesModel
     let project: ProjectsRow
+    /// The kind tabs; off where the space's page opened one kind (Skills, Prompt templates, Subagent profiles, Extensions).
+    var showsKinds = true
     /// Opens the parent space (the banner's Open <parent>); nil when it isn't listed.
     var openParent: (() -> Void)? = nil
 
@@ -40,13 +34,15 @@ struct SpaceResourcesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.spacePageGap) {
-            SpaceKindTabs(label: "Resource kind", selection: $model.kind, options: ProjectResource.Kind.allCases.map { ($0, $0.title) })
+            if showsKinds {
+                SpaceKindTabs(label: "Resource kind", selection: $model.kind, options: ProjectResource.Kind.allCases.map { ($0, $0.title) })
+            }
             // ProjectChildSkills: skills, slash commands and extensions inherit from the parent space.
             if model.inheritedKinds.contains(model.kind), let parent = model.parent {
                 SpaceInheritanceBanner(title: "Inherited from \(parent.name)", message: SpaceInheritanceBanner.childMessage(project.project.name),
                                        open: openParent.map { ("Open \(parent.name)", $0) }, disabled: model.saving)
             }
-            SpaceSection(title: model.kind.title, note: note, footnote: model.kind == .agent ? "Global subagents are turned on or off in Settings • Agents • Profiles." : nil, lazy: true) {
+            SpaceSection(title: showsKinds ? model.kind.title : ProjectSettingsDetail.title(model.kind), note: note, footnote: model.kind == .agent ? "Manage global profiles in Settings › Agents › Profiles." : nil, lazy: true) {
                 if model.kind == .skill {
                     Button("Add from repo") { model.install = .init() }.buttonStyle(SpaceLinkStyle()).disabled(locked)
                 }
@@ -83,10 +79,9 @@ struct SpaceResourcesView: View {
             .accessibilityElement(children: .contain).accessibilityLabel("Space resources")
     }
 
-    private var note: String {
-        model.inheritedKinds.contains(model.kind) && model.parent != nil
-            ? "Inherited resources from \(model.parent!.name) stay read-only. Overrides change only \(project.project.name)."
-            : model.kind.subtitle(project.project.name)
+    private var note: String? {
+        guard model.inheritedKinds.contains(model.kind), let parent = model.parent else { return nil }
+        return "Resources from \(parent.name) are read-only. Overrides apply only to \(project.project.name)."
     }
 
     private func reload() async {
@@ -104,8 +99,7 @@ struct SpaceResourcesView: View {
 
     private var empty: some View {
         SpaceEmpty(model.loading ? "Loading \(model.kind.title.lowercased())…" : !model.query.isEmpty ? "No matching \(model.kind.title.lowercased())"
-                   : model.scope == .space ? "No space \(model.kind.title.lowercased())" : "No \(model.kind.title.lowercased())",
-                   message: !model.query.isEmpty ? "Try another search." : "Add a resource to use it only in \(project.project.name).")
+                   : model.scope == .space ? "No space \(model.kind.title.lowercased())" : "No \(model.kind.title.lowercased())")
     }
 }
 
@@ -151,7 +145,7 @@ private struct SpaceResourceRow: View {
                 }.frame(width: AppLayout.spaceFromWidth, alignment: .leading)
                 Toggle("Enable \(item.name) in \(project)", isOn: Binding(get: { row.enabled }, set: toggle))
                     .toggleStyle(.shSwitch).labelsHidden().disabled(locked || !row.canToggle)
-                    .help(row.canToggle ? "" : row.inheritedFrom != nil ? "Update Shepherd on this space’s host to turn off inherited \(model.kind.title.lowercased())." : "Global subagents are turned on or off in Settings ▸ Subagents.")
+                    .help(row.canToggle ? "" : row.inheritedFrom != nil ? "Update Shepherd on this space’s host to turn off inherited \(model.kind.title.lowercased())." : "Manage global profiles in Settings › Agents › Profiles.")
                 Group {
                     if row.local {
                         Button("Remove", action: remove).buttonStyle(SpaceLinkStyle())
@@ -238,7 +232,7 @@ struct SpaceResourceDialogs: View {
         } else if model.editor != nil {
             SpaceResourceDialog(label: "Resource editor", width: model.editor?.kind == .agent ? AppLayout.spaceAgentSheetWidth : AppLayout.spaceEditorSheetWidth,
                                 close: { model.editor = nil }) {
-                SpaceResourceEditorView(model: model, project: project, models: projects.formModels)
+                SpaceResourceEditorView(model: model, project: project)
             }
         } else if model.install != nil {
             SpaceResourceDialog(label: "Add skills to this space", width: AppLayout.spaceInstallSheetWidth, close: { model.install = nil }) {

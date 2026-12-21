@@ -106,6 +106,7 @@ public struct ShepherdMacApp: App {
                 ShepherdDiagnostics.shared.start(settings: .shared)
                 let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
+                HarnessManager.shared?.start()
                 vm.backgroundService = service
                 vm.backgroundServiceStatus = status
                 // Screen capture: watches its shortcut only while the experiment is on.
@@ -269,6 +270,15 @@ extension ShepherdHost {
         settings.onProjectsChange = { [weak server] in server?.setProjectsEnabled($0) }
         server.setThreadGroupsEnabled(settings.threadGroupsEnabled)
         settings.onThreadGroupsChange = { [weak server] in server?.setThreadGroupsEnabled($0) }
+        #if SHEPHERD_MANAGED_ENGINES
+        _ = DistributedNotificationCenter.default().addObserver(
+            forName: .init("Shepherd.harnessInstallationChanged"), object: server.supportDirectory.path, queue: .main
+        ) { [weak server] _ in
+            server?.harnessInstallationChanged()
+        }
+        #endif
+        server.setHarnesses(settings.harnesses)
+        settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)
         settings.onQueueDeliveryChange = { [weak server] in server?.setDefaultQueueMode($0) }
         server.setGoalsEnabled(settings.goalsEnabled)
@@ -278,8 +288,9 @@ extension ShepherdHost {
         server.setDesignsServed(settings.designToolEnabled)
         settings.onDesignToolChange = { [weak server] in server?.setDesignsServed($0) }
         let pi = server.pi
-        let compact = { (percent: Int?) in
+        let compact = { [weak server] (percent: Int?) in
             Task.detached(priority: .utility) { try? pi.applyCompactionThreshold(percent: percent) }
+            server?.setCompactionThreshold(percent)
         }
         compact(settings.compactAtPercent)
         settings.onCompactAtChange = { compact($0) }

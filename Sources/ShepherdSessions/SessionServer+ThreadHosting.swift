@@ -55,6 +55,7 @@ extension SessionServer {
     /// Serves threads and terminals from here on. Once per server, before clients connect.
     @MainActor
     public func serveThreads(_ hosting: ThreadHosting) {
+        harnessSwitchHosting = hosting
         onRemoteCreationOptions = { [weak self] spaceID, cwd, fetchFirst, completion in
             Task { @MainActor in
                 // An empty space is No space: the defaults alone, as no repository has a base.
@@ -69,8 +70,11 @@ extension SessionServer {
                     return GitWorktree.resolveBase(repo: cwd, mode: defaults.worktreeBaseMode,
                                                    fetchFirst: fetch, projectBase: space.worktreeBase)
                 }.value
+                var spaceModel: String?
+                if let space { spaceModel = await self?.projects.startupModel(for: space.path) }
                 completion(.success(.init(base: resolution.display, note: resolution.note, fetchFirst: fetch,
-                                          model: defaults.model, thinking: defaults.thinking, serviceTier: defaults.serviceTier)))
+                                          model: defaults.model, thinking: defaults.thinking, serviceTier: defaults.serviceTier,
+                                          spaceModel: spaceModel)))
             }
         }
         onRemoteCreateAgent = { [weak self] request, completion in
@@ -230,8 +234,12 @@ extension SessionServer {
         guard let space = state.spaces.first(where: { $0.id == spaceID }) else {
             throw RemoteCreateAgentError("Space no longer exists")
         }
+        var startupModel = request.model
+        if startupModel == nil, request.piSessionID == nil, !request.standalone {
+            startupModel = await projects.startupModel(for: space.path)
+        }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: request.model ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.initialName = request.name
@@ -379,15 +387,13 @@ extension SessionServer {
             throw RemoteCreateAgentError("Only a thread of its own starts a side chat.")
         }
         let (_, pane) = try threadPane(of: threadID)
-        let (sessionID, cwd, root) = (thread.effectivePiSessionID, AgentLaunch.resolvedCwd(pane.cwd), pi.sessionsRoot)
-        // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.
-        let forked = try await Task.detached(priority: .userInitiated) {
-            try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
-        }.value
+        let cwd = AgentLaunch.resolvedCwd(pane.cwd)
+        // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own. It runs on
+        // the thread's harness, from a copy of the conversation in that harness's own files.
+        let forked = try await forkConversation(of: thread, cwd: cwd)
         let earlier = state.agents.filter { $0.sideChatOf == threadID }.map(\.id)
         let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.model ?? defaults.model,
+        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.modelContinuing(fallback: defaults.model),
                                     thinking: thread.thinkingLevel ?? defaults.thinking, initialPrompt: question)
         config.initialName = "Side chat"
         config.nameIsFinal = true

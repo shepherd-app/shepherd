@@ -81,6 +81,12 @@ struct Composer: View, Equatable {
     /// native send to a coordinator), and nothing else changes. nil for every ordinary thread.
     @Environment(\.projectComposerSend) private var projectSend
     @Environment(\.composerModelDefaults) private var modelDefaults
+    /// The thread's harness: a pick on it changes the model, a pick on another switches the thread's harness.
+    @Environment(\.threadHarness) private var harness
+    @Environment(\.modelPickerContext) private var pickerContext
+    @Environment(\.threadModelListing) private var hostListing
+    @Environment(\.threadModelHostID) private var modelHostID
+    @Environment(\.projectModelSource) private var projectSource
     @Environment(\.projectWorkerThread) private var workerStyle
     @Environment(\.hookPresenter) private var hookPresenter
     /// A Project conversation's waiting messages, which its owner holds, not pi: Up next draws them instead of the native queue (a
@@ -108,8 +114,12 @@ struct Composer: View, Equatable {
     @State private var menu: Menu?
     /// The models this agent's host offers, derived for the picker; nil until loaded.
     @State private var catalog: ModelCatalog?
-    /// The open (or last) model picker.
-    @State private var picker: ModelPickerState?
+    /// Every harness's models where the thread may switch to them (This Mac's, or its host's); nil until read, and for a
+    /// conversation that lists its own catalog.
+    @State private var harnessListing: ModelListing?
+    @State private var projectModelRead = 0
+    /// The open (or last) model picker: its search, its harness and its lists.
+    @State private var picker = HarnessPickerState()
     @State private var confirmingStopAll = false
     @State private var picking = false
     /// The card's top edge in the thread, once laid out: a menu takes at most the room above it.
@@ -167,11 +177,11 @@ struct Composer: View, Equatable {
         var active: Bool?
     }
 
-    private enum Menu: Equatable { case models, settings, send, context }
+    private enum Menu: Equatable { case settings, send, context }
 
     /// The menu over the card, whichever path opened it (typing "/", a chip, ⇧⌘M, Esc, holding
     /// Send).
-    private enum OpenMenu: Equatable { case none, slash, mention, models, settings, send, context }
+    private enum OpenMenu: Equatable { case none, slash, mention, settings, send, context }
 
     // One effective state: a lost connection wins over a cached running snapshot (error maps
     // to Send + an inline error, never Stop).
@@ -195,6 +205,10 @@ struct Composer: View, Equatable {
     }
     /// The model the chip names: pi's own while it serves, else the Project's saved one (the history's while none is saved).
     private var modelID: String? {
+        if projectSource != nil {
+            return ProjectModelSource.current(saved: projectSend?.model?.current, live: store.model,
+                                              settingsOnly: projectSettingsOnly, harness: harness)
+        }
         if projectSettingsOnly, let project = projectSend?.model { return project.current ?? store.model }
         return store.model ?? projectSend?.model?.current
     }
@@ -202,19 +216,24 @@ struct Composer: View, Equatable {
         modelID ?? projectSend?.model.map { _ in ProjectConversationModel.defaultName }
     }
     /// A Project's model is its owner's setting, settable whether or not its coordinator's pi runs.
-    private var modelSettable: Bool { store.supports("setModel") || projectSend?.model != nil }
+    private var modelSettable: Bool {
+        if let projectSource, projectSource.home == nil { return false }
+        return store.supports("setModel") || projectSend?.model != nil
+    }
     /// A pick. An ordinary thread sets its own model. A Project's conversation saves the Project's setting FIRST (with its reasoning level
     /// clamped to the levels the new model takes, as pi clamps it), and the thread's live model changes only once the owner accepted it,
     /// so the two never disagree; a refusal leaves the chip as it was and shows why.
     private func pickModel(_ id: String) {
-        guard let project = projectSend?.model else { Task { await store.setModel(id) }; return }
-        let level = project.chooseThinking == nil ? nil : Self.clampedThinking(shownThinking, to: catalog?.model(id)?.levels)
+        guard let project = projectSend?.model else {
+            Task { await store.setModel(HarnessModelPicker.threadModelChange(for: id, on: harness)) }
+            return
+        }
         Task {
-            guard await project.choose(id, level == shownThinking ? nil : level) else {
+            guard let change = await project.savePick(id, on: harness, thinking: shownThinking, catalog: catalog) else {
                 referenceError = projectSend?.refusal() ?? "The model could not be saved. Try again."
                 return
             }
-            if store.supports("setModel") { await store.setModel(id) }
+            if store.supports("setModel") { await store.setModel(change) }
         }
     }
     /// `level` as pi would take it for a model offering `levels`; unchanged where the model's levels are unknown or it takes none.
@@ -250,7 +269,8 @@ struct Composer: View, Equatable {
     private var speedTiers: [ServiceTier] { projectSend?.model?.speed?.offered ?? store.serviceTiers }
     private var speedOffered: Bool {
         if let speed = projectSend?.model?.speed { return speed.offered.count > 1 }
-        return store.offersServiceTier
+        // A paused Project keeps no speed setting. Its history may be from a different model or harness.
+        return !projectSettingsOnly && store.offersServiceTier
     }
     private var speedSettable: Bool { projectSend?.model?.speed != nil || store.supports("setServiceTier") }
     private func pickSpeed(_ tier: ServiceTier) {
@@ -323,7 +343,6 @@ struct Composer: View, Equatable {
         if commandQuery != nil || loginQuery != nil { return .slash }
         if mentionShown { return .mention }
         return switch menu {
-        case .models: .models
         case .settings: .settings
         case .send: .send
         case .context: .context
@@ -385,7 +404,7 @@ struct Composer: View, Equatable {
     /// and take no room in the composer; a question takes the whole card's place (the question
     /// dock); banners, widgets, and attachments nudge in. Each is keyed on its own state, so
     /// typing and filtering stay instant.
-    var body: some View {
+    @ViewBuilder private var composerContent: some View {
         let _ = SHRenderProbe.tick("composer.body")
         let catchingUp = catchUp.catchingUp(caughtUpAt: store.catchUp?.chrome, version: store.chromeVersion)
         let widgets = store.widgets
@@ -663,8 +682,26 @@ struct Composer: View, Equatable {
             if contextDetailsOpen { menu = .context }
             else if modelSettingsOpen { openSettings() }
         }
-        // The catalog decides whether the thinking chip applies; this Mac's is asked once per process.
-        .task { if catalog?.isEmpty != false { await loadModels() } }
+    }
+
+    var body: some View {
+        composerContent
+        // The catalog decides whether the thinking chip applies.
+        .task(id: projectSource) {
+            if projectSource != nil || catalog?.isEmpty != false { await loadModels() }
+        }
+        .onChange(of: projectSource) { _, _ in
+            catalog = nil
+            harnessListing = nil
+            if menu == .settings { menu = nil }
+        }
+        .onChange(of: harness) { _, _ in
+            // An open pick was relative to the old harness. Reopen on the one the host now serves.
+            if menu == .settings { menu = nil }
+        }
+        .onChange(of: pickerCurrent) { _, current in
+            if menu == .settings { picker.update(pickerModels(catalog, harnessListing), current: current) }
+        }
         // ⇧⌘M and the thinking menu's command, watched apart from the thread and the composer.
         .modifier(ThreadCommandHandler(key: commandKey, active: active, handle: handleCommand))
         .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
@@ -752,33 +789,26 @@ struct Composer: View, Equatable {
                     .onChange(of: active, initial: true) { _, active in references?.setPictureDemandActive(active) }
                     .shTransition(.overlay, anchor: .bottomLeading)
             }
-            // The picker and the thinking menu compare what they draw, so a composer redraw for
-            // something else (the field losing focus to them, a keystroke) leaves their rows alone.
-            if menu == .models, let picker {
-                ModelPicker(state: picker, maxHeight: room) { model in
-                    menu = nil
-                    composing = true
-                    RecentModels.record(model, thread: agentName, defaults: modelDefaults)
-                    pickModel(model)
-                } close: { menu = nil; composing = true }
-                .equatable()
-                .modifier(OverModelChip())
-            }
+            // The picker compares what it draws, so a composer redraw for something else (the field losing focus to its
+            // search, a keystroke) leaves its rows alone.
             if menu == .settings {
-                SHModelSettings(models: settingsModels, searchModels: catalog?.settingsSearchModels ?? [],
-                                thinking: thinkingAvailable ? thinkingOptions : [],
-                                currentThinking: shownThinking, speeds: speedOffered ? speedOptions : [],
-                                currentSpeed: shownSpeed.rawValue, modelEnabled: modelSettable,
-                                thinkingEnabled: thinkingSettable, speedEnabled: speedSettable, maxHeight: room,
-                                chooseModel: { model in
-                                    menu = nil
-                                    composing = true
-                                    RecentModels.record(model.id, thread: agentName, defaults: modelDefaults)
-                                    pickModel(model.id)
-                                }, chooseThinking: { level in pickThinking(level) },
-                                chooseSpeed: { id in
-                                    if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
-                                }, allModels: { openModels() }, close: { menu = nil; composing = true })
+                HarnessPicker(state: picker, thinking: thinkingAvailable ? thinkingOptions : [],
+                              currentThinking: shownThinking, speeds: speedOffered ? speedOptions : [],
+                              currentSpeed: shownSpeed.rawValue, modelEnabled: modelSettable,
+                              thinkingEnabled: thinkingSettable, speedEnabled: speedSettable, maxHeight: room,
+                              choose: { id in
+                                  menu = nil
+                                  composing = true
+                                  RecentModels.record(id, thread: agentName, defaults: modelDefaults)
+                                  pickModel(id)
+                              }, chooseThinking: { level in pickThinking(level) },
+                              chooseSpeed: { id in
+                                  if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
+                              }, openSettings: { engine in
+                                  menu = nil
+                                  pickerContext?.openSettings(engine, modelHostID)
+                              }, close: { menu = nil; composing = true })
+                    .equatable()
                     .modifier(OverModelChip())
             }
         }
@@ -1044,7 +1074,7 @@ struct Composer: View, Equatable {
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
             modelChangeable: store.supportedActions.contains("setModel") || projectSend?.model != nil,
-            modelEnabled: modelSettable, modelsOpen: menu == .models || menu == .settings,
+            modelEnabled: modelSettable, modelsOpen: menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
             speed: shownSpeed, speedShown: speedOffered, speedEnabled: speedSettable,
             startingShown: AppLayout.startingSaid(awaiting: active && store.awaitingPi, stalled: store.stalled,
@@ -1110,24 +1140,16 @@ struct Composer: View, Equatable {
 
     /// Unknown models (a catalog that did not load) keep the chip.
     private var reasoningAvailable: Bool {
-        guard let model = store.model, let entry = catalog?.model(model) else { return true }
+        guard let model = modelID, let entry = catalog?.model(model) else { return true }
         return entry.reasoning
     }
 
     // MARK: Actions
 
-    /// The picker's list is made here, as it opens, so its first frame has everything.
+    /// Choose Model… (⌘M): the picker, its search taking the keyboard.
     private func openModels() {
         guard modelSettable else { NSSound.beep(); return }
-        guard menu != .models else { menu = nil; return }
-        picker = ModelPickerState(catalog: catalog, recent: RecentModels.load(modelDefaults).map(\.id), current: modelID,
-                                  currentLevels: projectSettingsOnly ? nil : store.snapshot?.thinkingLevels,
-                                  currentLevel: projectSettingsOnly ? projectSend?.model?.thinking : store.thinking)
-        dismissCommands()
-        menu = .models
-        // The shared catalog caches unchanged files. Re-read on opening so connections added
-        // in Settings appear in an already-mounted thread, and disabled ones disappear.
-        Task { await loadModels() }
+        openSettings()
     }
 
     private func toggleThinking() {
@@ -1140,17 +1162,59 @@ struct Composer: View, Equatable {
         openSettings()
     }
 
+    /// The picker's lists are made here, as it opens, so its first frame has everything: every harness that is on, as in New
+    /// thread, opening on the thread's.
     private func openSettings() {
         guard menu != .settings else { menu = nil; return }
+        picker.open(pickerModels(catalog, harnessListing), recent: RecentModels.load(modelDefaults).map(\.id), current: pickerCurrent)
         dismissCommands()
         menu = .settings
+        // The shared catalog caches unchanged files. Re-read on opening so connections added
+        // in Settings appear in an already-mounted thread, and disabled ones disappear.
         Task { await loadModels() }
     }
 
-    /// Current model first, then one recent model. Never offer a stale unavailable model.
-    private var settingsModels: [SHModelOption] {
-        ModelCatalog.settingsModels(catalog: catalog, current: modelID, recent: RecentModels.load(modelDefaults).map(\.id),
-                                    currentOffersFast: speedOffered)
+    /// The thread's model as the picker lists it (led by its harness, where that isn't pi).
+    private var pickerCurrent: String? { projectSource == nil ? modelID.map(harness.qualified) : modelID }
+
+    /// The models as the picker lists them, each led by its harness (pi's bare): every harness's where the thread may switch
+    /// (`harnessListing`), else its own catalog's.
+    private func pickerModels(_ catalog: ModelCatalog?, _ listing: ModelListing?) -> HarnessModelPicker? {
+        var entries: [HarnessModelPicker.Entry]
+        if let listing {
+            entries = HarnessModelPicker.entries(listing.everyHarness)
+        } else if let catalog {
+            entries = catalog.models.map { HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast) }
+        } else {
+            return nil
+        }
+        // The thread's own model offers Fast where the thread says it does, and still lists where the listing lacks it (a provider
+        // since signed out), as the chip names it.
+        // A Pi-only host omits both optional fields. Don't add a disabled harness back
+        // just because the existing thread is still allowed to run on it.
+        let canOfferCurrent = listing.map {
+            $0.enabledHarnesses?.contains(harness.rawValue) ?? ($0.newThreadModels != nil || harness == .pi)
+        } ?? true
+        if let current = pickerCurrent, !current.isEmpty, canOfferCurrent {
+            if let index = entries.firstIndex(where: { $0.id == current }) {
+                entries[index].fast = entries[index].fast || speedOffered
+            } else if projectSource == nil {
+                entries.insert(HarnessModelPicker.Entry(id: current, fast: speedOffered), at: 0)
+            }
+        }
+        // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
+        let local = listing != nil && listModels == nil && modelHostID == nil
+        let on = listing?.pickerHarnesses ?? (local ? pickerContext?.harnesses : nil)
+        return HarnessModelPicker(entries: entries, on: on)
+    }
+
+    /// Where the thread's picker reads every harness's models: This Mac's for its own threads, the host's for another's; nil for a
+    /// conversation with its own catalog (an Orchestrator's lead).
+    private var harnessListingSource: (@MainActor () async -> ModelListing?)? {
+        if let hostListing { return hostListing }
+        if projectSend != nil && projectSource == nil { return nil }
+        if listModels == nil, let pickerContext { return { await pickerContext.listing() } }
+        return nil
     }
 
     /// A chip's menu takes over from the slash menu, which stays closed for the draft as typed
@@ -1160,11 +1224,35 @@ struct Composer: View, Equatable {
     }
 
     private func loadModels() async {
-        // Without a host's listing, this Mac's: the app's pi (the composition root's setup).
-        let loaded = if let listModels { await listModels() } else { await ModelCatalog.loadLocal(from: PiSetup.app.catalog) }
-        guard catalog?.models != loaded.models else { return }
+        // A Project needs metadata for the *target* harness before saving a pick, not just its current harness.
+        if let source = projectSource {
+            projectModelRead &+= 1
+            let generation = projectModelRead
+            guard source.home != nil else { return }
+            if let read = harnessListingSource {
+                let listing = await read() ?? ModelListing(models: [], defaultModel: nil)
+                let loaded = await ModelCatalog.derive(listing.everyHarness, hostTakesAllLevels: source.allLevels)
+                guard !Task.isCancelled, generation == projectModelRead else { return }
+                adoptModels(loaded, listing)
+                return
+            }
+        }
+        // Without a host's listing, this Mac's: the app's pi (the composition root's setup), or the thread's own harness's.
+        let loaded: ModelCatalog = if let listModels {
+            await listModels()
+        } else if harness != .pi, let pickerContext {
+            await ModelCatalog.derive(await pickerContext.listing().models(of: harness), hostTakesAllLevels: true)
+        } else {
+            await ModelCatalog.loadLocal(from: PiSetup.app.catalog)
+        }
+        adoptModels(loaded, await harnessListingSource?())
+    }
+
+    private func adoptModels(_ loaded: ModelCatalog, _ listing: ModelListing?) {
+        guard catalog?.models != loaded.models || listing != harnessListing else { return }
         catalog = loaded
-        picker?.update(loaded)
+        harnessListing = listing
+        if menu == .settings { picker.update(pickerModels(loaded, listing), current: pickerCurrent) }
     }
 
     private func choose(_ command: NativeCommand) {

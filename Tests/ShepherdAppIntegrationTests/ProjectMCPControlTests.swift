@@ -261,7 +261,7 @@ struct ProjectMCPControlTests {
         try ControlPress.press("Remove", under: dialog)
         try await eventuallyOnMain("project server removed") { !model.saving && model.mcp.entries.isEmpty }
         #expect(try String(contentsOf: fixture.url, encoding: .utf8).contains("owner"))
-        #expect(window.elements().contains { $0.label == "No servers in this file yet. Add a server to get started." || $0.value == "No servers in this file yet. Add a server to get started." })
+        #expect(window.elements().contains { $0.label == "No servers in this file." || $0.value == "No servers in this file." })
         try await eventuallyOnMain("closed remove dialog") { window.window.attachedSheet == nil }
         try window.press("Add server")
         let add = try await sheet(window)

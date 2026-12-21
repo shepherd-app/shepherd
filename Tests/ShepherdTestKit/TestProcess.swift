@@ -42,4 +42,8 @@ public enum TestProcess {
 
     /// The home whose This Mac hooks files the app's hooks catalog reads (`SHEPHERD_HOOKS_HOME`).
     public static var hooksHome: URL { root.appendingPathComponent("hooks-home", isDirectory: true) }
+
+    /// `HOME` for this process and everything it starts: a scratch home standing in for the user's, so no pi, Kestrel,
+    /// node or hook a test starts reads their `~/.claude`, `~/.codex` or `~/.pi`. Unset for the opt-in live-model run.
+    public static var userHome: URL { root.appendingPathComponent("home", isDirectory: true) }
 }

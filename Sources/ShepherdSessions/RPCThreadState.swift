@@ -237,6 +237,12 @@ final class RPCThreadState {
     /// Installed by SessionServer: changes the agent's tier (persisted, its file written, every
     /// client told), answering nil or why it couldn't.
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
+    /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
+    var enginesKeepServiceTier = false
+    /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
+    var hostTools: ShepherdHostTools?
+    /// What pi's Shepherd extensions do, done by the host for a Kestrel thread (`KestrelFeatures`); nil for pi's.
+    var kestrelFeatures: KestrelFeatures?
     private(set) var stats: NativeThreadStats?
     /// pi's `autoCompactionEnabled` (get_state).
     private(set) var autoCompaction: Bool?
@@ -634,6 +640,12 @@ final class RPCThreadState {
     var captureSettledTurn: ((@escaping () -> Void) -> Void)?
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
     var onActualTurnSettled: (() -> Void)?
+    /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
+    /// an engine with no extensions (Kestrel) has only this.
+    var onRunState: ((Bool) -> Void)?
+    /// The engine took a new model or a new thinking level: the one it now runs with. Not for a replayed operation,
+    /// which changes nothing.
+    var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private var turnSequence = 0
@@ -686,6 +698,8 @@ final class RPCThreadState {
     /// A Project coordinator's launch: the secret its project extension takes a mark under (`SHEPHERD_PROJECT_INPUT_MARK`). nil for
     /// every other thread, which never marks a send.
     var projectInputMark: String?
+    /// A coordinator on a harness other than pi: its owner's inputs reach it unmarked and are kept with the thread's origins.
+    var keepsProjectInputs = false
     /// The owner's own sends to a coordinator that wait to reach pi (`markProjectInput`), newest last.
     var projectInputs: [(id: UUID, input: NativeProjectInput)] = []
     /// When each open dialog arrived (ms), by its id.
@@ -693,6 +707,12 @@ final class RPCThreadState {
     /// The questions pi asked in this session and how they ended, oldest first (persisted with
     /// the origins, `RPCThreadState+Questions.swift`).
     var questions: [ThreadOriginStore.Question] = []
+    /// Where the conversation moved between harnesses, kept with its origins: a quiet line in the thread at each.
+    var harnessSwitches: [ThreadOriginStore.HarnessSwitch] = []
+    /// The host is handing this thread to another harness (`SessionServer+HarnessSwitch`): its queue waits for the new one.
+    var heldForHandOff = false
+    /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
+    var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
     /// (`RPCThreadState+CommandNotices.swift`). Not persisted: they answer a command, and a
     /// command leaves nothing in pi's session.
@@ -879,6 +899,8 @@ final class RPCThreadState {
             refreshSkillsIfIdle()
         case .skillsWatchError(let error):
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
+        case .boundaryHeld:
+            onBoundaryHeld?()
         case .agentStart:
             turnSequence += 1
             actualTurnSettled = false
@@ -899,6 +921,7 @@ final class RPCThreadState {
             watchForStall()
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
+            onRunState?(true)
             if !items.isEmpty {
                 yieldGoalToQueue()
                 onUserInputWhileRunning?()
@@ -968,6 +991,7 @@ final class RPCThreadState {
             settled()
             requestFold()
             refreshSkillsIfIdle()
+            onRunState?(false)
         case .messageStart(let message) where message.role == "user":
             onTurnEvent?(.message(timestamp: message.timestamp, text: DesignViewRecord.strippingFence(from: message.content.compactMap { block -> String? in
                 if case .text(let text) = block { return text }
@@ -1136,7 +1160,8 @@ final class RPCThreadState {
             beginDiagnostic("model.response", operation: "model.response")
         case .entryAppended(let entry):
             entryAppended(entry)
-        case .turnEnd, .sessionInfoChanged, .unknown:
+        // A host tool's call is the server's to run (`ShepherdHostTools`); the thread shows it from the tool events.
+        case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .harnessRequest, .unknown:
             break
         }
         runDueFold()
@@ -1421,7 +1446,13 @@ final class RPCThreadState {
         // effective settings first, including a thinking level clamped to what the model supports.
         func settleSetting(_ result: Result<RPCResponse, RPCError>) {
             guard Self.dispatchFailure(result) == nil else { settle(result); return }
-            refreshState { _ in settle(result) }
+            refreshState { [weak self] read in
+                // What the engine says it now runs with; when it can't be read back, what it accepted.
+                let read = (try? read.get())?.success == true
+                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
+                if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
+                settle(result)
+            }
         }
         switch request {
         case .send(_, _, _, let text, let delivery, let images, let designContext, let designReferences, let browserElements):
@@ -1525,8 +1556,21 @@ final class RPCThreadState {
                 completion(.failure(code: "dispatch_failed", message: "The host can't change this agent's speed."))
                 return
             }
-            applyServiceTier(tier) { error in
-                completion(error.map { .failure(code: "dispatch_failed", message: $0) } ?? accepted)
+            guard enginesKeepServiceTier else {
+                applyServiceTier(tier) { error in
+                    completion(error.map { .failure(code: "dispatch_failed", message: $0) } ?? accepted)
+                }
+                return
+            }
+            let previous = serviceTier
+            session.request(.setServiceTier(tier: tier.rawValue)) { [weak self] result in
+                if let failure = Self.dispatchFailure(result) { completion(failure); return }
+                applyServiceTier(tier) { error in
+                    guard let error else { completion(accepted); return }
+                    // The record kept the old speed: so does the engine.
+                    self?.session.request(.setServiceTier(tier: previous.rawValue)) { _ in }
+                    completion(.failure(code: "dispatch_failed", message: error))
+                }
             }
         case .answer(_, _, _, let dialogID, let answer):
             guard let index = dialogs.firstIndex(where: { $0.id == dialogID }), dialogs[index].unavailable == nil else {
@@ -1720,7 +1764,15 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
+        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript")
         for line in data.split(separator: UInt8(ascii: "\n")) {
+            if bare {
+                guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }
+                if message.role == "custom" && message.display != true { continue }
+                entries.append(("k\(Int(message.timestamp ?? Double(entries.count)))", message))
+                continue
+            }
             guard let entry = try? decoder.decode(Entry.self, from: line), entry.type == "message", let id = entry.id, let message = entry.message else { continue }
             if message.role == "custom" && message.display != true { continue }
             entries.append((id, message))
@@ -1869,7 +1921,13 @@ final class RPCThreadState {
             }
             if let m = data["model"], let provider = m["provider"]?.stringValue, let id = m["id"]?.stringValue {
                 self.model = "\(provider)/\(id)"
-                self.serviceTiers = ServiceTierSupport.tiers(for: ServiceTierModel(provider: provider, id: id, api: m["api"]?.stringValue))
+                // A harness that says what its model takes is believed; pi's are read from the shared table.
+                if case .array(let offered)? = m["serviceTiers"] {
+                    let tiers = offered.compactMap { $0.stringValue.flatMap(ServiceTier.init(rawValue:)) }
+                    self.serviceTiers = tiers.count > 1 ? tiers : []
+                } else {
+                    self.serviceTiers = ServiceTierSupport.tiers(for: ServiceTierModel(provider: provider, id: id, api: m["api"]?.stringValue))
+                }
             } else {
                 self.model = nil
                 self.serviceTiers = []
@@ -2241,6 +2299,7 @@ final class RPCThreadState {
                 }
                 value.typedCommand = origins[value.entryID]?.command
                 value.fleetResultID = origins[value.entryID]?.fleetResultID
+                value.projectInput = value.projectInput ?? origins[value.entryID]?.projectInput
                 // This run's sends first; one from an earlier run is known only from its saved origin.
                 value.operationID = operationsByEntry[value.entryID] ?? origins[value.entryID]?.operationID
             }
@@ -2789,6 +2848,7 @@ final class RPCThreadState {
             origins = Dictionary(loaded.entries.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
             originOrder = loaded.entries.map(\.id)
             questions = loaded.questions
+            harnessSwitches = loaded.switches
             // A write acknowledgement can arrive after the thread records a newer change.
             // Keep those changes visible; never replay changes the store already refused.
             for pending in pendingOriginChanges { applyOriginChange(pending.change) }
@@ -2845,6 +2905,8 @@ final class RPCThreadState {
             }
         case .question(let question):
             ThreadOriginStore.keep(question, in: &questions)
+        case .harnessSwitch(let mark):
+            ThreadOriginStore.keep(mark, in: &harnessSwitches)
         }
     }
 
@@ -3273,6 +3335,14 @@ final class RPCThreadState {
         for dialog in open { session.send(.extensionUIResponse(id: dialog.id, cancelled: true)) }
         dialogs.removeAll { $0.unavailable == nil }
         if session.isAlive { for dialog in open { recordQuestion(dialog, answer: .cancel) } }
+    }
+
+    /// A question its asker took back unanswered (the call that asked it was cancelled): the thread stops showing it and
+    /// records it as not answered.
+    func withdrawDialog(id: String) {
+        guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
+        recordQuestion(dialogs.remove(at: index), answer: nil)
+        commit()
     }
 
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {

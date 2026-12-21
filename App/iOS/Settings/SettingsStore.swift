@@ -109,7 +109,7 @@ final class SettingsStore {
     /// Tools' value: how many extensions load ("6").
     var extensionsValue: String? { settings.map(HostSettingsPresentation.extensionsValue) }
 
-    /// Instructions' value: the files that hold anything ("AGENTS.md, APPEND").
+    /// Instructions' value: whether the shared AGENTS.md holds anything.
     var instructionsValue: String? {
         instructions.edited(in: hosts).flatMap { instructions.files(of: $0).snapshot }.map(HostSettingsPresentation.instructionsValue)
     }
@@ -119,6 +119,9 @@ final class SettingsStore {
                                   RemoteProtocol.projectsExperimentCapability,
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
                                   RemoteProtocol.threadGroupsExperimentCapability]
+
+    /// The hosts whose harnesses a client switches (Settings ▸ Harnesses).
+    var harnessHosts: [SettingsHost] { hosts.filter { $0.serves(RemoteProtocol.harnessesCapability) } }
 
     /// The hosts with any experiment a client switches.
     var experimentHosts: [SettingsHost] {
@@ -181,12 +184,13 @@ final class SettingsStore {
         FleetDeviceList.trail(fleetRows).map(SettingsRow.Trailing.value) ?? .none
     }
 
-    /// About's agent: "agent 0.87.1", from the settings host.
-    var agentVersion: String? { HostSettingsPresentation.agentVersion(settings) }
+    /// About's agent: "agent 0.87.1", from the settings host; nil where a host offers harnesses, whose pages each show their own.
+    var agentVersion: String? { showsHarnesses ? nil : HostSettingsPresentation.agentVersion(settings) }
 
-    /// The iPad list's foot names the program beside Models ("pi 0.87.1"), where the Mac keeps Shepherd's pi.
+    /// Only the Pi page names pi. Older hosts show the generic agent version elsewhere.
     func listFootVersion(page: SettingsPage) -> String? {
-        HostSettingsPresentation.agentVersion(settings, namingPi: page == .models)
+        if showsHarnesses { return page == .pi ? HostSettingsPresentation.agentVersion(settings, namingPi: true) : nil }
+        return HostSettingsPresentation.agentVersion(settings, namingPi: page == .pi)
     }
 
     /// The app's host (its thread lists, its models), for a Settings host.

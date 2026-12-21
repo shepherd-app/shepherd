@@ -29,6 +29,9 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
 | Shepherd Nightly | nightly | push to `nightly` | `appcast-shepherd-nightly.xml` | Shepherd Nightly builds | `Shepherd-Nightly.dmg` |
 | Shepherd iOS | TestFlight internal | manual run (`gh workflow run release.yml --ref nightly -f testflight=true`) | none (App Store Connect) | Shepherd iOS builds | none |
 
+- **Mac harnesses.** The standard build links Kestrel into Shepherd and bundles [Pi and Node](pi-engine.md).
+  `release-build.yml` stages Pi before Xcode builds and runs `release.py verify-app` before signing.
+  `scripts/managed_dev.py` and `scripts/private_catalog.py` are local test tools, not release steps.
 - **Apple silicon only.** Both Mac apps ship arm64 only. The Mac target's configurations set
   `ARCHS = arm64`, and the release build also passes `ARCHS=arm64`, because SwiftPM package
   targets take no target settings and would otherwise compile x86_64 too (a local Release or

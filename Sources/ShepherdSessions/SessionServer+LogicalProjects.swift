@@ -159,6 +159,9 @@ extension SessionServer {
                 }
                 // A viewer that predates the reasoning level sends none: nil keeps the owner's, so its edit never clears it.
                 var settings = settings
+                // A native picker may explicitly lead Pi's model; Project settings use launch catalog IDs.
+                settings.conversationModel = settings.conversationModel.map { let pick = AgentEngine.parse($0); return pick.engine.qualified(pick.model) }
+                settings.threadModel = settings.threadModel.map { let pick = AgentEngine.parse($0); return pick.engine.qualified(pick.model) }
                 settings.conversationThinking = settings.conversationThinking ?? project.settings.conversationThinking
                 project.settings = settings
                 if !settings.canRequestSpaceLinks {
@@ -294,6 +297,10 @@ extension SessionServer {
                     try self.store.commitLogicalProjects(snapshot, version: version, staged: file)
                     self.stateDidCommit(before: before)
                     if case .project(let project) = result, let saved = self.store.state.projects.first(where: { $0.id == project.id }) {
+                        if case .settings = request,
+                           before.projects.first(where: { $0.id == saved.id })?.settings.conversationModel != saved.settings.conversationModel {
+                            self.applyProjectConversationModel(saved)
+                        }
                         completion(.success(.project(saved)))
                     } else { completion(.success(result)) }
                 } catch let error as ProjectValidationError {

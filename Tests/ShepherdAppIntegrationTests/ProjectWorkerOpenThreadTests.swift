@@ -102,6 +102,34 @@ struct ProjectWorkerOpenThreadTests {
         try window.press("Open as a thread")
     }
 
+    @Test func pairedCoordinatorKeepsItsDraftAcrossModelSettingsPushes() async throws {
+        let r = try Rig(); defer { r.stop() }
+        try await r.start()
+        let id = ProjectID(), host = r.executorHostID, vm = r.owner.vm!
+        let ref = LogicalProjectRef(home: .host(host), id: id)
+        guard case .project(let project) = try await r.executor.server.logicalProjects(.create(
+            projectID: id, name: "Reading list", goal: "", linkedSpaceIDs: [r.remote.id])) else {
+            Issue.record("Missing remote Project"); return
+        }
+        let started = try await r.executor.coordinator.perform(projectID: id, expectedRevision: project.revision,
+            request: .message(operationID: UUID(), text: "tools:0"))
+        let agent = try #require(started.coordinatorAgentID)
+        try await eventuallyOnMain("the viewer receives the paired Project") {
+            vm.logicalProjects.list(ref.home).contains { $0.id == id }
+        }
+        await vm.logicalProjects.refresh(ref.home)
+        #expect(vm.logicalProjects.project(ref)?.coordinatorAgentID == agent)
+        let draft = try #require(vm.projectComposer(ref))
+        draft.store.draft = "Keep this draft"
+        #expect(draft.store === vm.projectWorkerStore(ref.home, agent))
+        #expect(draft.input !== vm.threadStores.input(for: agent))
+        vm.remoteHosts.onProjectionChanged?()
+        let after = try #require(vm.projectComposer(ref))
+        #expect(after.store === draft.store)
+        #expect(after.input === draft.input)
+        #expect(after.store.draft == "Keep this draft")
+    }
+
     @Test func theHeaderButtonOpensAnOwnerLocalResolvedWorker() async throws {
         let r = try Rig(); defer { r.stop() }
         try await r.start()

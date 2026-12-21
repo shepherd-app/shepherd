@@ -32,7 +32,12 @@
 //   mcp/      SHEPHERD_MCP_CONFIG points at mcp/mcp.json, so Settings ▸ MCP servers and the
 //             agents' MCP extension never read or write the user's ~/.config/mcp/mcp.json.
 //   hooks-home/ SHEPHERD_HOOKS_HOME: the home whose This Mac hooks files the app's hooks catalog
-//             reads and writes, never the user's ~/.shepherd, ~/.claude or ~/.codex.
+//             reads and writes, and every agent's hooks runtime with it (the host passes it on),
+//             never the user's ~/.shepherd, ~/.claude or ~/.codex.
+//   home/     HOME, which every process a test starts inherits (pi, Kestrel, node, the hooks a
+//             thread runs), so none of them reads the user's ~/.claude, ~/.codex, ~/.pi or
+//             ~/.agents. Foundation's own home (NSHomeDirectory) is the account's and stays.
+//             Unset for the opt-in live-model run, which drives the user's own pi.
 // The root is removed when the process exits. Variables a Shepherd sets for its agents (a run
 // started by an agent inherits them) are cleared, so nothing can reach the running Shepherd's
 // socket through the environment.
@@ -191,6 +196,10 @@ static void shepherd_test_isolation_install(void) {
         write_file(zdotdir, ".zlogin", startup, 0600);
         return;
     }
+
+    char home[600];
+    make("home", home, sizeof home);
+    if (setenv("HOME", home, 1) != 0) fail("setenv");
 
     char piAgent[600], piEngine[700];
     make("pi-agent", piAgent, sizeof piAgent);

@@ -144,6 +144,31 @@ struct PiHomeTests {
 
 }
 
+/// Skills and subagent profiles move out of pi's home into Shepherd's folders beside it, once.
+@Suite("Shepherd's folders beside the pi home")
+struct SharedFoldersTests {
+    @Test func profilesMoveWithTheirMarkerAndANameAlreadyThereStays() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let home = PiHome(directory: dir.appendingPathComponent("pi"), engine: PiHomeTests.engine, userHome: dir.path)
+        let files = FileManager.default
+        let old = home.directory.appendingPathComponent("agents")
+        try files.createDirectory(at: old, withIntermediateDirectories: true)
+        for name in ["reviewer.md", "scout.md", ".shepherd-defaults-v1"] { try Data(name.utf8).write(to: old.appendingPathComponent(name)) }
+        try files.createDirectory(at: home.sharedSubagents, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: home.sharedSubagents.appendingPathComponent("scout.md"))
+        #expect(home.sharedSubagents == dir.appendingPathComponent("agents"))
+
+        #expect(try home.moveSubagentsToShepherd() == ["scout.md"])
+        #expect(try String(contentsOf: home.sharedSubagents.appendingPathComponent("scout.md"), encoding: .utf8) == "mine")
+        #expect(files.fileExists(atPath: home.sharedSubagents.appendingPathComponent(".shepherd-defaults-v1").path), "the defaults aren't written again")
+        #expect(try files.contentsOfDirectory(atPath: old.path) == ["scout.md"])
+        try files.removeItem(at: old.appendingPathComponent("scout.md"))
+        #expect(try home.moveSubagentsToShepherd().isEmpty)
+        #expect(!files.fileExists(atPath: old.path), "an emptied folder is removed")
+    }
+}
+
 /// pi's settings.json, as Shepherd writes its keys into its own home's copy.
 @Suite("Shepherd's pi settings")
 struct PiSettingsFileTests {

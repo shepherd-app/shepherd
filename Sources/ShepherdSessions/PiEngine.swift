@@ -30,6 +30,18 @@ public struct PiEngine: Equatable, Sendable {
     /// The node Shepherd's own scripts run on (the MCP probe, the skills reader).
     public var node: Program
 
+    #if SHEPHERD_MANAGED_ENGINES
+    var managedRoot: URL?
+    static func managed(root: URL) -> PiEngine {
+        let directory = HarnessRuntimeStore(root: root).active("pi")
+        var engine = directory.flatMap(BundledPiEngine.init(contents:)).map(PiEngine.bundled)
+            ?? .missing(app: root.appendingPathComponent("pi/not-installed"))
+        engine.version = directory?.lastPathComponent
+        engine.managedRoot = root
+        return engine
+    }
+    #endif
+
     public init(command: [String], packageDirectory: String?, version: String?, node: Program) {
         self.command = command
         self.packageDirectory = packageDirectory

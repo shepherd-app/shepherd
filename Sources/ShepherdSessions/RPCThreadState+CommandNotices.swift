@@ -177,5 +177,23 @@ extension RPCThreadState {
     /// The rows the host keeps beside pi's history, each with where it goes.
     var placedRecords: [(at: Double, row: NativeThreadMessage)] {
         questions.map { (at: $0.endedAt, row: Self.message($0)) } + commandNotices.map { (at: $0.at, row: Self.message($0)) }
+            + harnessSwitches.map { (at: $0.at, row: Self.message($0)) }
+    }
+
+    /// A switch's row: "h:<id>", a plain note (role "custom"), which every client draws as a quiet line.
+    static func message(_ mark: ThreadOriginStore.HarnessSwitch) -> NativeThreadMessage {
+        NativeThreadMessage(entryID: "h:\(mark.id.uuidString)", role: "custom", blocks: [NativeThreadBlock(kind: .text, text: mark.text)])
+    }
+
+    /// Keeps where the conversation moved to another harness, and places its line in history now.
+    func recordHarnessSwitch(_ mark: ThreadOriginStore.HarnessSwitch) {
+        keepOriginChange(.harnessSwitch(mark))
+        refreshMessages()
+    }
+
+    /// A notice the host says in the thread, where the user is looking (a hand-off that could not start).
+    func recordHostNotice(_ text: String, level: NoticeLevel = .error) {
+        record(level: level, text: text)
+        commit()
     }
 }

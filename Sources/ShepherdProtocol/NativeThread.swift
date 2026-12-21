@@ -20,7 +20,10 @@ public enum NativeThreadRequest: Codable, Hashable, Sendable {
               browserElements: [BrowserElement]? = nil)
     case abort(expectedSessionID: String, generation: String, operationID: UUID)
     case answer(expectedSessionID: String, generation: String, operationID: UUID, dialogID: String, answer: NativeDialogAnswer)
-    /// v2: `model` is "provider/id". Gated by `setModel` in `supportedActions`.
+    /// v2: `model` is "provider/id", a model of the harness the thread runs on. Led by a harness's id ("kestrel:provider/id",
+    /// "pi:provider/id", `AgentEngine.qualified`) it names a model on that harness, and a thread on another one moves there,
+    /// mid-turn included: a running thread moves at its next boundary, and its answer comes at once. Gated by `setModel`
+    /// in `supportedActions`.
     case setModel(expectedSessionID: String, generation: String, operationID: UUID, model: String)
     /// v2: a level the snapshot's `thinkingLevels` lists (off/low/medium/high from a host that
     /// sends none). Gated by `setThinking` in `supportedActions`.

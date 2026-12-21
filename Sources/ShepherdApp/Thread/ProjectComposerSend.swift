@@ -70,6 +70,13 @@ struct ProjectConversationModel {
     var speed: ProjectConversationSpeed? = nil
     /// What the chip says while no model is named: the launch will use the default.
     static let defaultName = "Default model"
+
+    /// The owner stores a picker id. Only the native action uses an explicit `pi:` when switching back.
+    @MainActor func savePick(_ id: String, on harness: AgentEngine, thinking: String?, catalog: ModelCatalog?) async -> String? {
+        let level = chooseThinking == nil ? nil : Composer.clampedThinking(thinking, to: catalog?.model(id)?.levels)
+        guard await choose(id, level == thinking ? nil : level) else { return nil }
+        return HarnessModelPicker.threadModelChange(for: id, on: harness)
+    }
 }
 
 /// A conversation owner's speed setting: what the chip and the Speed menu show and set. The owner accepts a pick or refuses it.
@@ -81,7 +88,64 @@ struct ProjectConversationSpeed {
     var choose: (ServiceTier) -> Bool
 }
 
+/// Conversations use the owner's catalog. For a worker, prefer its directly paired executor.
+/// A remote owner's third Mac is only reachable through that owner; keep its picker on the owner.
+struct ProjectThreadModels: ViewModifier {
+    let vm: ShepherdViewModel
+    let home: LogicalProjectHome?
+    let agent: AgentID?
+    var fallback: String?
+
+    static func workerHome(owner: LogicalProjectHome, destination: ProjectHostReference?,
+                           binding: (UUID) -> UUID?) -> LogicalProjectHome? {
+        switch destination {
+        case .local: return owner
+        case .remote(let host, let expected):
+            guard owner == .local else { return owner }
+            return binding(host) == expected ? .host(host) : nil
+        default: return nil
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let host: UUID? = if case .host(let id) = home { id } else { nil }
+        let record = agent.flatMap { id -> Agent? in
+            switch home {
+            case .local: return vm.localHost?.state.agents.first { $0.id == id }
+            case .host(let host): return vm.remoteAgent(RemoteAgentRef(hostID: host, agentID: id))
+            case nil: return nil
+            }
+        }
+        let levels = host.map { id in vm.remoteHosts.allConnections.first { $0.id == id }?.supportsAllThinkingLevels == true } ?? true
+        let engine = record.map { $0.engine ?? .pi } ?? fallback.map { AgentEngine.parse($0).engine } ?? .pi
+        content
+            .environment(\.threadHarness, engine)
+            .environment(\.threadModelHostID, host)
+            .environment(\.threadModelListing, listing(host))
+            .environment(\.projectModelSource, ProjectModelSource(home: home, allLevels: levels))
+    }
+
+    private func listing(_ host: UUID?) -> (@MainActor () async -> ModelListing?)? {
+        guard let host else { return nil }
+        return { [vm] in try? await vm.remoteHosts.listModels(hostID: host) }
+    }
+}
+
+struct ProjectModelSource: Equatable {
+    let home: LogicalProjectHome?
+    let allLevels: Bool
+
+    /// Saved picks are already qualified. The native snapshot normally carries only the harness's bare id.
+    static func current(saved: String?, live: String?, settingsOnly: Bool, harness: AgentEngine) -> String? {
+        if settingsOnly, let saved { return saved }
+        guard let live, !live.isEmpty else { return saved }
+        let parsed = AgentEngine.parse(live)
+        return parsed.model == live ? harness.qualified(live) : parsed.engine.qualified(parsed.model)
+    }
+}
+
 extension EnvironmentValues {
+    @Entry var projectModelSource: ProjectModelSource? = nil
     /// Set by a Project's conversation around its thread; nil everywhere else.
     @Entry var projectComposerSend: ProjectComposerSend? = nil
 }

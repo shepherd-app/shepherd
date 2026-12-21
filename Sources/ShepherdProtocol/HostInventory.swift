@@ -3,7 +3,7 @@ import ShepherdCore
 
 // A host's inventory as a client reads it (Settings on the iPhone and the iPad): its MCP servers
 // and their status, its subagent profiles, its providers' sign-in state and its pi extensions.
-// Read-only: what the Mac's Settings ▸ MCP, Subagents, Sign-in and Tools ▸ Extensions show, never a secret. Changes go through
+// Read-only: what the Mac's Settings ▸ MCP, Subagents, Sign-in and Pi ▸ Extensions show, never a secret. Changes go through
 // `RemoteRequest.hostConfig` (HostConfig.swift).
 // The host's GUI answers (`SessionServer.onRemoteHostInventory`); a headless host has none.
 
@@ -18,7 +18,9 @@ public enum RemoteHostInventoryRequest: Codable, Hashable, Sendable {
     case subagent(file: String)
     /// The host's providers and whether each is signed in (Settings ▸ Sign-in).
     case providers
-    /// The pi extensions in the host's pi home (Settings ▸ Tools ▸ Extensions), with their switches
+    /// Only the named harness's providers. Never falls back to Pi.
+    case harnessAccounts(harness: String)
+    /// The pi extensions in the host's pi home (Settings ▸ Pi ▸ Extensions), with their switches
     /// (`RemoteProtocol.hostExtensionsCapability`).
     case extensions
 }
@@ -32,7 +34,7 @@ public enum RemoteHostInventoryResult: Codable, Hashable, Sendable {
     case extensions([HostExtension])
 }
 
-/// One pi extension of a host, as Settings ▸ Tools ▸ Extensions lists it. Never its code or a
+/// One pi extension of a host, as Settings ▸ Pi ▸ Extensions lists it. Never its code or a
 /// credential in its source address.
 public struct HostExtension: Codable, Hashable, Sendable, Identifiable {
     /// Its copy's place in the host's pi home ("your-extensions/added/acme-login"): what a change names.

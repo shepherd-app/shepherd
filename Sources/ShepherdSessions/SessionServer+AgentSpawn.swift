@@ -30,6 +30,8 @@ public struct AgentSpawn {
     public var reserveCheckout: ((String) throws -> (() -> Void))?
     /// Read last, just before pi spawns: false when the pane no longer wants it.
     public var stillWanted: () -> Bool = { true }
+    /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
+    var handOff = false
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -61,7 +63,7 @@ extension SessionServer {
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
-        guard !creatingAgents.contains(agentID),
+        guard !creatingAgents.contains(agentID), spawn.handOff || !switchingHarness.contains(agentID),
               let agent = state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
               let tab = state.tabs.first(where: { $0.id == agent.tabID }),
               let pane = tab.layout.leaf(withID: paneID), pane.agentID == agentID else { return nil }
@@ -117,6 +119,14 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
+        if let runtimes = harnessOffer.runtimes {
+            let id = agent.engine ?? .pi
+            guard runtimes.active(id.rawValue) != nil else {
+                let name = harnessName(id)
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
+            }
+        }
+        if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
@@ -132,7 +142,6 @@ extension SessionServer {
         let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
         // An owned worktree inherits from the space holding its owning space, as a thread in that space's folder would.
         let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
-        let parent = inheritance?.parent
         let inherited = await projects.launchDefaults(for: cwd)
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
@@ -145,22 +154,21 @@ extension SessionServer {
                                       suggestFiles: (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? [],
                                       modelOverride: spawn.takeModelOverride(),
                                       inherited: inherited,
+                                      // The server's own socket: what its extensions report to and a hand-off holds them by.
+                                      socketPath: socketPath,
                                       mcp: {
-                                          // Parent skills and commands come through the same extension, so a child space gets them with MCP off too.
-                                          let launch = try spawn.mcp(parent, agent, cwd, state, verifiedWorktree)
-                                              ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:])
-                                                    .sharingProject(parent, agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree))
-                                          var scoped = launch?.excluding(inheritance?.excluded ?? SpaceInheritanceExclusions())
-                                              .loadingParentExtensions(inheritance?.extensions ?? [])
-                                          // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).
-                                          scoped?.environment["SHEPHERD_MCP_SPACE"] = mcpSpace
-                                          // A Goal loop's step uses only the loop's servers, and writes only where the loop allows.
-                                          if let origin = agent.automationOrigin, origin.loopStep != nil,
-                                             let spec = state.automations.first(where: { $0.id == origin.automationID })?.loop {
-                                              scoped = try scoped?.scopedToLoop(spec)
-                                          }
-                                          return scoped
+                                          try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
+                                                             inheritance: inheritance, mcpSpace: mcpSpace)
                                       })
+        var environment = command.env.merging(harnessEnvironment) { $1 }
+        if let selection = command.env["SHEPHERD_VISION_MODELS"], AgentEngine.parse(selection).engine == .kestrel,
+           let harness = harnesses[.kestrel] as? KestrelHarness, harnessOffer.isOn(.kestrel) {
+            let offer = harnessOffer
+            let listing = await Task.detached { offer.models(of: harness) }.value
+            if let argv = KestrelLaunch.visionCommand(selection, engine: harness.engine, offered: listing) {
+                environment["SHEPHERD_VISION_COMMAND"] = String(decoding: try JSONEncoder().encode(argv), as: UTF8.self)
+            }
+        }
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
         StartTimeline.mark("spawn.command-built", agent.id.rawValue)
@@ -169,8 +177,238 @@ extension SessionServer {
         defer { releaseCheckout?() }
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: command.env.isEmpty ? nil : command.env, runtime: .rpc),
+                                        env: environment, runtime: .rpc),
             resuming: resuming)
+    }
+
+    /// What an agent's pi is launched with for MCP (`AgentSpawn.mcp`), shared with its folder's parent space, scoped to
+    /// a Goal loop's servers for a loop step. A harness thread's MCP servers are read from the same (`KestrelMCP`).
+    static func mcpLaunch(_ spawn: AgentSpawn, cwd: String, state: ShepherdState, verifiedWorktree: Bool,
+                          inheritance: (parent: String, excluded: SpaceInheritanceExclusions, extensions: [String])?,
+                          mcpSpace: String) throws -> MCPLaunch? {
+        let agent = spawn.agent, parent = inheritance?.parent
+        // Parent skills and commands come through the same extension, so a child space gets them with MCP off too.
+        let launch = try spawn.mcp(parent, agent, cwd, state, verifiedWorktree)
+            ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:])
+                  .sharingProject(parent, agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree))
+        var scoped = launch?.excluding(inheritance?.excluded ?? SpaceInheritanceExclusions())
+            .loadingParentExtensions(inheritance?.extensions ?? [])
+        // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).
+        scoped?.environment["SHEPHERD_MCP_SPACE"] = mcpSpace
+        // A Goal loop's step uses only the loop's servers, and writes only where the loop allows.
+        if let origin = agent.automationOrigin, origin.loopStep != nil,
+           let spec = state.automations.first(where: { $0.id == origin.automationID })?.loop {
+            scoped = try scoped?.scopedToLoop(spec)
+        }
+        return scoped
+    }
+
+    /// The MCP servers a harness thread in `cwd` gets: what a pi thread there would (`mcpLaunch`), read by `KestrelMCP`.
+    /// What it can't be given is logged by name, never with a value.
+    @MainActor
+    private func harnessMCP(_ spawn: AgentSpawn, cwd: String, loopStep: String?) async throws -> KestrelMCP.Servers {
+        let agent = spawn.agent, state = self.state
+        // As pi's launch: a Project's coordinator and a side chat get no MCP servers.
+        guard agent.coordinatorFor == nil, agent.sideChatOf == nil else { return KestrelMCP.Servers() }
+        let verifiedWorktree = await Self.ownedWorktreeWithoutMetadata(agent: agent, cwd: cwd, state: state)
+        let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
+        let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
+        let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
+        let launch = try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
+                                        inheritance: inheritance, mcpSpace: mcpSpace)
+        let home = pi.home, userHome = pi.userHome
+        let servers = await Task.detached {
+            KestrelMCP.servers(launch: launch, piHome: home, cwd: cwd, userHome: userHome, loopStep: loopStep)
+        }.value
+        for (name, reason) in servers.skipped.sorted(by: { $0.key < $1.key }) {
+            ShepherdLog.info("MCP server \(name) is not given to \(agent.id): \(reason)")
+        }
+        return servers
+    }
+
+    /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home or extensions; its MCP servers are pi's (`harnessMCP`). Its model is the
+    /// thread's, else the space's or the host's default, since only pi's session keeps one. A harness this host does not
+    /// have, or one that can't run the thread as it is, keeps the thread's place with the reason.
+    @MainActor
+    private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
+        let agent = spawn.agent, cwd = spawn.cwd
+        var command = spawn.problem.map(AgentLaunch.refusedCommand)
+        if command == nil {
+            do {
+                guard let harness = harnesses[engine] else {
+                    throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
+                }
+                let inherited = await projects.launchDefaults(for: cwd)
+                var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+                if model == nil {
+                    let catalog = modelCatalog, offer = harnessOffer
+                    model = await Task.detached {
+                        guard offer.runtimes != nil else { return catalog().defaultModel }
+                        let listing = offer.models(of: harness)
+                        return listing.defaultModel ?? listing.models.first
+                    }.value
+                }
+                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
+                                                instructionsDirectory: instructions.directory)
+                // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
+                let space = URL(fileURLWithPath: cwd, isDirectory: true)
+                launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
+                                           pi.files.sharedSkills]
+                launch.toolEnvironment = AgentHarnessLaunch.tools(for: agent, settings: spawn.settings, isAutomation: spawn.isAutomation)
+                if launch.toolEnvironment["SHEPHERD_PANES"] == "1", let skill = try? PanesExtension.installedSkillFolder() {
+                    launch.skillDirectories.append(skill)
+                }
+                // The design skill, as pi's design extension hands it a design's agent and a thread that may target designs.
+                if launch.toolEnvironment["SHEPHERD_DESIGN_ID"] != nil || launch.toolEnvironment["SHEPHERD_DESIGN_TOOLS"] == "1" {
+                    launch.skillDirectories.append(try DesignExtension.installedSkillFolder())
+                }
+                let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
+                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = agent.coordinatorFor == nil && files.contains(.agents) ? InstructionFile.agents.fileName : ""
+                // A Project's thread gets its Project's tools, as pi's project extension gives them (`ShepherdTools.projectContext`):
+                // a coordinator's typed tools and nothing else, a worker's plan, publish and question beside its own.
+                if let project = self.state.projectContext(for: agent.id) {
+                    launch.toolEnvironment["SHEPHERD_PROJECT_CONTEXT"] = try ProjectContextExtension.context(project)
+                    launch.toolEnvironment["SHEPHERD_PROJECT_COORDINATOR"] = agent.coordinatorFor != nil ? "1" : "0"
+                    if agent.coordinatorFor != nil {
+                        for key in ["SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_DESIGN_REFS"] {
+                            launch.toolEnvironment[key] = nil
+                        }
+                    }
+                }
+                launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
+                launch.threadsStartThreads = spawn.settings.threadsStartThreads
+                launch.toolEnvironment.merge(harnessEnvironment) { $1 }
+                if spawn.settings.visionModel.hasPrefix("pi:"), harnessOffer.isOn(.pi) {
+                    let setup = pi
+                    launch.toolEnvironment[PiVision.commandKey] = await Task.detached { PiVision.command(pi: setup) }.value
+                }
+                // Settings ▸ Hooks, which the host runs on the thread's events (`KestrelHooks`); a coordinator runs none.
+                if agent.coordinatorFor == nil, agent.sideChatOf == nil {
+                    launch.toolEnvironment[HooksExtension.environmentKey] = pi.home.deletingLastPathComponent()
+                        .appendingPathComponent("hooks", isDirectory: true).path
+                }
+                if let model { launch.toolEnvironment["SHEPHERD_MODEL"] = model }
+                // What pi's context and vision extensions and its Compact at setting give a thread, in Kestrel's own terms.
+                launch.context = await kestrelContext(model: model, harness: harness, settings: spawn.settings)
+                // Another harness's conversation: the one a hand-off wrote, else pi's, when this harness has none yet.
+                launch.seedHistory = pendingSeeds.removeValue(forKey: agent.id)
+                if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
+                    launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
+                }
+                // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
+                launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
+                    .split(separator: ":").dropFirst(2).first.map(String.init))
+                kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
+                command = try harness.command(for: agent, cwd: cwd, launch: launch)
+            } catch {
+                command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
+            }
+        }
+        StartTimeline.mark("spawn.command-built", agent.id.rawValue)
+        guard spawn.stillWanted(), let started = command else { return nil }
+        let releaseCheckout = try spawn.reserveCheckout?(cwd)
+        defer { releaseCheckout?() }
+        return try await createSession(
+            params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+    }
+
+    /// A Kestrel thread's context options (`KestrelLaunch.context`): the model lists are read off the main actor.
+    @MainActor
+    func kestrelContext(model: String?, harness: any AgentHarness, settings: AgentLaunchSettings) async -> KestrelLaunch.Context {
+        let offer = harnessOffer, catalog = modelCatalog, files = pi.files
+        let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
+        return await Task.detached {
+            KestrelLaunch.launchContext(model: model, trimToolOutput: settings.trimToolOutput,
+                                        compactAtPercent: PiCompactionThreshold.written(in: files), visionModel: settings.visionModel,
+                                        catalog: catalog(), endpointProviders: endpoints) { offer.models(of: harness) }
+        }.value
+    }
+
+    /// Settings ▸ Harnesses as a thread starts: agent_spawn offers these, and the host checks again when one is asked for.
+    var enabledHarnesses: [AgentEngine] {
+        ([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }).filter(harnessOffer.isOn)
+    }
+
+    var harnessEnvironment: [String: String] {
+        var env = ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
+        // How a pi thread's children extension starts a helper on Kestrel (`kestrel:` models), when Kestrel is on.
+        if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
+        return env
+    }
+
+    /// The model agent_spawn asked for, as New thread names it: pi's bare, another harness's led by its id. A harness that is
+    /// off or missing, or a model it doesn't offer, is refused with what is offered; "kestrel:" alone takes its first model.
+    nonisolated func spawnModel(_ asked: String?, validateModel: Bool = true) async -> Result<String?, AgentStartFailure> {
+        let on = enabledHarnesses
+        let managed = harnessOffer.runtimes != nil
+        if managed, on.isEmpty {
+            return .failure(AgentStartFailure(message: "Install or enable a harness in Settings before starting a thread."))
+        }
+        let fallback = managed ? on.first.flatMap { $0 == .pi ? nil : $0.qualified("") } : nil
+        guard let asked = asked ?? fallback else { return .success(nil) }
+        let (engine, model) = AgentEngine.parse(asked)
+        if managed, !on.contains(engine) {
+            let name = harnessName(engine)
+            return .failure(AgentStartFailure(message: "Install or enable \(name) in Settings → \(name) to start this thread."))
+        }
+        let names = on.map { harnesses[$0]?.name ?? ($0 == .pi ? "Pi" : $0.rawValue) }.joined(separator: ", ")
+        guard engine != .pi else {
+            if asked.hasPrefix("pi:") { return model.isEmpty ? .success(nil) : .success(model) }
+            return .success(asked)
+        }
+        guard let harness = harnesses[engine] else {
+            return .failure(AgentStartFailure(message: "There's no harness called \(engine.rawValue). Harnesses on: \(names)."))
+        }
+        guard on.contains(engine) else {
+            return .failure(AgentStartFailure(message: "\(harness.name) is off in Settings ▸ \(harness.name). Harnesses on: \(names)."))
+        }
+        // A client can name a custom model not in the provider's list. Only agent_spawn validates that list.
+        if !validateModel, !model.isEmpty { return .success(asked) }
+        let offer = harnessOffer
+        let listing = await Task.detached { offer.models(of: harness) }.value
+        let offered = listing.models
+        if model.isEmpty {
+            guard let first = listing.defaultModel ?? offered.first else {
+                return .failure(AgentStartFailure(message: "\(harness.name) has no models signed in. Sign in under Settings ▸ \(harness.name)."))
+            }
+            return .success(engine.qualified(first))
+        }
+        guard offered.isEmpty || offered.contains(model) else {
+            let some = offered.prefix(8).joined(separator: ", ")
+            return .failure(AgentStartFailure(message: "\(harness.name) doesn't offer \(model). It offers: \(some)\(offered.count > 8 ? ", …" : "")."))
+        }
+        return .success(engine.qualified(model))
+    }
+
+    /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
+    /// only pi's session keeps them: what its engine now runs with is saved for its next start.
+    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
+        let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
+        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        if let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
+        try? mutateState { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+            if let model { state.agents[index].model = model }
+            if let level { state.agents[index].thinkingLevel = level }
+        }
+    }
+
+    /// Server queue. A Kestrel thread switched models: whether its pictures are described, and its window for compaction,
+    /// follow the new one, as pi's vision extension and compaction read the model each request.
+    func kestrelModelChanged(agentID: AgentID, model: String) {
+        guard let harness = harnesses[.kestrel], let features = rpcThread(forAgent: agentID)?.kestrelFeatures else { return }
+        let offer = harnessOffer, catalog = modelCatalog, files = pi.files
+        let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
+        let vision = features.environment["SHEPHERD_VISION_MODELS"] ?? ""
+        DispatchQueue.global(qos: .utility).async { [weak features] in
+            let context = KestrelLaunch.launchContext(model: model, trimToolOutput: false,
+                                                      compactAtPercent: PiCompactionThreshold.written(in: files), visionModel: vision,
+                                                      catalog: catalog(), endpointProviders: endpoints) { offer.models(of: harness) }
+            features?.queue.async { features?.contextChanged(context) }
+        }
     }
 
     public static func folderExists(_ path: String) -> Bool {

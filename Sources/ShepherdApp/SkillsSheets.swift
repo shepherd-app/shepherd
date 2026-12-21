@@ -480,8 +480,7 @@ struct AddSkillsSheet: View {
     var body: some View {
         let hosts = vm.skillsHosts
         SkillsSheetFrame(title: "Add skills from a repo",
-                         subtitle: "A GitHub owner/repo or URL, or a folder on this Mac. Shepherd copies the skills you pick into "
-                             + "its own pi’s skills, and the fleet carries them to every Mac.", close: close) {
+                         subtitle: "Enter a GitHub repository, URL or local folder. Selected skills sync across Macs.", close: close) {
             EmptyView()
         } content: {
             VStack(spacing: 0) {

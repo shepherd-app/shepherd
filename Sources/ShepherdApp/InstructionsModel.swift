@@ -4,7 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 
-/// Settings ▸ Instructions on the Mac: Shepherd's root instructions for pi, kept by this Mac's
+/// Settings ▸ Instructions and Settings ▸ Pi: Shepherd's root instructions, kept by this Mac's
 /// host (`InstructionsStore`). They are the fleet's: a save here is carried to every other Mac by
 /// the host's sync (`fleet.sync.v1`), and a save another Mac made arrives the same way, so this
 /// page edits one copy and knows nothing about the other Macs.
@@ -16,7 +16,7 @@ final class InstructionsModel {
     /// This Mac's files, nil until they are read.
     private(set) var local: InstructionsSnapshot?
     /// The instructions that came over from the user's pi into Shepherd's pi home (`AGENTS.md`,
-    /// `APPEND_SYSTEM.md`), which every agent already reads from there: offered to adopt as
+    /// `APPEND_SYSTEM.md`), which Pi already reads from there: offered to adopt as
     /// Shepherd's own while Shepherd's file is empty (the extension omits an identical copy, so
     /// adopting never doubles it).
     private(set) var imported: [InstructionFile: ImportedInstructions] = [:]

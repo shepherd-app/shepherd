@@ -62,6 +62,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let fleetFollow = Capability("fleet.follow.v1")
     public static let fleetLink = Capability("fleet.link.v1")
     public static let fleetMove = Capability("fleet.move.v1")
+    public static let fleetMoveHarness = Capability("fleet.move.harness.v1")
     public static let fleetMoveView = Capability("fleet.move.view.v1")
     public static let fleetPairLink = Capability("fleet.pairlink.v1")
     public static let fleetPressure = Capability("fleet.pressure.v1")
@@ -163,6 +164,8 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let terminalStart = Capability("terminal.start.v1")
     public static let thinkingLevels = Capability("thinking.levels.v1")
     public static let threadGroupsExperiment = Capability("experiments.threadGroups.v1")
+    public static let harnesses = Capability("harnesses.v1")
+    public static let harnessAccounts = Capability("harnessAccounts.v1")
     /// Offered while Thread groups is on: clients list the groups and offer Add to Group (`RemoteAgentAction.setGroup`).
     public static let threadGroups = Capability("threadGroups.v1")
     public static let upload = Capability("session.upload.v1")

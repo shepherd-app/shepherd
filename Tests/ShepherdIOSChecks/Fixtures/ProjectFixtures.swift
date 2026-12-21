@@ -22,7 +22,28 @@ enum ProjectFixtures {
                 }
             }
         }
+        func picker(_ task: ProjectTaskID?) -> FixtureScreen {
+            var owner = ProjectFixtureBackend(picker: true).host
+            owner.newThreadModels = owner.models + ["kestrel:openai/gpt-5"]
+            owner.contexts = ["anthropic/claude-opus": "200K", "openai/gpt-5": "400K", "kestrel:openai/gpt-5": "400K"]
+            let route = task.map { ProjectsRoute.task(ref, $0) } ?? .project(ref)
+            return FixtureScreen(name: task == nil ? "project-picker" : "project-worker-picker", hosts: [owner], tab: .projects, prepare: { app in
+                SidebarAutomationsCheck.enableAccessibility()
+                await FixtureCheck.wait("the owner offers Projects", seconds: 8) { app.orchestrators.entry == .projects }
+                app.navigator.open(.projects(route))
+                await prepare(app)
+                await FixtureCheck.wait("the Project thread snapshot", seconds: 10) { app.projects.thread(ref, task: task).store.ready }
+                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the Project picker") {
+                    MobileHarnessPicker.active?.loading == false
+                }
+                let picker = MobileHarnessPicker.active
+                check(picker?.picker?.tabs == [.recent, .harness(.pi), .harness(.kestrel)], "Projects offer every enabled harness")
+                let current = task == nil ? "anthropic/claude-opus" : "kestrel:openai/gpt-5"
+                check(picker?.sections.flatMap(\.rows).first(where: \.isCurrent)?.id == current, "Project picker checks its own model")
+            })
+        }
         return [
+            picker(nil), picker(waitingID),
             FixtureScreen(name: "projects", hosts: [host], routes: [.projects(.list)], prepare: prepare, verify: { app in
                 check(!app.orchestrators.replacesProjects && app.projects.rows.contains { $0.ref == ref },
                       "projects: a Projects host shows the saved project, not Orchestrators")
@@ -192,11 +213,13 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
     private let wakeup: Bool
     /// The coordinator lists a skill and a prompt template (`project-skills`).
     private let skills: Bool
+    private let picker: Bool
     static let wakeupID = UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13")!
     static let reminderID = UUID(uuidString: "5B2E7C14-9A3D-4F60-8C1E-3D7A9B2F4E68")!
     static let decisionID = UUID(uuidString: "7C1E3D7A-2B4A-4F60-9A3D-5B2E0D3C5E8A")!
 
-    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false, decisions: Bool = false) {
+    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false, decisions: Bool = false, picker: Bool = false) {
+        self.picker = picker
         self.damagedOrigins = damagedOrigins
         self.wakeup = wakeup
         self.skills = skills
@@ -264,6 +287,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                     var worker = Agent(id: id, name: task.title, spaceID: FixtureData.shepherdSpace.id,
                                        tabID: TabID(), status: .blocked)
                     worker.projectWorkerFor = project.id
+                    if picker { worker.engine = .kestrel }
                     state.agents.append(worker)
                 }
             }
@@ -401,6 +425,12 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                 FixtureData.user("p1", "Finish the iPhone and iPad client, and keep me in the loop when a release decision needs me."),
                 FixtureData.assistant("p2", "The adaptive layout is underway. One thread is checking accessibility, and the release thread has a question for you.", at: 15_000),
             ] + wakeups)
+            if picker, worker {
+                snapshot = FixtureData.snapshot([FixtureData.user("w1", "Check the release target.")])
+                snapshot.model = "openai/gpt-5"
+                snapshot.supportedActions += ["setModel", "setThinking", "setServiceTier"]
+                snapshot.serviceTiers = ["standard", "fast"]
+            }
             if skills, !worker {
                 snapshot.commands = [NativeCommand(name: "skill:release-notes", description: "Draft release notes from merged work", source: "skill"),
                                      NativeCommand(name: "plan", description: "Plan the next step", source: "prompt")]

@@ -106,6 +106,22 @@ struct ProjectInstructionContextTests {
         #expect(await store.launchDefaults(for: unrelated.path) == nil)
         guard case .context(let elsewhere) = try await store.request(.context(directory: unrelated.path), state: state) else { Issue.record("Missing context"); return }
         #expect(elsewhere.parentName == nil)
+        #expect(await store.startupModel(for: unrelated.path) == nil)
+        #expect(await store.startupModel(for: child.path) == "anthropic/claude-opus-4-6")
+
+        let saved = #"{"shepherdStartupModel":"kestrel:fixture/model","defaultThinkingLevel":"high"}"#
+        _ = try await store.request(.save(directory: parent.path, file: ".shepherd/settings.json", text: saved,
+                                          expected: #"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high"}"#), state: state)
+        #expect(await store.startupModel(for: parent.path) == "kestrel:fixture/model")
+        #expect(await store.startupModel(for: child.path) == "kestrel:fixture/model")
+        #expect(await store.launchDefaults(for: child.path) == nil, "Pi never receives a harness-qualified model flag")
+        let local = #"{"defaultProvider":"fixture","defaultModel":"local"}"#
+        _ = try await store.request(.save(directory: child.path, file: ".shepherd/settings.json", text: local,
+                                          expected: #"{"defaultThinkingLevel":"low"}"#), state: state)
+        #expect(await store.startupModel(for: child.path) == "fixture/local")
+        _ = try await store.request(.save(directory: child.path, file: ".shepherd/settings.json", text: "{}", expected: local), state: state)
+        #expect(await store.startupModel(for: child.path) == "kestrel:fixture/model")
+        #expect(await store.launchDefaults(for: child.path) == SpaceInheritedDefaults(model: nil, thinking: "high"))
     }
 }
 

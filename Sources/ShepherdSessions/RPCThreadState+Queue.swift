@@ -515,7 +515,7 @@ extension RPCThreadState {
 
     /// The queue goes when pi is idle, not paused, holds no question, and no editor holds it.
     func drainIfReady() {
-        guard workAdmission() else { return }
+        guard workAdmission(), !heldForHandOff else { return }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
         releaseLapsedHolds()
         guard !piBusy, !paused, session.isAlive, isServable, dialogs.isEmpty else { return }
@@ -1274,7 +1274,10 @@ extension RPCThreadState {
         value.typedCommand = typed
         value.fleetResultID = fleetResultID
         if let operationID, let index = projectInputs.firstIndex(where: { $0.id == operationID }) {
-            value.projectInput = projectInputs.remove(at: index).input
+            let input = projectInputs.remove(at: index).input
+            value.projectInput = input
+            // A harness whose session keeps no mark: the thread's origins keep it (`ThreadOriginStore.Record.projectInput`).
+            if projectInputMark == nil { keepOriginChange(.origin(id: id) { $0.projectInput = input }) }
         }
         live.append(LiveItem(kind: .user, value: value, raw: message, ended: false))
         if let sentReferences { recordReferences(sentReferences, entryID: id) }
@@ -1296,7 +1299,7 @@ extension RPCThreadState {
     /// (`shepherdInput`), so pi's session keeps it for good; until pi saves it, the thread names it from here. A thread launched
     /// without a mark secret (anything but a coordinator) sends the text as it is.
     func markProjectInput(_ id: UUID, _ input: NativeProjectInput) {
-        guard projectInputMark != nil else { return }
+        guard projectInputMark != nil || keepsProjectInputs else { return }
         projectInputs.removeAll { $0.id == id }
         projectInputs.append((id, input))
         // The owner sends one at a time; a send pi refused leaves its mark, so keep a few.

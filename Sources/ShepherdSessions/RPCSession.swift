@@ -48,6 +48,8 @@ final class RPCSession: @unchecked Sendable {
     /// (`SHEPHERD_AGENT_ID`), and the server knows the pi speaks for it before any pane holds it
     /// (`SessionServer.isPiProcess`).
     let launchAgentID: AgentID?
+    /// The host's launch choice, never a model supplied by an extension request.
+    let textGenerationModel: String?
     let hasGoalController: Bool
     private(set) var exitCode: Int32?
     /// The signal that ended pi; nil for an exit with a code, and while it runs.
@@ -64,6 +66,10 @@ final class RPCSession: @unchecked Sendable {
     var onExit: ((Int32?) -> Void)?
     /// One-shot retry when stdin's queued bytes drain; never called from `send`.
     var onInputDrained: (() -> Void)?
+    /// A harness whose Shepherd features the host runs itself (Kestrel's: `KestrelFeatures`) takes the commands meant for
+    /// them before they are written: true when it took one, which is then never sent. `answer` answers a request's id as
+    /// the harness would, on the session queue.
+    var interceptCommand: ((RPCCommand, _ answer: @escaping (RPCResponse) -> Void) -> Bool)?
 
     /// Same bound as the PTY input queue. Rejected writes are all-or-none.
     static let outputQueueLimit = PTYSession.inputQueueLimit
@@ -188,6 +194,7 @@ final class RPCSession: @unchecked Sendable {
         self.workBudget = workBudget
         self.cwd = params.cwd
         self.launchAgentID = params.env?["SHEPHERD_AGENT_ID"].map { AgentID(rawValue: $0) }
+        self.textGenerationModel = params.env?["SHEPHERD_TEXT_GENERATION_MODELS"]
         self.hasGoalController = params.env?[GoalExtension.environmentKey] == "1"
         guard !params.command.isEmpty else { throw SpawnError(message: "rpc session needs a command") }
         let argv = params.command
@@ -328,6 +335,12 @@ final class RPCSession: @unchecked Sendable {
         let interval = Self.signposter.beginInterval("RPC dispatch", id: Self.signposter.makeSignpostID())
         defer { Self.signposter.endInterval("RPC dispatch", interval) }
         guard isAlive, !stdinClosed else { return false }
+        if let intercept = interceptCommand, intercept(command, { [weak self] response in
+            guard let self, let id else { return }
+            var answered = response
+            answered.id = id
+            self.queue.async { self.dispatch(.response(answered)) }
+        }) { return true }
         let line: Data
         do {
             line = try NDJSON.encode(RPCCommandFrame(id: id, command: command))
@@ -731,6 +744,8 @@ final class RPCSession: @unchecked Sendable {
                 pending(.success(response))
             } else if let rid = response.id, let late = lateResponses.removeValue(forKey: rid) {
                 late(response)
+            } else if response.success, response.command == "tool_response" {
+                // A host tool's answer (`ShepherdHostTools`) is acknowledged under the call's own id.
             } else if response.id != nil || !response.success {
                 // A late reply after timeout, or an id-less failure such as
                 // pi's `parse` error for a command we sent fire-and-forget.

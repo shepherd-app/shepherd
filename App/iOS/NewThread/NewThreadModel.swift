@@ -36,11 +36,11 @@ final class NewThreadModel {
     private(set) var defaults = NewThreadDefaults()
     private(set) var modelOptions: [String] = []
     /// The host's catalog, once it answers: whether the chosen model takes a thinking level.
-    private(set) var models: ModelListing?
-    private(set) var modelQuery = ""
-    private(set) var modelMatches: [String] = []
-    /// `modelMatches` by provider, for the picker's sections.
-    private(set) var modelGroups: [NewThreadModelGroup] = []
+    private(set) var models: ModelListing? {
+        didSet { if models != oldValue { harnessPicker = models.map { HarnessModelPicker(listing: $0) } } }
+    }
+    /// The picker's harnesses and models, derived once per catalog (`HarnessModelPicker`).
+    private(set) var harnessPicker: HarnessModelPicker?
     /// The model the host starts a thread with when none is chosen (its `creationOptions`).
     private(set) var hostDefaultModel: String?
     private(set) var repoQuery = ""
@@ -74,6 +74,7 @@ final class NewThreadModel {
     /// Each host's connection, so defaults that failed load again only on a new one.
     @ObservationIgnored private var sessions: [UUID: UUID] = [:]
     @ObservationIgnored private var defaultsSession: UUID?
+    @ObservationIgnored private var catalogs: [UUID: UUID] = [:]
     /// A repo just added, until the host's state push brings it.
     @ObservationIgnored private var pendingSpace: SpaceID?
     /// The host and repo `branches` were read for.
@@ -85,7 +86,7 @@ final class NewThreadModel {
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, agentID: id)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -112,13 +113,14 @@ final class NewThreadModel {
                        base: base, attachments: attachments.count, starting: starting)
         draft.pendingImports = pendingImports
         draft.noSpace = noSpace
+        draft.speedOffered = speedOffered
         return draft
     }
 
     var blocker: NewThreadBlocker? { NewThreadRules.blocker(draft) }
 
     /// The phone's Send (DuoClosedNewThread): nothing blocks it and there's a prompt to send.
-    var canSend: Bool { blocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { blocker == nil && modelBlocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     // MARK: Lifetime
 
@@ -136,11 +138,19 @@ final class NewThreadModel {
             (hosts.hosts.map { host in
                 NewThreadHostInput(id: host.id, name: host.name, phase: host.phase, capabilities: host.capabilities, state: host.threadState,
                                    lastSeen: host.lastSeen)
-            }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }))
+            }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
+             Dictionary(hosts.hosts.compactMap { host in host.modelCatalogID.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }))
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }
         }
         sessions = next.1
+        let previous = catalogs
+        catalogs = next.2
+        // A form parked while Settings signs in keeps its draft, model and thinking edits.
+        if let hostID, defaults.ready, catalogs[hostID] != previous[hostID], let client = hosts.host(hostID)?.connectedClient {
+            let requestID = defaults.requestID
+            Task { await loadCatalog(client, hostID: hostID, requestID: requestID) }
+        }
         guard next.0 != inputs else { return }
         inputs = next.0
         hostsChanged()
@@ -302,8 +312,14 @@ final class NewThreadModel {
         defaults.edit(model: id)
     }
 
-    /// The thread takes whatever the host starts with: nothing chosen, or "Host default" chosen.
-    var followsHostDefault: Bool { !defaults.modelEdited || defaults.model.isEmpty }
+    /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
+    /// only that starts, never pi's default behind it.
+    var modelBlocker: String? {
+        // "Host default" is no model named: the host's own.
+        let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
+        guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
+        return modelOptions.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
+    }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
     /// still loading, or one that does not know the model, keeps it.
@@ -322,17 +338,32 @@ final class NewThreadModel {
         defaults.edit(thinking: level)
     }
 
-    func setModelQuery(_ query: String) {
-        modelQuery = query
-        rankModels()
+    /// The tiers the chosen model offers, where the host takes a new thread's speed (`createAgentServiceTierCapability`).
+    var serviceTiers: [ServiceTier] {
+        guard hostID.flatMap({ hosts.host($0)?.supports(RemoteProtocol.createAgentServiceTierCapability) }) == true else { return [] }
+        return models?.offeredServiceTiers(defaults.model.isEmpty ? hostDefaultModel : defaults.model) ?? []
     }
 
-    private func rankModels() {
-        let matches = NewThreadRules.rankModels(modelQuery, in: modelOptions)
-        if matches != modelMatches {
-            modelMatches = matches
-            modelGroups = NewThreadRules.groupModels(matches)
-        }
+    /// Speed shows: the model offers a raised tier.
+    var speedOffered: Bool { serviceTiers.count > 1 }
+
+    func setServiceTier(_ tier: ServiceTier) {
+        defaults.edit(serviceTier: tier)
+    }
+
+    /// The harness the chip names before the model ("Kestrel gpt-6"), where the host offers more than one; nil where pi is all.
+    var harnessName: String? {
+        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
+        return harnessPicker.name(of: AgentEngine.parse(defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model).engine)
+    }
+
+    /// The picker's "Sign in to another provider…" or an empty harness's Open Settings: the form goes (it comes back on the next
+    /// New thread, as it was), and Settings opens on the harness's page.
+    func openSettings(_ engine: AgentEngine) {
+        panel = nil
+        Self.reclaimed = self
+        navigator.dismissPresented()
+        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }
@@ -349,7 +380,6 @@ final class NewThreadModel {
         modelOptions = []
         models = nil
         hostDefaultModel = nil
-        rankModels()
         guard let client = hosts.host(hostID)?.connectedClient, let spaceID else {
             defaults.fail(requestID: requestID)
             return
@@ -358,20 +388,25 @@ final class NewThreadModel {
             do {
                 let options = try await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil)
                 guard defaults.requestID == requestID, self.hostID == hostID else { return }
-                defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking)
+                defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking, serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
-                // A catalog failure leaves the editable defaults usable.
-                if let listing = try? await client.listModels(), defaults.requestID == requestID {
-                    modelOptions = listing.models
-                    models = listing
-                    rankModels()
-                }
+                await loadCatalog(client, hostID: hostID, requestID: requestID)
             } catch {
                 guard defaults.requestID == requestID else { return }
                 defaults.fail(requestID: requestID)
                 errorText = Self.message(error)
             }
         }
+    }
+
+    /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
+    private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID) async {
+        let catalog = hosts.host(hostID)?.modelCatalogID
+        guard let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID,
+              self.hostID == hostID, let host = hosts.host(hostID), host.connectedClient === client, host.modelCatalogID == catalog else { return }
+        modelOptions = listing.models
+        models = listing
+        if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
     }
 
     /// Resolves the worktree's base for the current target when it is not resolved for it yet.
@@ -421,8 +456,10 @@ final class NewThreadModel {
     @discardableResult
     func start() -> Task<Void, Never>? {
         guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        if let modelBlocker { errorText = modelBlocker; return nil }
         starting = true
         errorText = nil
+        if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens

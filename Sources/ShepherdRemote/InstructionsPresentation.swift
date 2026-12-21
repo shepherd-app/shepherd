@@ -75,11 +75,11 @@ public enum InstructionsPresentation {
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
-    /// What a file is for, as its tab says it: "how you work", "overrides everything".
+    /// What the instruction editor says each file is for.
     public static func role(_ file: InstructionFile) -> String {
         switch file {
         case .agents: "how you work"
-        case .appendSystem: "overrides everything"
+        case .appendSystem: "adds to Pi’s system prompt"
         }
     }
 

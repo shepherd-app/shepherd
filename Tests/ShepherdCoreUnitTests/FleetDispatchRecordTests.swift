@@ -73,6 +73,22 @@ struct FleetDispatchRecordTests {
         #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).startedBy == started)
     }
 
+    /// A thread keeps the engine it started on across a relaunch, one this build does not have included: its
+    /// conversation is in that harness's format, so pi must not open it. One from before engines runs on pi.
+    @Test func engineIsWrittenOnlyWhenSetAndAnUnknownOneIsKept() throws {
+        var agent = Agent(name: "Fix refund retries", spaceID: SpaceID(), tabID: TabID())
+        let plain = String(decoding: try JSONEncoder().encode(agent), as: UTF8.self)
+        #expect(!plain.contains("engine"))
+        let old = try JSONDecoder().decode(Agent.self, from: Data(plain.utf8))
+        #expect(old.engine == nil && old.runsOnPi)
+        agent.engine = .kestrel
+        let saved = try JSONEncoder().encode(agent)
+        #expect(try JSONDecoder().decode(Agent.self, from: saved).engine == .kestrel)
+        let newer = String(decoding: saved, as: UTF8.self).replacingOccurrences(of: "\"kestrel\"", with: "\"osprey\"")
+        let unknown = try JSONDecoder().decode(Agent.self, from: Data(newer.utf8))
+        #expect(unknown.engine == AgentEngine(rawValue: "osprey") && !unknown.runsOnPi)
+    }
+
     /// A side chat (`/btw`) keeps whose it is across a relaunch, and no thread list holds it.
     @Test func sideChatOfIsWrittenOnlyWhenSetAndKeepsTheSideChatOutOfTheThreadLists() throws {
         let space = Space(name: "payments", path: "/repo")

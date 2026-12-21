@@ -65,7 +65,7 @@ final class KeychainSecretStore: MCPSecretStore, @unchecked Sendable {
         var add = query(account)
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        add[kSecAttrLabel as String] = "Shepherd MCP \(account)"
+        add[kSecAttrLabel as String] = service.hasSuffix(".kestrel") ? "Kestrel \(account)" : "Shepherd MCP \(account)"
         let added = SecItemAdd(add as CFDictionary, nil)
         guard added == errSecSuccess else { throw KeychainError(status: added) }
     }

@@ -20,7 +20,8 @@ struct ProjectsSettings: View {
                                           vm.settingsSection = .hooks
                                       },
                                       rename: project.project.projectID != nil ? { vm.spaceRenameTarget = project.project.projectID } : nil,
-                                      remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil)
+                                      remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil,
+                                      harnesses: vm.settings.harnessRows)
             } else {
                 list
             }
@@ -53,7 +54,7 @@ struct ProjectsSettings: View {
     private var list: some View {
         SpacePageFrame {
             SpacePageHeader(title: "Spaces")
-            SpaceSection(title: "", footnote: model.error ?? "Grouping changes only Shepherd. Instructions and settings follow folders on disk.", lazy: true,
+            SpaceSection(title: "", footnote: model.error ?? "Instructions and settings follow folders on disk, not groups.", lazy: true,
                          showsHeader: !model.rows.isEmpty && model.addHost != nil && model.addHost?.unavailable == nil) {
                 if !model.rows.isEmpty, model.addHost != nil, model.addHost?.unavailable == nil {
                     Button("Add space") { adding = model.addHost.map { vm.addSpaceModel(host: $0) } }.buttonStyle(SpaceLinkStyle())
@@ -66,8 +67,7 @@ struct ProjectsSettings: View {
                     }.padding(.horizontal, AppLayout.spaceRowSides).padding(.vertical, SH.Space.m).frame(minHeight: AppLayout.spaceFilterHeight)
                 }
                 if model.visible.isEmpty {
-                    SpaceEmpty(title: model.loading ? "Loading spaces…" : model.rows.isEmpty ? "No spaces yet" : "No spaces match",
-                               message: model.rows.isEmpty && !model.loading ? "Add a folder to get started." : nil) {
+                    SpaceEmpty(title: model.loading ? "Loading spaces…" : model.rows.isEmpty ? "No spaces yet" : "No spaces match") {
                         if model.rows.isEmpty, !model.loading, model.addHost != nil, model.addHost?.unavailable == nil {
                             Button("Add space") { adding = model.addHost.map { vm.addSpaceModel(host: $0) } }.buttonStyle(SpaceLinkStyle(tone: .strong))
                         }

@@ -139,6 +139,15 @@ struct TestIsolationTests {
         #expect(HookCatalog.home(fallback: "/Users/x", environment: [:]) == "/Users/x")
     }
 
+    /// Everything a test starts inherits a scratch HOME, never the person's: no pi, Kestrel, node or hook reads their
+    /// `~/.claude`, `~/.codex` or `~/.pi`. Foundation's own home stays the account's.
+    @Test func theProcessHomeIsScratch() {
+        let home = ProcessInfo.processInfo.environment["HOME"]
+        #expect(home == TestProcess.userHome.path && home != NSHomeDirectory())
+        #expect(FileManager.default.fileExists(atPath: TestProcess.userHome.path))
+        #expect(PiHome.environmentHome == TestProcess.userHome.path, "pi's user home is the stand-in")
+    }
+
     /// A scratch home whose engine prints where it runs, its arguments, and the variables the
     /// launcher decides.
     private func scratchHome(_ dir: URL) throws -> PiHome {
@@ -186,5 +195,60 @@ struct TestIsolationTests {
         let catalog = try run(PiLaunch.listModels(home: home), cwd: cwd)
         #expect(catalog.status == 0)
         #expect(catalog.lines.prefix(4) == [PiHome.canonical(home.directory.path), "--mode", "rpc", "--no-session"])
+    }
+}
+
+/// The real engines a test starts (pi from the staged engine, Kestrel from the test build) never reach the person's home:
+/// HOME is the process's scratch stand-in, and hooks are read from the catalog's scratch home, never from HOME. Hook files
+/// planted in that stand-in, as the person's own `~/.claude`, `~/.codex` and `~/.shepherd` would hold them, never run.
+///
+///     SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests RealEngineIsolationTests
+@Suite("Real engines in tests never reach the person's home", .integrationTimeLimit,
+       .enabled(if: EngineSmoke.engine != nil && StagedPiEngine.found != nil, "set SHEPHERD_ENGINE_SMOKE to a staged engine"))
+struct RealEngineIsolationTests {
+    @Test func aThreadsShellAndHooksSeeOnlyScratchHomes() async throws {
+        let home = try #require(ProcessInfo.processInfo.environment["HOME"])
+        #expect(home == TestProcess.userHome.path && home != NSHomeDirectory(), "HOME is the scratch stand-in")
+        let marks = try makeScratchDirectory("home-hook-marks")
+        defer { try? FileManager.default.removeItem(at: marks) }
+        func hooks(_ mark: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["hooks": ["UserPromptSubmit": [["hooks": [
+                ["type": "command", "command": "echo ran >> '\(marks.appendingPathComponent(mark).path)'"]]]]]])
+        }
+        // The person's own hook files, as the stand-in home holds them.
+        var planted: [URL] = []
+        for (file, mark) in [(".claude/settings.json", "claude"), (".codex/hooks.json", "codex"), (".shepherd/hooks.json", "shepherd")] {
+            let url = TestProcess.userHome.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try hooks(mark).write(to: url)
+            planted.append(url)
+        }
+        defer { for url in planted { try? FileManager.default.removeItem(at: url) } }
+
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        // The thread's own space: its hooks run, so the ones above not running means something.
+        let space = host.project.appendingPathComponent(".shepherd/hooks.json")
+        try FileManager.default.createDirectory(at: space.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try hooks("space").write(to: space)
+
+        let ask = #"call bash {"command":"printf 'home=%s' \"$HOME\""}"#
+        let pi = try await host.startThread(model: "fixture/fixture")
+        _ = try await pi.send(ask, from: try await pi.ready())
+        let onPi = try await pi.settled("pi's shell saying its HOME") { $0.messages.last?.blocks.last?.text.contains("home=") == true }
+        #expect(onPi.messages.last?.blocks.last?.text.contains("home=\(home)") == true, "\(String(describing: onPi.messages.last?.blocks.last?.text))")
+
+        let kestrel = try await host.startThread()
+        _ = try await kestrel.send(ask.replacingOccurrences(of: "call bash", with: "call shell"), from: try await kestrel.ready())
+        let onKestrel = try await kestrel.settled("Kestrel's shell saying its HOME") { $0.messages.last?.blocks.last?.text.contains("home=") == true }
+        let kestrelHome = try #require(host.engine.environment["HOME"])
+        #expect(onKestrel.messages.last?.blocks.last?.text.contains("home=\(kestrelHome)") == true)
+
+        try await eventually("the space's hook to run on both threads") {
+            ((try? String(contentsOf: marks.appendingPathComponent("space"), encoding: .utf8)) ?? "").split(separator: "\n").count >= 2
+        }
+        for mark in ["claude", "codex", "shepherd"] {
+            #expect(!FileManager.default.fileExists(atPath: marks.appendingPathComponent(mark).path), "the home's \(mark) hooks never ran")
+        }
     }
 }

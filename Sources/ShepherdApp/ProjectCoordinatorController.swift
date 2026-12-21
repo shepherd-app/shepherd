@@ -133,13 +133,22 @@ final class ProjectCoordinatorController {
 
     func launch(_ request: ProjectRuntimeLaunch) async throws -> AgentID {
         guard hosting.settings.projectsEnabled else { throw LogicalProjectsError("unsupported", "Enable Projects in Settings > Experiments.") }
-        guard let project = server.state.projects.first(where: { $0.id == request.projectID }), !project.paused else {
+        let server = hosting.server
+        if let model = request.model {
+            let listing = await Task.detached { server.projectModelListing() }.value
+            guard listing.models.contains(model) else {
+                throw AgentStartFailure(message: "Selected model is not available on this owner: \(model)")
+            }
+        }
+        // The catalog can block. Only use the owner's state after that read.
+        let state = server.state
+        guard hosting.settings.projectsEnabled, let project = state.projects.first(where: { $0.id == request.projectID }), !project.paused else {
             throw AgentStartFailure(message: "Project paused or deleted before launch")
         }
-        if let model = request.model, !server.modelListing().models.contains(model) {
-            throw AgentStartFailure(message: "Selected model is not available on this owner: \(model)")
+        let task = project.tasks.first { $0.workerAgentID == request.agentID && $0.spaceID == request.spaceID && $0.destination == .local && $0.phase == .reserved }
+        guard request.coordinator ? project.coordinatorAgentID == request.agentID : task != nil else {
+            throw AgentStartFailure(message: "Project launch reservation is no longer available.")
         }
-        let state = server.state
         if let existing = state.agents.first(where: { $0.id == request.agentID }),
            let tab = state.tabs.first(where: { $0.id == existing.tabID }), let pane = tab.layout.leaves.first {
             // Explicit restoration is idle: the server owns any queued delivery and its identity.
@@ -157,9 +166,9 @@ final class ProjectCoordinatorController {
                                     initialName: request.name)
         // A task's new worker starts as a task placed on another Mac does: in its own worktree of the Space, never in the
         // Space's checkout, which the person and the Project's other workers share.
-        guard !request.coordinator, let task = project.tasks.first(where: { $0.workerAgentID == request.agentID }),
-              let space = state.spaces.first(where: { $0.id == request.spaceID }) else {
-            return try await hosting.startAgent(config)
+        if request.coordinator { return try await hosting.startAgent(config) }
+        guard let task, let space = state.spaces.first(where: { $0.id == request.spaceID && !$0.hidden && $0.path == request.cwd }) else {
+            throw AgentStartFailure(message: "Project worker Space is no longer available.")
         }
         return try await ProjectExecutionController.startWorker(hosting, config, space: space, title: request.name, operationID: task.operationID)
     }

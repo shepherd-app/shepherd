@@ -21,6 +21,7 @@ struct ProjectComposerTarget {
     /// A worker thread's own thread on the owner, where its helpers' rows open (as the Mac opens them in that thread's
     /// inspector); nil for the conversation, and for a worker the owner placed on another Mac (no route from here).
     var helpersThread: AgentRef? = nil
+    var engine: AgentEngine = .pi
 
     struct Conversation {
         /// The words (skill chips spelled `/skill:name`) and the images on the card, through the Project runtime, which queues,
@@ -29,33 +30,12 @@ struct ProjectComposerTarget {
         var send: (String, [NativeImage]) async -> Bool
         /// The owner carries a message's images (`logicalProjectRuntime.images.v1`).
         var carriesImages: Bool
-        /// The Project's saved conversation model; nil shows the coordinator's own.
-        var model: String?
-        /// Saves a pick as the Project's conversation model; true once the owner accepted it.
-        var chooseModel: (String) async -> Bool
-        /// The model chip is drawn (a host that cannot change the conversation's model draws none).
-        var offersModel = true
-        /// The model picker's thinking level and speed, set for the next message; nil where the thread's own store holds them
-        /// (a Project's coordinator) or where there are none.
-        var models: Models?
+        /// nil where the owner does not offer a model picker.
+        var model: ProjectConversationModel?
         /// Stop for the corner Send leaves while the conversation works with nothing to send; nil where the thread's store aborts.
         var stop: Stop?
         /// A message that is sent even while another is still on its way (a typed "stop"); never one with images.
         var bypassesSending: (String) -> Bool = { _ in false }
-    }
-
-    /// What the conversation's model picker offers beyond the model: read as the picker draws, applied from the next message.
-    struct Models {
-        var catalog: ModelListing?
-        var thinking: String?
-        /// The levels the current model takes, empty when it takes none but Off.
-        var levels: [NativeThinkingLevel]
-        var chooseThinking: (String) -> Bool
-        var serviceTier: ServiceTier
-        var tiers: [ServiceTier]
-        var chooseServiceTier: (ServiceTier) -> Bool
-        /// Reads the catalog again; its answer is what the picker draws.
-        var load: () async -> ModelListing?
     }
 
     struct Stop {
@@ -69,13 +49,17 @@ extension MobileProjects {
     func composer(_ ref: LogicalProjectRef, task: ProjectTaskID? = nil) -> ProjectComposerTarget {
         let thread = thread(ref, task: task)
         let failure = model.failure?.message
-        if let task {
-            let worker = model.project(ref)?.tasks.first { $0.id == task && $0.destination == .local }
-            let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker { AgentRef(host: owner, agent: worker.workerAgentID) } else { nil }
-            return ProjectComposerTarget(store: thread.store, composer: thread.composer, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
-                                         helpersThread: helpers)
-        }
         let project = model.project(ref)
+        if let task {
+            let worker = project?.tasks.first { $0.id == task }
+            let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker, worker.destination == .local {
+                AgentRef(host: owner, agent: worker.workerAgentID)
+            } else { nil }
+            let agent = helpers.flatMap { host(ref)?.agent($0.agent) }
+            return ProjectComposerTarget(store: thread.store, composer: thread.composer, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
+                                         helpersThread: helpers, engine: ProjectConversationModel.engine(agent: agent, saved: worker?.model ?? project?.settings.threadModel))
+        }
+        let coordinator = project?.coordinatorAgentID.flatMap { host(ref)?.agent($0) }
         let archived = project?.archived == true
         let paused = project.map { $0.paused && $0.pausedByPerson } == true
         return ProjectComposerTarget(
@@ -87,7 +71,14 @@ extension MobileProjects {
             conversation: .init(
                 send: { [model] text, images in await model.sendMessage(ref, text: text, images: images) },
                 carriesImages: host(ref)?.supports(RemoteProtocol.projectMessageImagesCapability) == true,
-                model: project?.settings.conversationModel,
-                chooseModel: { [model] id in await model.saveSettings(ref) { $0.conversationModel = id } }))
+                model: ProjectConversationModel(
+                    current: project?.settings.conversationModel, thinking: project?.settings.conversationThinking,
+                    choose: { [model] id, level in await model.saveSettings(ref) {
+                        $0.conversationModel = id
+                        if let level { $0.conversationThinking = level }
+                    } },
+                    chooseThinking: host(ref)?.supports(RemoteProtocol.projectConversationThinkingCapability) == true
+                        ? { [model] level in await model.saveSettings(ref) { $0.conversationThinking = level } } : nil)),
+            engine: ProjectConversationModel.engine(agent: coordinator, saved: project?.settings.conversationModel))
     }
 }

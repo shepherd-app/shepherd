@@ -1,7 +1,7 @@
 // Subscription usage for Settings ▸ Models ▸ Sign-in: Anthropic's and OpenAI Codex's limit windows,
 // read from their own usage endpoints with the signed-in token. A provider extension like any
 // other (the "shepherd:usage" convention in shepherd-sign-in.mjs), shipped with Shepherd and
-// switched in Settings ▸ Tools ▸ Built in. Only the sign-in bridge loads it, with
+// switched in Settings ▸ Pi ▸ Subscriptions. Only the sign-in bridge loads it, with
 // SHEPHERD_USAGE_EXTENSION=1; anywhere else it does nothing.
 //
 // Read-only: a token that has expired is skipped, never refreshed here (pi owns refreshing, and the

@@ -35,7 +35,7 @@ struct MCPSections: View {
                     } cancel: { store.mcpEditor = nil }
                 }
                 if inventory.servers.isEmpty {
-                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers in the fleet yet.") }
+                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
                 } else {
                     SettingsSection("MCP servers", count: inventory.servers.count) {
                     SettingsCard {
@@ -67,7 +67,7 @@ struct MCPSections: View {
                             .disabled(config.busy.contains(host.id))
                     }
                     .padding(.horizontal, SH.Space.xs)
-                    SettingsFootnote("Servers are kept in \(inventory.configPath) on each Mac. Secrets go to its Keychain.")
+                    SettingsFootnote("\(inventory.configPath) on each Mac. Secrets stay in its Keychain.")
                 } else {
                     SettingsFootnote(HostInventoryPresentation.mcpGuidance(host: host.name, configPath: inventory.configPath))
                 }
@@ -222,10 +222,10 @@ struct SubagentProfilesScreen: View {
         let store = SettingsStore.of(hosts)
         let config = store.hostConfig
         HostConfigPage(store: store, title: "Profiles", configPage: .subagents,
-                       explanation: "A subagent is a Markdown file: a name, a description and the instructions it runs with. An agent starts one by name. These are the fleet's profiles; live runs show in each thread.") { host in
+                       explanation: "Profiles are shared across Macs. Agents start subagents by profile name.") { host in
             if let profiles = config.profiles[host.id] {
                 if profiles.isEmpty {
-                    SettingsFootnote("No subagents in the fleet yet.")
+                    SettingsFootnote("No profiles yet.")
                 } else {
                     SettingsCard {
                         ForEach(profiles) { profile in
@@ -265,6 +265,31 @@ struct SubagentProfilesScreen: View {
     }
 }
 
+/// Host and space profiles keep their Markdown as the single draft, including edits made by hand.
+struct ProfileModelRow: View {
+    let host: MobileHost?
+    @Binding var text: String
+    let resetTitle: String
+    @State private var models = ModelListing(models: [], defaultModel: nil)
+
+    var body: some View {
+        SettingsControlRow("Model") {
+            HarnessModelField(title: "Subagent model", selection: Binding(get: {
+                SubagentProfileText(text).scalar("model") ?? ""
+            }, set: { value in
+                var profile = SubagentProfileText(text)
+                profile.set("model", scalar: value.isEmpty ? nil : value)
+                text = profile.text
+            }), resetTitle: resetTitle, listing: models)
+        }
+        .task(id: host?.modelCatalogID) {
+            models = ModelListing(models: [], defaultModel: nil)
+            guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
+            models = listing
+        }
+    }
+}
+
 /// One profile's Markdown: editable on a host that takes changes, fenced to the version read.
 struct SubagentProfileScreen: View {
     /// The route's file for a new profile.
@@ -292,6 +317,10 @@ struct SubagentProfileScreen: View {
                     .textInputAutocapitalization(.never)
             }
             if editable {
+                SettingsCard {
+                    ProfileModelRow(host: store.mobileHost(host.id), text: $text, resetTitle: "Inherit from the thread")
+                        .disabled(config.busy.contains(host.id) || (!isNew && loaded == nil))
+                }
                 TextEditor(text: $text)
                     .font(.sh(.mono))
                     .scrollContentBackground(.hidden)
@@ -326,7 +355,7 @@ struct SubagentProfileScreen: View {
                         }
                     }
                 }
-                SettingsFootnote("A file changed since it was opened here isn't overwritten: open it again.")
+                SettingsFootnote("Reopen the file if it changes elsewhere. Your edits won’t overwrite those changes.")
             } else if let loaded {
                 Text(loaded.text)
                     .font(.sh(.mono))
@@ -351,9 +380,13 @@ struct SubagentProfileScreen: View {
     }
 }
 
-/// Settings ▸ Models, first: each provider of the host's pi and whether it is signed in; never a value.
+/// Settings ▸ Pi, after its switch (Models on a host that predates `harnesses.v1`): each provider of the host's pi and whether it is signed in; never a value.
+/// On Pi, Subscription usage ends Subscriptions and Add a provider scrolls to Pi's Extensions.
 struct ProviderSections: View {
     let store: SettingsStore
+    var onPi = false
+    /// Scrolls to Pi's Extensions; nil opens Tools, where a host that predates `harnesses.v1` keeps them.
+    var addProvider: (() -> Void)? = nil
     @Environment(MobileNavigator.self) private var navigator
     @State private var keyFor: String?
     /// The key form adds a key beside the saved one (Add key) rather than replacing it.
@@ -419,6 +452,7 @@ struct ProviderSections: View {
                                         }
                                     }
                                 }
+                                if onPi, badge == "Subscription" { PiUsageRow(store: store) }
                             }
                         }
                     }
@@ -441,8 +475,8 @@ struct ProviderSections: View {
                             .buttonStyle(.settingsPill)
                         }
                         if config.servesExtensions(host) {
-                            // Providers come from extensions, added in Settings ▸ Tools.
-                            Button("Add a provider") { navigator.open(.settings(.tools)) }
+                            // Providers come from extensions: Pi's, or Tools' on a host that predates harnesses.
+                            Button("Add a provider") { if let addProvider { addProvider() } else { navigator.open(.settings(.tools)) } }
                                 .buttonStyle(.settingsLink)
                         }
                     }
@@ -554,7 +588,7 @@ private struct ProviderAction: View {
 
 /// A sign-in the host runs for this device: the page to open (or the device code to enter), the
 /// code or address to send back, then how it ended. Followed while it shows.
-private struct HostSignInPanel: View {
+struct HostSignInPanel: View {
     let config: ClientHostConfig
     let host: SettingsHost
     let page: ClientHostConfig.Page
@@ -563,7 +597,7 @@ private struct HostSignInPanel: View {
     @State private var code = ""
 
     var body: some View {
-        if let progress = config.signIns[host.id] {
+        if let progress = config.progress(on: host, page: page) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 Text("Sign in to \(progress.name)")
                     .font(.sh(.ui, weight: .semibold))
@@ -683,20 +717,21 @@ struct HostConfigBody<Content: View>: View {
                     }
                 }
                 if !host.isConnected {
-                    SettingsFootnote("\(host.name) is offline. This shows once it's back.")
+                    SettingsFootnote("\(host.name) is offline.")
                 } else if !config.canRead(host) {
-                    SettingsFootnote("\(host.name)'s Shepherd is too old to share this. Update it to see it here.")
+                    SettingsFootnote("Update Shepherd on \(host.name) to view these settings.")
                 } else {
                     content(host)
                     if !config.canEdit(host) {
-                        SettingsFootnote("Changing this from here needs a newer Shepherd on \(host.name).")
+                        SettingsFootnote("Update Shepherd on \(host.name) to edit these settings.")
                     }
                 }
             } else {
                 SettingsFootnote("Add a host in Settings ▸ Fleet to see this.")
             }
         }
-        .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes)) {
+        .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes,
+                       catalog: configPage == .kestrel ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
             if let host, let configPage { await config.refresh(configPage, on: host) }
         }
     }
@@ -705,5 +740,6 @@ struct HostConfigBody<Content: View>: View {
         var host: UUID?
         var connected: Bool
         var generation: Int
+        var catalog: UUID?
     }
 }

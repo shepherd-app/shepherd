@@ -58,6 +58,11 @@ struct MobileHostsCheck {
         hosts.setForeground(true)
         try await waitUntil("live host connected with pushed state") { live.phase == .connected && live.state.agents == [agent] }
         check(live.session != nil && live.connectedClient != nil, "a live session")
+        let catalog = live.modelCatalogID
+        let connection = live.session
+        _ = try await live.connectedClient?.listModels()
+        try await waitUntil("a harness change invalidated the catalog") { live.modelCatalogID != catalog }
+        check(live.session == connection, "a sign-in does not reconnect the phone")
         try await waitUntil("unreachable host failed") { old.phase.failure != nil }
 
         // Background drops every socket; foreground reconnects with a new session.
@@ -163,20 +168,29 @@ final class Listener: @unchecked Sendable {
     deinit { close(fd) }
 
     func serve(connections: Int, pushed: ShepherdState) {
-        for _ in 0..<connections {
+        for index in 0..<connections {
             let client = accept(fd, nil, nil)
             precondition(client >= 0)
             var one: Int32 = 1
             _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             do {
-                guard case .hello(let id, let token, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)),
-                      token == "test-token" else { fatalError("expected hello with the token") }
-                try write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: [RemoteProtocol.nativeThreadCapability]))
+                guard case .hello(let id, let token, _, _, let capabilities) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)),
+                      token == "test-token", capabilities?.contains(RemoteProtocol.harnessAccountsCapability) == true
+                else { fatalError("expected hello with the token and harness changes") }
+                try write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                           capabilities: [RemoteProtocol.nativeThreadCapability, RemoteProtocol.harnessAccountsCapability]))
                 guard case .stateFetch(let fetch) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else {
                     fatalError("expected a state fetch")
                 }
                 try write(client, .state(id: fetch, state: ShepherdState()))
                 try write(client, .stateChanged(state: pushed))
+                if index == 0 {
+                    guard case .listModels(let request) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else {
+                        fatalError("expected the initial catalog request")
+                    }
+                    try write(client, .models(id: request, models: [], defaultModel: nil))
+                    try write(client, .settingsChanged(page: .harnessAccounts))
+                }
                 _ = try? readLine(client)
             } catch {
                 fatalError("host failed: \(error)")

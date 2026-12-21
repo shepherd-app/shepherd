@@ -28,13 +28,16 @@ struct SettingsDestination: View {
         case .spaceConfiguration(let host, let directory, let name, let section):
             SpaceScreen(hostID: host, directory: directory, name: name, section: section)
         case .instructions: InstructionsScreen()
-        case .instructionsFile(let file): InstructionsEditorScreen(file: file)
+        case .instructionsFile(let file): InstructionsScreen(file: file)
         case .skills: SkillsScreen()
         case .skill(let name): SkillDetailScreen(name: name)
         case .skillResult(let skill): SkillResultScreen(skill: skill)
         case .skillsRepo(let repo): AddSkillsScreen(initialRepo: repo)
         case .hooks: HooksScreen()
         case .hookSources: HookSourcesScreen()
+        // An older saved route to Harnesses opens Pi, where the providers moved.
+        case .harnesses, .pi: PiScreen()
+        case .kestrel: KestrelScreen()
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -45,15 +48,16 @@ struct SettingsDestination: View {
 }
 
 /// A page of Settings, named and grouped as the Mac's: pushed from the list on iPhone, shown
-/// beside it on iPad (iPadSettingsInstructions). General, Appearance | Agents: Models, Agents,
+/// beside it on iPad (iPadSettingsInstructions). General, Appearance | Agents: Harnesses, Models, Agents,
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
+        ("Harnesses", [.pi, .kestrel]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -63,6 +67,8 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
+        case .pi: "Pi"
+        case .kestrel: "Kestrel"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -83,6 +89,8 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: .notifications
         case .appearance: .appearance
+        case .pi: .pi
+        case .kestrel: .kestrel
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

@@ -53,9 +53,9 @@ struct SubagentsSettings: View {
             }
             .disabled(model.busy)
             SettingsGroup(title: "") {
-                SettingsRow(title: "Where they live", subtitle: "One Markdown file each") {
+                SettingsRow(title: "Folder") {
                     HStack(spacing: AppLayout.settingsControlsSpacing) {
-                        SettingsValue(text: "Shepherd/pi/agents", mono: true).help(model.directory.path)
+                        SettingsValue(text: "Shepherd/agents", mono: true).help(model.directory.path)
                         Button("Reveal") { model.revealFolder() }
                             .buttonStyle(.sh(.secondary, size: .s))
                             .disabled(model.busy || !model.loaded)

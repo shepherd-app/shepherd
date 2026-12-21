@@ -29,9 +29,9 @@ extension ShepherdViewModel {
 
     /// Where This Mac keeps a skill, on or off; nil when it isn't here.
     func skillFolder(_ name: String) -> URL? {
-        // The host keeps them in its pi home, and their state in the support directory.
+        // The host keeps them, and their state, in the support directory; every harness reads them from there.
         let state = ShepherdPaths.supportDirectory().appendingPathComponent("skills", isDirectory: true)
-        for base in [pi.home.appendingPathComponent("skills", isDirectory: true), state.appendingPathComponent("off", isDirectory: true)] {
+        for base in [pi.files.sharedSkills, state.appendingPathComponent("off", isDirectory: true)] {
             let folder = base.appendingPathComponent(name, isDirectory: true)
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent("SKILL.md").path) { return folder }
         }

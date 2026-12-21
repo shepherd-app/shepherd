@@ -90,7 +90,24 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         creatingAgents.insert(id)
         defer { creatingAgents.remove(id) }
+        // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
+        // may take another installed harness by default. Refuse a missing engine before adding its tab.
+        var config = config
+        if harnessOffer.runtimes != nil {
+            let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
+            config.model = try await spawnModel(requested, validateModel: false).get()
+        }
+        let picked = config.model.map(AgentEngine.parse)
+        // "kestrel:" alone names the harness and leaves the model to its defaults.
+        config.model = picked?.model.isEmpty == false ? picked?.model : nil
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
+        if let engine = picked?.engine, engine != .pi {
+            // A harness that can't run this kind of thread says so, rather than it starting on the wrong engine.
+            guard harnesses[engine]?.runs(config) != false else {
+                throw AgentStartFailure(message: "\(harnesses[engine]?.name ?? engine.rawValue) can't run this kind of thread yet. Pick a Pi model.")
+            }
+            agent.engine = engine
+        }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         if let prepare {

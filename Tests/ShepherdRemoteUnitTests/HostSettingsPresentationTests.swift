@@ -25,12 +25,12 @@ struct HostSettingsPresentationTests {
     }
 
     @Test(arguments: [
-        (InstructionsSnapshot(agents: "- a\n", appendSystem: "rule\n", directory: "~"), "AGENTS.md, APPEND"),
+        (InstructionsSnapshot(agents: "- a\n", appendSystem: "rule\n", directory: "~"), "AGENTS.md"),
         (InstructionsSnapshot(agents: "- a\n", directory: "~"), "AGENTS.md"),
-        (InstructionsSnapshot(appendSystem: "rule\n", directory: "~"), "APPEND"),
+        (InstructionsSnapshot(appendSystem: "rule\n", directory: "~"), "None"),
         (InstructionsSnapshot(agents: " \n", directory: "~"), "None"),
     ])
-    func instructionsSayWhichFilesHoldAnything(snapshot: InstructionsSnapshot, value: String) {
+    func instructionsCountOnlySharedRules(snapshot: InstructionsSnapshot, value: String) {
         #expect(HostSettingsPresentation.instructionsValue(snapshot) == value)
     }
 

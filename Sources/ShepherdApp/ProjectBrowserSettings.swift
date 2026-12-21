@@ -9,7 +9,7 @@ struct ProjectBrowserSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
             SpaceSection(title: "Browser cookies", lead: "Browser tabs in all threads and worktrees for \(project.project.name) share cookies on this Mac. Other spaces use separate cookies.",
-                         footnote: "Cookies stay in Shepherd on this Mac, not in your repository. Cookie values are never shown here. Clearing cookies leaves local storage and cache unchanged.") {
+                         footnote: "Cookies stay on this Mac, outside the repository. Clearing them leaves local storage and cache unchanged.") {
                 Text("This Mac only").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
             } content: {
                 if let error = model.error {
@@ -60,7 +60,7 @@ struct ProjectBrowserSettings: View {
 
     private var empty: some View {
         SpaceEmpty(scope == nil || model.error != nil ? "Space cookies unavailable" : model.loading ? "Loading cookies…" : model.sites.isEmpty ? "No cookies yet" : "No matching sites",
-                   message: scope == nil ? "Add this folder as a space to manage its browser cookies on this Mac." : model.error != nil ? "Reopen Browser to refresh this space's cookie store." : model.loading ? "Reading this space's browser store on this Mac." : model.sites.isEmpty ? "Sites will appear here after you use this space's Browser tabs." : "Try a different site name.")
+                   message: scope == nil ? "Add this folder as a space to manage cookies." : model.error != nil ? "Reopen Browser to refresh cookies." : nil)
     }
 
     private func dangerAction(_ text: String, label: String, action: @escaping () -> Void) -> some View {

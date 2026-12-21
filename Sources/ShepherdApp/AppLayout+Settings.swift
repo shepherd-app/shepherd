@@ -29,6 +29,8 @@ extension AppLayout {
     static let settingsFootnoteLineHeight: CGFloat = 1.42
     /// A remote host's address in its row ("orbit.starlight.internal:7433"): mono 12.
     static let settingsAddressSize: CGFloat = 12
+    /// A quiet note in a row's control spot ("Not on Kestrel yet"): Geist 12 in `textTertiary`.
+    static let settingsQuietNoteSize: CGFloat = 12
     /// Between the page header and each group, and between groups.
     static let settingsGroupSpacing: CGFloat = SH.Space.xxl + SH.Space.xs
     /// A page's title (18/600).

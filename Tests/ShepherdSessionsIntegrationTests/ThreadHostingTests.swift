@@ -177,6 +177,57 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
+    /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
+    /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
+    @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
+        try StubPi.installAsEngine()
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        h.server.harnesses = [.kestrel: SpawnHarness()]
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        try await h.server.addAgent(lead, withTab: tab)
+        let caller = try ExtensionClient(path: h.socketPath)
+        try caller.send(.helloAgent(agentID: lead.id))
+        func outcome(_ id: Int, _ reply: ExtensionReply) -> (agent: Agent?, refusal: String?) {
+            switch reply {
+            case .agents(id, let spawned, _): return (h.server.state.agents.first { $0.id == spawned.first?.id }, nil)
+            case .agentResult(id, let result): return (nil, result.text)
+            case .error(id, _, let message): return (nil, message)
+            case let other: Issue.record("unexpected \(other)"); return (nil, nil)
+            }
+        }
+
+        // Off: refused, naming what is on.
+        try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/large"))
+        let off = outcome(1, try await caller.reply())
+        #expect(off.agent == nil && off.refusal?.contains("Kestrel is off in Settings ▸ Kestrel. Harnesses on: Pi.") == true)
+
+        h.server.setHarnesses(["kestrel": true])
+        try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/small"))
+        let pinned = outcome(2, try await caller.reply())
+        #expect(pinned.agent?.engine == .kestrel && pinned.agent?.model == "acme/small")
+        try caller.send(.spawnAgent(id: 3, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:"))
+        let first = outcome(3, try await caller.reply())
+        #expect(first.agent?.engine == .kestrel && first.agent?.model == "acme/large", "the harness's first model")
+        try caller.send(.spawnAgent(id: 4, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/huge"))
+        let unknown = outcome(4, try await caller.reply())
+        #expect(unknown.agent == nil && unknown.refusal?.contains("Kestrel doesn't offer acme/huge. It offers: acme/large, acme/small.") == true)
+        try caller.send(.spawnAgent(id: 5, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "muse:any/model"))
+        let missing = outcome(5, try await caller.reply())
+        #expect(missing.agent == nil && missing.refusal?.contains("There's no harness called muse. Harnesses on: Pi, Kestrel.") == true)
+        try caller.send(.spawnAgent(id: 6, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "pi:claude-fable-5-1"))
+        let pi = outcome(6, try await caller.reply())
+        #expect(pi.agent?.runsOnPi == true && pi.agent?.model == "claude-fable-5-1")
+        let piID = try #require(pi.agent?.id)
+        try await eventuallyOnMain("the spawned pi told which harnesses are on") {
+            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == piID.rawValue && $0.env["SHEPHERD_HARNESSES"] == "pi,kestrel" }
+        }
+    }
+
     /// agent_list names the space of every thread, in every space, with its last activity and whether it is asking. Listing a thread in another
     /// space widens nothing: agent_read, agent_send and agent_delete reach a thread by id, in any space, exactly as before (the host checks the
     /// caller's identity and that the target is an ordinary thread, never its space). Pinned so a change to either shows.
@@ -676,4 +727,14 @@ struct ThreadHostingTests {
         }
         #expect(await focused().isEmpty)
     }
+}
+
+/// A harness that lists two models and starts nothing, for agent_spawn's choice of harness.
+private struct SpawnHarness: AgentHarness {
+    var id: AgentEngine { .kestrel }
+    var name: String { "Kestrel" }
+    var note: String { "0.0.0" }
+    func runs(_ config: NewAgentConfig) -> Bool { true }
+    func models() -> ModelListing { ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large") }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/bin/sleep", "30"], env: [:]) }
 }

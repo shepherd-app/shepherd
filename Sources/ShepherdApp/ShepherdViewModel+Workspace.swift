@@ -200,12 +200,21 @@ extension ShepherdViewModel {
         return tab.layout.leaf(withID: focus)?.agentID == nil
     }
 
+    /// The shared editor can only own Back and Save on the page that opened its file.
+    var editingInstructions: Bool {
+        guard instructions.editing else { return false }
+        switch instructions.file {
+        case .agents: return settingsSection == .instructions
+        case .appendSystem: return settingsSection == .pi && harnessSettingsHostID == nil
+        }
+    }
+
     /// File ▸ Save: the Settings page that has a file to save, or nil for no item at all.
     var saveMenuItem: (title: String, enabled: Bool)? {
         guard showSettings else { return nil }
         switch settingsSection {
         case .subagents: return ("Save Subagent File", subagentDefinitions.canSave)
-        case .instructions where instructions.editing: return ("Save \(instructions.file.fileName)", instructions.canSave)
+        case _ where editingInstructions: return ("Save \(instructions.file.fileName)", instructions.canSave)
         case .projects:
             return ("Save Space File", !projects.showingBrowser && !projects.showingHooks && projects.fileLoaded && !projects.saving && projects.selected?.unavailable == nil)
         default: return nil
@@ -214,7 +223,9 @@ extension ShepherdViewModel {
 
     func saveSettingsFile() async {
         guard showSettings else { return }
-        if settingsSection == .subagents { await subagentDefinitions.save() } else if settingsSection == .instructions, instructions.editing { await instructions.save() } else if settingsSection == .projects { await projects.save() }
+        if settingsSection == .subagents { await subagentDefinitions.save() }
+        else if editingInstructions { await instructions.save() }
+        else if settingsSection == .projects { await projects.save() }
     }
 
     /// ⌘W: closes the terminal that has the keyboard. The thread is never closed (⌘⇧W deletes
@@ -424,8 +435,14 @@ extension ShepherdViewModel {
     /// Opens Settings ▸ Pi ▸ Sign-in, scrolled to `provider` when there is one, and starts its
     /// sign-in (`/login anthropic`, an agent's Sign in to Anthropic). A provider Shepherd doesn't
     /// know opens the page as it is.
-    func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings) {
-        settingsSection = .models
+    func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings, agentID: AgentID? = nil) {
+        let agent = agentID.flatMap { id in latestState.agents.first { $0.id == id } } ?? selectedAgent
+        if (origin == .slash || origin == .agentCard), agent?.engine == .kestrel {
+            settingsSection = .kestrel
+            showSettings = true
+            return
+        }
+        settingsSection = .pi
         showSettings = true
         guard let provider else { return }
         piAuth.focus = provider
@@ -481,21 +498,38 @@ extension ShepherdViewModel {
             notSignedIn[agentID] = nil
         }
         // Keep the waiting IDs; the sign-in page joins them with the effective provider catalog.
-        let needed = Set(notSignedIn.values.compactMap(\.provider))
+        let other = Set(latestState.agents.filter { !$0.runsOnPi }.map(\.id))
+        let needed = Set(notSignedIn.filter { !other.contains($0.key) }.values.compactMap(\.provider))
         if piAuth.needed != needed { piAuth.needed = needed }
     }
 
     /// A sign-in landed for `provider`: every agent waiting on it (or on no provider pi named)
     /// starts again. Returns how many.
     func retrySignedOutAgents(_ provider: String?) -> Int {
-        let ids = notSignedIn.filter { provider == nil || $0.value.provider == nil || $0.value.provider == provider }.map(\.key)
+        let other = Set(latestState.agents.filter { !$0.runsOnPi }.map(\.id))
+        let ids = notSignedIn.filter { !other.contains($0.key) && (provider == nil || $0.value.provider == nil || $0.value.provider == provider) }.map(\.key)
         for id in ids { retryAgentStart(id) }
         return ids.count
     }
 
     /// "Use another model": an agent not signed in starts again on `model`.
     func useAnotherModel(_ agentID: AgentID, model: String) {
-        retryAgentStart(agentID, model: model)
+        let choice = AgentEngine.parse(model)
+        guard choice.engine != .pi else {
+            retryAgentStart(agentID, model: choice.model)
+            return
+        }
+        // A stopped Pi process cannot use another harness's ID as a Pi launch override.
+        Task {
+            do {
+                let result = try await nativeThread(agentID, request: .setModel(
+                    expectedSessionID: "", generation: "", operationID: UUID(), model: model))
+                if case .failure(let code, let message) = result {
+                    throw RemoteHostClientError.rejected(code: code, message: message)
+                }
+                if case .accepted = result { notSignedIn[agentID] = nil }
+            } catch { fail("Couldn’t switch models", error) }
+        }
     }
 }
 

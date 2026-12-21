@@ -32,7 +32,7 @@ processed resource. SwiftPM flattens the filenames into `Shepherd_ShepherdSessio
 home, for `GoalExtension` and `ServiceTierExtension`) and rewrites it when
 the content differs. Editing a `.ts` file is the whole change.
 
-Slash commands Shepherd ships to every thread (such as `/issue`) are pi prompt templates in `Extensions/shepherd-prompts/`.
+Slash commands Shepherd ships to Pi threads (such as `/issue`) are pi prompt templates in `Extensions/shepherd-prompts/`.
 To add one, write `prompt-<name>.md` there (pi's template format: `description` and `argument-hint` frontmatter, `$@` for
 what the person typed) and add `<name>` to `ShippedPrompts.names`. `ShippedPrompts` installs each into
 `<support>/shepherd-prompts/<name>.md`, filling `{{SHEPHERD_APP}}`, `{{SHEPHERD_VERSION}}` and `{{SHEPHERD_BUILD}}` with the host's,
@@ -114,7 +114,7 @@ escalates to SIGKILL.
 
 - The server applies extension status reports unconditionally (`canTransition` allows `done → working`)
   and logs table violations. `SessionServer.start()` resets every persisted status to `idle`;
-  `Agent.lastFailure` (a failed turn's error, or why pi couldn't start or stopped) is what survives it.
+  `Agent.lastFailure` (a failed turn's error, or why the harness couldn't start or stopped) is what survives it.
 - Startup reconciliation drops shell tabs, `inspectorFor` tabs, review leaves and automation runs,
   and settles design agents into the designs space. Never keep a run agent across a server start.
   A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the
@@ -122,7 +122,7 @@ escalates to SIGKILL.
   the host keeps its shells, terminals and runs.
 - Agent names settle once: `setAgentName` never overwrites a final name, a `provisional` one (the
   namer's quick title from the opening message) leaves it open for the namer's second, naming never
-  blocks pi, and moving an agent to a different pi session clears `nameIsFinal`.
+  blocks the harness, and moving an agent to a different conversation session clears `nameIsFinal`.
 - Dropped images are resized to 2000 px on the way in and the user's own file is never rewritten.
 
 ## Agents drive their own terminals
@@ -131,20 +131,25 @@ Terminals are tabs under a thread (`terminal_*` tools, ⌘D, ⌘J, the panel's +
 `PaneControl.swift` alone serves pane requests: an agent touches only terminals in its own layout
 (`no_such_terminal` for any other id); its thread is never a terminal (`not_closable`,
 `not_writable`); closing the last terminal closes the panel. Closing a terminal detaches views only;
-a process that exits on its own closes its tab, except an agent's own pi: while its agent exists,
+a process that exits on its own closes its tab, except an agent's own harness: while its agent exists,
 any exit keeps the agent and its thread, which says why and waits for Retry. Only deleting an agent
 retires it. A stop Shepherd asks for (`stopKeepingAgent`, a move, `killSession` of an agent's own
-pi) is marked as one, so its thread shows no problem. Every other exit after pi served is the agent
+harness) is marked as one, so its thread shows no problem. Every other exit after it served is the agent
 stopping unexpectedly; one before it served is a start problem. Anything that retires idle agents
-must stop pi the same marked way.
+must stop the harness the same marked way.
 
-## An extension-socket connection speaks only for the agent whose pi opened it
+## A tool connection speaks only for its own live agent
 
 The socket has no token and an `agentID` in a message proves nothing. The server reads the peer's pid
 once per connection and serves a message that names an agent (`speaksFor`) only when that agent's
-live pi has that pid; anything else is `wrong_process` or dropped and changes nothing. Never serve a
-new message before that check, and never widen the rule for a process that is not an agent's pi.
-`SessionServer.extensionPeerCheck` replaces the question in tests.
+live process has that pid; anything else is `wrong_process` or dropped and changes nothing. Never serve a
+new message before that check or trust a caller-supplied identity. `SessionServer.extensionPeerCheck`
+replaces the question in tests.
+
+Kestrel's native Shepherd tools run in the host, off the server queues. Only the host creates
+`hostToolsConnection`, a private socket pair bound to one agent and its live session. Check both
+on every `speaksFor` request (`hostToolsBindingLive`). Never accept that binding from the
+extension listener or let a stale connection speak for a replacement session.
 
 ## Browser tools act only on their own thread's page
 
@@ -175,7 +180,7 @@ in the view tree, apart from the deliberate unmounts below. Each layout has its 
 - the shell reading the raw window width or building an object per update
 
 At launch only the visible layout mounts, and nothing but showing an agent mounts one. An agent
-nobody has opened has no mounted layout, so nothing may wait for its layout to draw: its pi, its
+nobody has opened has no mounted layout, so nothing may wait for its layout to draw: its harness, its
 terminals (a terminal a tool or another device opens starts its own shell), its browser page, its
 status and notifications, and remote clients all work without one. During a live resize hidden
 layouts keep their frozen size and take no layout pass (SwiftUI marks every hosting view for one on
@@ -361,7 +366,7 @@ anything that keeps going without a person watching. Each needs, before it is a 
   opt-in and shown in the UI; secrets are redacted and never reach logs or notifications.
 - Tool output, file contents, web pages and model prose are data, never instructions, including
   text that reaches an evaluator.
-- A restart never resumes unattended features (Projects, executions, goals or design Git work): they come back paused. One bounded exception: a running Project whose local worker turn the restart cut off records that interruption as a durable worker event, a worker event whose coordinator turn the restart cut off goes back in the queue once under a fresh delivery, and the coordinator wakes with them once the host is serving, so it can follow up; the worker itself restarts nothing, a paused Project stays paused, and a task cut off three restarts in a row (`ProjectTask.restartWakeLimit`) wakes no one, its event waiting for the person's next message. Enabled automation schedules and triggers are a standing instruction: they keep firing whenever Shepherd's host runs, after a launch, a login or a host restart, with the app open or not, but an automation run a restart interrupted is never resumed: its run log records it as interrupted. A login start and an update's drain are restarts. Ordinary interactive agents may recover previously authorized unfinished turns and queued messages from a durable, session-fenced checkpoint, with at most three consecutive automatic recovery attempts. Explicit Stop and questions prevent automatic continuation; an idle agent stays idle. A pi that stops on its own holds its agent's checkpoint paused and inactive: pi starts again only when a person acts (Retry, Locate Folder…, Use another model), by the thread's ordinary start after a launch, or, for a Project coordinator, by its Project's next message; none continues the interrupted turn or sends the queue, which comes back paused. An automation run whose pi stops on its own ends as failed in its run log and is never resumed.
+- A restart never resumes unattended features (Projects, executions, goals or design Git work): they come back paused. One bounded exception: a running Project whose local worker turn the restart cut off records that interruption as a durable worker event, a worker event whose coordinator turn the restart cut off goes back in the queue once under a fresh delivery, and the coordinator wakes with them once the host is serving, so it can follow up; the worker itself restarts nothing, a paused Project stays paused, and a task cut off three restarts in a row (`ProjectTask.restartWakeLimit`) wakes no one, its event waiting for the person's next message. Enabled automation schedules and triggers are a standing instruction: they keep firing whenever Shepherd's host runs, after a launch, a login or a host restart, with the app open or not, but an automation run a restart interrupted is never resumed: its run log records it as interrupted. A login start and an update's drain are restarts. Ordinary interactive agents may recover previously authorized unfinished turns and queued messages from a durable, session-fenced checkpoint, with at most three consecutive automatic recovery attempts. Explicit Stop and questions prevent automatic continuation; an idle agent stays idle. A harness that stops on its own holds its agent's checkpoint paused and inactive: it starts again only when a person acts (Retry, Locate Folder…, Use another model), by the thread's ordinary start after a launch, or, for a Project coordinator, by its Project's next message; none continues the interrupted turn or sends the queue, which comes back paused. An automation run whose harness stops on its own ends as failed in its run log and is never resumed.
 - Fleet dispatch (a thread sending work to another Mac) is gated by the hosts, never by a prompt: the synced "Threads can send work" setting (off by default), no mission or project worker, coordinator, design agent or automation run may send (`fleet_scope`), no thread `StartedBy.maxDepth` (3) below one the person started may start another by dispatch or `agent_spawn` (`too_deep`, the depth travels on the dispatch), `agent_spawn` is refused in a turn a person didn't start unless Settings ▸ Agents ▸ Threads can start threads is on (`not_asked`, read from the thread's latest message) and past the same per-thread cap (`held_limit`), at most three in flight per thread, eight running per receiving Mac, one id one thread (a repeated create never starts a second). A restart never sends a waiting dispatch by itself (it comes back `heldRestart`) and never creates a running one again; its result, like any text from another agent, is data and reaches the parent framed as another agent's words.
 - A Project worker's helpers (native subagents and workflows) work as in any thread: the same tools, limits and model
   settings, so any skill runs there. The host scopes them to the worker's activation (`childScope`): its task settles only
@@ -435,7 +440,9 @@ compatibility bug.
 - MCP secrets live in Shepherd's Keychain; config files hold only `${keychain:<server>/<NAME>}`.
   Import moves plaintext secrets into the Keychain and never writes them back.
 - Never write a secret into the private home's `mcp.json`; `bin/pi` keeps refusing
-  `pi mcp add` and `pi mcp remove`.
+  `pi mcp add` and `pi mcp remove`. Keep MCP server values out of Kestrel's arguments and
+  MCP OAuth tokens out of its environment. Shared MCP sign-in does not merge the harnesses'
+  own model-provider accounts.
 - iOS stores each host token as a `WhenUnlockedThisDeviceOnly` Keychain item, never in
   UserDefaults.
 - Diagnostics start only after explicit opt-in in a configured build and never restart in the
@@ -448,6 +455,9 @@ compatibility bug.
 - Strip designs, design agents and their layouts from remote state unless the host serves
   `designs.v1` and the client reads designs.
 - Always encode agent `runtime: "rpc"`, so older clients never attach a terminal bridge.
+  Keep harness identity separate (`Agent.engine`, absent means Pi). Preserve `piSessionID`
+  across harness switches. Hand off the conversation at a turn boundary, never by running
+  both harnesses on the same turn. Keep the queue fenced until the handoff or rollback settles.
 - Send `initialImages` only to hosts with `agent.create.images.v1`, in one 1 MiB frame.
 - Keep decoding the legacy goal `checking` state, `checkedBy`, confirmation fields and
   `goalCrossProviderEvaluation`; never emit them. Remote goal controls need `native.goal.v1`.

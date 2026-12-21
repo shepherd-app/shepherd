@@ -6,6 +6,11 @@ import Foundation
 // none. Secrets a client sends (an MCP secret, an API key, a pasted sign-in code) go one way:
 // a reply never carries one, only the state the host's Settings row shows.
 
+/// One action in a harness's own credential store. The key is request-only.
+public enum HarnessAccountAction: Codable, Hashable, Sendable {
+    case signIn, signOut, saveKey(String)
+}
+
 /// What a client changes on a host (`RemoteRequest.hostConfig`, `RemoteProtocol.hostConfigCapability`).
 public enum RemoteHostConfigRequest: Codable, Hashable, Sendable {
     case worktreeStorage(confirmation: UUID?)
@@ -41,6 +46,8 @@ public enum RemoteHostConfigRequest: Codable, Hashable, Sendable {
     /// Saves an API key for a provider: the key itself, or `$NAME` for a variable the host's login
     /// shell sets. Answers `.providers`.
     case providerKey(provider: String, key: String)
+    /// Requires harnessAccounts.v1. Returns .providers for this harness, or .signIn.
+    case harnessAccount(harness: String, provider: String, action: HarnessAccountAction)
     /// Signs the provider out of the host's pi. Answers `.providers`.
     case providerSignOut(provider: String)
     /// Starts an account sign-in on the host: its page opens on the client, which sends back the

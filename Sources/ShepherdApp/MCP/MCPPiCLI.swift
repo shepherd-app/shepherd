@@ -10,12 +10,20 @@ struct MCPCLIResult: Equatable, Sendable {
     var timedOut = false
 }
 
-/// Runs pi's own `mcp` subcommands in Shepherd's pi home: `list --json` for each
-/// server's state and tools, `login` and `logout` for OAuth. Injected, so unit tests don't need pi.
+/// Settings' MCP operations in Shepherd's pi home. The host can also run them without pi.
 protocol MCPCLI: Sendable {
     /// `onLine` hears each line of stdout as it comes. Cancelling the task ends the process.
     func run(_ arguments: [String], environment: [String: String], timeout: TimeInterval,
              onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult
+
+    /// Removal rewrites the config before logout. Keep the original endpoint for that operation.
+    func logoutRemoved(_ name: String, url: String?, environment: [String: String]) async -> MCPCLIResult
+}
+
+extension MCPCLI {
+    func logoutRemoved(_ name: String, url: String?, environment: [String: String]) async -> MCPCLIResult {
+        await run(["logout", name], environment: environment, timeout: 15, onLine: nil)
+    }
 }
 
 /// The real runner: the launcher in pi's home, from a login shell (`PiLaunch.mcp`), with the
@@ -24,12 +32,80 @@ protocol MCPCLI: Sendable {
 /// remote client started doesn't open this Mac's browser.
 struct PiMCPCLI: MCPCLI {
     var home: PiHome
+    var openURL: @MainActor (URL) -> Void = { _ in }
+    var login: @Sendable (KestrelMCP.SignIn, URL, TimeInterval, @escaping @Sendable (URL) -> Void) async throws -> Void = {
+        try await MCPOAuth.login($0, piHome: $1, timeout: $2, onURL: $3)
+    }
+
+    private var needsNativeMCP: Bool {
+        let engine = home.engine
+        return engine.version == nil && engine.packageDirectory != nil
+    }
+
+    func logoutRemoved(_ name: String, url: String?, environment: [String: String]) async -> MCPCLIResult {
+        guard needsNativeMCP else { return await run(["logout", name], environment: environment, timeout: 15, onLine: nil) }
+        guard let url else { return MCPCLIResult(status: 0, stdout: "", stderr: "") }
+        return logout(.init(name: name, url: url))
+    }
+
+    private func logout(_ signIn: KestrelMCP.SignIn) -> MCPCLIResult {
+        do {
+            try Task.checkCancellation()
+            try MCPOAuth.logout(signIn, piHome: home.directory)
+            return MCPCLIResult(status: 0, stdout: "", stderr: "")
+        } catch {
+            return MCPCLIResult(status: 1, stdout: "", stderr: error.localizedDescription)
+        }
+    }
+
+    private func nativeOAuth(_ arguments: [String], environment: [String: String], timeout: TimeInterval,
+                             onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult {
+        guard let signIn = try? NativeMCP.signIn(name: arguments[1], home: home, environment: environment) else {
+            return MCPCLIResult(status: 1, stdout: "", stderr: "Check the MCP server’s OAuth configuration.")
+        }
+        if arguments.first == "logout" { return logout(signIn) }
+        let limit = arguments.firstIndex(of: "--timeout").flatMap { arguments.dropFirst($0 + 1).first.flatMap(TimeInterval.init) }
+        let urls = AsyncStream<URL>.makeStream()
+        // Keep browser delivery inside the login task's lifetime, including cancellation while waiting on MainActor.
+        async let delivery: Void = deliver(urls.stream, quiet: arguments.contains(Self.noBrowser), onLine: onLine)
+        do {
+            try Task.checkCancellation()
+            try await login(signIn, home.directory, min(limit ?? timeout, timeout)) { urls.continuation.yield($0) }
+            urls.continuation.finish()
+            await delivery
+            try Task.checkCancellation()
+            return MCPCLIResult(status: 0, stdout: "", stderr: "")
+        } catch {
+            urls.continuation.finish()
+            await delivery
+            return MCPCLIResult(status: 1, stdout: "", stderr: error.localizedDescription)
+        }
+    }
+
+    @MainActor private func deliver(_ urls: AsyncStream<URL>, quiet: Bool, onLine: (@Sendable (String) -> Void)?) async {
+        for await url in urls {
+            guard !Task.isCancelled else { return }
+            onLine?(url.absoluteString)
+            if !quiet { openURL(url) }
+        }
+    }
 
     /// Marks a `login` that must not open this Mac's browser.
     static let noBrowser = "--no-browser"
 
     func run(_ arguments: [String], environment: [String: String], timeout: TimeInterval,
              onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult {
+        if needsNativeMCP, arguments.count >= 2, arguments[0] == "login" || arguments[0] == "logout" {
+            return await nativeOAuth(arguments, environment: environment, timeout: timeout, onLine: onLine)
+        }
+        if arguments == ["list", "--json"], needsNativeMCP {
+            do {
+                let report = try await NativeMCP.list(home: home, environment: environment, timeout: timeout)
+                return MCPCLIResult(status: 0, stdout: report, stderr: "")
+            } catch {
+                return MCPCLIResult(status: 1, stdout: "", stderr: "Couldn't read the MCP server configuration.")
+            }
+        }
         let line = Self.line(home: home, arguments: arguments)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: line.argv[0])

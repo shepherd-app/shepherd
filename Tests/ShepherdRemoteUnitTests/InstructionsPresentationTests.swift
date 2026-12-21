@@ -39,6 +39,6 @@ struct InstructionsPresentationTests {
         let single = InstructionsPresentation.fileNote(.agents, text: "a")
         #expect(single.contains("1 character") && !single.contains("1 characters"))
         let empty = InstructionsPresentation.fileNote(.appendSystem, text: "", sentence: true)
-        #expect(empty.contains("Overrides everything") && empty.contains("0 characters"))
+        #expect(empty.contains("Adds to Pi’s system prompt") && empty.contains("0 characters"))
     }
 }

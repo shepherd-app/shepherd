@@ -38,6 +38,8 @@ extension SettingsPreviewTests {
         case settingsPiWithNoPiOfYours
         case settingsPiModelsRow
         case settingsPiSignIn
+        case settingsSplitSearch
+        case settingsSplitSpacePrompts
         case signInSheet
         case renameDialog
         case renameSpaceDialog
@@ -49,6 +51,7 @@ extension SettingsPreviewTests {
         case quitDialog
         case revertFileDialog
         case actionErrorDialog
+        case settingsHarnesses
         case settingsAdvancedSkippedConfirmations
         case settingsAdvancedEditorsByType
         case settingsAdvancedBackgroundServiceOff
@@ -97,6 +100,8 @@ extension SettingsPreviewTests {
         case .settingsPiWithNoPiOfYours: try await settingsPiWithNoPiOfYours()
         case .settingsPiModelsRow: try await settingsPiModelsRow()
         case .settingsPiSignIn: try await settingsPiSignIn()
+        case .settingsSplitSearch: try await settingsSplitSearch()
+        case .settingsSplitSpacePrompts: try await settingsSplitSpacePrompts()
         case .signInSheet: try await signInSheet()
         case .renameDialog: try await renameDialog()
         case .renameSpaceDialog: try await renameSpaceDialog()
@@ -108,6 +113,7 @@ extension SettingsPreviewTests {
         case .quitDialog: try await quitDialog()
         case .revertFileDialog: try await revertFileDialog()
         case .actionErrorDialog: try await actionErrorDialog()
+        case .settingsHarnesses: try await settingsHarnesses()
         case .settingsAdvancedSkippedConfirmations: try await settingsAdvancedSkippedConfirmations()
         case .settingsAdvancedEditorsByType: try await settingsAdvancedEditorsByType()
         case .settingsAdvancedBackgroundServiceOff: try await settingsAdvancedBackgroundServiceOff()

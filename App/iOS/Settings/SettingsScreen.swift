@@ -37,13 +37,22 @@ extension SettingsStore {
         case .hooks: hooksValue
         case .experiments: experimentsValue
         case .fleet: if case .value(let text) = fleetValue { text } else { nil }
+        case .pi: harnessValue("pi")
+        case .kestrel: harnessValue("kestrel")
         case .general, .agents, .spaces, .git, .apps, .advanced: nil
         }
     }
 
-    /// The pages the list shows: Hooks only where a host serves them.
+    /// Older hosts can offer Pi’s instruction file even without harness switches.
     func listPages(_ pages: [SettingsPage]) -> [SettingsPage] {
-        pages.filter { $0 != .hooks || showsHooks }
+        pages.filter { page in
+            switch page {
+            case .hooks: showsHooks
+            case .pi: showsPi
+            case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
+            default: true
+            }
+        }
     }
 }
 
@@ -63,7 +72,8 @@ private struct SettingsList: View {
         let designs = MobileDesigns.of(hosts).model
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
-        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks)
+        let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
+                                       showsPi: store.showsPi)
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {
@@ -71,27 +81,29 @@ private struct SettingsList: View {
                 if !pad { SettingsHeading("Settings") }
                 SettingsSearchCapsule(placeholder: "Search settings", text: $selection.searchQuery, focus: $searching)
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    SettingsSearchResults(hits: hits, pad: pad, selection: selection) { page, row in
+                    SettingsSearchResults(hits: hits, harnesses: store.settings?.harnesses ?? [], pad: pad, selection: selection) { page, row in
                         if pad { selection.select(page, row: row) } else { navigator.open(.settings(page.route)) }
                     }
                 } else {
                     ForEach(Array(SettingsPage.groups.enumerated()), id: \.offset) { _, group in
-                        SettingsSection(group.title) {
-                            SettingsCard {
-                                ForEach(store.listPages(group.pages), id: \.self) { page in
-                                    Button { if pad { selection.page = page } else { navigator.open(.settings(page.route)) } } label: {
-                                        SettingsRow(page.title, trailing: store.listValue(page, appearance: appearance).map { .value($0) } ?? .none,
-                                                    chevron: !pad, selected: pad && selection.page == page)
+                        if !store.listPages(group.pages).isEmpty {
+                            SettingsSection(group.title) {
+                                SettingsCard {
+                                    ForEach(store.listPages(group.pages), id: \.self) { page in
+                                        Button { if pad { selection.page = page } else { navigator.open(.settings(page.route)) } } label: {
+                                            SettingsRow(page.title, trailing: store.listValue(page, appearance: appearance).map { .value($0) } ?? .none,
+                                                        chevron: !pad, selected: pad && selection.page == page)
+                                        }
+                                        .buttonStyle(.shRow(radius: 0))
                                     }
-                                    .buttonStyle(.shRow(radius: 0))
-                                }
-                                // While a host serves designs (More's row, before the phone had five tabs).
-                                if group.title == "Agents", designs.available {
-                                    Button { navigator.open(.designs(.systems)) } label: {
-                                        SettingsRow("Design systems", trailing: designs.systems.isEmpty ? .none : .value(String(designs.systems.count)),
-                                                    chevron: !pad)
+                                    // While a host serves designs (More's row, before the phone had five tabs).
+                                    if group.title == "Agents", designs.available {
+                                        Button { navigator.open(.designs(.systems)) } label: {
+                                            SettingsRow("Design systems", trailing: designs.systems.isEmpty ? .none : .value(String(designs.systems.count)),
+                                                        chevron: !pad)
+                                        }
+                                        .buttonStyle(.shRow(radius: 0))
                                     }
-                                    .buttonStyle(.shRow(radius: 0))
                                 }
                             }
                         }

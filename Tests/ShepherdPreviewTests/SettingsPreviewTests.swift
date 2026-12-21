@@ -23,9 +23,10 @@ struct SettingsPreviewTests {
         workspace.vm.settingsSection = section
         // Tall enough for the whole page.
         let height: CGFloat = switch section {
-        case .models: 3000
+        case .pi: 4600
         case .keyboard: 2400
-        case .general, .agents, .tools: 1400
+        case .general, .tools: 1400
+        case .agents: 900
         case .worktrees: 1000
         case .appearance: 1800
         default: 900
@@ -35,7 +36,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Tools ▸ Extensions and Sign-in once pi has loaded the extensions: what each adds, how far it
+    /// Pi's Extensions and Sign-in once pi has loaded the extensions: what each adds, how far it
     /// works in Shepherd, and the provider row naming the extension it came from.
     func extensionSupportAndProviderSources() async throws {
         let workspace = try PreviewWorkspace()
@@ -53,9 +54,9 @@ struct SettingsPreviewTests {
         // Usage and balances as provider extensions report them (and Anthropic's own).
         auth.usage = ["anthropic": [PiUsageWindow(name: "Week", usedPercent: 41, resetsAt: nil)]]
         auth.balances = ["deepseek": PiBalance(amount: 110, currency: "CNY"), "openai": PiBalance(amount: 18.4, currency: "USD", label: "Credit")]
-        for section in [SettingsSection.tools, .models] {
+        for section in [SettingsSection.tools, .pi] {
             workspace.vm.settingsSection = section
-            try await Preview.render("settings-\(section.rawValue)-extension-support", size: CGSize(width: 1280, height: section == .tools ? 1400 : 1500)) {
+            try await Preview.render("settings-\(section.rawValue)-extension-support", size: CGSize(width: 1280, height: section == .tools ? 1400 : 4600)) {
                 SettingsView(vm: workspace.vm)
             }
         }
@@ -69,7 +70,7 @@ struct SettingsPreviewTests {
         try Data(#"{"copies":42}"#.utf8).write(to: imports.stateURL)
         let workspace = try PreviewWorkspace(yourPi: imports.survey())
         defer { workspace.stop() }
-        for section in [SettingsSection.models] {
+        for section in [SettingsSection.pi] {
             workspace.vm.settingsSection = section
             try await Preview.render("settings-\(section.rawValue)-damaged-import", size: CGSize(width: 1280, height: 1200)) {
                 SettingsView(vm: workspace.vm)
@@ -184,21 +185,21 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Agents ▸ Context, at the defaults (pi's own compaction, trimming and deferring on) and chosen (80%,
-    /// both off), each in light and dark at text scale 1 and 1.3, where the subtitles wrap.
+    /// Pi ▸ Context and tools, at the defaults (pi's own compaction, trimming and deferring on) and chosen (80%,
+    /// all off), each in light and dark at text scale 1 and 1.3, where the subtitles wrap; the whole Pi page.
     @Test(arguments: [(false, "settings-agents-context"), (true, "settings-agents-context-chosen")])
     func settingsAgentsContext(chosen: Bool, surface: String) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .agents
+        workspace.vm.settingsSection = .pi
         if chosen {
             workspace.settings.compactAtPercent = 80
             workspace.settings.trimToolOutput = false
             workspace.settings.deferTools = false
             workspace.settings.codemode = false
         }
-        // Tall enough that the last row still shows at text scale 1.3, where the subtitles wrap to four lines.
-        try await Preview.renderMatrix(surface, size: CGSize(width: 1280, height: 1750)) {
+        // Tall enough that the last row still shows at text scale 1.3, where the subtitles wrap.
+        try await Preview.renderMatrix(surface, size: CGSize(width: 1280, height: 5600)) {
             SettingsView(vm: workspace.vm)
         }
     }
@@ -711,7 +712,7 @@ struct SettingsPreviewTests {
     func settingsPiWithNoPiOfYours() async throws {
         let workspace = try PreviewWorkspace(yourPi: PreviewYourPi.none)
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .models
+        workspace.vm.settingsSection = .pi
         try await Preview.render("settings-pi-none", size: CGSize(width: 1280, height: 900)) {
             SettingsView(vm: workspace.vm)
         }
@@ -747,7 +748,7 @@ struct SettingsPreviewTests {
         defer { workspace.stop() }
         workspace.vm.piAuth.noteTurnError("OAuth refresh failed for openai-codex: invalid_grant")
         workspace.vm.piAuth.needed = ["openai-codex"]
-        workspace.vm.settingsSection = .models
+        workspace.vm.settingsSection = .pi
         try await Preview.renderMatrix("settings-pi-sign-in", size: CGSize(width: 1280, height: 2000)) {
             SettingsView(vm: workspace.vm)
         }
@@ -789,13 +790,13 @@ struct SettingsPreviewTests {
         #expect(Set(auth.accounts.keys) == ["anthropic", "openai-codex", "kimi-coding"], "each provider the file names has its accounts")
         #expect(auth.accounts["anthropic"]?.accounts.first?.usage.count == 3)
         // The fixture's readings stand in for the read: the page shows what each account saved.
-        workspace.vm.settingsSection = .models
+        workspace.vm.settingsSection = .pi
         try await Preview.renderMatrix("settings-pi-sign-in-accounts", size: CGSize(width: 1280, height: 2200)) {
             SettingsView(vm: workspace.vm)
         }
     }
 
-    @Test(arguments: ["copied", "empty", "long"], [SettingsSection.models])
+    @Test(arguments: ["copied", "empty", "long"], [SettingsSection.pi])
     func settingsCommandCredentials(state: String, section: SettingsSection) async throws {
         var survey = state == "empty" ? YourPiSurvey() : PreviewYourPi.imported
         if state != "empty" {
@@ -954,6 +955,27 @@ struct SettingsPreviewTests {
     }
 
     /// Settings ▸ Advanced with confirmations turned off by "Don't ask again", worktree's included.
+    /// Settings ▸ Harnesses (HarnessSettingsMac): a switch per harness, Kestrel turned on.
+    func settingsHarnesses() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        workspace.vm.settings.harnesses = ["kestrel": true]
+        workspace.vm.settingsSection = .kestrel
+        for signedIn in [false, true] {
+            let rows: [HostProviderStatus] = [
+                .init(id: "openai", name: "OpenAI", badge: "Subscription", auth: signedIn ? .signedIn : .notSignedIn,
+                      detail: signedIn ? "ChatGPT · alex@example.com" : nil),
+                .init(id: "gemini", name: "Google Cloud", badge: "Subscription", auth: .notSignedIn),
+                .init(id: "anthropic", name: "Anthropic", badge: "API key", auth: .apiKey, detail: "Key saved in Kestrel"),
+                .init(id: "deepseek", name: "DeepSeek", badge: "API key", auth: .environment, detail: "DEEPSEEK_API_KEY"),
+                .init(id: "kimi", name: "Kimi", badge: "API key", auth: .notSignedIn)
+            ]
+            try await Preview.render("settings-kestrel-" + (signedIn ? "signed-in" : "ready"), size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
+                SettingsView(vm: workspace.vm, kestrelPreview: rows)
+            }
+        }
+    }
+
     func settingsAdvancedSkippedConfirmations() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -1002,14 +1024,21 @@ extension SettingsSection: CustomTestStringConvertible {
 // MARK: Drill-ins and sub-pages
 
 extension SettingsPreviewTests {
-    /// The Instructions list, then its editor drill-in with the "‹ Instructions" button above the title.
-    @Test(arguments: [false, true])
-    func settingsInstructionsDrill(editing: Bool) async throws {
+    /// Each file's row and editor drill-in, with a back link to its own page.
+    @Test(arguments: [InstructionFile.agents, .appendSystem], [false, true])
+    func settingsInstructionsDrill(file: InstructionFile, editing: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .instructions
+        try workspace.server.instructions.save(file, content: Self.instructionsSample)
+        try await workspace.seed(workspace.server.state)
+        await workspace.vm.instructions.refresh()
+        let pi = file == .appendSystem
+        workspace.vm.settingsSection = pi ? .pi : .instructions
+        workspace.vm.instructions.file = file
         workspace.vm.instructions.editing = editing
-        try await Preview.renderMatrix(editing ? "settings-instructions-file" : "settings-instructions-list", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
+        let name = pi ? "settings-pi-instructions" : "settings-instructions"
+        let height = pi && !editing ? 4600 : AppLayout.settingsModalHeight
+        try await Preview.renderMatrix(name + (editing ? "-file" : "-list"), size: CGSize(width: AppLayout.settingsModalWidth, height: height)) {
             SettingsView(vm: workspace.vm)
         }
     }

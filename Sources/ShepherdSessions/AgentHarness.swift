@@ -1,0 +1,314 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+/// What a harness's launch reads, resolved by the host: the thread's model and thinking level (its own, else its
+/// space's or the host's default), and where Shepherd's things are.
+public struct AgentHarnessLaunch: Sendable {
+    /// `provider/model`, as Shepherd's catalog names it; nil when nothing names one.
+    public var model: String?
+    public var thinking: ThinkingLevel?
+    /// The user's home folder, which is no project.
+    public var userHome: String
+    /// The host's extension socket.
+    public var socketPath: String
+    /// The host’s shared AGENTS.md lives here. APPEND_SYSTEM.md is for Pi only.
+    public var instructionsDirectory: URL
+    /// Folders of skills (`<name>/SKILL.md`) and of prompt templates (`<name>.md`) the thread is offered, the earlier
+    /// overriding the later: the space's own, then Settings ▸ Skills'.
+    public var skillDirectories: [URL] = []
+    public var promptDirectories: [URL] = []
+    /// Settings ▸ Agents ▸ Threads can start threads.
+    public var threadsStartThreads = false
+    public var toolEnvironment: [String: String] = [:]
+    /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
+    /// tools are not among them.
+    public var mcp = KestrelMCP.Servers()
+    /// Trimming, compaction, the model's window and who describes pictures (`KestrelLaunch.Context`).
+    public var context = KestrelLaunch.Context()
+    /// Another harness's conversation the thread takes before it serves (`HarnessHistory.seed`): a thread that changed
+    /// harness, or one that starts here on a conversation pi had. Nil for none.
+    public var seedHistory: URL?
+
+    /// Resolve access in the host. Native tools need the same policy as Pi, but no extension scripts.
+    static func tools(for agent: Agent, settings: AgentLaunchSettings, isAutomation: Bool,
+                      driver: String? = ComputerUseExtension.driver()) -> [String: String] {
+        var env = [
+            "SHEPHERD_PANES": AgentLaunch.wantsPanes(for: agent, enabled: settings.panes) ? "1" : "0",
+            "SHEPHERD_REVIEW": AgentLaunch.wantsReview(for: agent, enabled: settings.review) ? "1" : "0",
+        ]
+        if AgentLaunch.wantsBrowser(for: agent, enabled: settings.browser) { env["SHEPHERD_EXT_BROWSER"] = "1" }
+        if AgentLaunch.wantsComputerUse(for: agent, enabled: settings.computerUse, isAutomation: isAutomation), let driver {
+            env["SHEPHERD_COMPUTER_USE"] = driver
+            env["SHEPHERD_COMPUTER_USE_HOME"] = ComputerUseExtension.home()
+        }
+        // A design's agent draws its own design (`SHEPHERD_DESIGN_ID`), as pi's design extension is given it; an ordinary thread
+        // may target designs while Settings ▸ Experiments ▸ Design tool is on.
+        if let design = agent.designID {
+            env["SHEPHERD_DESIGN_ID"] = design.rawValue
+        } else if settings.designTool && agent.coordinatorFor == nil
+            && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions) {
+            env["SHEPHERD_DESIGN_TOOLS"] = "1"
+        }
+        if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
+           !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
+        if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
+        // where a person watches, the goal controller, and a title while the thread's name is open.
+        // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't; nor does a Project's
+        // coordinator, which pi starts with its status and Project extensions only and which works through the Project's tools.
+        let sideChat = agent.sideChatOf != nil
+        let coordinator = agent.coordinatorFor != nil
+        if !isAutomation, !sideChat, !coordinator { env[AskExtension.environmentKey] = "1" }
+        env[GoalExtension.environmentKey] = sideChat || coordinator ? "" : "1"
+        // Settings ▸ Agents ▸ Load rarely used tools on demand (`KestrelDeferred`); a design's agent works from all of them.
+        if settings.deferTools, agent.designID == nil, !coordinator { env["SHEPHERD_DEFER_TOOLS"] = "1" }
+        // Settings ▸ Agents ▸ Image reading model, for when the thread switches to a model that can't view pictures.
+        if !settings.visionModel.isEmpty { env["SHEPHERD_VISION_MODELS"] = settings.visionModel }
+        env["SHEPHERD_GOALS_ENABLED"] = settings.goals && !sideChat && !coordinator ? "1" : "0"
+        if !agent.nameIsFinal, !coordinator {
+            env["SHEPHERD_NEEDS_NAME"] = "1"
+            if !settings.textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = settings.textGenerationModel }
+        }
+        // Settings ▸ Agents ▸ Subagents: the host runs this thread's helpers (`HostChildren`), as pi's children extension does a
+        // pi thread's, with the same switches and defaults. A side chat starts none, as pi's read-only one can't.
+        if agent.coordinatorFor == nil, !sideChat {
+            env[HostChildren.environmentKey] = "1"
+            env["SHEPHERD_NATIVE_CHILDREN"] = settings.nativeSubagents ? "1" : "0"
+            env["SHEPHERD_SUBAGENT_DISPLAY"] = settings.subagentDisplay ? "1" : "0"
+            env.merge(settings.childEnvironment) { $1 }
+        }
+        if let origin = agent.automationOrigin, let step = origin.loopStep {
+            env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
+        }
+        return env
+    }
+
+    public init(model: String?, thinking: ThinkingLevel?, userHome: String, socketPath: String,
+                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()) {
+        self.model = model
+        self.thinking = thinking
+        self.userHome = userHome
+        self.socketPath = socketPath
+        self.instructionsDirectory = instructionsDirectory
+    }
+}
+
+/// An agent harness other than pi that can run a thread (`SessionServer.harnesses`). Kestrel is the first.
+///
+/// The contract is the process its command starts: it serves one thread on stdin and stdout in the RPC wire pi speaks
+/// (`RPCWire`: `get_state`, `get_messages` with a millisecond `timestamp` on every message, `prompt`, `abort`, and the
+/// `agent_start` … `agent_settled` events), and reopens the same conversation when started again with the same session
+/// id. A harness that speaks another protocol plugs in as an adapter process that translates to this one.
+///
+/// What pi's extensions do for a pi thread the host does for these from the wire alone: the thread's status is the
+/// engine's runs, it wears its first message as its name, and its model and thinking level are kept in its agent record
+/// and handed to each launch.
+public protocol AgentHarness: Sendable {
+    var id: AgentEngine { get }
+    /// As the person reads it: "Kestrel".
+    var name: String { get }
+    /// One or two words under the name in Settings ▸ Harnesses: "Experimental".
+    var note: String { get }
+    /// The models it can run now, as "provider/id" in the names Shepherd's catalog uses, for the pickers. Blocking (it
+    /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none.
+    func models() -> ModelListing
+    /// Whether a new agent can start on this harness. One that can't starts on pi.
+    func runs(_ config: NewAgentConfig) -> Bool
+    /// The command that serves `agent`'s thread in `cwd`. What it throws is said in the thread as why it can't start.
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand
+    /// Throws why it can't run `model` ("provider/id"), before a thread moves to it.
+    func check(model: String) throws
+    /// Whether changing a running thread from `current` to `model` needs its engine started again (a provider it can't
+    /// change in place), which the host does as it moves a thread between harnesses.
+    func relaunches(from current: String?, to model: String) -> Bool
+    /// The conversation it keeps for `sessionID` in `cwd`, as a file of RPC messages one per line (what `get_messages`
+    /// answers), when there is one: what the host gives another harness when the thread moves there.
+    func transcript(sessionID: String, cwd: String) -> URL?
+}
+
+extension AgentHarness {
+    public func check(model: String) throws {}
+    public func relaunches(from current: String?, to model: String) -> Bool { false }
+    public func transcript(sessionID: String, cwd: String) -> URL? { nil }
+}
+
+public enum AgentHarnessLaunchLine {
+    /// A line that starts nothing and says why, so the thread keeps its place with the reason
+    /// (`NativeStartProblem.Kind.exited`, whose lines are the reason).
+    public static func refused(_ reason: String) -> PiLaunch.Line {
+        PiLaunch.Line(script: "print -r -u2 -- \(PiLaunch.quoted(reason)); exit \(PiLaunch.refusedExitCode)")
+    }
+}
+
+/// Kestrel as a harness (`KestrelLaunch`).
+public struct KestrelHarness: AgentHarness {
+    public var engine: KestrelEngine
+
+    public init(_ engine: KestrelEngine = .app) { self.engine = engine }
+
+    public var id: AgentEngine { .kestrel }
+    public var name: String { "Kestrel" }
+    public var note: String { KestrelEngine.version }
+
+    /// What Kestrel's own `--list-models` prints: the models of each provider signed in or keyed on this Mac.
+    public func models() -> ModelListing {
+        struct Listed: Decodable {
+            struct Model: Decodable {
+                var provider: String
+                var id: String
+                var reasoning: Bool?
+                var thinkingLevels: [String]?
+                var images: Bool?
+                var contextWindow: Int?
+                var serviceTiers: [String]?
+            }
+            var models: [Model]
+        }
+        let process = Process(), output = Pipe()
+        let command = engine.command
+        process.executableURL = URL(fileURLWithPath: command[0])
+        process.arguments = Array(command.dropFirst()) + ["--list-models"]
+        process.environment = ProcessInfo.processInfo.environment.merging(engine.environment) { $1 }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return ModelListing(models: [], defaultModel: nil) }
+        // It may ask a provider for its list: one that never answers is stopped, and offers nothing this time.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        // Read to the end before waiting: a list longer than the pipe's buffer would otherwise never finish.
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard let listed = try? JSONDecoder().decode(Listed.self, from: data) else { return ModelListing(models: [], defaultModel: nil) }
+        // Kestrel's provider, as the catalog names it.
+        let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
+        var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
+        var tiers: [String: [String]] = [:]
+        for model in listed.models {
+            let id = (names[model.provider] ?? model.provider) + "/" + model.id
+            ids.append(id)
+            if model.reasoning == false { plain.append(id) } else if let offered = model.thinkingLevels, !offered.isEmpty { levels[id] = ["off"] + offered }
+            if model.images == false { blind.append(id) }
+            if let offered = model.serviceTiers?.filter({ ServiceTier(rawValue: $0) != nil }), offered.count > 1 { tiers[id] = offered }
+            if let window = model.contextWindow { contexts[id] = window >= 1_000_000 ? "\(window / 1_000_000)M" : "\(window / 1000)K" }
+        }
+        return ModelListing(models: ids, defaultModel: ids.first, withoutThinking: plain, thinkingLevels: levels.isEmpty ? nil : levels,
+                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind)
+    }
+    public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
+
+    public func check(model: String) throws { _ = try KestrelLaunch.model(model, endpointProviders: engine.endpointProviders) }
+
+    /// Kestrel changes a model in place, but not its provider.
+    public func relaunches(from current: String?, to model: String) -> Bool {
+        let endpoints = engine.endpointProviders
+        guard let next = try? KestrelLaunch.model(model, endpointProviders: endpoints) else { return false }
+        guard let current, let now = try? KestrelLaunch.model(current, endpointProviders: endpoints) else { return true }
+        return now.provider != next.provider || now.label != next.label
+    }
+
+    public func transcript(sessionID: String, cwd: String) -> URL? {
+        let url = engine.sessionFile(sessionID: sessionID, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+        try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: launch.model, thinking: launch.thinking,
+                                  instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
+                                  socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
+                                  promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads,
+                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp, context: launch.context,
+                                  seedHistory: launch.seedHistory)
+    }
+}
+
+/// Which harnesses are on and what they offer New thread, read off the server queue (`SessionServer.offeredModels`).
+final class HarnessOffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var switched: [String: Bool] = [:]
+    private var generation = 0
+    private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
+    let runtimes: HarnessRuntimeStore?
+
+    init(pi: PiSetup) {
+        #if SHEPHERD_MANAGED_ENGINES
+        runtimes = pi.engine.managedRoot.map(HarnessRuntimeStore.init(root:))
+        #else
+        runtimes = nil
+        #endif
+    }
+
+    /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
+    func isOn(_ engine: AgentEngine) -> Bool {
+        if let runtimes, runtimes.active(engine.rawValue) == nil { return false }
+        return lock.withLock { switched[engine.rawValue] ?? (runtimes != nil || engine == .pi) }
+    }
+
+    func set(_ switched: [String: Bool]) -> Bool {
+        lock.withLock {
+            guard self.switched != switched else { return false }
+            self.switched = switched
+            return true
+        }
+    }
+
+    func invalidate(_ id: AgentEngine) {
+        lock.withLock {
+            generation += 1
+            cache[id] = nil
+        }
+    }
+
+    /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
+    func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
+        // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
+        let runtime = runtimes?.active(harness.id.rawValue)
+        if runtimes != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
+        let (cached, request) = lock.withLock { (cache[harness.id], generation) }
+        if let cached, cached.runtime == runtime, now.timeIntervalSince(cached.at) < 60 { return cached.listing }
+        let listing = harness.models()
+        lock.withLock { if generation == request { cache[harness.id] = (runtime, now, listing) } }
+        return listing
+    }
+}
+
+extension ModelListing {
+    /// Offers New thread another harness's models after the ones it has, each led by the harness's id
+    /// (`AgentEngine.qualified`), with what the pickers show of them.
+    mutating func add(_ other: ModelListing, of engine: AgentEngine) {
+        func ids(_ list: [String]?) -> [String] { (list ?? []).map(engine.qualified) }
+        func merged<Value>(_ mine: [String: Value]?, _ theirs: [String: Value]?) -> [String: Value]? {
+            var all = mine ?? [:]
+            for (id, value) in theirs ?? [:] { all[engine.qualified(id)] = value }
+            return all.isEmpty ? nil : all
+        }
+        newThreadModels = (newThreadModels ?? []) + ids(other.models)
+        // nil is "the host does not say", which keeps every control: only add to what is said.
+        if let plain = other.withoutThinking, !plain.isEmpty { withoutThinking = (withoutThinking ?? []) + ids(plain) }
+        if let blind = other.withoutImages, !blind.isEmpty, withoutImages != nil { withoutImages = (withoutImages ?? []) + ids(blind) }
+        thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
+        serviceTiers = merged(serviceTiers, other.serviceTiers)
+        contexts = merged(contexts, other.contexts)
+    }
+}
+
+public enum AgentHarnesses {
+    /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
+    public static let footnote = "Turning one off hides its models. Threads already on it keep working, "
+        + "and any thread can switch harness from its model picker."
+
+    /// pi's own row in Settings ▸ Harnesses.
+    public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)
+
+    /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
+    public static func rows(_ harnesses: [any AgentHarness] = [KestrelHarness()], switched: [String: Bool]) -> [HostSettings.Harness] {
+        let offer = HarnessOffer(pi: .app)
+        _ = offer.set(switched)
+        var rows = [pi]
+        rows[0].on = offer.isOn(.pi)
+        rows += harnesses.sorted { $0.name < $1.name }.map {
+            HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: offer.isOn($0.id))
+        }
+        return rows
+    }
+}

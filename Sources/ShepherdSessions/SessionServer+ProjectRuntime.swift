@@ -241,6 +241,13 @@ extension SessionServer {
         let pinned = briefItem
         let acceptedImages = inputRefs
         let acceptedSpace = approvedSpace
+        // Asking a harness for its catalog may start a process; never do it in the admission transaction.
+        let listing: ModelListing
+        switch request {
+        case .assign(_, _, _, _, _, let model, _, let images), .followUp(_, _, _, let model, _, let images):
+            listing = model != nil || images?.isEmpty == false ? projectModelListing() : .init(models: [], defaultModel: nil)
+        default: listing = .init(models: [], defaultModel: nil)
+        }
         let project: Project
         do { project = try await updateRuntimeProject(id, expectedRevision: fence, expectedEpoch: epoch, revalidate: admission) { p in
             try admission()
@@ -286,8 +293,8 @@ extension SessionServer {
                 }
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
-                                       model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
-                task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
+                                       model: try self.projectTaskModel(model, listing: listing), thinking: try Self.projectTaskThinking(thinking))
+                task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model, listing: listing)
                 guard p.brief.isEmpty || Project.briefBlock(p.brief).utf8.count + prompt.utf8.count <= RPCThreadState.textLimit else {
                     throw LogicalProjectsError("invalid_project", "The prompt plus the Project brief exceeds 16 KiB. Shorten the prompt or unpin something.")
                 }
@@ -305,10 +312,10 @@ extension SessionServer {
                 p.tasks[i].operationID = op; p.tasks[i].nativeDeliveryID = nil; p.tasks[i].childScopeEpoch = nil
                 p.tasks[i].prompt = text; p.tasks[i].phase = .queued; p.tasks[i].revision += 1
                 // A follow-up keeps the task's earlier choice unless the coordinator names a new one.
-                if let model { p.tasks[i].model = try self.projectTaskModel(model) }
+                if let model { p.tasks[i].model = try self.projectTaskModel(model, listing: listing) }
                 if let thinking { p.tasks[i].thinking = try Self.projectTaskThinking(thinking) }
                 // Each activation carries only what this call attached; the earlier ones stay in its activation record.
-                p.tasks[i].attachments = try self.projectAttachments(p, ids: attachments, host: p.tasks[i].destination, model: p.tasks[i].model)
+                p.tasks[i].attachments = try self.projectAttachments(p, ids: attachments, host: p.tasks[i].destination, model: p.tasks[i].model, listing: listing)
                 p.tasks[i].settledAt = nil; p.tasks[i].error = nil; p.tasks[i].question = nil; p.tasks[i].pendingAnswer = nil; p.tasks[i].personAnswers = nil
             case .resolve(let task, let op):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
@@ -920,7 +927,7 @@ extension SessionServer {
         if p.messages.contains(where: { $0.phase == .queued }) {
             if let coordinator = p.coordinatorAgentID, state.agents.contains(where: { $0.id == coordinator }) {
                 try await enqueue {
-                    guard self.activeProject(id) != nil else { return }
+                    guard self.activeProject(id) != nil, self.harnessSwitches[coordinator] == nil else { return }
                     if let thread = self.rpcThread(forAgent: coordinator), thread.session.isAlive, thread.isServable, !thread.piBusy,
                        self.projectPromptInFlight[coordinator] == nil, !p.messages.contains(where: { $0.phase == .delivering }),
                        let message = p.messages.first(where: { $0.phase == .queued }) { self.sendProjectMessage(projectID: id, agentID: coordinator, message: message, thread: thread) }
@@ -1043,7 +1050,7 @@ extension SessionServer {
     }
 
     func projectRuntimeReady(agentID: AgentID?) {
-        guard projectsEnabled, let agentID else { return }
+        guard projectsEnabled, let agentID, harnessSwitches[agentID] == nil else { return }
         for p in store.state.projects where !p.paused && projectRunStarts[p.id] != nil {
             if p.coordinatorAgentID == agentID { pumpProject(p.id); return }
             guard let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.phase == .reserved && $0.executionAssignment == nil }),
@@ -1100,7 +1107,7 @@ extension SessionServer {
                     }
                 }
                 let send: ([NativeImage]) -> Void = { images in
-                    self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
+                    self.dispatchProjectInput(projectID: p.id, agentID: agentID, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
                         request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
                                        text: brief + task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
                 }
@@ -1186,7 +1193,7 @@ extension SessionServer {
                 if let input = Self.projectInput(message, decision: current.decisions.first { $0.id == message.decisionID }) {
                     thread.markProjectInput(delivery, input)
                 }
-                self.dispatchProjectInput(projectID: projectID, thread: thread, model: current.settings.conversationModel,
+                self.dispatchProjectInput(projectID: projectID, agentID: agentID, thread: thread, model: current.settings.conversationModel,
                     thinking: current.settings.conversationThinking,
                     request: .send(expectedSessionID: session, generation: generation, operationID: delivery,
                                    text: message.text, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
@@ -1202,7 +1209,7 @@ extension SessionServer {
     }
 
     /// Model preferences apply to the next admitted native turn, never to an extra provider call.
-    func dispatchProjectInput(projectID: ProjectID, thread: RPCThreadState, model: String?, thinking: String? = nil, request: NativeThreadRequest,
+    func dispatchProjectInput(projectID: ProjectID, agentID: AgentID, thread: RPCThreadState, model: String?, thinking: String? = nil, request: NativeThreadRequest,
                               completion: @escaping (NativeThreadResult) -> Void) {
         let send = {
             guard self.projectsEnabled, self.store.state.projects.first(where: { $0.id == projectID })?.paused == false,
@@ -1231,8 +1238,21 @@ extension SessionServer {
                 }
             } else { send() }
         }
-        if let model, model != thread.model, let session = thread.piSessionID {
-            thread.handle(.setModel(expectedSessionID: session, generation: thread.generation, operationID: UUID(), model: model)) { result in
+        guard let model, let session = thread.piSessionID else { withThinking(); return }
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), rpcThread(forAgent: agentID) === thread else {
+            completion(.failure(code: "send_cancelled", message: "Project thread changed before dispatch.")); return
+        }
+        // Project choices use the launch catalog (bare means Pi), whereas a native bare pick means this harness.
+        let picked = AgentEngine.parse(model)
+        let change = NativeThreadRequest.setModel(expectedSessionID: session, generation: thread.generation,
+            operationID: UUID(), model: picked.engine.rawValue + ":" + picked.model)
+        guard let local = routeHarnessChange(change, agent: agent, projectReplay: true, reply: { result in
+            // A replacement has a new generation. Re-admit this unsent input with fresh fences and origin marks.
+            if case .accepted = result { completion(.failure(code: "send_cancelled", message: "Project thread changed harness.")) }
+            else { configurationFailed(result) }
+        }) else { return }
+        if picked.model != thread.model {
+            thread.handle(local) { result in
                 if case .accepted = result { withThinking() } else { configurationFailed(result) }
             }
         } else { withThinking() }

@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 
-/// The stores Settings ▸ MCP, Subagents, Sign-in and Tools ▸ Extensions read and change, served to remote clients
+/// The stores Settings ▸ MCP, Subagents, Sign-in and Pi ▸ Extensions read and change, served to remote clients
 /// (`RemoteRequest.hostInventory` and `.hostConfig`) by the app or by the headless host.
 @MainActor
 struct HostStores {
@@ -15,12 +15,18 @@ struct HostStores {
     let piAuth: PiAuthStore
     let yourPi: YourPiModel
     let remoteSignIns: RemoteSignIns
+    var kestrel = KestrelAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
 
     /// Installs both handlers on `server`. Secrets a client sends go to the Keychain or pi's
     /// auth.json and are never in a reply or a log.
     func serve(on server: SessionServer) {
+        // Kestrel's models follow its accounts, and so does every app's Settings ▸ Kestrel.
+        kestrel.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.kestrel)
+            server?.settingsChanged(.harnessAccounts)
+        }
         server.onRemoteHostInventory = { request, completion in
             Task { @MainActor in
                 do { completion(.success(try await hostInventory(request))) }
@@ -44,15 +50,24 @@ struct HostStores {
         let rotation = LimitRotation(server: server, piAuth: piAuth) { [weak server] agentID, line in
             server?.noticeToLocalApps(agentID: agentID, message: line)
         }
-        server.onAgentProviderError = { agentID, provider, message in
+        server.onAgentProviderError = { [weak server] agentID, provider, message in
+            guard server?.state.agents.first(where: { $0.id == agentID })?.runsOnPi != false else { return }
             MainActor.assumeIsolated { rotation.providerError(agentID, provider: provider, message: message) }
         }
         let status = server.onAgentStatus
+        let kestrel = kestrel
         server.onAgentStatus = { [weak server] id, agentStatus, failure in
             status?(id, agentStatus, failure)
             guard let message = failure?.message else { return }
-            let model = server?.state.agents.first { $0.id == id }?.model
+            let agent = server?.state.agents.first { $0.id == id }
+            let model = agent?.model
             let provider = model.flatMap { m in m.firstIndex(of: "/").flatMap { $0 == m.startIndex ? nil : String(m[..<$0]) } }
+            // Each harness's sign-in page hears of its own threads' refused sign-ins: Settings ▸ Kestrel of a Kestrel thread's.
+            if agent?.engine == .kestrel {
+                MainActor.assumeIsolated { kestrel.noteTurnError(message, provider: provider.map(KestrelLaunch.kestrelProvider)) }
+                return
+            }
+            guard agent?.runsOnPi != false else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }
@@ -74,6 +89,9 @@ struct HostStores {
             let store = subagentDefinitions.store
             let opened = try await Task.detached(priority: .userInitiated) { try store.open(file) }.value
             return .subagent(HostSubagentProfileText(file: opened.file, text: opened.text, fingerprint: opened.fingerprint))
+        case .harnessAccounts(let harness):
+            guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
+            return .providers(await kestrel.inventory())
         case .providers:
             return .providers(await hostProviders())
         case .extensions:
@@ -81,7 +99,7 @@ struct HostStores {
         }
     }
 
-    /// Settings ▸ Tools ▸ Extensions' rows, read afresh, as a client sees them.
+    /// Settings ▸ Pi ▸ Extensions' rows, read afresh, as a client sees them.
     func hostExtensions() async -> [HostExtension] {
         await yourPi.refresh()
         await piAuth.refreshProviders()

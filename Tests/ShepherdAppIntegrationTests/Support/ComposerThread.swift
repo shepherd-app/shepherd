@@ -1,4 +1,5 @@
 import AppKit
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
@@ -30,12 +31,14 @@ final class ComposerThread {
     /// `focused` gives the thread the keyboard, so its field takes it as the app's does.
     /// `slashLogin` gives it a Mac agent's /login and /logout, which read the draft's first word.
     /// `speed` puts the thread on a model that offers a service tier, so its popover has a Speed
-    /// control. The host applies a speed, a level and a model as the real one does (`requests`).
+    /// control. `harnessListing` is the host's listing with every harness's models, which the thread's picker offers.
+    /// The host applies a speed, a level and a model as the real one does (`requests`).
     init(messages: Int = 40, size: CGSize = CGSize(width: 900, height: 600), models: [PiModelCatalog.Entry] = ModelCatalogFixture.entries,
          commands: [NativeCommand] = ModelCatalogFixture.commands, dialogs: [NativeThreadDialog] = [], dark: Bool = false,
          focused: Bool = false, animated: Bool = true, speed: Bool = false, fast: Bool = false, model: String = "anthropic/claude-opus-4-5",
          thinkingLevels: [String]? = nil, designReferences: DesignReferenceChips? = nil, running: Bool = false, images: Bool = false,
-         slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil) {
+         slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil, harnessListing: ModelListing? = nil,
+         harness: AgentEngine = .pi) {
         self.size = size
         snapshot = Self.snapshot(messages: messages, commands: commands, dialogs: dialogs, model: speed ? "openai/gpt-6-luna" : model, speed: speed)
         if images { snapshot.supportedActions.append("sendImages") }
@@ -73,6 +76,9 @@ final class ComposerThread {
                 .environment(\.threadCommands, commands)
                 .environment(\.composerModelDefaults, modelDefaults)
                 .environment(\.designReferences, designReferences)
+                // The host's every harness, where the thread may switch (`harnessListing`).
+                .environment(\.threadHarness, harness)
+                .environment(\.threadModelListing, harnessListing.map { listing in { listing } })
                 // Without motion, a change's first frame is all of its work.
                 .transaction { if !animated { $0.disablesAnimations = true } })
         }

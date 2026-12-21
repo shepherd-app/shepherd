@@ -51,7 +51,7 @@ enum ThreadCommand: String, CaseIterable, Identifiable {
 }
 
 /// The agent menu's actions beyond rename, review and delete (SHComposer › Menus): Fork
-/// Here, Copy Transcript and Open in Finder, for This Mac's agents, read from pi's session file.
+/// Here, Copy Transcript and Open in Finder, for This Mac's agents, read from their harness's session files.
 @MainActor
 extension ShepherdViewModel {
     func perform(_ command: ThreadCommand, on id: AgentID) {
@@ -70,21 +70,28 @@ extension ShepherdViewModel {
         return (agent.effectivePiSessionID, AgentLaunch.resolvedCwd(agentCwd(agent)), agent)
     }
 
-    /// Fork Thread: the whole conversation so far, copied into a new pi session, becomes a new
-    /// agent beside this one ("<name> (fork)", named again by the namer from its next turn). A
-    /// failure says why and creates nothing.
+    /// Fork Thread: the whole conversation so far, copied into a new session of the thread's harness (pi's, or Kestrel's by
+    /// its own `--copy-session`), becomes a new agent beside this one on the same harness ("<name> (fork)", named again by the
+    /// namer from its next turn). A failure says why and creates nothing.
     func forkAgent(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
         Task {
             do {
                 let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
+                let kestrel = source.agent.engine == .kestrel
                 let forked = try await Task.detached(priority: .userInitiated) {
+                    if kestrel {
+                        guard let forked = try KestrelSessionFile.fork(engine: .app, sessionID: sessionID, cwd: cwd) else {
+                            throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
+                        }
+                        return forked
+                    }
                     guard let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root) else {
                         throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
                     }
                     return try PiSessionFile.fork(sessionFile: file.path, cwd: cwd, sessionsRoot: root)
                 }.value
-                var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.model,
+                var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.modelContinuing(fallback: nil),
                                             thinking: source.agent.thinkingLevel ?? settings.defaultThinking, initialPrompt: nil)
                 config.initialName = Self.forkName(source.agent.name)
                 config.piSessionID = forked
@@ -161,8 +168,10 @@ extension ShepherdViewModel {
         guard let source = sessionSource(id) else { return }
         Task {
             let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
+            let kestrel = source.agent.engine == .kestrel
             let text = await Task.detached(priority: .userInitiated) {
-                PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
+                kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
+                    : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
             }.value
             guard let text else {
                 remoteActionError = "“\(source.agent.name)” has no transcript yet. Nothing was copied."

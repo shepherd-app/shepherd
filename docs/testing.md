@@ -100,6 +100,33 @@ applicable `scripts/validate.py --case` gates. Expand to a whole tier (`--filter
 `--filter IntegrationTests`) when needed. The [CI planner](#ci) picks the tier.
 Opt-in suites such as previews stay gated.
 
+## Harness tests
+
+`HarnessSwitchTests` covers thread handoff and failed starts; `HarnessPeerTests` covers messaging
+between harnesses. For conversation transfer and mid-run switches with real Pi, use the opt-in suite:
+
+```bash
+SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests HarnessSwitchEngineTests
+```
+
+`HarnessCatalogTests` and `HarnessInstallerTests` cover catalog validation and runtime installation
+without a managed app. `ManagedKestrelTests` compiles only with `SHEPHERD_MANAGED_ENGINES=1`.
+For [private managed Dev](build-and-run.md) rollback tests, `python3 scripts/private_catalog.py
+--kestrel /path/to/ShepherdKestrelRuntime` packages staged Pi and a standalone Kestrel helper.
+It serves a signed loopback catalog. In an isolated test session, `SHEPHERD_TEST_CATALOG` takes
+the printed URL and `SHEPHERD_TEST_CATALOG_KEY` the base64-encoded contents of the printed
+public key file. Both versions reuse each harness's binary: this tests version selection, not
+compatibility between upstream releases. To run the archive smoke test without opening the app,
+keep the server running and pass its URL and the **path** of the public key (not the base64 value):
+
+```bash
+SHEPHERD_MANAGED_ENGINES=1 SHEPHERD_TEST_CATALOG="$url" SHEPHERD_TEST_PUBLIC_KEY="$key_path" \
+  python3 scripts/check.py ShepherdSessionsIntegrationTests ManagedCatalogSmokeTests --verbose
+```
+
+Verify `eachRuntimeCanRunAloneAcrossAnUpdate` ran rather than skipped. The test starts each
+installed runtime with a scratch home; it does not sign in or contact a model provider.
+
 ## Simulator renders
 
 `bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> --set <dir> -o <dir> <screen>...`
@@ -165,8 +192,9 @@ extension's output, a formatter), not strings copied from a design.
 **Process-wide state is set once, never by a test.** No `setenv`, `unsetenv`, `signal`, `chdir`
 or `umask`. `Tests/ShepherdTestIsolation` (linked through `ShepherdTestKit`) points the support
 directory, Shepherd's pi home, a decoy standalone pi home (`SHEPHERD_YOUR_PI`, which Shepherd
-never reads), `ZDOTDIR` and git's global config at a scratch root
-before any test runs, puts stand-ins for `gh` and `pi` that refuse to run first on `PATH`, and sets
+never reads), `HOME`, the hooks home (`SHEPHERD_HOOKS_HOME`), `ZDOTDIR` and git's global config at a
+scratch root before any test runs, so no pi, Kestrel, node or hook a test starts reads the user's
+`~/.claude`, `~/.codex` or `~/.pi` (`Tests/Extensions/hermetic-env.mjs` does the same for the Node tests), puts stand-ins for `gh` and `pi` that refuse to run first on `PATH`, and sets
 `SHEPHERD_PI_ENGINE` to a stub that refuses until a test installs over it. A target depends on
 `ShepherdTestKit` whenever the code it tests can reach the support directory, pi's directory,
 `UserDefaults`, the drop directory or a shell. Otherwise pass state in (`PiSetup`,

@@ -158,8 +158,11 @@ public struct NewThreadDefaults: Equatable, Sendable {
     public private(set) var ready = false
     public var model = ""
     public var thinking: ThinkingLevel = .medium
+    /// The speed the thread starts at, where its model offers a raised tier (`ModelListing.offeredServiceTiers`).
+    public var serviceTier: ServiceTier = .standard
     public var modelEdited = false
     public var thinkingEdited = false
+    public var speedEdited = false
 
     public init() {}
 
@@ -170,15 +173,17 @@ public struct NewThreadDefaults: Equatable, Sendable {
         self.hostID = hostID
         if !sameTarget || !modelEdited { model = ""; modelEdited = false }
         if !sameTarget || !thinkingEdited { thinking = .medium; thinkingEdited = false }
+        if !sameTarget || !speedEdited { serviceTier = .standard; speedEdited = false }
         loading = true
         ready = false
         return requestID
     }
 
-    public mutating func apply(requestID: UUID, model: String?, thinking: ThinkingLevel) {
+    public mutating func apply(requestID: UUID, model: String?, thinking: ThinkingLevel, serviceTier: ServiceTier? = nil) {
         guard self.requestID == requestID else { return }
         if !modelEdited { self.model = model ?? "" }
         if !thinkingEdited { self.thinking = thinking }
+        if !speedEdited { self.serviceTier = serviceTier ?? .standard }
         loading = false
         ready = true
     }
@@ -197,6 +202,11 @@ public struct NewThreadDefaults: Equatable, Sendable {
     public mutating func edit(thinking: ThinkingLevel) {
         self.thinking = thinking
         thinkingEdited = true
+    }
+
+    public mutating func edit(serviceTier: ServiceTier) {
+        self.serviceTier = serviceTier
+        speedEdited = true
     }
 }
 
@@ -274,6 +284,8 @@ public struct NewThreadDraft: Equatable, Sendable {
     public var pendingImports: Int = 0
     /// No space chosen: the thread works in a folder of its own on the host, never a worktree.
     public var noSpace = false
+    /// The model offers a raised tier and the host takes a new thread's speed: Speed shows, and the creation carries it.
+    public var speedOffered = false
 
     public init(prompt: String, host: NewThreadHostInput?, space: Space?, defaults: NewThreadDefaults, worktree: Bool,
                 branch: String, base: NewThreadBase, attachments: Int = 0, starting: Bool = false) {
@@ -354,6 +366,8 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var worktreeFetchFirst: Bool?
     /// Kept for source compatibility. Creation now always carries the opening prompt.
     public var firstSend: String?
+    /// The speed it starts at; nil leaves the host's (a host before `createAgentServiceTierCapability`, or a model with no raised tier).
+    public var serviceTier: ServiceTier? = nil
 }
 
 public enum NewThreadRules {
@@ -397,7 +411,8 @@ public enum NewThreadRules {
             worktreeBranch: worktree ? draft.branch.trimmingCharacters(in: .whitespaces) : nil,
             worktreeBase: worktree ? draft.base.base : nil,
             worktreeFetchFirst: worktree ? draft.base.fetchFirst : nil,
-            firstSend: nil
+            firstSend: nil,
+            serviceTier: draft.speedOffered ? draft.defaults.serviceTier : nil
         )
     }
 
@@ -542,5 +557,43 @@ public enum NewThreadFolders {
     /// A folder inside `path`.
     public static func child(_ name: String, of path: String) -> String {
         path.hasSuffix("/") ? path + name : path + "/" + name
+    }
+}
+
+/// The model New thread last started a thread with on a host, kept on this device. Only where the host offers another
+/// harness's models (`ModelListing.newThreadModels`): there a new thread opens on the model, and so the harness, the
+/// last one used, since the host's default names one of pi's. A host with pi alone opens on its default, as ever.
+public enum LastNewThreadModel {
+    static func key(_ host: UUID?) -> String { "shepherd.newThread.lastModel." + (host?.uuidString ?? "local") }
+
+    static func recentKey(_ host: UUID?) -> String { "shepherd.newThread.recentModels." + (host?.uuidString ?? "local") }
+
+    /// How many the picker's Recent keeps.
+    public static let recentLimit = 4
+
+    public static func setOpening(_ model: String, host: UUID?, defaults: UserDefaults = .standard) {
+        if model.isEmpty { defaults.removeObject(forKey: key(host)) }
+        else { defaults.set(model, forKey: key(host)) }
+    }
+
+    public static func record(_ model: String, host: UUID?, defaults: UserDefaults = .standard) {
+        guard !model.isEmpty else { return }
+        setOpening(model, host: host, defaults: defaults)
+        let recent = [model] + recent(host: host, defaults: defaults).filter { $0 != model }
+        defaults.set(Array(recent.prefix(recentLimit)), forKey: recentKey(host))
+    }
+
+    /// The models new threads there started with, newest first, on any harness (a touch picker's Recent).
+    public static func recent(host: UUID?, defaults: UserDefaults = .standard) -> [String] {
+        defaults.stringArray(forKey: recentKey(host)) ?? []
+    }
+
+    /// The model the page opens on in place of `current` (the host's default), or nil to keep it: the last one a thread
+    /// there started with while the host still offers it, else the offer's own default when it lacks `current`.
+    public static func opening(_ listing: ModelListing, host: UUID?, current: String, defaults: UserDefaults = .standard) -> String? {
+        guard listing.newThreadModels != nil else { return nil }
+        let offered = listing.forNewThreads
+        if let last = defaults.string(forKey: key(host)), offered.models.contains(last) { return last == current ? nil : last }
+        return offered.models.contains(current) ? nil : offered.defaultModel
     }
 }

@@ -9,8 +9,8 @@ import ShepherdUI
 
 struct HooksSettings: View {
     @Bindable var model: HooksModel
-
-    static let explanation = "Commands that run at set points in a thread, in the format Claude Code and Codex use. Shepherd also reads the hooks you already have there. Every hook that matches runs."
+    /// Settings ▸ Harnesses' rows: the page notes a harness that is on and runs no hooks yet.
+    var harnesses: [HostSettings.Harness] = []
 
     var body: some View {
         // Read on showing; nothing here repeats.
@@ -18,7 +18,7 @@ struct HooksSettings: View {
     }
 
     private var page: some View {
-        SettingsPage(title: "Hooks") {
+        SettingsPage(title: "Hooks", gap: HarnessSupport.note(.hooks, among: harnesses)) {
             if let problem = model.snapshot?.settingsProblem ?? model.problem {
                 SettingsGroup(title: "") { SettingsRow(title: "", problem: problem) { EmptyView() } }
             }
@@ -34,7 +34,7 @@ struct HooksSettings: View {
                         }
                     }
                     if model.groups.isEmpty {
-                        SettingsRow(title: "No hooks yet", subtitle: "Add one, or ask an agent to propose one") { EmptyView() }
+                        SettingsRow(title: "No hooks yet") { EmptyView() }
                     }
                     ForEach(model.groups) { group in
                         ForEach(group.rows) { row in
@@ -55,16 +55,16 @@ struct HooksSettings: View {
                         }
                     }
                 }
-                SettingsGroup(title: "Also read from", footnote: "Hooks from every file run together; a space’s hooks add to yours.") {
-                    SettingsRow(title: "Claude Code", subtitle: "~/.claude/settings.json and each space’s .claude/") {
-                        SettingsSwitch(label: "Read hooks from Claude Code", isOn: Binding(get: { model.readers.claude }, set: { model.setReader(.claude, $0) }))
+                SettingsGroup(title: "Also read from", footnote: "All matching hooks run, including those in the space.") {
+                    SettingsRow(title: ".claude/settings.json", subtitle: "Home folder and each space, plus .claude/settings.local.json in spaces") {
+                        SettingsSwitch(label: "Read hooks from .claude/settings.json", isOn: Binding(get: { model.readers.claude }, set: { model.setReader(.claude, $0) }))
                     }
-                    SettingsRow(title: "Codex", subtitle: "~/.codex/hooks.json and each space’s .codex/") {
-                        SettingsSwitch(label: "Read hooks from Codex", isOn: Binding(get: { model.readers.codex }, set: { model.setReader(.codex, $0) }))
+                    SettingsRow(title: ".codex/hooks.json", subtitle: "Home folder and each space, including .codex/config.toml") {
+                        SettingsSwitch(label: "Read hooks from .codex/hooks.json and .codex/config.toml", isOn: Binding(get: { model.readers.codex }, set: { model.setReader(.codex, $0) }))
                     }
                     ForEach(model.sections) { section in
                         ForEach(section.files) { file in
-                            SettingsRow(title: file.shownPath, subtitle: [file.format, file.count, file.state].joined(separator: " · "),
+                            SettingsRow(title: file.shownPath, subtitle: [file.count, file.state].joined(separator: " · "),
                                         dot: file.tone == .ok ? .on : file.tone == .failed ? .bad : .off) {
                                 if let action = file.action {
                                     Button(HookFileRowView.title(action)) { model.act(action, on: file, root: section.root) }
@@ -245,9 +245,9 @@ struct HookSourcesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
             SHGroupCard(radius: SHCardRowMetrics.settingsCardRadius) {
-                HookReaderRow(title: "Read hooks from Claude Code", paths: "~/.claude/settings.json and each space’s .claude/settings.json",
+                HookReaderRow(title: ".claude/settings.json", paths: "Home folder and each space, plus .claude/settings.local.json in spaces",
                               isOn: Binding(get: { model.readers.claude }, set: { model.setReader(.claude, $0) }))
-                HookReaderRow(title: "Read hooks from Codex", paths: "~/.codex/hooks.json, ~/.codex/config.toml and each space’s .codex/",
+                HookReaderRow(title: ".codex/hooks.json", paths: "Home folder and each space, including .codex/config.toml",
                               isOn: Binding(get: { model.readers.codex }, set: { model.setReader(.codex, $0) }))
             }
             ForEach(model.sections) { section in
@@ -269,7 +269,7 @@ struct HookSourcesView: View {
                     }
                 }
             }
-            Text("Hooks from every file run together: a space’s hooks add to yours, they never replace them. Pi extensions that handle tool calls run as extensions, not hooks; switch those in Extensions.")
+            Text("All matching hooks run, including those in the space.")
                 .shText(size: SHTextStyle.caption.size, lineHeight: AppLayout.settingsFootnoteLineHeight)
                 .foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
         }
@@ -304,7 +304,7 @@ struct HookFileRowView: View {
         HStack(spacing: SH.Space.l) {
             Text(row.shownPath).font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading).help(row.path)
-            Text(row.format).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).frame(width: AppLayout.hooksFormatWidth, alignment: .leading)
+            Text((row.path as NSString).pathExtension.uppercased()).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).frame(width: AppLayout.hooksFormatWidth, alignment: .leading)
             Text(row.count).font(.sh(.mono)).foregroundStyle(Color.sh.textSecondary).frame(width: AppLayout.hooksCountWidth, alignment: .leading)
             HStack(spacing: SH.Space.s) {
                 Circle().fill(Self.color(row.tone)).frame(width: AppLayout.hooksDotSize, height: AppLayout.hooksDotSize)
@@ -361,7 +361,7 @@ struct HooksSpacePage: View {
                     ForEach(space.files) { file in
                         VStack(alignment: .leading, spacing: SH.Space.xxs) {
                             Text(file.shownPath).font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-                            Text(file.format + " · " + (file.state == "Loaded" ? file.count : file.state))
+                            Text(file.state == "Loaded" ? file.count : file.state)
                                 .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
                             if let action = file.action {
                                 Button(HookFileRowView.title(action)) { model.act(action, on: file, root: root) }.buttonStyle(.shLink)
@@ -387,7 +387,7 @@ struct HooksSpacePage: View {
                 HStack(spacing: SH.Space.xs) {
                     Text(space.macCount == 1 ? "1 hook on this Mac also runs in this space." : "\(space.macCount) hooks on this Mac also run in this space.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    Button("See them in Settings › Hooks", action: openSettings).buttonStyle(.shLink(font: .sh(.caption)))
+                    Button("Settings › Hooks", action: openSettings).buttonStyle(.shLink(font: .sh(.caption)))
                 }
             }
         }

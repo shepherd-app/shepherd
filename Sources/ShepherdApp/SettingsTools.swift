@@ -2,53 +2,45 @@ import SwiftUI
 import ShepherdCore
 import ShepherdUI
 
-/// Settings ▸ Tools: the MCP servers every agent can use, the extensions Shepherd bundles, and a way
-/// into the slash commands.
+/// Settings ▸ Tools (SplitTools): what Shepherd gives every agent, whatever its harness. The MCP servers, how the
+/// agent uses them, and Shepherd's own tools. Pi's extensions and its / menu are on Settings ▸ Pi.
 struct ToolsSettings: View {
     var vm: ShepherdViewModel
     var store: MCPStore
     @Bindable var settings: AppSettings
-    /// Opens Settings ▸ Slash commands.
-    let manageSlashCommands: () -> Void
 
     var body: some View {
         MCPSettings(vm: vm, store: store, initiallyExpanded: nil, title: "Tools") {
-            ExtensionsSettings(settings: settings)
-            ExtensionsSettingsGroup(model: vm.yourPi, auth: vm.piAuth)
-            SettingsGroup(title: "Slash commands") {
-                SettingsDrillRow(title: "Commands in the / menu", subtitle: vm.slashCommands.presentation.summary,
-                                 value: "Manage", action: manageSlashCommands)
-            }
+            ShepherdToolsSettings(settings: settings)
         }
         .shControlScale(.settings)
     }
 }
 
-/// The pi extensions Shepherd bundles, with a switch for each. Peer tools need no separate
-/// permission setting.
-struct ExtensionsSettings: View {
+/// Settings ▸ Tools ▸ Shepherd tools: the tools Shepherd serves every thread, with a switch for each. Computer use is
+/// here while its experiment is on. Peer tools need no separate permission setting.
+struct ShepherdToolsSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Built in") {
+        SettingsGroup(title: "Shepherd tools") {
             SettingsRow(title: "Terminals and agent tools", subtitle: "Panes, notifications, automations") {
                 SettingsSwitch(label: "Terminals and agent tools", isOn: $settings.piPanesExtension)
             }
             SettingsRow(title: "Diff review") {
                 SettingsSwitch(label: "Diff review tool", isOn: $settings.piReviewExtension)
             }
-            SettingsRow(title: "MCP servers", subtitle: "Codemode scripts or tool search for the servers above") {
-                SettingsSwitch(label: "MCP servers", isOn: $settings.piMCPExtension)
-            }
-            SettingsRow(title: "Browser", subtitle: "Screenshots and clicks") {
+            SettingsRow(title: "Browser") {
                 SettingsSwitch(label: "Browser tools", isOn: $settings.piBrowserExtension)
-            }
-            SettingsRow(title: "Subscription usage", subtitle: "Anthropic and OpenAI Codex limits in Sign-in") {
-                SettingsSwitch(label: "Subscription usage", isOn: $settings.piUsageExtension)
             }
             if settings.designToolEnabled {
                 SettingsRow(title: "Design references") {
                     SettingsSwitch(label: "Design references", isOn: $settings.piDesignReferences)
+                }
+            }
+            if settings.computerUseEnabled {
+                SettingsRow(title: "Computer use", subtitle: "Clicks and types in the apps you allow") {
+                    SettingsSwitch(label: "Computer use", isOn: $settings.computerUseEnabled)
                 }
             }
         }

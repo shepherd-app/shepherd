@@ -178,6 +178,10 @@ extension SessionServer {
             Task { @MainActor in
                 defer { spawning[sender.id, default: 1] -= 1; if spawning[sender.id] == 0 { spawning[sender.id] = nil } }
                 do {
+                    switch await spawnModel(model) {
+                    case .success(let resolved): if let resolved { request.model = resolved }
+                    case .failure(let refusal): respond(.failed(code: "harness_refused", message: refusal.message)); return
+                    }
                     if worktree {
                         guard let spacePath else { throw RemoteCreateAgentError("Space no longer exists") }
                         let start = try await Task.detached { try Self.spawnWorktree(cwd: expanded, space: spacePath, branch: branch) }.value

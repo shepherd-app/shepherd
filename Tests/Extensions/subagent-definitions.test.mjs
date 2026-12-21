@@ -128,3 +128,16 @@ test('a symlinked owned folder is rejected rather than reading another folder', 
   assert.deepEqual(catalog.agents,[]); assert.match(catalog.diagnostics[0].error,/symbolic link/);
   assert.deepEqual(fs.readdirSync(outside),['agent.md']);
 }));
+
+test('Shepherd names its own profile folder beside the pi home, and discovery reads it instead of pi\'s', () => fixture((dir)=>{
+  const shared = path.join(dir,'agents');
+  process.env.SHEPHERD_SUBAGENTS_DIR = shared;
+  try {
+    assert.equal(config.ensureChildAgents(), shared);
+    assert(fs.existsSync(path.join(shared, config.childAgentsSeedMarker)), 'the defaults are written there');
+    put(path.join(shared,'reviewer-x.md'),profile('reviewer-x'));
+    put(path.join(dir,'pi/agents/pi-only.md'),profile('pi-only'));
+    const names = config.discoverChildAgents({cwd:dir},'shepherd').agents.map(a=>a.name);
+    assert(names.includes('reviewer-x') && !names.includes('pi-only'));
+  } finally { delete process.env.SHEPHERD_SUBAGENTS_DIR; }
+}));

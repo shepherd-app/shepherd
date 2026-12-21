@@ -342,6 +342,9 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case hooks
     /// The files that host reads hooks from, and the Claude Code and Codex readers.
     case hookSources
+    /// Retain the old switch list's destination when restoring an existing scene.
+    case harnesses
+    case pi, kestrel
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.
@@ -363,8 +366,8 @@ public enum SpaceConfigurationSection: String, Identifiable, Codable, Sendable {
         switch self {
         case .skills: "Skills"
         case .extensions: "Extensions"
-        case .prompts: "Slash commands"
-        case .agents: "Subagents"
+        case .prompts: "Prompt templates"
+        case .agents: "Subagent profiles"
         case .mcp: "MCP servers"
         }
     }
@@ -376,8 +379,8 @@ public enum SpaceConfigurationSection: String, Identifiable, Codable, Sendable {
         switch value {
         case "Skills": self = .skills
         case "Extensions": self = .extensions
-        case "Slash commands": self = .prompts
-        case "Subagents": self = .agents
+        case "Slash commands", "Prompt templates": self = .prompts
+        case "Subagents", "Subagent profiles": self = .agents
         case "MCP servers": self = .mcp
         default:
             guard let section = Self(rawValue: value) else {

@@ -23,6 +23,39 @@ struct OnboardingModelTests {
         #expect(model.steps == [.welcome, .signIn, .space, .fleet, .ready])
     }
 
+    @Test func managedSetupSkipsPiSignInUntilInstalled() throws {
+        let (model, _) = try model()
+        model.begin(managedPiInstalled: false)
+        #expect(model.steps == [.welcome, .harnesses, .space, .fleet, .ready])
+        model.next()
+        #expect(model.step == .harnesses)
+        model.next()
+        #expect(model.step == .space)
+        model.back()
+        model.piInstallationChanged(installed: true)
+        #expect(model.steps == [.welcome, .harnesses, .signIn, .space, .fleet, .ready])
+        model.next()
+        #expect(model.step == .signIn)
+        model.piInstallationChanged(installed: false)
+        #expect(model.step == .harnesses)
+        model.go(to: .welcome)
+        #expect(model.step == .welcome)
+    }
+
+    @Test func kestrelOnlyGetsSignInAndSurvivesGoingBack() throws {
+        let (model, _) = try model()
+        model.begin(managedPiInstalled: false)
+        model.next()
+        model.selectHarness("kestrel")
+        model.next()
+        #expect(model.step == .signIn && model.signInHarness == "kestrel")
+        model.next()
+        model.back()
+        #expect(model.step == .signIn && model.signInHarness == "kestrel")
+        model.selectHarness(nil)
+        #expect(model.step == .harnesses)
+    }
+
     @Test func nextAndBackWalkTheStepsAndNeverLeaveThem() throws {
         let (model, _) = try model()
         model.begin()

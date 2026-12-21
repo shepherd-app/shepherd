@@ -24,7 +24,8 @@ struct OnboardingPreviewTests {
         }
         model.use(root: "~/Developer", candidates: developer)
         vm.fleet.found = [FoundMac(id: "mini", name: "Mac mini", version: "1.9"), FoundMac(id: "studio", name: "Mac Studio")]
-        model.begin()
+        model.begin(managedPiInstalled: HarnessManager.shared.map { $0.state("pi").version != nil })
+        guard model.steps.contains(step) else { return }
         while model.step < step { model.next() }
         if step == .ready { model.added(space.id) }
         try await Preview.render("onboarding-\(step)", size: CGSize(width: 1440, height: 900)) {

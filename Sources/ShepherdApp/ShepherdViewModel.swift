@@ -559,12 +559,26 @@ final class ShepherdViewModel {
     /// The column's size when a drag of the sidebar's edge began, until it ends: hidden layouts keep it, as in a window's
     /// live resize (`beginSidebarDrag`). Observed, and set twice per drag (its start and its end), never per step.
     var sidebarDragFrozenSize: CGSize?
-    var showSettings = false
+    var showSettings = false {
+        didSet { if !showSettings { harnessSettingsHostID = nil } }
+    }
+    /// Only a picker on another Mac targets its accounts. Never fall back to local credentials on disconnect.
+    var harnessSettingsHostID: UUID?
     /// Last Settings category visited. View-model state survives closing the
     /// overlay but naturally resets when Shepherd restarts.
-    var settingsSection: SettingsSection = .general
+    var settingsSection: SettingsSection = .general {
+        didSet {
+            if oldValue != settingsSection { harnessSettingsHostID = nil }
+            // A link to Pi (including from its editor) must land on the page, not the previous file.
+            if oldValue == .pi, instructions.file == .appendSystem { instructions.editing = false }
+        }
+    }
     /// A group the Settings page scrolls to once it shows (its view's `id`), then nil.
     var settingsScrollTarget: String?
+    /// Counts the host's word that a harness's accounts changed (`RemoteSettingsPage.harnessAccounts`: a sign-in, sign-out or key
+    /// from any client): Settings ▸ Kestrel reads its accounts again on each.
+    let harnessAccountConfig = ClientHostConfig()
+    var harnessAccountsRevision = 0
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?
     /// The Orchestrators the local host serves (`orchestrators`), and what that host last said about them this launch.
@@ -895,7 +909,17 @@ final class ShepherdViewModel {
                     return true
                 }
             }
-            self.remoteThreadStores.prune(live: liveRemote)
+            // Paired coordinators belong to Projects, not the sidebar's agents. A settings
+            // push must not stop the very store that's about to hand the conversation off.
+            var liveThreads = liveRemote
+            for connection in self.remoteHosts.connections {
+                for project in self.logicalProjects.list(.host(connection.id)) {
+                    if let id = project.coordinatorAgentID {
+                        liveThreads.insert(RemoteAgentRef(hostID: connection.id, agentID: id))
+                    }
+                }
+            }
+            self.remoteThreadStores.prune(live: liveThreads)
             self.remoteDeckRefs.removeAll { !liveRemote.contains($0) }
             self.browsers.prune(liveRemote: liveRemote, hosts: self.remoteHosts)
             self.syncRemoteBrowserDrive()
@@ -1207,7 +1231,7 @@ final class ShepherdViewModel {
         // A deleted agent waits on no sign-in.
         if notSignedIn.keys.contains(where: { id in !state.agents.contains { $0.id == id } }) {
             notSignedIn = notSignedIn.filter { entry in state.agents.contains { $0.id == entry.key } }
-            let needed = Set(notSignedIn.values.compactMap(\.provider))
+            let needed = Set(state.agents.filter(\.runsOnPi).compactMap { notSignedIn[$0.id]?.provider })
             if piAuth.needed != needed { piAuth.needed = needed }
         }
         didAdopt = true
@@ -1323,7 +1347,7 @@ final class ShepherdViewModel {
         // A session (re)start reports idle; the server still remembers the failure until a turn starts, so the row keeps reading failed.
         let failed = status == .done ? failure != nil : status == .idle && Self.persistedTurnFailed(agent)
         // pi said a subscription's refresh failed: Sign-in says it expired.
-        if let message = failure?.message { piAuth.noteTurnError(message, provider: provider(of: id)) }
+        if agent.runsOnPi, let message = failure?.message { piAuth.noteTurnError(message, provider: provider(of: id)) }
         if failed != failedTurns.contains(id) {
             if failed { failedTurns.insert(id) } else { failedTurns.remove(id) }
         }

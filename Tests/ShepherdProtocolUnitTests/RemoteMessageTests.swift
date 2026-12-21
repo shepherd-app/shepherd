@@ -406,7 +406,9 @@ enum RemoteSamples {
         defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
-        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true, loopsEnabled: true,
+        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true,
+        harnesses: [HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+                    HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "Experimental", on: false)], loopsEnabled: true,
         subagentDefaults: HostSettings.SubagentDefaults(concurrency: 6, model: "openai/gpt-5-mini", thinking: .low, context: .fork),
         worktreeDeleteAction: .removeWorktree, skillsInSlashMenu: false, mcpProjectConfig: true,
         slashCommands: [NativeCommand(name: "review", description: "Review a diff", source: "extension")], hiddenSlashCommands: ["review"],
@@ -458,6 +460,7 @@ enum RemoteSamples {
         .designToolEnabled(true),
         .computerUseEnabled(true),
         .threadGroupsEnabled(true),
+        .harness(id: "kestrel", on: true),
         .loopsEnabled(true),
         .threadsStartThreads(true), .subThreadPlace(.worktree),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
@@ -465,7 +468,7 @@ enum RemoteSamples {
         .closeOnMerge(true), .closeOnMerge(false),
     ]
     static let configRequests: [RemoteHostConfigRequest] = [
-        .worktreeStorage(confirmation: nil), .worktreeStorage(confirmation: UUID()),
+        .worktreeStorage(confirmation: nil), .worktreeStorage(confirmation: UUID(uuidString: "AB486B9E-3F37-410C-86F8-A09FB61267FA")!),
         .mcpEntry(name: "github"),
         .mcpSave(json: #"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#, secrets: ["LINEAR_TOKEN": "lin_123"], replacing: nil),
         .mcpSave(json: #"{"mcpServers":{"pg":{"command":"uvx"}}}"#, secrets: [:], replacing: "postgres"),
@@ -489,7 +492,7 @@ enum RemoteSamples {
     ]
     static let configResults: [RemoteHostConfigResult] = [
         .worktreeStorage([.init(repository: "Atlas", path: "/fixture/linked", branch: "topic", ownership: "External",
-                                status: "Inactive", bytes: 512, actions: [.init(id: UUID(), output: nil, bytes: 512)])]),
+                                status: "Inactive", bytes: 512, actions: [.init(id: UUID(uuidString: "A7E58D0B-BA88-4548-9ACF-CBC8D9BEA314")!, output: nil, bytes: 512)])]),
         .mcp(mcpInventory), .mcpEntry(json: #"{"mcpServers":{"github":{"url":"https://x"}}}"#),
         .subagents([HostSubagentProfile(file: "reviewer.md", name: "reviewer", isDefault: true, fingerprint: "ab12")]),
         .subagent(HostSubagentProfileText(file: "reviewer.md", text: "Review.\n", fingerprint: "ab12")),
@@ -1078,7 +1081,7 @@ struct RemoteReplyTests {
         ))),
         .uploadResult(id: 51, result: .complete(path: "/host/private/image.png")),
         .creationOptions(id: 52, options: RemoteCreationOptions(base: "origin/main", note: "cached", fetchFirst: false,
-                                                                model: "host/model", thinking: .high, serviceTier: .fast)),
+                                                                model: "host/model", thinking: .high, serviceTier: .fast, spaceModel: "kestrel:fixture/model")),
         .helloOk(id: 1, protocolVersion: RemoteProtocol.version, capabilities: RemoteProtocol.capabilities),
         .helloOk(id: 2, protocolVersion: RemoteProtocol.version, capabilities: [RemoteProtocol.localCapability], hostBuild: "2611071"),
         .helloOk(id: 3, protocolVersion: RemoteProtocol.version, capabilities: [RemoteProtocol.fleetCapability], hostBuild: "2611071", hostID: S.fleetHost),
@@ -1124,6 +1127,8 @@ struct RemoteReplyTests {
         .dirListing(id: 8, path: "/Users/demo", parent: "/Users", dirs: ["Developer", "Documents"]),
         .models(id: 10, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: "anthropic/claude-4",
                 withoutThinking: ["openai/gpt-5"]),
+        .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
+                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
@@ -1190,6 +1195,7 @@ struct RemoteReplyTests {
         .settingsChanged(page: .instructions),
         .settingsChanged(page: .slashCommands),
         .settingsChanged(page: .fleetPressure),
+        .settingsChanged(page: .harnessAccounts),
         .toolFinished(agentID: AgentID(rawValue: "a"), tool: "edit"),
         .designNotesChanged(designID: DesignID(rawValue: "d1")),
         .designGitChanged(designID: DesignID(rawValue: "d1")),
@@ -1341,7 +1347,7 @@ struct RemoteReplyTests {
     @Test func hostSettingsFromAnOlderHostDecodeWithDefaults() throws {
         var object = try Wire.object(RemoteReply.hostSettings(id: 1, settings: S.hostSettings))
         var settings = try #require(object["settings"] as? [String: Any])
-        for key in ["designToolEnabled", "computerUseEnabled", "threadGroupsEnabled", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
+        for key in ["designToolEnabled", "computerUseEnabled", "threadGroupsEnabled", "harnesses", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
                     "skillsInSlashMenu", "mcpProjectConfig", "slashCommands", "hiddenSlashCommands", "closeOnMerge", "backgroundService"] {
             settings[key] = nil
         }
@@ -1353,6 +1359,7 @@ struct RemoteReplyTests {
         #expect(!decoded.designToolEnabled)
         #expect(!decoded.computerUseEnabled, "an older host has no Computer use")
         #expect(!decoded.threadGroupsEnabled, "an older host has no Thread groups")
+        #expect(decoded.harnesses.isEmpty, "an older host lists none: it runs every thread on pi")
         #expect(!decoded.loopsEnabled, "an older host has no Loops")
         #expect(decoded.subagentDefaults == HostSettings.SubagentDefaults())
         #expect(decoded.worktreeDeleteAction == .ask && decoded.skillsInSlashMenu && !decoded.mcpProjectConfig)
@@ -1701,6 +1708,8 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
             RemoteProtocol.threadGroupsExperimentCapability,
+            RemoteProtocol.harnessesCapability,
+            RemoteProtocol.harnessAccountsCapability,
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
@@ -1708,7 +1717,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
-            RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
+            RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
             RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability, RemoteProtocol.orchestratorThreadsCapability, RemoteProtocol.orchestratorSchedulerCapability,
             // Offered to every client, a device included.
@@ -1744,6 +1753,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetDevicesCapability == "fleet.devices.v1")
         #expect(RemoteProtocol.fleetFollowCapability == "fleet.follow.v1")
         #expect(RemoteProtocol.fleetMoveCapability == "fleet.move.v1")
+        #expect(RemoteProtocol.fleetMoveHarnessCapability == "fleet.move.harness.v1")
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
         #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
@@ -1781,6 +1791,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.designToolExperimentCapability == "experiments.designTool.v1")
         #expect(RemoteProtocol.computerUseExperimentCapability == "experiments.computerUse.v1")
         #expect(RemoteProtocol.threadGroupsExperimentCapability == "experiments.threadGroups.v1")
+        #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")

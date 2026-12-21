@@ -2,10 +2,15 @@
 
 > Read when you change, stage or debug the bundled pi engine or how Shepherd launches it.
 
-Shepherd ships its own pi: the official Node binary, Pi's CLI bundle and modular SDK, inside the Mac app. Every
-pi Shepherd starts runs it (agents, the model catalog, PR descriptions, children), through the
-launcher in Shepherd's own pi home; the sign-in bridge (pi's own login,
-imported from the bundle's `index.js`) runs on its node. Nothing runs the `pi` on the user's PATH.
+This page covers the Pi harness. Standard Mac builds bundle the official Node binary, Pi's CLI
+and modular SDK. Pi threads and Pi-backed helpers use the launcher in Shepherd's own Pi home,
+not `pi` on the user's PATH. The Pi sign-in bridge imports `index.js` on that Node. Kestrel
+threads use a separate Swift runtime, not the Pi launcher or Pi extensions.
+
+In the [private managed Dev build](build-and-run.md), `PiSetup.resolve` looks for Pi and Node
+in the active installation under `<support>/harnesses` instead of the app. Kestrel likewise
+runs the active `Helpers/kestrel` rather than Shepherd's executable. Runtime installs are
+separate from the harnesses' data in `<support>/pi` and `<support>/kestrel`.
 
 ## What ships
 
@@ -215,7 +220,7 @@ run the bundle staging rebuilt from the patched modules ([The bundled entry](#th
 host-authorized restart continuation. Both SDK variants continue the existing session without
 synthetic user/custom messages; a durable accepted receipt precedes any provider call. Incomplete
 or unhandled failed tool evidence and unknown accepted operations since the latest explicit user
-input refuse continuation. Old receipts remain unknown after new input; they are never replayed.
+input refuse continuation; a Shepherd hook's own row (`shepherd.hook`) after the boundary does not. Old receipts remain unknown after new input; they are never replayed.
 This does not relax manual Continue's failed-turn executable seal.
 
 Native children launch `dist/bundle/cli.js` too, and SDK-only sign-in and
@@ -254,7 +259,7 @@ to 0–100, cuts words short, masks the provider's own key out of them, and drop
 or takes more than 10 seconds. Sign-in reads usage when it opens; a paired device's provider list
 reads it again once it is five minutes old. Shepherd reads no provider's usage itself: Anthropic's and OpenAI Codex's come from
 `Extensions/shepherd-usage.mjs`, a provider extension like any other that only the bridge loads
-(Settings ▸ Tools ▸ Built in ▸ Subscription usage; `SHEPHERD_USAGE_EXTENSION=1` switches it on). A
+(Settings ▸ Pi ▸ Subscriptions ▸ Subscription usage; `SHEPHERD_USAGE_EXTENSION=1` switches it on). A
 usage request also lists each saved account that isn't active (`accounts`); the hook gets that
 account's stored credential as it is, never refreshed, and a reading and `email` it returns are
 saved with the account. Rows show the fullest window and the balance
@@ -391,9 +396,9 @@ a server on Search as `codemode`: scripts call its tools without loading them. W
 turn it off), `shepherd-status.ts` turns `tool_search` on and says so in a rule line, and pi's search loads `codemode`
 tools as well, so they stay reachable.
 
-Settings ▸ Agents ▸ Context ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
+Settings ▸ Pi ▸ Context and tools ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
 writes `codemode.enabled` in the host's Pi home under Pi's settings lock. A space's
-Project `settings.json` in `.shepherd` or `.pi` can override it. `shepherd-status.ts` uses Pi's `createCodemodeExtension` factory
+`.shepherd/settings.json` can override it. `shepherd-status.ts` uses Pi's `createCodemodeExtension` factory
 with `models: false` and `mode: "on"`. It caps each script at five minutes and 128 nested tool calls.
 Pi still owns the QuickJS executor, discovery, tool hooks, nested-call metadata and cancellation.
 Each nested tool has its own activity row. Pi's `nestedCalls` metadata restores its arguments and
@@ -413,7 +418,7 @@ What pi's MCP adds to a launch is `/mcp` (over RPC it answers with this thread's
 (codemode)`), a server section in the system prompt, `tool_search` where codemode is off, and `<home>/mcp-auth.json` for
 sign-ins. A space's `.shepherd/mcp.json` is read too (a project's `.pi/mcp.json` never is). `llama.cpp`, the
 fourth built-in, is a provider pi has always shipped and stays; `/llama` still does nothing over RPC and
-the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone, a host's
+the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone for a host that predates `harnesses.v1`, a host's
 `hostSettings`) ignore the `builtin:` entries.
 `Tests/Extensions/builtin-extensions.canary.test.mjs` pins pi's side of the home's switch, so a pi that renames
 it or loads the built-ins anyway fails before a release, and

@@ -2,10 +2,8 @@ import Foundation
 import Observation
 import ShepherdUI
 
-/// One OAuth sign-in, as the sign-in sheet shows it. pi does the work (`pi mcp login <server>`:
-/// it finds the sign-in server, registers itself as Shepherd, opens the browser, waits on a loopback
-/// redirect and keeps the tokens in its home); this runs that and tells its output as the three
-/// steps the sheet draws. Nothing about the sign-in is kept here: the credentials are pi's.
+/// The sign-in sheet follows the same three steps whether pi or the host runs OAuth.
+/// Credentials stay in the shared MCP sign-in store.
 @MainActor
 @Observable
 final class MCPSignInFlow: Identifiable {
@@ -122,7 +120,7 @@ final class MCPSignInFlow: Identifiable {
         model.subtitle = "Finish signing in on \(domain)."
         set("found", .done, title: "Found \(provider)’s sign-in server", note: .some(nil))
         set("registered", .done, title: "Registered Shepherd with \(provider)", note: .some(nil))
-        set("browser", .live, note: .some("pi opened the page; approve access on \(domain) and this closes by itself."))
+        set("browser", .live, note: .some("Approve access on \(domain) and this closes by itself."))
     }
 
     private func signIn() async {
@@ -163,7 +161,7 @@ final class MCPSignInFlow: Identifiable {
         case "found", "registered":
             set(failing, .failed, title: "Couldn’t sign in to \(provider)", note: .some(note))
         default:
-            set(failing, .failed, title: result.timedOut || note.contains("not completed") ? "Signing in didn’t finish" : "\(provider) didn’t sign Shepherd in",
+            set(failing, .failed, title: result.timedOut || note.contains("not completed") || note.contains("timed out") ? "Signing in didn’t finish" : "\(provider) didn’t sign Shepherd in",
                 note: .some(note))
         }
         model.subtitle = "Nothing was saved."

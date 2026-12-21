@@ -339,18 +339,17 @@ struct ComposerMenuPerformanceTests {
         }
     }
 
-    /// The model-settings popover the same: one redraw of the composer, none of the thread, and its
-    /// rows drawn once.
+    /// The thinking menu is the same popover: one redraw of the composer, none of the thread, and only the rows on screen drawn.
     @Test func openingTheThinkingMenuRedrawsTheComposerOnceAndTheThreadNever() async throws {
         let thread = ComposerThread(animated: false)
         defer { thread.close() }
         try await thread.waitUntilReady()
-        // Current model and All models: the thinking levels are segments, not rows.
-        for (step, rows) in [("open", 2), ("close", 0)] {
+        // The thinking levels are segments, not rows: the rows are the models the list shows.
+        for (step, rows) in [("open", 1...Self.rowBudget), ("close", 0...0)] {
             let counts = try await counting(thread) { thread.commands.send(.thinkingMenu, to: ComposerThread.key) }
             #expect(counts["composer.body", default: 0] == 1, "\(step): \(counts)")
             #expect(counts["thread.view", default: 0] == 0, "\(step): \(counts)")
-            #expect(counts["menu.rows", default: 0] == rows, "\(step): \(counts)")
+            #expect(rows.contains(counts["menu.rows", default: 0]), "\(step): \(counts)")
         }
     }
 

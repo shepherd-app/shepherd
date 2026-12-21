@@ -38,8 +38,9 @@ Read the file for the area you need. Paths here are relative to this file's fold
 
 ## Where things are in the app
 
-- Settings ▸ Agents: models, context (Compact at, Defer rarely used tools, Trim old tool output), image reading model.
+- Settings ▸ Models: models and the image reading model. Settings ▸ Pi: pi's sign-in, extensions, / menu, context (Compact at,
+  Load rarely used tools on demand, Trim old tool output) and native subagents.
 - Settings ▸ Instructions: the host-wide `AGENTS.md` and `APPEND_SYSTEM.md`.
-- Settings ▸ Skills, MCP servers, Hooks, Subagents, Apps, Projects, Fleet, Experiments (Goals): each manages what its name says.
+- Settings ▸ Skills, Tools (MCP servers), Hooks, Agents (subagent profiles), Apps, Projects, Fleet, Experiments (Goals): each manages what its name says.
 - The thread's side pane: Changes (diffs and reviews), terminals as tabs under the thread, the Browser page.
 - The Context card on a thread shows how full its window is and offers compaction.

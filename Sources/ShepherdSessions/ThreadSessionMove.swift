@@ -5,6 +5,44 @@ import ShepherdProtocol
 struct ThreadSessionMove: Sendable {
     let source: URL
     let destination: URL
+    /// A Kestrel conversation: its transcript (`KestrelSessionFile`) goes with each file.
+    var kestrel = false
+
+    /// A Kestrel thread's move (`KestrelSessionFile`): checked as a pi one is, before its Kestrel stops and again after.
+    static func preflight(sessionID: String, from: String, to: String, kestrel engine: KestrelEngine, allowMissing: Bool = false) throws -> Self? {
+        let source = engine.sessionFile(sessionID: sessionID, cwd: from)
+        let destination = engine.sessionFile(sessionID: sessionID, cwd: to)
+        guard PiHome.isInside(PiHome.canonical(source.path), PiHome.canonical(engine.home.path)),
+              PiHome.isInside(PiHome.canonical(destination.path), PiHome.canonical(engine.home.path)) else {
+            throw ProjectFileError("unsafe_session", "The conversation directory resolves outside Shepherd's session storage.")
+        }
+        if source.deletingLastPathComponent() == destination.deletingLastPathComponent() {
+            guard PiSessionFolder.realPath(from) == PiSessionFolder.realPath(to) else {
+                throw ProjectFileError("session_conflict", "These folders map to the same session directory. Nothing was moved.")
+            }
+            return nil
+        }
+        guard !FileManager.default.fileExists(atPath: destination.path) else {
+            throw ProjectFileError("session_conflict", "The destination already contains this conversation. Nothing was replaced.")
+        }
+        guard FileManager.default.fileExists(atPath: source.path) else {
+            if allowMissing { return nil }
+            throw ProjectFileError("missing_session", "The original conversation could not be found. Nothing was moved.")
+        }
+        var info = stat()
+        guard lstat(source.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
+            throw ProjectFileError("unsafe_session", "The conversation must be a regular, unlinked file.")
+        }
+        return Self(source: source, destination: destination, kestrel: true)
+    }
+
+    /// Kestrel copies the conversation for the new folder (`--copy-session`); the original stays until `finish`.
+    static func prepare(sessionID: String, from: String, to: String, kestrel engine: KestrelEngine, allowMissing: Bool = false) throws -> Self? {
+        guard let move = try preflight(sessionID: sessionID, from: from, to: to, kestrel: engine, allowMissing: allowMissing) else { return nil }
+        do { _ = try KestrelSessionFile.copy(engine: engine, file: move.source, as: sessionID, to: to) }
+        catch { throw ProjectFileError("session_write", String(describing: error)) }
+        return move
+    }
 
     /// Read-only checks run before stopping pi, then again after its final writes drain.
     static func preflight(sessionID: String, from: String, to: String, root: URL, allowMissing: Bool = false) throws -> Self? {
@@ -102,6 +140,13 @@ struct ThreadSessionMove: Sendable {
         }
     }
 
-    func rollback() throws { try FileManager.default.removeItem(at: destination) }
-    func finish() throws { try FileManager.default.removeItem(at: source) }
+    func rollback() throws {
+        try FileManager.default.removeItem(at: destination)
+        if kestrel { try? FileManager.default.removeItem(at: KestrelSessionFile.transcript(beside: destination)) }
+    }
+
+    func finish() throws {
+        try FileManager.default.removeItem(at: source)
+        if kestrel { try? FileManager.default.removeItem(at: KestrelSessionFile.transcript(beside: source)) }
+    }
 }

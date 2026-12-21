@@ -5,7 +5,7 @@ Shepherd's session server runs in one process, the host: the app's own executabl
 owns:
 
 - the workspace
-- every agent's `pi --mode rpc` process
+- each thread's harness process (Pi or Kestrel)
 - the PTYs behind the terminals
 - persistence
 - the extension socket
@@ -14,7 +14,7 @@ owns:
 The app never runs agents. It is always the host's client over `<support>/host.sock`, through the
 remote-host paths it uses for a paired Mac plus `local.v1` and `local.threads.v1` for what only this
 Mac's app gets: the host's whole workspace (threads, designs, automations, Projects,
-Settings) as the app's own, why a thread's pi can't start (`agentStartProblem`, opened or not), and
+Settings) as the app's own, why a thread's harness can't start (`agentStartProblem`, opened or not), and
 what needs a window (the Browser, design drawing, `review_diff`, Update this Mac) relayed to it.
 The host on this Mac is transport only: no host list, picker or page shows it, and no view asks
 whether a connection is this Mac's (`RemoteHostStore.connections` is the paired hosts). Only the
@@ -36,7 +36,7 @@ otherwise. Who starts the host:
   mid-turn. The child has no bundle watch and no drain. A host that finds the workspace owned
   exits with `SessionHost.ownedExitStatus`, and the app follows the owner until it lets go. An owner
   holding the lock 15 s with no socket is shown as a failure (Try Again, Quit) and never stopped.
-  Relaunching restores the workspace and respawns each agent in its pi session.
+  Relaunching restores the workspace and resumes agents using their saved harness and session.
 
 The app never runs a `SessionServer`. App tests serve one in process over a scratch `host.sock`
 and connect the app to it the way it connects to a real host.
@@ -83,7 +83,7 @@ Shepherd iOS (Xcode target) ── Core, Protocol, Remote, ShepherdSidebar, Shep
 | `ShepherdUI` | Shepherd Design, the design system, in its own local package (`Packages/ShepherdUI`, macOS 26 and iOS 27): `ThemeDefinition` and Shepherd Design, `ThemeStore` (with the resolved `SHPalette` and `SHTypeRamp`), `Color.sh`, `Font.sh` (SF Pro and SF Mono, Dynamic Type on iOS), the `SH` scales, motion, elevation, `AgentState`, and the shared SwiftUI components by domain (Controls, Status, Containers, Navigation, Thread, Composer, Agents, Review, Dialogs, DesignTool: the design canvas, board frames, cards and header, and a design system's page parts). SwiftUI only; no app state | nothing |
 | `ShepherdSpeech` | Speech to text on the device, for the Mac and the iPhone and iPad: `SpeechToTextEngine` with Apple's `SpeechAnalyzer` (`AppleSpeechEngine`) and Parakeet v3 through FluidAudio (`ParakeetEngine`; its model downloaded by Settings into `<support>/speech-models`, `ParakeetModel` and `ParakeetDownload`, never bundled), and dictation's settings (`DictationPreferences`), rules (`DictationKeyGesture` for hold-to-talk, `DictationInsertion` for the words at the caret, `DictationStart`), microphone session, run and the driver both apps wrap (`DictationSession`, `DictationRun`, `DictationDriver`). The shared vocabulary lives on the host (`ShepherdSessions/DictationVocabularyStore`, `RemoteRequest.dictation`). Screen capture uses its engines too | Protocol, FluidAudio |
 | `ShepherdPTYSpawn` | `shepherd_forkpty_exec`: the PTY child side in C (reset signal dispositions and mask, close stray descriptors, exec), so no Swift runs between fork and exec | nothing |
-| `ShepherdSessions` | `SessionServer`, the authoritative state store and every session. Agents run as `RPCSession` + `RPCThreadState`, terminals as `PTYSession` + `SessionScreen`. Also `StateStore`, the extension socket, the remote listener, `PiSessionPreview` (a thread read from pi's session file while pi starts), `InstructionsStore` (Settings ▸ Instructions' files and history), `SuggestionsStore` (Suggested instructions), `SkillsStore` and `SkillsGit` (a host's skills in its pi home's `skills/`, installed from partial clones), `YourPiImport` and `YourPiResources` (Shepherd's own pi-home state: what is kept there long ago, and its extensions' switches and adds; Shepherd never reads standalone pi's home), `PiSignIn` (the sign-in bridge: pi's own login run on the engine's node against Shepherd's pi home, over JSON lines) and `PiSignInCatalog`, `DesignStore` (each design's files and each board's last 20 versions, on its own queue), `DesignSystemStore` (design systems in `design-systems/`, on its own queue; built-ins registered by the app), `PiEngine` (which pi runs) and `PiLaunch` (every line that starts pi or the node beside it), `PiSetup` (the engine, pi's home and its catalog, passed in), and `PiModelCatalog`/`PiConfig` | Core, Protocol, Remote, ShepherdPTYSpawn, SwiftTerm |
+| `ShepherdSessions` | `SessionServer`, the authoritative state store and every session. Agents run as `RPCSession` + `RPCThreadState`, terminals as `PTYSession` + `SessionScreen`. Also `StateStore`, the extension socket, the remote listener, `PiSessionPreview` (a thread read from pi's session file while pi starts), `InstructionsStore` (Settings ▸ Instructions' files and history), `SuggestionsStore` (Suggested instructions), `SkillsStore` and `SkillsGit` (Shepherd's shared skills in `<support>/skills/installed/`, installed from partial clones), `YourPiImport` and `YourPiResources` (Shepherd's own pi-home state: what is kept there long ago, and its extensions' switches and adds; Shepherd never reads standalone pi's home), `PiSignIn` (the sign-in bridge: pi's own login run on the engine's node against Shepherd's pi home, over JSON lines) and `PiSignInCatalog`, `DesignStore` (each design's files and each board's last 20 versions, on its own queue), `DesignSystemStore` (design systems in `design-systems/`, on its own queue; built-ins registered by the app), `PiEngine` (which pi runs) and `PiLaunch` (every line that starts pi or the node beside it), `PiSetup` (the engine, pi's home and its catalog, passed in), and `PiModelCatalog`/`PiConfig` | Core, Protocol, Remote, ShepherdPTYSpawn, SwiftTerm |
 | `TerminalSurfaceKit` | The libghostty adapter for terminals (see its [NOTES.md](Sources/TerminalSurfaceKit/NOTES.md)). Knows nothing about agents or workspaces | GhosttyTerminal |
 | `DesignSurfaceKit` | The Design tool's board renderer, for macOS and iOS: `DesignSurface` (one design's sandbox, over its folder or over files in memory), `DesignBoardView` (one board's `WKWebView`: load, `replaceSource`, `snapshot`, events), the `shepherd-design://` scheme handler with its CSP and content rules, and Shepherd's clean-room board runtime on vendored React. Reads a design's folder; writes nothing | Core, Protocol, WebKit |
 | `ShepherdApp` | Everything on screen: view model, selection, thread views, review, palette, settings, sheets, appearance, keybindings, embedded extensions, the layout-to-session bridge, and the remote host store | all of the above, Sparkle, tree-sitter |
@@ -151,7 +151,7 @@ Start at these files, then follow the code. There is no per-feature doc.
 
 | Feature | Start at |
 | --- | --- |
-| Agent thread (pi RPC, turns, queue, questions) | `ShepherdSessions/RPCSession.swift`, `RPCThreadState*.swift`; `ShepherdRemote/NativeThreadStore`; `ShepherdApp/Thread/` |
+| Agent thread (harness RPC, turns, queue, questions) | `ShepherdSessions/RPCSession.swift`, `RPCThreadState*.swift`; `ShepherdRemote/NativeThreadStore`; `ShepherdApp/Thread/` |
 | Subagents (native children) | `Extensions/shepherd-children*.ts`, `ShepherdSessions/ChildrenExtension.swift`, `ShepherdRemote/NativeSubagent*.swift` |
 | Changes pane, Undo/Redo, review | `ShepherdSessions/Changes/`, `ShepherdApp/Changes*.swift`, `ShepherdSessions/ReviewCommit.swift` |
 | Worktrees | `ShepherdSessions/GitWorktree.swift`, `ShepherdApp/*Worktree*.swift`, `WorktreeQueries.swift` (also the host's `agentQuery`) |
@@ -165,6 +165,43 @@ Start at these files, then follow the code. There is no per-feature doc.
 | Terminals | `ShepherdSessions/PTYSession.swift`, `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
 | Issues & PRs | `ShepherdSessions/Forge/`, `ShepherdApp/Forge/`; threads' pull request links and close on merge in `ShepherdSessions/PullRequestLinks.swift` |
 | Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, [pi engine](docs/pi-engine.md) |
+| Harness choice, launch and handoff | `AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see below |
+| Private runtime installation | `ShepherdApp/HarnessManager.swift`, `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift` |
+
+## Harnesses
+
+`Agent.engine` records which harness owns a thread. A model ID alone isn't enough: both
+harnesses can offer the same provider and model under different accounts. The host builds
+the catalog, resolves the choice and launches the adapter. Older unqualified model IDs
+still work. A paired client uses the catalog and accounts of the Mac running the thread.
+
+```mermaid
+flowchart LR
+    UI[Mac or mobile client] --> Host[SessionServer]
+    Host --> Session[RPCSession]
+    Session --> Pi[Pi RPC]
+    Session --> K[Kestrel RPC]
+    Pi --> Ext[Shepherd extensions]
+    K --> Native[ShepherdHostTools]
+    Ext --> Tools[Host services]
+    Native --> Tools
+```
+
+- **Handoff.** `SessionServer+HarnessSwitch.swift` holds a running turn at a safe boundary,
+  transfers the conversation through `HarnessHistory` and uses restart recovery to continue.
+  Tool aliases let a model follow older calls in the transcript after switching.
+- **Tools and helpers.** Pi loads extensions. Kestrel registers tools over its control channel.
+  `ShepherdHostTools` runs requests off the server queues on a connection bound to the thread.
+  `HostChildren` and `shepherd-children.ts` handle helpers; `SessionServer+HarnessPeers.swift`
+  routes messages and reports. A helper's model can select another harness.
+- **MCP.** Configured external servers are distinct from Shepherd's tools. `mcpLaunch`
+  and `KestrelMCP` apply the host's server configuration. `KestrelMCPCredentials` handles
+  shared MCP sign-ins, not model-provider credentials. `Shepherd --tools-mcp` exposes
+  Shepherd tools to an MCP client; Kestrel doesn't need that extra process.
+- **Packaging.** Standard builds stage Pi and link KestrelRPC. In the private managed Dev
+  build, the host resolves versioned executables under `<support>/harnesses`. Activating a
+  runtime changes later launches, not already-running processes. Versions are separate from
+  sessions and credentials. The private catalog is not a production update feed.
 
 ## Where new code belongs
 

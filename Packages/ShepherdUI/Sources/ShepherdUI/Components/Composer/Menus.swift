@@ -127,7 +127,7 @@ struct SHMenuSurface: ViewModifier {
 /// one display pass, and with the pointer over the window AppKit's cursor hit-testing kept the
 /// chase going until it threw. So only a drift of a point or more counts, and the list is put
 /// back once, on the main queue's next turn, however many offsets one pass reports.
-private struct SHMenuListStartsAtTop: ViewModifier {
+struct SHMenuListStartsAtTop: ViewModifier {
     /// The list's first row. (Not a zero-height marker: a lazy stack that starts with one
     /// misplaces every row a scroll aims at.)
     let top: String?
