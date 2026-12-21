@@ -6,7 +6,7 @@ import ShepherdProtocol
 import ShepherdTestKit
 
 /// The host's answers to a Kestrel thread's credential requests for a remote MCP server: from pi's own store, read as pi's
-/// auth provider reads it, with a renewal (pi's own, on the engine's node, stood in for here) only where pi would renew.
+/// auth provider reads it, with a native renewal only where pi would renew.
 @Suite("Kestrel's MCP sign-ins")
 struct KestrelMCPCredentialsTests {
     struct Fixture {
@@ -119,10 +119,43 @@ struct KestrelMCPCredentialsTests {
         #expect(await fixture.ask("start", server: "other")["error"] == .string("failed"))
     }
 
-    @Test func theRenewalsLineReadsBack() {
-        #expect(KestrelMCPCredentials.renewed(Data(#"{"ok":true,"token":"at-9","expiresAt":1900000000000}"#.utf8) + Data("\n".utf8)) == .token("at-9", expiresAt: 1_900_000_000_000))
-        #expect(KestrelMCPCredentials.renewed(Data(#"{"ok":false,"code":"needs_sign_in"}"#.utf8)) == .needsSignIn)
-        #expect(KestrelMCPCredentials.renewed(Data(#"{"ok":false,"code":"failed","message":"x uses an insecure http:// address."}"#.utf8)) == .failed("x uses an insecure http:// address."))
-        #expect(KestrelMCPCredentials.renewed(Data()) == .failed("Shepherd's MCP sign-in helper stopped."))
+    @Test func nativeRenewalRechecksTheCurrentCredentialWithoutStartingPi() async throws {
+        let fixture = try Fixture()
+        let renew = MCPOAuth.renewal(piHome: fixture.home)
+        #expect(await renew(fixture.signIn, "token", nil, nil) == .needsSignIn)
+        try fixture.store(#"{"https://mcp.example.com/mcp":{"tokens":{"access_token":"at-9"},"tokensExpireAt":4900000000000}}"#)
+        #expect(await renew(fixture.signIn, "refresh", "older", nil) == .token("at-9", expiresAt: 4_900_000_000_000))
+        #expect(await renew(fixture.signIn, "refresh", KestrelMCPCredentials.credential("at-9"), nil) == .needsSignIn)
+        try MCPOAuth.logout(fixture.signIn, piHome: fixture.home)
+        #expect(await renew(fixture.signIn, "token", nil, nil) == .needsSignIn)
+        try fixture.store("not json")
+        #expect(throws: MCPOAuth.Failure.storage) { try MCPOAuth.logout(fixture.signIn, piHome: fixture.home) }
+        #expect(try String(contentsOf: fixture.home.appendingPathComponent("mcp-auth.json"), encoding: .utf8) == "not json")
+    }
+
+    @Test func aLateTokenCannotUndoLogoutAndAnotherServersStateIsPreserved() throws {
+        let fixture = try Fixture()
+        try fixture.store(#"{"https://mcp.example.com/mcp":{"tokens":{"access_token":"at"}},"other":{"extra":true}}"#)
+        let store = MCPOAuth.Store(fixture.signIn, piHome: fixture.home)
+        let state = try store.load()
+        try store.save(state, replacing: state)
+        #expect(try String(contentsOf: store.file, encoding: .utf8).contains(store.key))
+        try MCPOAuth.logout(fixture.signIn, piHome: fixture.home)
+        #expect(throws: MCPOAuth.Failure.changed) { try store.save(state, replacing: state) }
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: store.file)) as? [String: [String: Bool]]
+        #expect(root == ["other": ["extra": true]])
+    }
+
+    @Test func endpointsAndConfiguredCallbackAreRestrictedBeforeUse() throws {
+        for address in ["http://example.com", "file:///etc/hosts", "https://user:secret@example.com", "javascript:alert(1)"] {
+            #expect(throws: MCPOAuth.Failure.endpoint) { try MCPOAuth.HTTP.endpoint(address) }
+        }
+        let signIn = KestrelMCP.SignIn(name: "fixture", url: "https://example.com",
+                                      oauth: #"{"clientId":"test","clientSecret":"${SHEPHERD_MCP_SECRET_FOO}","callbackUrl":"http://example.com/callback"}"#,
+                                      environment: ["SHEPHERD_MCP_SECRET_FOO": "a+b"])
+        let settings = try MCPOAuth.Settings.read(signIn)
+        #expect(settings.clientSecret == "a+b")
+        #expect(throws: MCPOAuth.Failure.configuration) { try settings.callbackURL() }
+        #expect(MCPOAuth.form(["secret": "a+b &c"]) == "secret=a%2Bb%20%26c")
     }
 }

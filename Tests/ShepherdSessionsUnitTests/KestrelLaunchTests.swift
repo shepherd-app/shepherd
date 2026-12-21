@@ -132,6 +132,24 @@ struct KestrelLaunchTests {
         #expect(launch(api).contextWindow == 200_000)
     }
 
+    @Test func explicitVisionUsesTheChosenHarnessOnly() throws {
+        let offered = ModelListing(models: ["deepseek/blind", "openai/reader"], defaultModel: nil, withoutImages: ["deepseek/blind"])
+        func readers(_ selection: String) -> [String] {
+            KestrelLaunch.context(model: "deepseek/blind", trimToolOutput: false, compactAtPercent: nil,
+                                  visionModel: selection, kestrel: offered, catalog: offered).describers
+        }
+        #expect(readers("kestrel:openai/reader") == ["openai-api:reader"])
+        #expect(readers("kestrel:deepseek/blind").isEmpty)
+        #expect(readers("pi:openai/reader") == ["@host:openai/reader"])
+        #expect(readers("pi:deepseek/blind").isEmpty)
+        let command = try #require(KestrelLaunch.visionCommand("kestrel:openai/reader", engine: engine, offered: offered))
+        #expect(command == engine.command + ["--provider", "openai-api", "--provider-label", "openai", "--model", "reader",
+                                             "--no-tools", "--no-session", "--max-turns", "1"])
+        for spec in ["pi:openai/reader", "openai/reader", "kestrel:deepseek/blind", "kestrel:openai/missing"] {
+            #expect(KestrelLaunch.visionCommand(spec, engine: engine, offered: offered) == nil)
+        }
+    }
+
     @Test func aThreadsContextOptionsBecomeKestrelsFlags() throws {
         let kestrel = ModelListing(models: ["deepseek/flash", "anthropic/claude-haiku-5", "openai-codex/gpt-6"], defaultModel: nil,
                                    contexts: ["deepseek/flash": "128K"], withoutImages: ["deepseek/flash"])

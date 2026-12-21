@@ -70,6 +70,15 @@ const server = http.createServer(async (req, res) => {
       function: { name: "goal_finish", arguments: JSON.stringify({ outcome: "met", summary: "all done" }) } }] }));
     return finish("tool_calls");
   }
+  if (text.startsWith("Context for this image:\nvision probe")) {
+    const seen = last.content.some(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,"));
+    res.write(chunk({ content: `${body.model} saw ${seen ? "a picture" : "no picture"}` }));
+    return finish("stop");
+  }
+  if (text.startsWith("vision probe")) {
+    res.write(chunk({ content: `reader: ${text}` }));
+    return finish("stop");
+  }
   if (text.startsWith("composer probe")) {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));

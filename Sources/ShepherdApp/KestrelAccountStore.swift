@@ -60,13 +60,20 @@ final class KestrelAccountStore {
 
     /// Called inside the engine process, not in its parent. Do not put secrets in the launch line,
     /// inherited environment, or the input of an MCP tool process.
-    nonisolated static func engineKeys(arguments: [String], store: any MCPSecretStore) -> [String: String] {
-        let providers: [String]
+    nonisolated static func engineKeys(arguments: [String], store: any MCPSecretStore, visionModel: String? = nil) -> [String: String] {
+        var providers: Set<String> = []
         if arguments == ["--list-models"] {
-            providers = keys.map(\.0)
+            providers = Set(keys.map(\.0))
         } else if let index = arguments.firstIndex(of: "--provider"), index + 1 < arguments.count,
-                  !arguments.contains("--base-url"), !arguments.contains("--api-key"), keys.contains(where: { $0.0 == arguments[index + 1] }) {
-            providers = [arguments[index + 1]]
+                  !arguments.contains("--base-url"), !arguments.contains("--api-key") {
+            providers.insert(arguments[index + 1])
+            // The selected reader can use a different account, even if a switch to a blind model
+            // happens only later in this process. Never resolve Pi's selection in Kestrel's store.
+            if let visionModel, visionModel.hasPrefix("kestrel:"),
+               let reader = try? KestrelLaunch.model(String(visionModel.dropFirst("kestrel:".count))) {
+                providers.insert(reader.provider)
+            }
+            providers.formIntersection(keys.map(\.0))
         } else { return [:] }
         var result: [String: String] = [:]
         for id in providers { result[id] = store.value(for: id) }

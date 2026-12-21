@@ -142,11 +142,50 @@ struct KestrelInteractionTests {
         #expect(answer.contains("agent peers unavailable"), "\(answer)")
     }
 
+    @Test(.enabled(if: EngineSmoke.engine != nil, "set SHEPHERD_ENGINE_SMOKE to a staged engine"))
+    func aPiThreadUsesTheExplicitKestrelImageReader() async throws {
+        let host = try await HandOff.hostWithPi(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"reader","images":true}]}"#)
+        defer { host.stop() }
+        var launch = AgentLaunchSettings()
+        launch.visionModel = "kestrel:fixture/reader"
+        let thread = try await host.startThread(model: "fixture/fixture", launch: launch)
+        let image = ThreadImagesTests.nativeImage(ThreadImagesTests.png(side: 24))
+        _ = try await thread.send("vision probe", images: [image], from: try await thread.ready())
+        let settled = try await thread.settled("the image description") { $0.messages.last?.blocks.last?.text.hasPrefix("reader:") == true }
+        let answer = try #require(settled.messages.last?.blocks.last?.text)
+        #expect(answer.contains("reader saw a picture"))
+    }
+
+    @Test func aKestrelThreadUsesTheExplicitPiImageReader() async throws {
+        let engine = try #require(StagedPiEngine.found)
+        let scratch = try makeScratchDirectory("pi-reader")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let pi = PiSetup(engine: PiEngine(command: ["/usr/bin/false"], packageDirectory: engine.package.path, version: "test",
+                                          node: .executable(engine.node.path)), home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        let kestrel = try await KestrelHost.launch(pi: pi, catalog: ModelListing(models: ["fixture/fixture", "pi-fixture/reader"],
+            defaultModel: "fixture/fixture", withoutImages: ["fixture/fixture"]), listedModels: #"{"models":[]}"#)
+        defer { kestrel.stop() }
+        let url = try #require(kestrel.engine.environment["HARNESS_BASE_URL"])
+        try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
+        try """
+            {"providers":{"pi-fixture":{"api":"openai-completions","baseUrl":"\(url)","apiKey":"fixture",
+              "models":[{"id":"reader","name":"Reader","input":["text","image"],"contextWindow":64000,"maxTokens":2048}]}}}
+            """.write(to: pi.home.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+        var launch = AgentLaunchSettings()
+        launch.visionModel = "pi:pi-fixture/reader"
+        let thread = try await kestrel.startThread(launch: launch)
+        let image = ThreadImagesTests.nativeImage(ThreadImagesTests.png(side: 24))
+        _ = try await thread.send("vision probe", images: [image], from: try await thread.ready())
+        let settled = try await thread.settled("the image description") { $0.messages.last?.blocks.last?.text.hasPrefix("reader:") == true }
+        let answer = try #require(settled.messages.last?.blocks.last?.text)
+        #expect(answer.contains("reader saw a picture"))
+    }
+
     /// Image reading model: for a model the catalog says can't view pictures, Kestrel sends a description another model
     /// wrote instead of the picture, and the thread keeps the picture.
     @Test func aBlindModelIsSentADescriptionOfThePicture() async throws {
         let kestrel = try await KestrelHost.launch(catalog: ModelListing(models: ["fixture/fixture", "fixture/seeing"], defaultModel: "fixture/fixture",
-                                                                         withoutImages: ["fixture/fixture"]))
+                                                                         withoutImages: ["fixture/fixture"]), listedModels: #"{"models":[]}"#)
         defer { kestrel.stop() }
         var launch = AgentLaunchSettings()
         launch.visionModel = "fixture/seeing"

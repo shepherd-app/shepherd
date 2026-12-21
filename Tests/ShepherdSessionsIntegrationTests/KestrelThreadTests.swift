@@ -263,17 +263,14 @@ struct KestrelThreadTests {
     }
 
     /// A remote server Settings signed in to with OAuth reaches a Kestrel thread as it reaches pi's, from the same sign-in in
-    /// pi's store: a token the server refuses is renewed with the stored refresh token (pi's own renewal, written back where
+    /// pi's store: a token the server refuses is renewed with the stored refresh token (even without pi, written back where
     /// pi and Settings read it), at the start and again when it expires mid-thread; when the sign-in is gone the thread is
     /// told to sign in as pi's is, and Settings' store no longer holds it; a sign-in made since is used by the next call.
     @Test func aServerSignedInWithOAuthIsRenewedFromPisStoreAndAsksForASignInWhenItIsGone() async throws {
-        let engine = try #require(StagedPiEngine.found)
         let oauth = try OAuthStandIn()
         defer { oauth.stop() }
         let scratch = try makeScratchDirectory("kestrel-mcp-oauth")
-        let pi = PiSetup(engine: PiEngine(command: ["/usr/bin/false"], packageDirectory: engine.package.path, version: "test",
-                                          node: .executable(engine.node.path)),
-                         home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
+        let pi = PiSetup(engine: .missing(app: scratch), home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
         try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
         let url = "http://127.0.0.1:\(oauth.port)/mcp"
         guard case .document(let document) = MCPConfigFile.parse(Data(#"{"mcpServers": {"acme": {"url": "\#(url)"}}}"#.utf8)) else {
@@ -878,7 +875,7 @@ private struct ComputerUseStandIn {
 }
 
 /// The OAuth-protected MCP server and its authorization server (`Tests/Extensions/fixtures/fake-mcp-oauth.py`), on this Mac.
-private struct OAuthStandIn {
+struct OAuthStandIn {
     let process: Process
     let input: Pipe
     let port: Int

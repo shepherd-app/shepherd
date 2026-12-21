@@ -23,12 +23,14 @@ SIGN = '''
 import CryptoKit
 import Foundation
 
-let payload = FileHandle.standardInput.readDataToEndOfFile()
+let payloads = try JSONDecoder().decode([String].self, from: FileHandle.standardInput.readDataToEndOfFile())
 let key = Curve25519.Signing.PrivateKey()
-let signature = try key.signature(for: payload)
 try key.publicKey.rawRepresentation.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-let envelope = ["payload": payload, "signature": signature]
-FileHandle.standardOutput.write(try JSONEncoder().encode(envelope))
+for (path, text) in zip(CommandLine.arguments.dropFirst(2), payloads) {
+    let payload = Data(text.utf8)
+    let envelope = ["payload": payload, "signature": try key.signature(for: payload)]
+    try JSONEncoder().encode(envelope).write(to: URL(fileURLWithPath: path))
+}
 '''
 
 
@@ -65,10 +67,12 @@ def stage(scratch, pi, kestrel, versions=VERSIONS):
             releases.append(dict(id=name, version=version, api=1, archive=target.name,
                                  sha256=digest.hexdigest(), bytes=target.stat().st_size,
                                  notes=f'Private {name} rollback fixture {version}'))
-    payload = json.dumps(dict(format=1, releases=releases)).encode()
-    envelope = subprocess.check_output(['/usr/bin/swift', '-e', SIGN, str(scratch / 'public.key')], input=payload)
-    (web / 'catalog.json').write_bytes(envelope)
-    names = ['catalog.json'] + [r['archive'] for r in releases]
+    first = [r for r in releases if r['version'] == versions[0]]
+    catalogs = [json.dumps(dict(format=1, releases=items)) for items in (first, releases)]
+    names = ['initial.json', 'catalog.json']
+    subprocess.run(['/usr/bin/swift', '-e', SIGN, scratch / 'public.key', *(web / n for n in names)],
+                   input=json.dumps(catalogs).encode(), check=True)
+    names += [r['archive'] for r in releases]
     return {'/' + name: web / name for name in names}
 
 

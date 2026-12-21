@@ -6,7 +6,7 @@ import ShepherdProtocol
 /// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
-    public static let version = "0.1.16"
+    public static let version = "0.1.17"
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
@@ -82,6 +82,16 @@ public enum KestrelLaunch {
                                     "environment": engine.environment]
         return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]))
             .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// A Pi thread's explicit Kestrel image reader. Start a native, unsaved RPC turn with no tools,
+    /// never a second agent with access to the project. Resolve capabilities on the selected harness.
+    static func visionCommand(_ selection: String, engine: KestrelEngine, offered: ModelListing) -> [String]? {
+        let (harness, id) = AgentEngine.parse(selection)
+        guard harness == .kestrel, offered.models.contains(id), offered.withoutImages?.contains(id) != true,
+              let model = try? model(id, endpointProviders: engine.endpointProviders) else { return nil }
+        return engine.command + ["--provider", model.provider, "--provider-label", model.label, "--model", model.id,
+                                 "--no-tools", "--no-session", "--max-turns", "1"]
     }
 
     /// A thread Kestrel can't run, said as the reason its start fails (Thread › Can't start).
@@ -195,7 +205,18 @@ public enum KestrelLaunch {
         }
         let picked = visionModel.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if !picked.isEmpty {
-            context.describers = picked.compactMap(describer)
+            context.describers = picked.compactMap { selection in
+                let (engine, id) = AgentEngine.parse(selection)
+                // Bare legacy ids stay on this thread's harness. The host resolves explicit Pi ids
+                // through Pi's own registry, including its input kinds and account status.
+                if selection.hasPrefix("pi:") {
+                    guard id.contains("/"), catalog.withoutImages?.contains(id) != true else { return nil }
+                    return "@host:\(id)"
+                }
+                if selection == id { return describer(id) }
+                guard engine == .kestrel, kestrel.models.contains(id), kestrel.withoutImages?.contains(id) != true else { return nil }
+                return describer(id)
+            }
             return context
         }
         let seeing = kestrel.models.filter { $0 != model && kestrel.withoutImages?.contains($0) != true }

@@ -27,8 +27,9 @@ public enum ShepherdKestrel {
         // A helper workflow's script, which the host's child runtime runs through this engine's command (`WorkflowWorker`).
         if arguments == [WorkflowWorker.argument] { WorkflowWorker.run() }
         Task.detached {
-            let keys = KestrelAccountStore.engineKeys(arguments: arguments, store: KestrelAccountStore.keychain())
-            await KestrelServer.main(arguments: arguments, apiKeys: keys)
+            let keys = KestrelAccountStore.engineKeys(arguments: arguments, store: KestrelAccountStore.keychain(),
+                                                      visionModel: ProcessInfo.processInfo.environment["SHEPHERD_VISION_MODELS"])
+            await KestrelServer.main(arguments: arguments, apiKeys: keys, hostImageDescriber: PiVision.describe)
         }
         dispatchMain()
     }

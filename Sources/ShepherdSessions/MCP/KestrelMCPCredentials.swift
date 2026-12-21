@@ -11,8 +11,8 @@ import ShepherdProtocol
 /// What pi's auth provider decides without the network is decided here from the store, read only: no sign-in sends no
 /// `Authorization`; a token is given as it is unless it expires within 30 seconds; a token the server refused is renewed,
 /// unless the store holds a newer one or no refresh token, or the server asked for more scope (only a new sign-in helps).
-/// A renewal itself is pi's own (`Extensions/shepherd-mcp-credential.mjs`: pi's provider on the engine's node, with its
-/// refresh lock, client, discovery and write-back). A token is answered over the thread's own channel, never put in an
+/// `MCPOAuth` renews under the same per-server lock as pi, with or without an engine installed.
+/// A token is answered over the thread's own channel, never put in an
 /// argument, a log or another file; Kestrel names the one it was given by `credential`, a digest of it.
 public enum KestrelMCPCredentials {
     /// What a renewal says: the token pi's provider now holds, or why there is none.
@@ -82,7 +82,7 @@ public enum KestrelMCPCredentials {
         }
 
         guard let stored = Stored.read(signIn, piHome: piHome) else {
-            // A store this can't read is pi's to read.
+            // Read again under the renewal lock.
             return give(await renew(signIn, reason == "unauthorized" ? "refresh" : "token", rejected, challenge))
         }
         switch reason {
@@ -126,6 +126,11 @@ public enum KestrelMCPCredentials {
 
     /// What pi's store holds for a server: its token, whether it can be refreshed, and when it expires (ms).
     struct Stored: Equatable {
+        static func keys(_ signIn: KestrelMCP.SignIn, piHome: URL) -> [String] {
+            let store = MCPOAuth.Store(signIn, piHome: piHome)
+            return store.key == store.legacy ? [store.key] : [store.key, store.legacy]
+        }
+
         var token: String?
         var refreshable = false
         var expiresAt: Double?
@@ -140,15 +145,8 @@ public enum KestrelMCPCredentials {
             }
             if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return Stored() }
             guard let states = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            let url = normalized(signIn.url)
-            let namespace = "mcp__" + signIn.name.replacingOccurrences(of: "-", with: "_")
-            let keys: [String]
-            if let space = signIn.space, !space.isEmpty, !inGlobalConfig(signIn.name, piHome: piHome) {
-                keys = ["\(namespace)@\(space)|\(url)", "\(namespace)|\(url)"]
-            } else {
-                keys = ["\(namespace)|\(url)", url]
-            }
-            guard let state = keys.lazy.compactMap({ states[$0] as? [String: Any] }).first else { return Stored() }
+            let keys = MCPOAuth.Store(signIn, piHome: piHome)
+            guard let state = (states[keys.key] ?? states[keys.legacy]) as? [String: Any] else { return Stored() }
             let tokens = state["tokens"] as? [String: Any]
             let token = (tokens?["access_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return Stored(token: token, refreshable: (tokens?["refresh_token"] as? String).map { !$0.isEmpty } ?? false,
@@ -176,52 +174,7 @@ public enum KestrelMCPCredentials {
 
     // MARK: Renewing
 
-    /// pi's own renewal on `pi`'s engine (`Extensions/shepherd-mcp-credential.mjs`).
     public static func renewal(_ pi: PiSetup) -> Renew {
-        { signIn, mode, rejected, challenge in
-            await renew(signIn, mode: mode, rejected: rejected, challenge: challenge, pi: pi)
-        }
-    }
-
-    static let timeout: TimeInterval = 90
-
-    static func renew(_ signIn: KestrelMCP.SignIn, mode: String, rejected: String?, challenge: String?, pi: PiSetup) async -> Renewed {
-        guard let script = try? PiSignInScript.install(in: pi.home, name: "shepherd-mcp-credential.mjs") else {
-            return .failed("Shepherd couldn't install its MCP sign-in helper.")
-        }
-        guard let line = PiLaunch.mcpCredential(home: pi.files, script: script.path) else {
-            return .failed("This Shepherd has no pi engine to renew MCP sign-ins with.")
-        }
-        var environment = ProcessInfo.processInfo.environment
-        for key in environment.keys where key.hasPrefix("SHEPHERD_") && key != ShepherdPaths.supportDirectoryEnvKey { environment[key] = nil }
-        environment.merge(signIn.environment) { _, value in value }
-        var payload: [String: Any] = ["name": signIn.name, "url": signIn.url, "mode": mode]
-        if let oauth = signIn.oauth.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) { payload["oauth"] = oauth }
-        if let space = signIn.space { payload["space"] = space }
-        if let rejected { payload["rejected"] = rejected }
-        if let challenge { payload["challenge"] = challenge }
-        guard let input = try? JSONSerialization.data(withJSONObject: payload) else { return .failed("The sign-in request isn't JSON.") }
-        let result: BoundedCommand.Result
-        do {
-            result = try await Task.detached {
-                try BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 1 << 16)
-            }.value
-        } catch {
-            return .failed("Renewing the sign-in to \(signIn.name) didn't finish.")
-        }
-        return renewed(result.output)
-    }
-
-    /// The script's one line.
-    static func renewed(_ output: Data) -> Renewed {
-        let line = output.split(separator: 0x0A).last { !$0.isEmpty }.map { Data($0) } ?? Data()
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-            return .failed("Shepherd's MCP sign-in helper stopped.")
-        }
-        if object["ok"] as? Bool == true, let token = object["token"] as? String, !token.isEmpty {
-            return .token(token, expiresAt: (object["expiresAt"] as? NSNumber)?.doubleValue)
-        }
-        if object["code"] as? String == "needs_sign_in" { return .needsSignIn }
-        return .failed(object["message"] as? String ?? "Renewing the sign-in failed.")
+        MCPOAuth.renewal(piHome: pi.home)
     }
 }

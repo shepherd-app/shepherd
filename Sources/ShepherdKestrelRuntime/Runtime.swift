@@ -21,7 +21,7 @@ struct Runtime {
         guard arguments.first == KestrelEngine.argument else { exit(64) }
         arguments.removeFirst()
         let keys = engineKeys(arguments: arguments, service: KestrelBridge.service(home: home))
-        await KestrelServer.main(arguments: arguments, apiKeys: keys)
+        await KestrelServer.main(arguments: arguments, apiKeys: keys, hostImageDescriber: PiVision.describe)
     }
 
     /// Kestrel 0.1.16 uses *both* Foundation home APIs. Changing HOME after startup isn't enough.

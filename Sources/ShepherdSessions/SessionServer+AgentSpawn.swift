@@ -162,6 +162,15 @@ extension SessionServer {
                                           try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
                                                              inheritance: inheritance, mcpSpace: mcpSpace)
                                       })
+        var environment = command.env.merging(harnessEnvironment) { $1 }
+        if let selection = command.env["SHEPHERD_VISION_MODELS"], AgentEngine.parse(selection).engine == .kestrel,
+           let harness = harnesses[.kestrel] as? KestrelHarness, harnessOffer.isOn(.kestrel) {
+            let offer = harnessOffer
+            let listing = await Task.detached { offer.models(of: harness) }.value
+            if let argv = KestrelLaunch.visionCommand(selection, engine: harness.engine, offered: listing) {
+                environment["SHEPHERD_VISION_COMMAND"] = String(decoding: try JSONEncoder().encode(argv), as: UTF8.self)
+            }
+        }
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
         StartTimeline.mark("spawn.command-built", agent.id.rawValue)
@@ -170,7 +179,7 @@ extension SessionServer {
         defer { releaseCheckout?() }
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: command.env.merging(harnessEnvironment) { $1 }, runtime: .rpc),
+                                        env: environment, runtime: .rpc),
             resuming: resuming)
     }
 
@@ -269,6 +278,10 @@ extension SessionServer {
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 launch.toolEnvironment.merge(harnessEnvironment) { $1 }
+                if spawn.settings.visionModel.hasPrefix("pi:"), harnessOffer.isOn(.pi) {
+                    let setup = pi
+                    launch.toolEnvironment[PiVision.commandKey] = await Task.detached { PiVision.command(pi: setup) }.value
+                }
                 // Settings ▸ Hooks, which the host runs on the thread's events (`KestrelHooks`); a coordinator runs none.
                 if agent.coordinatorFor == nil, agent.sideChatOf == nil {
                     launch.toolEnvironment[HooksExtension.environmentKey] = pi.home.deletingLastPathComponent()
