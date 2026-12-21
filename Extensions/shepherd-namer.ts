@@ -110,6 +110,9 @@ export default function shepherdNamer(pi: ExtensionAPI) {
   // Shepherd sets this only for agents whose name is still provisional; it
   // gates the opening-prompt naming, not the resume/session-name paths.
   const wanted = process.env.SHEPHERD_NEEDS_NAME === "1";
+  const configured = (process.env.SHEPHERD_TEXT_GENERATION_MODELS ?? "")
+    .split(",").map((s: string) => s.trim()).filter(Boolean);
+  const native = configured[0]?.startsWith("kestrel:");
 
   let done = false;
   let sessionID = "";
@@ -142,11 +145,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
   // ---- model selection -----------------------------------------------------
 
   function candidateSpecs(): string[] {
-    const configured = (process.env.SHEPHERD_TEXT_GENERATION_MODELS ?? "")
-      .split(",")
-      .map((s: string) => s.trim())
-      .filter((s: string) => s.length > 0);
-    return configured.length > 0 ? configured : DEFAULT_TEXT_GENERATION_MODELS;
+    return configured.length > 0 ? configured.map(s => s.replace(/^pi:/, "")) : DEFAULT_TEXT_GENERATION_MODELS;
   }
 
   // Resolve "provider/id" or a bare "id" against the authed catalogue, in the
@@ -174,7 +173,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
         push(available.find((m) => m.id === spec));
       }
     }
-    push(ctx.model);
+    if (!configured[0]?.startsWith("pi:")) push(ctx.model);
     return resolved;
   }
 
@@ -191,42 +190,39 @@ export default function shepherdNamer(pi: ExtensionAPI) {
     return title.length > MAX_TITLE_LENGTH ? title.slice(0, MAX_TITLE_LENGTH).trim() : title;
   }
 
-  // The other threads' names, through the same listAgents request agent_list
-  // uses. One connection, one reply line, then close.
-  function siblingNames(): Promise<string[]> {
+  // One connection, one reply line. Neither a stalled title nor a slow sibling list holds pi open.
+  function askHost(request, timeout: number): Promise<any> {
     return new Promise((resolve) => {
       let socket;
-      const finish = (names: string[]) => {
+      const finish = (reply?) => {
         clearTimeout(timer);
         try { socket?.destroy(); } catch { }
-        resolve(names);
+        resolve(reply);
       };
-      const timer = setTimeout(() => finish([]), SIBLINGS_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(), timeout).unref();
       try {
         socket = net.createConnection(socketPath, () => {
-          socket.write(JSON.stringify({ type: "listAgents", id: 1, agentID }) + "\n");
+          socket.write(JSON.stringify({ ...request, id: 1, agentID }) + "\n");
         });
         socket.setEncoding("utf8");
         socket.on("data", textLines((line) => {
-          try {
-            const reply = JSON.parse(line);
-            const names = (reply.agents ?? [])
-              .filter((a) => !a.isSelf && typeof a.name === "string")
-              .map((a) => a.name.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_LENGTH))
-              .filter((name) => name);
-            finish([...new Set(names)].slice(0, MAX_SIBLINGS));
-          } catch {
-            finish([]);
-          }
+          try { finish(JSON.parse(line)); } catch { finish(); }
           return false;
         }));
-        socket.on("error", () => finish([]));
-        socket.on("close", () => finish([]));
+        socket.on("error", () => finish());
+        socket.on("close", () => finish());
         socket.unref();
-      } catch {
-        finish([]);
-      }
+      } catch { finish(); }
     });
+  }
+
+  async function siblingNames(): Promise<string[]> {
+    const reply = await askHost({ type: "listAgents" }, SIBLINGS_TIMEOUT_MS);
+    const names = (reply?.agents ?? [])
+      .filter((a) => !a.isSelf && typeof a.name === "string")
+      .map((a) => a.name.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_LENGTH))
+      .filter((name) => name);
+    return [...new Set(names)].slice(0, MAX_SIBLINGS);
   }
 
   async function generate(prompt: string, reply: string | undefined, ctx: ExtensionContext, work: string[] = []) {
@@ -236,6 +232,12 @@ export default function shepherdNamer(pi: ExtensionAPI) {
     const siblings = await siblingNames();
     if (siblings.length > 0) {
       text += `\n\nOther threads' titles (do not reuse):\n<titles>\n${siblings.join("\n")}\n</titles>`;
+    }
+    if (native) {
+      // The host owns the launch choice and the native provider connection. Never ask Pi for a Kestrel model.
+      const answer = await askHost({ type: "generateTitle", prompt: text }, 50_000);
+      const title = answer?.type === "generatedTitle" && sanitize(answer.text);
+      return title ? distinguish(title, prompt, siblings) : undefined;
     }
     const context = {
       systemPrompt: SYSTEM_PROMPT,

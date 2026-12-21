@@ -113,6 +113,9 @@
       "fleetHosts": [
         "{\"hosts\":[{\"connected\":true,\"hasRepo\":true,\"isThisMac\":false,\"name\":\"Mac mini\",\"problems\":[\"muse\"],\"room\":\"most room\",\"weight\":\"Prefer\"},{\"connected\":true,\"isThisMac\":true,\"name\":\"MacBook Pro\",\"problems\":[],\"room\":\"no room\",\"weight\":\"Normal\",\"without\":[\"bearcli\"]}],\"id\":140,\"type\":\"fleetHosts\"}\n"
       ],
+      "generatedTitle": [
+        "{\"id\":6,\"text\":\"Fix sidebar badge\",\"type\":\"generatedTitle\"}\n"
+      ],
       "loopResult": [
         "{\"id\":150,\"text\":\"Recorded 1 suggestion; Solutions starts from the top one. You can stop here.\",\"type\":\"loopResult\"}\n"
       ],
@@ -342,6 +345,9 @@
       ],
       "focusPane": [
         "{\"agentID\":\"a1\",\"id\":5,\"paneID\":\"p1\",\"type\":\"focusPane\"}\n"
+      ],
+      "generateTitle": [
+        "{\"agentID\":\"a1\",\"id\":15,\"prompt\":\"Fix the badge\",\"type\":\"generateTitle\"}\n"
       ],
       "groupAgents": [
         "{\"agentID\":\"a1\",\"id\":121,\"name\":\"Checkout launch\",\"targetAgentIDs\":[\"a2\"],\"type\":\"groupAgents\"}\n",

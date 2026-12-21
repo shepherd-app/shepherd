@@ -108,6 +108,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// The fleet: every top-level agent thread, for agent_send targeting. `details` (agent_list's): newest first, capped, texts one short line,
     /// answered with the count left out. An older host ignores it and answers the plain list.
     case listAgents(id: Int, agentID: AgentID, details: Bool = false)
+    /// Pi's namer asks the host for a title when Settings selects a native model. Only the host chooses the model.
+    case generateTitle(id: Int, agentID: AgentID, prompt: String)
     /// Send framed context only (`report`) or start/queue work (`task`, the legacy default).
     case sendToAgent(id: Int, agentID: AgentID, targetAgentID: AgentID, text: String, delivery: AgentMessageDelivery = .task)
     /// Spawn a new agent thread with an opening prompt; it records the sender as its starter (`Agent.startedBy`).
@@ -342,7 +344,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
         case loopList, loopRead, loopSignal, createLoop, updateLoop, loopPick, loopSuggest, loopOptions, loopReflect, loopMetric, loopNote
-        case listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
+        case generateTitle, listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
         case fleetListHosts, fleetDispatch, fleetDispatchStatus, fleetDispatchMessage, fleetDispatchCancel, fleetDispatchClose, fleetDispatchRename, fleetListDispatches
         case suggestInstruction
         case designList, designRead, designWriteBoard, designEditBoard, designUpdateIndex, designComments, designCommentReply
@@ -510,6 +512,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "",
                 file: try c.decodeIfPresent(InstructionFile.self, forKey: .file)
             )
+        case .generateTitle:
+            self = .generateTitle(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                  prompt: try c.decode(String.self, forKey: .prompt))
         case .listAgents:
             self = .listAgents(
                 id: try c.decode(Int.self, forKey: .id),
@@ -998,6 +1003,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(cwd, forKey: .cwd)
+        case .generateTitle(let id, let agentID, let prompt):
+            try c.encode(Kind.generateTitle, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(prompt, forKey: .prompt)
         case .listAgents(let id, let agentID, let details):
             try c.encode(Kind.listAgents, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -1721,6 +1731,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     case paneContent(id: Int, paneID: PaneID, lines: [String])
     /// The user's formatted review text from a native diff-review pane.
     case reviewResult(id: Int, text: String)
+    case generatedTitle(id: Int, text: String)
     /// What an app tool did or found, as the text the tool returns.
     case appResult(id: Int, text: String)
     /// A `loop_*` tool's answer, as the text it prints.
@@ -1819,7 +1830,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     private enum Kind: String, Codable {
         case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
         case projectResult
-        case ok, error, panes, paneOpened, paneContent, reviewResult, appResult, loopResult, automations, agents, message
+        case ok, error, panes, paneOpened, paneContent, reviewResult, generatedTitle, appResult, loopResult, automations, agents, message
         case suggestion
         case designList, design, designBoard, designWritten, designEdited, designComments, designComment
         case designBatchEdited, designSearchResult, designCheckpoints, designRendered, designExported, designExtracted
@@ -1897,6 +1908,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
                 paneID: try c.decode(PaneID.self, forKey: .paneID),
                 lines: try c.decode([String].self, forKey: .lines)
             )
+        case .generatedTitle:
+            self = .generatedTitle(id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
         case .reviewResult:
             self = .reviewResult(
                 id: try c.decode(Int.self, forKey: .id),
@@ -2118,6 +2131,10 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(paneID, forKey: .paneID)
             try c.encode(lines, forKey: .lines)
+        case .generatedTitle(let id, let text):
+            try c.encode(Kind.generatedTitle, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
         case .reviewResult(let id, let text):
             try c.encode(Kind.reviewResult, forKey: .type)
             try c.encode(id, forKey: .id)

@@ -131,9 +131,10 @@ test("the text generation model env names the candidate; the retired namer name 
   };
   try {
     await titleWith({ SHEPHERD_TEXT_GENERATION_MODELS: "cheap/mini" });
+    await titleWith({ SHEPHERD_TEXT_GENERATION_MODELS: "pi:provider/vendor/model:free" });
     // The old setting's env name is retired with it: the cheapest-first defaults apply instead.
     await titleWith({ SHEPHERD_NAMER_MODELS: "cheap/mini" });
-    assert.deepEqual(used, ["cheap/mini", "anthropic/claude-haiku-4-5"]);
+    assert.deepEqual(used, ["cheap/mini", "provider/vendor/model:free", "anthropic/claude-haiku-4-5"]);
   } finally {
     for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : process.env[k] = v;
   }
@@ -142,7 +143,7 @@ test("the text generation model env names the candidate; the retired namer name 
 // The real namer behind a scratch socket that lists no siblings and records the names it is sent.
 // `complete` stands in for the model. `run` plays one pi run: agent_end for the attempt, then
 // agent_settled, which pi emits only once no retry or continuation is left.
-async function namerFixture(complete) {
+async function namerFixture(complete, native = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-namer-"));
   const socketPath = path.join(dir, "s"), frames = [], sockets = [];
   const server = net.createServer((s) => {
@@ -151,7 +152,14 @@ async function namerFixture(complete) {
     s.setEncoding("utf8");
     s.on("data", (chunk) => {
       buffer += chunk;
-      if (buffer.includes('"listAgents"')) {
+      if (buffer.includes('"generateTitle"') && buffer.includes("\n")) {
+        const { id, agentID, prompt, model } = JSON.parse(buffer.trim());
+        buffer = "";
+        assert.equal(agentID, "fixture");
+        assert.equal(model, undefined);
+        const text = prompt.includes("<reply>") ? "Fix sidebar badge" : "Review badge";
+        s.end(JSON.stringify({ type: "generatedTitle", id, text }) + "\n");
+      } else if (buffer.includes('"listAgents"')) {
         const { id } = JSON.parse(buffer.trim());
         buffer = "";
         s.end(JSON.stringify({ type: "agents", id, agents: [] }) + "\n");
@@ -160,7 +168,8 @@ async function namerFixture(complete) {
     s.on("end", () => { for (const line of buffer.trim().split("\n").filter(Boolean)) frames.push(JSON.parse(line)); });
   });
   await new Promise((resolve) => server.listen(socketPath, resolve));
-  const env = { SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath, SHEPHERD_NEEDS_NAME: "1" };
+  const env = { SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath, SHEPHERD_NEEDS_NAME: "1",
+    SHEPHERD_TEXT_GENERATION_MODELS: native ? "kestrel:provider/mini" : "" };
   const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   const handlers = new Map(), calls = [];
   Object.assign(process.env, env);
@@ -217,6 +226,19 @@ async function namerFixture(complete) {
     },
   };
 }
+test("a Kestrel title selection delegates both passes to the host, not the Pi registry", { timeout: 5000 }, async () => {
+  const f = await namerFixture(() => Promise.reject(new Error("unexpected Pi completion")), true);
+  try {
+    f.start("Fix the badge");
+    await f.named(1);
+    f.turn(f.text("Fixed the sidebar badge"));
+    f.settle();
+    await f.named(2);
+    assert.deepEqual(f.frames, [quick("Review badge"), final("Fix sidebar badge")]);
+    assert.deepEqual(f.calls, []);
+  } finally { await f.close(); }
+});
+
 const proposes = (title) => ({ content: [{ type: "toolCall", name: "propose_title", arguments: { title } }] });
 
 const quick = (name) => ({ type: "setAgentName", agentID: "fixture", name, sessionID: "a", provisional: true });

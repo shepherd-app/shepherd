@@ -205,9 +205,9 @@ public enum StatusExtension {
             env["SHEPHERD_EXT_CHILDREN"] = childrenExtensionPath
             env.merge(childEnvironment) { _, value in value }
         }
-        if namerExtensionPath != nil && needsName {
-            env["SHEPHERD_NEEDS_NAME"] = "1"
-            // Settings ▸ Agents ▸ Text generation model; the namer still falls back to the agent's own model.
+        if namerExtensionPath != nil {
+            if needsName { env["SHEPHERD_NEEDS_NAME"] = "1" }
+            // A final thread can still /resume an unnamed session.
             if !textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = textGenerationModel }
         }
         // Settings ▸ Agents ▸ Image reading model: shepherd-vision describes each image for a

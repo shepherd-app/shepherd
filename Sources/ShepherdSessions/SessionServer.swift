@@ -6875,6 +6875,22 @@ public final class SessionServer: @unchecked Sendable {
         case .responseTiming(let agentID, let seq, let mark, let at):
             // Display-only: the thread's response timing (RPCThreadState.recordResponseMark).
             rpcThread(forAgent: agentID)?.recordResponseMark(mark, seq: seq, at: at)
+        case .generateTitle(let id, let agentID, let prompt):
+            // Only a live Pi namer may request a native title, and only on its host-selected model.
+            guard client.hostTools == nil, let session = rpcThread(forAgent: agentID)?.session,
+                  session.isAlive, session.launchAgentID == agentID, prompt.utf8.count <= 64 * 1024,
+                  let choice = TextGeneration(session.textGenerationModel), choice.engine == .kestrel,
+                  let engine = kestrelEngine else {
+                reply(.error(id: id, code: "title_unavailable", message: "No native title model available."), to: client)
+                return
+            }
+            let cwd = session.cwd
+            answerOffQueue(id: id, client: client) { _ in
+                guard let title = await choice.nativeReply(prompt: prompt, title: true, kestrel: engine, cwd: cwd) else {
+                    return .error(id: id, code: "title_failed", message: "Couldn't generate a title.")
+                }
+                return .generatedTitle(id: id, text: title)
+            }
         case .setAgentName(let agentID, let name, let sessionID, let provisional):
             applyAgentName(agentID: agentID, name: name, sessionID: sessionID, provisional: provisional)
         case .setAgentSession(let agentID, let piSessionID):
@@ -8253,7 +8269,7 @@ public final class SessionServer: @unchecked Sendable {
              .panes(let id, _),
              .paneOpened(let id, _),
              .paneContent(let id, _, _),
-             .reviewResult(let id, _), .appResult(let id, _), .loopResult(let id, _),
+             .reviewResult(let id, _), .generatedTitle(let id, _), .appResult(let id, _), .loopResult(let id, _),
              .automations(let id, _),
              .agents(let id, _, _),
              .fleetHosts(let id, _), .fleetDispatch(let id, _), .fleetDispatches(let id, _, _),
@@ -11477,6 +11493,15 @@ public final class SessionServer: @unchecked Sendable {
                                                userHome: pi.userHome, stateDirectory: stateDirectory, queue: sessionQueue)
                 features.session = session
                 features.thread = thread
+                features.namer?.generateExternal = { [pi, kestrelEngine, cwd = params.cwd, weak session] choice, prompt, finish in
+                    Task {
+                        let title = await choice.title(prompt: prompt, pi: pi, kestrel: kestrelEngine, cwd: cwd)
+                        sessionQueue.async {
+                            guard session?.isAlive == true else { return }
+                            finish(title)
+                        }
+                    }
+                }
                 features.onName = { [weak serverWeak] name, provisional in
                     serverWeak?.applyAgentName(agentID: agent, name: name, sessionID: nil, provisional: provisional)
                 }
