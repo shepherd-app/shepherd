@@ -673,29 +673,41 @@ struct SHHarnessSegmentRow: View {
 
     var body: some View {
         let M = SHHarnessPickerMetrics.self
-        HStack(alignment: .center, spacing: 10) {
-            Text(label)
-                #if os(macOS)
-                .font(.shSans(M.segmentSize))
-                #else
-                .font(.shSans(M.segmentSize))
-                #endif
-                .foregroundStyle(Color.sh.textSecondary)
-                .frame(width: M.settingsLabelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            VStack(spacing: SH.Space.xxs) {
-                ForEach(SHModelSettingsSegments.rows(of: segments.count), id: \.lowerBound) { range in
-                    HStack(spacing: 0) {
-                        ForEach(range, id: \.self) { index in segment(index) }
-                    }
+        let title = Text(label)
+            .font(.shSans(M.segmentSize))
+            .foregroundStyle(Color.sh.textSecondary)
+            .frame(width: M.settingsLabelWidth, alignment: .leading)
+            .accessibilityHidden(true)
+        let row = HStack(spacing: 10) { title; track(columns: SHModelSettingsSegments.perRow) }
+        #if os(macOS)
+        row
+        #else
+        // A narrow popover can have less room beside the rail than a phone sheet.
+        // Keep the full option names and move the label above the track, as the sheet does.
+        ViewThatFits(in: .horizontal) {
+            row
+            VStack(alignment: .leading, spacing: SH.Space.xs) {
+                title
+                track(columns: 2)
+            }
+        }
+        #endif
+    }
+
+    private func track(columns: Int) -> some View {
+        let M = SHHarnessPickerMetrics.self
+        return VStack(spacing: SH.Space.xxs) {
+            ForEach(SHModelSettingsSegments.rows(of: segments.count, perRow: columns), id: \.lowerBound) { range in
+                HStack(spacing: 0) {
+                    ForEach(range, id: \.self) { index in segment(index) }
                 }
             }
-            .padding(M.segmentTrackPadding)
-            .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: M.segmentTrackRadius))
-            .shEnabledOpacity(enabled)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(label)
         }
+        .padding(M.segmentTrackPadding)
+        .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: M.segmentTrackRadius))
+        .shEnabledOpacity(enabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
     }
 
     private func segment(_ index: Int) -> some View {
@@ -710,6 +722,9 @@ struct SHHarnessSegmentRow: View {
             Text(option.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
         .font(.shSans(M.segmentSize, selected ? .medium : .regular))
+        #if os(iOS)
+        .padding(.horizontal, SH.Space.s)
+        #endif
         .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
         .frame(maxWidth: .infinity).frame(height: M.segmentHeight)
         .background {

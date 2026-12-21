@@ -69,6 +69,11 @@ struct ModelSettingsComponentTests {
         #expect(SHModelSettingsSegments.rows(of: count) == rows)
     }
 
+    @Test func narrowPopoverKeepsEveryLevelInOrder() {
+        #expect(SHModelSettingsSegments.rows(of: 4, perRow: 2) == [0..<2, 2..<4])
+        #expect(SHModelSettingsSegments.rows(of: 7, perRow: 2) == [0..<2, 2..<4, 4..<6, 6..<7])
+    }
+
     // MARK: One bolt
 
     /// Fast is a filled bolt, never the outline `bolt` an automation wears.

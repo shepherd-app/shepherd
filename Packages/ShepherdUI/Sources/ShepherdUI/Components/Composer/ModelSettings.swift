@@ -382,8 +382,8 @@ struct SHModelSettingsSegments: View {
 
   /// The ranges of `count` segments that share a row: one row up to four, then balanced rows
   /// (5 → 3 + 2, 6 → 3 + 3, 7 → 4 + 3).
-  static func rows(of count: Int) -> [Range<Int>] {
-    guard count > 0 else { return [] }
+  static func rows(of count: Int, perRow: Int = Self.perRow) -> [Range<Int>] {
+    guard count > 0, perRow > 0 else { return [] }
     let rows = (count + perRow - 1) / perRow
     let size = (count + rows - 1) / rows
     return stride(from: 0, to: count, by: size).map { $0..<min($0 + size, count) }
