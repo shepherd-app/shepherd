@@ -1,3 +1,4 @@
+import "./hermetic-env.mjs";
 import { scratchHome } from './hermetic-env.mjs';
 import { piCLI } from './fixtures/pi-cli.mjs';
 import assert from 'node:assert/strict';
