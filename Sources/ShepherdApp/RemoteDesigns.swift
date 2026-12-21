@@ -391,35 +391,14 @@ struct RemoteDesignChatPane: View {
     let threadPaneID: PaneID?
 
     var body: some View {
-        let open = screen.commentsTabCount
-        let tab = screen.paneTab == .tweak && screen.tweak == nil ? .chat : screen.paneTab
-        let chat = tab == .chat
-        VStack(spacing: 0) {
-            SHDesignPaneTabs(DesignChatPane.tabs(open: open, tweak: screen.tweak != nil), selection: tab.rawValue) { id in
-                screen.paneTab = DesignPaneTab(rawValue: id) ?? .chat
-            }
-            ZStack {
-                RemoteAgentThreadPane(vm: vm, ref: agent, agentName: agentName,
-                                      isFocused: chat && vm.remoteFocusedPaneID == threadPaneID, designChat: true,
-                                      inspectingRunID: vm.subagentInspector.remoteRuns[agent],
-                                      supportsChanges: vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.supportsChanges == true)
-                    .environment(\.designCommentCards, screen.commentCards)
-                    .shComposerSize(.compact)
-                    .opacity(chat ? 1 : 0)
-                    .allowsHitTesting(chat)
-                    .accessibilityHidden(!chat)
-                if tab == .comments {
-                    DesignCommentsList(cards: screen.openCards, resolve: { screen.resolve($0) }, open: { screen.revealComment($0) })
-                }
-                if let tweak = screen.tweak, tab == .tweak {
-                    DesignTweakPane(model: tweak, target: screen.tweakTarget) { [vm] in
-                        screen.paneTab = .chat
-                        vm.remoteFocusedPaneID = threadPaneID
-                    }
-                }
-            }
+        DesignChatColumn(screen: screen, refresh: { [vm, agent] in
+            Task { await vm.remoteThreadStores.store(for: agent).refresh(fresh: true) }
+        }, focusChat: { [vm, threadPaneID] in vm.remoteFocusedPaneID = threadPaneID }) {
+            RemoteAgentThreadPane(vm: vm, ref: agent, agentName: agentName,
+                                  isFocused: screen.shownPaneTab == .chat && vm.remoteFocusedPaneID == threadPaneID, designChat: true,
+                                  inspectingRunID: vm.subagentInspector.remoteRuns[agent],
+                                  supportsChanges: vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.supportsChanges == true)
+                .environment(\.designCommentCards, screen.commentCards)
         }
-        .frame(maxHeight: .infinity)
-        .simultaneousGesture(TapGesture().onEnded { [vm] in if screen.paneTab == .chat { vm.remoteFocusedPaneID = threadPaneID } })
     }
 }
