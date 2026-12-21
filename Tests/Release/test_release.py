@@ -781,6 +781,7 @@ class VerifyAppTests(unittest.TestCase):
             "panes": "Panes", "review": "Review", "instructions": "Instructions", "namer": "Namer",
             "project-context": "ProjectContext", "status": "Status", "children": "Children",
             "cli": "Children", "cli-client": "Children", "computer-use": "ComputerUse",
+            "orchestrator": "Orchestrator",
         }
         consumers = [file for file in Path(ROOT, "Extensions").iterdir()
                      if file.is_file() and '"./shepherd-lines.mjs"' in file.read_text()]
@@ -788,7 +789,10 @@ class VerifyAppTests(unittest.TestCase):
         for consumer in consumers:
             installer = installers[consumer.stem.removeprefix("shepherd-")]
             source = Path(ROOT, "Sources", "ShepherdSessions", installer + "Extension.swift").read_text()
-            if installer == "Children":
+            if installer == "Orchestrator":
+                self.assertIn('helpers = ["shepherd-lines.mjs"]', source)
+                self.assertIn('for name in helpers {\n            try snapshot.install(name, at: directory.appendingPathComponent(name))', source)
+            elif installer == "Children":
                 self.assertIn('"shepherd-lines.mjs",', source)
             else:
                 self.assertRegex(source, r'EmbeddedExtensions\.install\("shepherd-lines\.mjs", at: \w+\.appendingPathComponent\("shepherd-lines\.mjs"\)\)')
