@@ -318,7 +318,11 @@ public struct SHHarnessModelPicker: View {
         .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
         .accessibilityElement(children: .contain)
+        #if os(macOS)
+        .accessibilityLabel(showsThinking || showsSpeed ? "Model, thinking and speed" : "Choose model")
+        #else
         .accessibilityLabel("Model, thinking and speed")
+        #endif
     }
 
     // MARK: Search
