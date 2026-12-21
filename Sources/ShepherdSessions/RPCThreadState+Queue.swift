@@ -327,6 +327,7 @@ extension RPCThreadState {
                 } else {
                     self.unknownQueueChildren.remove(id)
                     self.items.removeAll { $0.entry.id == id }
+                    self.parentInputWithdrawn()
                     self.unyieldGoalIfQueueEmpty()
                     completion(accepted)
                     self.drainIfReady()
@@ -379,6 +380,7 @@ extension RPCThreadState {
             if stage(candidate) { return }
             items = candidate
             deleted.removeAll { entry in ids.contains(entry.item.entry.id) }
+            if running { signalParentInput(waiting: true) }
             yieldGoalToQueue()
             completion(accepted)
             drainIfReady()
@@ -474,9 +476,16 @@ extension RPCThreadState {
     /// stopping pi for, else first.
     var waitingHeadIndex: Int { interrupting?.count ?? 0 }
 
+    /// Only a withdrawal releases the wait. A batch leaving the editable queue for pi is still input.
+    private func parentInputWithdrawn() {
+        guard parentInputWaiting == true, items.isEmpty, !dispatches.contains(where: { !$0.items.isEmpty }) else { return }
+        signalParentInput(waiting: false)
+    }
+
     /// Keeps deleted items for Undo, except one carrying design references: its grants and copies
     /// are withdrawn at once, so it can't come back.
     private func remember(_ removed: [(item: QueueItem, index: Int)]) {
+        if !removed.isEmpty { parentInputWithdrawn() }
         let withdrawn = removed.flatMap(\.item.designPayloads)
         if !withdrawn.isEmpty { onDesignPayloadsWithdrawn?(withdrawn) }
         let removed = removed.filter { $0.item.designPayloads.isEmpty }

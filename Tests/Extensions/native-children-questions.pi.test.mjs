@@ -45,6 +45,10 @@ function fixtureServer() {
       call(`ask-${topic}`, "shepherd_parent_message", { message: `Which ${topic} should I use?`, needsReply: true, options: ["Replace everywhere", "Rename new ones"], short: `${topic}?` });
     } else if (last.role === "user" && text.includes("ASK_UI")) {
       call("ask-ui", "ask_user", { question: "Which retention?" });
+    } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_PROGRESS") && !JSON.stringify(body.messages).includes("progress-call")) {
+      call("progress-call", "shepherd_parent_message", { message: "Routine progress" });
+    } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_FAIL")) {
+      say({ content: "Incomplete" }, "length");
     } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_SLOW")) {
       await sleep(1200); say({ content: "I asked my parent." });
     } else if (last.role === "user" && text.includes("SLOWER")) {
@@ -56,7 +60,7 @@ function fixtureServer() {
 }
 
 // The parent's runtime as the extension sees it: its tools, hooks and what it sends the parent model.
-async function harness(dir) {
+async function harness(dir, { answerWaitMs, owner = "parent-fixture" } = {}) {
   const tools = new Map(), commands = new Map(), events = new Map(), messages = [], projections = [], entries = [];
   const bus = new Map();
   const activeTools = ["read", "grep", "find", "ls", "bash", "edit", "write", "ask_user"];
@@ -70,9 +74,9 @@ async function harness(dir) {
     sendMessage: (message, options) => messages.push({ message, options }) };
   const ctx = { cwd: dir, thinkingLevel: "off", model: { provider: "fixture", id: "fixture" },
     modelRegistry: { getAll: () => [{ provider: "fixture", id: "fixture" }] },
-    sessionManager: { getSessionId: () => "parent-fixture", getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
+    sessionManager: { getSessionId: () => owner, getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
   ctx.isProjectTrusted = () => true;
-  mod.default(pi, { setInterval, clearInterval });
+  mod.default(pi, { setInterval, clearInterval, answerWaitMs });
   await events.get("session_start")({}, ctx);
   const card = (id) => projections.at(-1).children.find((c) => c.runID === id);
   return { tools, events, messages, projections, entries, ctx, card, activeTools,
@@ -259,6 +263,57 @@ test("an answer that comes while the child is still finishing the turn it asked 
   assert.equal(done.needsReply, false);
   assert.match(done.output, /reply:Replace everywhere, quickly\./, "the child answered from its parent's words, not from its first turn");
   assert(fs.readFileSync(child.sessionFile, "utf8").includes(answer));
+});
+
+test("progress cannot withdraw a question, but failed settlement invalidates it", async () => {
+  const child = await h.call("start", { task: "ASK_PARENT:region ASK_PROGRESS", role: "scout" });
+  const asked = await askingState(child.id);
+  assert.equal(asked.toolCalls, 2);
+  assert.equal(asked.needsReply, true);
+  assert.match(asked.questionText, /Which region/);
+  assert.equal(asked.questionShort, "region?");
+  await h.call("cancel", { id: child.id });
+  h.events.get("agent_start")();
+  const failed = await h.call("start", { task: "ASK_PARENT:color ASK_FAIL", role: "scout", delivery: "report" });
+  await until(() => h.card(failed.id)?.state === "failed");
+  assert.equal(h.card(failed.id).needsAttention, false);
+  const boundary = h.events.get("agent_before_settle")({ entries: [], outcome: "completed" });
+  assert.equal(boundary.continue, true, "a failure closing a question wakes the parent even in report mode");
+  assert.match(boundary.entries[0].content, /failed and its question is closed/);
+  assert.doesNotMatch(boundary.entries[0].content, /Needs reply:|questionID:/);
+  h.events.get("agent_settled")();
+  const result = await h.call("result", { id: failed.id });
+  assert.equal(result.needsReply, false);
+  assert.equal(result.questionID, undefined);
+});
+
+test("an answer timeout leaves the question actionable instead of steering into a closing process", async () => {
+  const f = await harness(dir, { answerWaitMs: 10, owner: "timeout-fixture" });
+  try {
+    const child = await f.call("start", { task: "ASK_PARENT:scope ASK_SLOW", role: "scout" });
+    await until(() => f.card(child.id)?.needsAttention);
+    const { questionID } = await f.call("result", { id: child.id });
+    await assert.rejects(f.call("message", { id: child.id, questionID, message: "lost steer" }), /not settled yet.*No answer was sent/);
+    await until(() => f.card(child.id)?.state === "complete");
+    assert.equal((await f.call("result", { id: child.id })).questionID, questionID);
+    assert(!fs.readFileSync(child.sessionFile, "utf8").includes("lost steer"));
+    await f.call("resume", { id: child.id, questionID, message: "retry answer" });
+    await until(() => f.card(child.id)?.state === "complete");
+    assert.match((await f.call("result", { id: child.id })).output, /reply:retry answer/);
+  } finally { await f.shutdown(); }
+});
+
+test("only one answer may wait for a child, and cancellation invalidates the waiter", async () => {
+  const child = await h.call("start", { task: "ASK_PARENT:port ASK_SLOW", role: "scout" });
+  await until(() => h.card(child.id)?.needsAttention);
+  const { questionID } = await h.call("result", { id: child.id });
+  const answer = { id: child.id, message: "Use 4000", questionID };
+  const waiting = assert.rejects(h.call("resume", answer), /question changed/);
+  await assert.rejects(h.call("message", answer), /already being answered/);
+  await h.call("cancel", { id: child.id });
+  await waiting;
+  assert.equal(h.card(child.id).state, "stopped");
+  assert.equal(h.card(child.id).needsAttention, false);
 });
 
 test("a user's own steer closes the question, and the parent's later answer to it is refused as obsolete", async () => {

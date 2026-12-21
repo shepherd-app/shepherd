@@ -7,7 +7,7 @@ import { described, managedBash, registerDescribed } from "./shepherd-bash.mjs";
 import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import { SessionManager, createBashTool, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, getAgentDir, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
@@ -21,6 +21,21 @@ const EVENT = "shepherd:children:v1";
 const MAX_RUNS = 64;
 const MAX_TEXT = 16 * 1024;
 const MAX_FRAME = 8 * 1024 * 1024;
+// The most recently started call still in flight owns the card and stall guard.
+// Keep each call's arguments until its own end for previews and edit statistics.
+export function trackChildTool(run, event) {
+  if (event.type === "tool_execution_start") {
+    run.currentTool = clip(event.toolName, 160); run.latestTool = run.currentTool;
+    run.lastActivity = { kind: "running", tool: clip(event.toolName, 80), preview: toolPreview(event.args), at: Date.now() };
+    run.toolArgs.set(event.toolCallId, { args: event.args, tool: run.currentTool, activity: run.lastActivity });
+    return;
+  }
+  const args = run.toolArgs.get(event.toolCallId)?.args; run.toolArgs.delete(event.toolCallId);
+  const activeTool = [...run.toolArgs.values()].at(-1);
+  run.currentTool = activeTool?.tool;
+  run.lastActivity = activeTool?.activity;
+  return args;
+}
 // The child frames receive() acts on; an oversized frame of any other type (agent_end, turn_end) is dropped.
 const RECEIVED_FRAMES = new Set(["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled"]);
 // User-started queued helpers use the existing tick and Stop path, without a new scheduler.
@@ -965,7 +980,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       // Fences for activations long over go oldest-first; the host's own scope fence still
       // refuses a stale admission whose key was trimmed here.
       trimOldest(closedScopes, 512); trimOldest(scopeStops, 512);
-      for (const value of [...runs.values(), ...workflows.values()].filter(matches)) pendingNotices.delete(value.id);
+      for (const value of [...runs.values(), ...workflows.values()].filter(matches)) forgetNotice(value.id);
       continuationScopes.delete(key); wakeSettlements();
       clearTimeout(scopeTimers.get(key)?.timer); scopeTimers.delete(key);
     }
@@ -973,7 +988,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     await Promise.resolve();
     const ownedWorkflows = [...workflows.values()].filter(matches);
     if (stopping) for (const w of ownedWorkflows) {
-      pendingNotices.delete(w.id);
+      forgetNotice(w.id);
       if (sweep) cancelWorkflow(w); else w.controller.abort();
     }
     await Promise.all(ownedWorkflows.map((w) => w.done));
@@ -983,7 +998,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const live = [...runs.values()].filter(matches).filter((run) => run.proc);
       if (stopping) {
         await Promise.all(live.map((run) => stop(run, "Project activation stopped", { sweep })));
-        for (const run of [...runs.values()].filter(matches)) { dismissQuestion(run, { sweep: false }); pendingNotices.delete(run.id); }
+        for (const run of [...runs.values()].filter(matches)) { dismissQuestion(run, { sweep: false }); forgetNotice(run.id); }
       } else await Promise.all(live.map((run) => run.closed));
       if (![...runs.values()].some((run) => matches(run) && (run.proc || run.state === "queued")) && ![...workflows.values()].some((w) => matches(w) && !w.cleaned)) {
         const noticeWillWake = !userInputWaiting && !directInputWaiting && [...pendingNotices].some(([id, n]) => n.wake && matches(runs.get(id) ?? workflows.get(id) ?? {}));
@@ -1053,9 +1068,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       sessionID: ["complete", "failed", "stopped"].includes(run.state) ? sessionID(run) : undefined,
     };
   }
-  function publish() {
+  function publish(noticeHandled = false) {
     if (!active) return;
-    pi.events.emit(EVENT, { owner, children: [...runs.values()].sort((a, b) =>
+    // The goal controller must not race a pending follow-up, or kick off before a
+    // report is in context. These flags stay on the local bus, not the tray wire.
+    const noticePending = [...pendingNotices.values()].some((n) => !n.restored)
+      || [...workflows.values()].some((w) => w.async && !w.cleaned);
+    pi.events.emit(EVENT, { owner, noticePending, noticeHandled, children: [...runs.values()].sort((a, b) =>
       Number(b.state === "running" || b.state === "queued") - Number(a.state === "running" || a.state === "queued")
       || Number(b.needsReply === true) - Number(a.needsReply === true) || b.startedAt - a.startedAt).slice(0, 20).map(card) });
     syncTick();
@@ -1121,35 +1140,90 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   }
   let parentWorking = false, parentInterrupted = false, parentInputVersion = 0, userInputWaiting = false;
   let directInputWaiting = false;
-  function parentInput() { parentInputVersion += 1; userInputWaiting = true; }
+  function parentInput(waiting) {
+    userInputWaiting = waiting !== false; // Older hosts send no field.
+    if (userInputWaiting) parentInputVersion += 1;
+    else scheduleNotices();
+  }
   pi.on("input", (event) => {
     if (event.streamingBehavior) { parentInputVersion += 1; directInputWaiting = true; }
   });
   pi.on("message_end", (event) => { if (event.message?.role === "user") directInputWaiting = false; });
   const pendingNotices = new Map();
-  let noticeTimer;
+  let noticeTimer, noticeFile, startingNotice, retryDelay = 250, sendFailures = 0, checkpointFailures = 0;
+  // One bounded outbox per parent session, including workflow results. Never revive
+  // a Project activation. A restart supplies context only, not authority to wake.
+  function checkpointNotices() {
+    if (!active) return;
+    const entries = [...pendingNotices].filter(([id]) => !(runs.get(id) ?? workflows.get(id))?.projectScope);
+    try {
+      if (entries.length) atomic(noticeFile, { owner, entries });
+      else fs.rmSync(noticeFile, { force: true });
+    } catch { checkpointFailures++; } // Keep the in-memory outbox and the child's own status.
+  }
+  function forgetNotice(id) {
+    if (!pendingNotices.delete(id)) return false;
+    checkpointNotices(); wakeSettlements();
+    return true;
+  }
+  function consume(batch, handled) {
+    for (const [id, n] of batch) if (pendingNotices.get(id) === n) pendingNotices.delete(id);
+    retryDelay = 250; checkpointNotices(); wakeSettlements(); publish(handled);
+  }
+  function scheduleNotices(delay = 0) {
+    if (!active || noticeTimer || !pendingNotices.size) return;
+    noticeTimer = setTimeout(flushIdleNotices, delay); noticeTimer.unref();
+  }
+  // A host queue can be withdrawn even after settle. Don't consume its wake until
+  // the actual turn takes the result, or the host releases the queue fence.
+  const available = () => [...pendingNotices].filter(([, n]) => !n.restored && !(userInputWaiting && n.wake));
   function flushIdleNotices() {
     noticeTimer = undefined;
-    if (!active || parentWorking || parentInterrupted || sessionContext?.isIdle?.() === false || !pendingNotices.size) return;
-    const notices = [...pendingNotices.values()];
-    const content = compose(notices);
-    const triggerTurn = !userInputWaiting && !directInputWaiting && notices.some((n) => n.wake);
-    if (triggerTurn) for (const [id, notice] of pendingNotices) {
+    if (!active || parentWorking || parentInterrupted) return;
+    if (sessionContext?.isIdle?.() === false) { scheduleNotices(250); return; }
+    // Pi's void sendMessage catches asynchronous preflight failures internally. Idle
+    // again without a matching before_agent_start means it never started the turn.
+    if (startingNotice) { startingNotice = undefined; sendFailures++; }
+    const batch = available();
+    if (!batch.length) return;
+    const notices = batch.map(([, n]) => n);
+    const triggerTurn = !directInputWaiting && notices.some((n) => n.wake);
+    const message = noticeMessage(compose(notices));
+    const deliveryID = randomUUID();
+    message.details.deliveryID = deliveryID;
+    try {
+      if (triggerTurn && sessionContext.isIdle) startingNotice = { deliveryID, batch };
+      pi.sendMessage(message, { triggerTurn, deliverAs: "followUp" });
+      if (triggerTurn && sessionContext.isIdle) {
+        if (startingNotice) { scheduleNotices(retryDelay); retryDelay = Math.min(5000, retryDelay * 2); }
+        return;
+      }
+      // A non-triggering idle append is synchronous, but its failure is also swallowed.
+      const manager = sessionContext.sessionManager;
+      if (!triggerTurn && manager.getLeafEntry && manager.getLeafEntry()?.details?.deliveryID !== deliveryID) {
+        throw Error("Report was not appended");
+      }
+    } catch {
+      startingNotice = undefined; sendFailures++; scheduleNotices(retryDelay); retryDelay = Math.min(5000, retryDelay * 2);
+      return;
+    }
+    delivered(batch, triggerTurn);
+  }
+  function delivered(batch, triggerTurn) {
+    if (triggerTurn) for (const [id, notice] of batch) {
       const scope = (runs.get(id) ?? workflows.get(id))?.projectScope;
       if (scope && notice.wake) continuationScopes.add(scopeKey(scope));
     }
-    pendingNotices.clear();
-    try { pi.sendMessage(noticeMessage(content), { triggerTurn, deliverAs: "followUp" }); }
-    catch { /* Results remain retrievable by id. */ }
+    consume(batch, triggerTurn || userInputWaiting || directInputWaiting);
   }
   const noticeMessage = (content) => ({ customType: "shepherd-child", content,
     display: false, details: { backgroundReport: true } });
   // Everything delivered together, with the parent's instructions for the questions in it said once.
   const compose = (notices) => notices.map((n) => n.content).join("\n\n") + (notices.some((n) => n.question) ? `\n\n${PARENT_QUESTION_GUIDE}` : "");
-  function notify(run, message) {
+  function notify(run, message, closedQuestion = false) {
     if (!current(run) || run.workflowId || closedScopes.has(scopeKey(run.projectScope))) return;
     const content = `Child ${run.id} (${runTitle(run)}): ${clip(message)}\nAttempt: ${run.attempt ?? "unknown"}\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome.`;
-    enqueueNotice(run.id, content, run.delivery !== "report");
+    enqueueNotice(run.id, content, closedQuestion || run.delivery !== "report");
   }
   // A child's question goes to its parent in either delivery mode, and wakes an idle one; it notifies once.
   function notifyQuestion(run) {
@@ -1157,24 +1231,35 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     enqueueNotice(run.id, `${askLine(run)}\nDo not acknowledge receipt: act on it.`, true, true);
   }
   function enqueueNotice(id, content, wake = true, question = false) {
-    pendingNotices.set(id, { content, wake, question });
-    if (!noticeTimer) { noticeTimer = setTimeout(flushIdleNotices, 0); noticeTimer.unref(); }
+    pendingNotices.set(id, { content, wake, question, attempt: runs.get(id)?.attempt });
+    checkpointNotices(); scheduleNotices();
   }
-  pi.on("before_agent_start", () => { userInputWaiting = false; directInputWaiting = false; });
+  pi.on("before_agent_start", (event) => {
+    const sent = startingNotice;
+    startingNotice = undefined;
+    clearTimeout(noticeTimer); noticeTimer = undefined;
+    if (sent && event?.message?.details?.deliveryID === sent.deliveryID) delivered(sent.batch, true);
+    userInputWaiting = false; directInputWaiting = false;
+    if (!pendingNotices.size) return;
+    const batch = [...pendingNotices];
+    consume(batch, true);
+    return { message: noticeMessage(compose(batch.map(([, n]) => n))) };
+  });
   pi.on("agent_start", () => { parentWorking = true; parentInterrupted = false; });
   pi.on("agent_settled", () => {
     parentWorking = false; continuationScopes.clear(); wakeSettlements();
     // A notice can arrive after the final actionable boundary but before settled.
-    if (pendingNotices.size && !noticeTimer) { noticeTimer = setTimeout(flushIdleNotices, 0); noticeTimer.unref(); }
+    scheduleNotices();
   });
   // The actionable boundary batches unread results into one continuation, not one queued
   // follow-up turn per child. Explicit result reads remove their pending notices.
   pi.on("agent_before_settle", (event) => {
     if (event.outcome !== "completed") { parentInterrupted = true; return; }
-    if (!pendingNotices.size) return;
-    const notices = [...pendingNotices.values()];
+    const batch = available();
+    if (!batch.length) return;
+    const notices = batch.map(([, n]) => n);
     const content = compose(notices);
-    pendingNotices.clear();
+    consume(batch, true);
     return { entries: [...event.entries, { type: "custom_message", ...noticeMessage(content) }],
       continue: event.continue || (!userInputWaiting && !directInputWaiting && notices.some((n) => n.wake)) };
   });
@@ -1203,6 +1288,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     abortRelays(run);
     run.cancelled = true; run.paused = false; run.error = reason; run.state = "running";
+    if (run.needsReply) { clearQuestion(run); save(run); }
     const attempt = run.attempt;
     run.stopping = (async () => {
       try { await command(run, "clear_queue", {}, 500); await command(run, "abort", {}, 1000); } catch { /* Escalate below. */ }
@@ -1228,9 +1314,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   function dismissQuestion(run, { sweep = true } = {}) {
     if (run.proc || !run.needsReply) return;
     if (sweep && !run.cancelled) sweepAttempt(run.attempt);
-    run.needsReply = false; run.questionID = undefined; run.questionText = undefined; run.questionShort = undefined; run.questionOptions = undefined;
+    clearQuestion(run);
     run.state = "stopped"; run.error = "Cancelled"; run.endedAt ??= Date.now();
-    pendingNotices.delete(run.id); save(run);
+    save(run);
+  }
+  function clearQuestion(run) {
+    run.needsReply = false; run.questionID = undefined; run.questionText = undefined; run.questionShort = undefined; run.questionOptions = undefined;
+    if (pendingNotices.get(run.id)?.question) forgetNotice(run.id);
   }
   function releaseWriter(run) {
     const dir = path.join(run.dir, "writer"), owner = path.join(dir, "owner.json");
@@ -1266,10 +1356,16 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.lastActivity?.kind === "running") run.lastActivity = { ...run.lastActivity, kind: "tool" };
     releaseWriter(run);
     run.proc = undefined;
+    run.toolArgs.clear();
+    const closedQuestion = run.state === "failed" && run.needsReply;
+    if (run.state !== "complete") clearQuestion(run);
+    // A failure superseding a question must reach its parent even in report mode.
+    // Publish terminal state only once the goal controller can see who owns the wake.
+    if (!run.needsReply && !cliRuns.has(run.id)) {
+      const closure = closedQuestion ? "The child failed and its question is closed. Do not answer it.\n" : "";
+      notify(run, `${run.state}\n${closure}${noticeBody(run)}\nSession: ${run.sessionFile}`, closedQuestion);
+    }
     save(run); run.resolveClosed();
-    const notice = `${run.state}\n${noticeBody(run)}\nSession: ${run.sessionFile}`;
-    if (run.state === "complete" && run.needsReply && run.questionNotified) return;
-    if (!cliRuns.has(run.id)) notify(run, notice);
   }
   function receive(run, event) {
     if (run.exited) return;
@@ -1291,15 +1387,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         event.success ? pending.resolve(event.data) : pending.reject(new Error(clip(event.error)));
       }
     } else if (event.type === "tool_execution_start") {
-      run.currentTool = clip(event.toolName, 160); run.latestTool = run.currentTool;
-      if (event.toolCallId) run.toolArgs.set(event.toolCallId, event.args);
-      // The card and the inspector name the call in flight ("bash swift test"), not just its tool.
-      run.lastActivity = { kind: "running", tool: clip(event.toolName, 80), preview: toolPreview(event.args), at: Date.now() };
+      trackChildTool(run, event);
       saveSoon(run);
     } else if (event.type === "tool_execution_end") {
-      run.currentTool = undefined;
       run.toolCalls = (run.toolCalls ?? 0) + 1;
-      const args = run.toolArgs.get(event.toolCallId); run.toolArgs.delete(event.toolCallId);
+      const args = trackChildTool(run, event);
       const text = (event.result?.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n");
       const diff = event.toolName === "edit" && !event.isError ? editDiff(args) : undefined;
       if (diff) { run.added = (run.added ?? 0) + diff.added; run.removed = (run.removed ?? 0) + diff.removed; }
@@ -1307,20 +1399,19 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         const entry = run.files.get(args.path) ?? { added: 0, removed: 0 };
         run.files.set(args.path, { added: entry.added + (diff?.added ?? 0), removed: entry.removed + (diff?.removed ?? 0) });
       }
-      run.lastActivity = { kind: "tool", tool: clip(event.toolName, 80), preview: toolPreview(args, text), diff, at: Date.now() };
+      run.lastActivity ??= { kind: "tool", tool: clip(event.toolName, 80), preview: toolPreview(args, text), diff, at: Date.now() };
       if (event.toolName === "shepherd_parent_message") {
         // pi carries the record as the result's details; a harness without details (Kestrel), as its text.
         let details = event.result?.details;
         if (details === undefined) try { details = JSON.parse(text); } catch {}
-        if (typeof details?.shepherdParentMessage === "string") {
-          run.needsReply = details.needsReply === true;
-          run.questionID = run.needsReply ? `${run.attempt}/${event.toolCallId}` : undefined;
-          run.questionOptions = run.needsReply && Array.isArray(details.options) ? details.options.filter((o) => typeof o === "string").slice(0, 6) : undefined;
+        if (!event.isError && !run.cancelled && typeof details?.shepherdParentMessage === "string") {
           run.output = clip(details.shepherdParentMessage);
-          run.questionText = run.needsReply ? clip(run.output, 600) : undefined;
-          run.questionShort = run.needsReply ? shortReason(details.short) : undefined;
-          if (run.needsReply) {
-            run.questionNotified = true;
+          if (details.needsReply === true) {
+            run.needsReply = true;
+            run.questionID = `${run.attempt}/${event.toolCallId}`;
+            run.questionOptions = Array.isArray(details.options) ? details.options.filter((o) => typeof o === "string").slice(0, 6) : undefined;
+            run.questionText = clip(run.output, 600);
+            run.questionShort = shortReason(details.short);
             notifyQuestion(run);
           }
         }
@@ -1376,9 +1467,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.pending = new Map(); run.exited = false; run.cancelled = false; run.settled = false;
     run.paused = false;
     run.stopping = undefined; run.output = ""; run.error = undefined; run.stderr = ""; run.lastStop = undefined; run.availableTools = undefined;
-    pendingNotices.delete(run.id);
-    run.questionNotified = false; run.attempt = randomUUID(); run.questionID = undefined;
-    run.needsReply = false; run.questionOptions = undefined; run.questionText = undefined; run.questionShort = undefined; run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
+    run.attempt = randomUUID();
+    run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
     run.stalled = false; run.lastOutputAt = run.startedAt;
     run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 };
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
@@ -1419,26 +1509,28 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       run.proc = kestrelCommand ? spawn(kestrelCommand, args, { cwd: run.cwd, env, detached: false, stdio: ["pipe", "pipe", "pipe"] })
         : spawn(process.execPath, [script, ...args], { cwd: run.cwd, env, detached: false, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) { releaseWriter(run); throw error; }
-    if (run.proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: run.proc.pid, token: run.token });
     const proc = run.proc;
+    // Preparation can still refuse a lease. Only supersede the prior question once we own a new process.
+    forgetNotice(run.id); clearQuestion(run);
     proc.stdin.on("error", () => {});
     proc.stdout.on("data", () => { run.lastOutputAt = Date.now(); });
     proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`); },
       { skip: (type) => !RECEIVED_FRAMES.has(type) }));
     proc.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk.toString("utf8")).slice(-MAX_TEXT); });
-    proc.once("error", (error) => { run.error = clip(error.message); finish(run, 1, null); });
+    proc.once("error", (error) => { if (run.proc === proc) { run.error = clip(error.message); finish(run, 1, null); } });
     proc.once("exit", () => {
       // Drain buffered protocol bytes before finalizing; don't wait indefinitely
       // for a command that intentionally left inherited stdio open.
       const drain = setTimeout(() => { proc.stdout.destroy(); proc.stderr.destroy(); }, 500);
       drain.unref(); proc.once("close", () => clearTimeout(drain));
     });
-    proc.once("close", (code, signal) => finish(run, code, signal));
+    proc.once("close", (code, signal) => { if (run.proc === proc) finish(run, code, signal); });
     const abort = () => { void stop(run, undefined, { sweep: workflow?.explicitCancel }); };
     signal?.addEventListener("abort", abort, { once: true });
     if (parentTool) stopWithParent.add(run);
-    save(run);
     try {
+      if (proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: proc.pid, token: run.token });
+      save(run);
       const state = await command(run, "get_state", {}, 20_000);
       const catalog = await command(run, "get_available_models");
       const harness = run.engine === "kestrel" ? "Kestrel" : "Pi";
@@ -1491,9 +1583,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const question = run.questionID;
     await command(run, "prompt", { message, streamingBehavior: mode });
     if (question && run.questionID === question) {
-      run.needsReply = false; run.questionID = undefined; run.questionText = undefined;
-      run.questionShort = undefined; run.questionOptions = undefined;
-      pendingNotices.delete(run.id); save(run);
+      clearQuestion(run); save(run);
     }
     return { id: run.id, delivery: "accepted or queued", mode };
   }
@@ -1602,7 +1692,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           }
           bash.stopAll(); return;
         }
-        if (frame?.type === "parentInput") { parentInput(); return; }
+        if (frame?.type === "parentInput") { if (control === s) parentInput(frame.waiting); return; }
         if (["childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
           const request = scopeRequests.get(frame.id); scopeRequests.delete(frame.id); clearTimeout(request.timer);
           if (frame.type === "error") { request.reject(Error(frame.message)); return; }
@@ -1645,6 +1735,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     parentWorking = false; parentInterrupted = false; userInputWaiting = false; directInputWaiting = false; parentInputVersion += 1; pendingNotices.clear(); clearTimeout(noticeTimer); noticeTimer = undefined;
     connectControl();
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    noticeFile = path.join(root, `.notices-${createHash("sha256").update(owner).digest("hex")}.json`);
+    startingNotice = undefined; retryDelay = 250; sendFailures = 0; checkpointFailures = 0;
     dropped.clear();
     for (const entry of ctx.sessionManager.getEntries()) {
       const data = entry.data;
@@ -1668,12 +1760,23 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           files: new Map((Array.isArray(status.files) ? status.files : []).map((f) => typeof f === "string" ? [f, { added: 0, removed: 0 }] : [f.path, { added: f.added ?? 0, removed: f.removed ?? 0 }])), lastActivity: status.lastActivity?.kind === "running" ? { ...status.lastActivity, kind: "tool" } : status.lastActivity, questionOptions: status.questionOptions, questionText: status.questionText, questionShort: shortReason(status.questionShort), attempt: status.attempt, questionID: status.questionID, exitCode: status.exitCode,
           tools: Array.isArray(status.tools) ? data.tools.filter((name) => status.tools.includes(name)) : data.tools,
           state: ["complete", "failed", "stopped"].includes(status.state) ? status.state : "stopped", startedAt: status.startedAt ?? data.startedAt, endedAt: status.endedAt, latestTool: status.latestTool });
+        const restored = runs.get(data.id);
+        if (restored.state !== "complete") clearQuestion(restored);
         if (interrupted) {
-          const restored = runs.get(data.id); restored.endedAt ??= Date.now(); restored.error = "Interrupted with previous parent; explicit resume required";
+          restored.endedAt ??= Date.now(); restored.error = "Interrupted with previous parent; explicit resume required";
           save(restored);
         }
       } catch { /* Missing artifacts cannot be resumed. */ }
     }
+    try {
+      const saved = JSON.parse(fs.readFileSync(noticeFile, "utf8"));
+      if (saved.owner === owner && Array.isArray(saved.entries)) for (const [id, n] of saved.entries) {
+        const run = runs.get(id);
+        if (typeof n?.content !== "string" || typeof id !== "string") continue;
+        if (run ? run.attempt !== n.attempt || (n.question && !run.needsReply) : !/^workflow-[\w-]+$/.test(id)) continue;
+        pendingNotices.set(id, { ...n, restored: true, wake: false });
+      }
+    } catch { /* No unread notices in an older or clean session. */ }
     publish();
     if (nativeChildren) registerCommands();
   });
@@ -1892,23 +1995,31 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // The parent's answer to a child's question, from either tool with the questionID. A child that asked is told to finish
   // its turn, and its process ends when that turn settles, so an answer sent into the turn is lost with it. The answer
   // therefore waits for the child to finish (a prompt parent answers while the child still writes "I asked my parent")
-  // and resumes it; a child that keeps working past the wait is steered instead.
-  const ANSWER_WAIT_MS = 20_000;
-  async function answerChild(run, message, mode, signal, ctx) {
+  // and resumes it. A steer acknowledgement isn't proof the child consumed the answer.
+  const ANSWER_WAIT_MS = timers.answerWaitMs ?? 20_000;
+  async function answerChild(run, message, signal, ctx) {
     const question = run.questionID;
-    const changed = () => { if (!run.needsReply || !question || run.questionID !== question) throw Error("Child question changed; read its current result before answering"); };
-    changed();
-    const working = () => run.proc && !run.exited && !run.settled && !run.cancelled;
-    if (working()) {
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, ANSWER_WAIT_MS); timer.unref?.();
-        const done = () => { clearTimeout(timer); resolve(); };
-        run.closed.then(done); signal?.addEventListener("abort", done, { once: true });
-      });
-      signal?.throwIfAborted(); changed();
-    }
-    if (working()) return send(run, message, mode);
-    return resume(run, message, signal, ctx);
+    const validate = () => {
+      signal?.throwIfAborted();
+      if (!current(run) || run.cancelled || !run.needsReply || !question || run.questionID !== question) throw Error("Child question changed; read its current result before answering");
+    };
+    validate();
+    if (run.answering === question) throw Error("Child question already being answered");
+    run.answering = question;
+    try {
+      // Settlement is not exit: a failed exit or a stop while draining invalidates
+      // the question just as surely as a replacement question or another answer.
+      if (run.proc && !run.exited) {
+        await new Promise((resolve) => {
+          const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+          const timer = setTimeout(done, ANSWER_WAIT_MS); timer.unref?.();
+          run.closed.then(done); signal?.addEventListener("abort", done, { once: true });
+        });
+        validate();
+      }
+      if (run.proc && !run.exited) throw Error("Child has not settled yet. No answer was sent; retry with the same questionID after it settles.");
+      return await resume(run, message, signal, ctx, validate);
+    } finally { if (run.answering === question) run.answering = undefined; }
   }
   pi.registerTool({ name: "shepherd_child_message", label: "message child", description: "Message a child. Acceptance is not completion. A running child takes it as steer (after current tools) or followUp (after its turn); a finished one is resumed with it. To answer a child's question (needsReply), pass its questionID: it waits for the child to finish the turn it asked in, then resumes it with the answer.",
     parameters: Type.Object({ id: idSchema, message: textSchema, mode: Type.Optional(StringEnum(["steer", "followUp"])),
@@ -1916,7 +2027,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     async execute(_id, p, signal, _update, ctx) {
       const run = get(p.id);
       if (p.questionID && (!run.needsReply || p.questionID !== run.questionID)) throw Error("Child question changed; read its current result before answering");
-      if (p.questionID) return result(await answerChild(run, p.message, p.mode, signal, ctx));
+      if (p.questionID) return result(await answerChild(run, p.message, signal, ctx));
       // A child whose turn has ended takes no messages. Parents kept steering children that had just finished and failed on
       // it, so the message continues the session, as shepherd_child_resume would.
       if (!run.proc || run.exited || run.cancelled || run.settled) return result({ ...await resume(run, p.message, signal, ctx), delivery: "resumed" });
@@ -1925,19 +2036,19 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   pi.registerTool({ name: "shepherd_child_result", label: "child results", description: "Read one child result or list this parent's retained children. Output is capped at 16 KiB per result and may be truncated; full conversation is in sessionFile. No live work survives parent shutdown.",
     parameters: Type.Object({ id: Type.Optional(idSchema) }),
     async execute(_id, p) {
-      if (p.id) pendingNotices.delete(p.id);
+      if (p.id && runs.has(p.id) && forgetNotice(p.id)) publish(true);
       if (p.id && dropped.has(p.id) && !runs.has(p.id)) return result({ id: p.id, dropped: true, sessionFile: dropped.get(p.id), note: droppedNote(p.id) });
       // The list names the children that wait on an answer, so a question is never lost with its notice.
       return result(p.id ? forParent(get(p.id)) : [...runs.values()].map((r) => ({ id: r.id, name: r.name, role: r.role, state: r.state, task: clip(r.task, 160),
         ...(r.needsReply ? { needsReply: true, questionID: r.questionID, question: r.questionText } : {}) })));
     } });
   pi.registerTool({ name: "shepherd_child_cancel", label: "cancel child", ...later, description: "Clear queued work, abort, and terminate an owned child. Returns only after its process exits. Session history remains available for explicit continuation.",
-    parameters: Type.Object({ id: idSchema }), async execute(_id, p) { const run = get(p.id); await cancel(run); dismissQuestion(run); pendingNotices.delete(run.id); return result(brief(run)); } });
+    parameters: Type.Object({ id: idSchema }), async execute(_id, p) { const run = get(p.id); await cancel(run); dismissQuestion(run); forgetNotice(run.id); publish(true); return result(brief(run)); } });
   pi.registerTool({ name: "shepherd_child_resume", label: "continue child", description: "Continue a completed, failed, or stopped child session with a new task or answer. This is how you answer a child's question (needsReply): pass its questionID. Keeps its role, model, cwd, and history. Rejects concurrent writers and missing transcripts. Does not replay interrupted work automatically.",
     parameters: Type.Object({ id: idSchema, message: textSchema, questionID: Type.Optional(Type.String({ description: "Question identity returned by child_result or its notice; refuses stale answers." })) }), async execute(_id, p, signal, _update, ctx) {
       const run = get(p.id);
       if (p.questionID && (!run.needsReply || p.questionID !== run.questionID)) throw Error("Child question changed; read its current result before answering");
-      return result(p.questionID ? await answerChild(run, p.message, undefined, signal, ctx) : await resume(run, p.message, signal, ctx));
+      return result(p.questionID ? await answerChild(run, p.message, signal, ctx) : await resume(run, p.message, signal, ctx));
     } });
   // What the parent can call: its active tools and, with codemode active, the deferred ones its scripts call without loading
   // (where tool_search loaded them before, so a helper could be handed them then too).
@@ -1945,12 +2056,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const active = pi.getActiveTools();
     return active.includes("codemode") ? [...active, ...pi.getAllTools().filter((tool) => tool.exposure === "deferred").map((tool) => tool.name)] : active;
   };
-  async function resume(run, message, signal, ctx) {
+  async function resume(run, message, signal, ctx, validateAnswer) {
     if (run.cliCommand) throw Error("Pi subprocess authority ended with its calling Bash command. Run the command again after answering the question.");
     const projectScope = projectWorker ? await authorizeScope() : undefined;
     if (!active) throw Error("No active parent session");
     if (run.workflowId && workflows.has(run.workflowId) && !workflows.get(run.workflowId).cleaned) throw Error("Child is still owned by an active workflow");
     if (run.settled && run.proc) await run.closed;
+    validateAnswer?.();
     if (run.proc || ["running", "queued"].includes(run.state)) throw new Error("Child already active");
     capacity(); signal?.throwIfAborted();
     if (!fs.existsSync(run.sessionFile)) throw new Error("Child transcript is missing");
@@ -2012,7 +2124,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
             await new Promise((r) => setTimeout(r, 50));
           }
         }
-        pendingNotices.delete(w.id);
+        if (forgetNotice(w.id)) publish(true);
         return result(workflowSummary(w));
       }
       const projectScope = projectWorker ? await authorizeScope() : undefined;
@@ -2104,6 +2216,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
               `Workflow ${w.id}: ${w.state}\n${w.error || clip(JSON.stringify(w.output))}${asking.map((run) => `\n${askLine(run)}`).join("")}\nUse this result to continue the task; do not acknowledge receipt.`,
               p.delivery !== "report" || asking.length > 0, asking.length > 0);
           }
+          if (active && owner === w.owner) publish();
         }
       })();
       if (p.async === false) {
@@ -2137,6 +2250,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       `child bridge · ${bridge && fs.existsSync(bridge) ? "available" : "missing"}`,
       `scope · ${defaults.scope} · context · ${defaults.context} · concurrency · ${defaults.concurrency}`,
       `${runs.size} retained children · ${[...runs.values()].filter((r) => ["running", "queued"].includes(r.state)).length} active · ${workflows.size} workflows`,
+      `delivery · ${pendingNotices.size} unread · ${sendFailures} send failures · ${checkpointFailures} checkpoint failures`,
       "no provider probes · no configuration changes · children stop with this parent"],
   });
 }

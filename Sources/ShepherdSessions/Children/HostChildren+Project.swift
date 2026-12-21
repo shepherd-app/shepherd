@@ -92,7 +92,7 @@ extension HostChildren {
                 // after the work its helpers asked for.
                 let wait = lock.withLock { () -> Bool in
                     let noticeWillWake = !userInputWaiting && pendingOrder.contains { id in
-                        pending[id]?.wake == true && matches(runs[id]?.projectScope ?? workflows[id]?.projectScope)
+                        pending[id]?.wake == true && pending[id]?.uncertain != true && matches(runs[id]?.projectScope ?? workflows[id]?.projectScope)
                     }
                     return action == .drain && !project.closed.contains(key) && !parentInterrupted
                         && (parentWorking || project.continuations.contains(key) || noticeWillWake)

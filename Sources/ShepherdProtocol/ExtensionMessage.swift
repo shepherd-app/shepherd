@@ -1696,8 +1696,8 @@ public struct PaneInfo: Codable, Hashable, Sendable {
 
 /// App → extension replies, correlated by request `id`.
 public enum ExtensionReply: Codable, Hashable, Sendable {
-    /// Accepted host-queued user input: stop waiting in the parent, without stopping children.
-    case parentInput
+    /// Host-queued input interrupts the parent's wait without stopping children. False withdraws that signal.
+    case parentInput(waiting: Bool = true)
     /// Pushed on an agent's status connection: the host drains for an update, so from now on the status extension asks
     /// `parkForUpdate` before each model request it may hold at. Until then it never asks.
     case drainingForUpdate
@@ -1806,7 +1806,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case requestID, targetAgentID, request, result
         case space, created
         case type, id, code, message, panes, pane, paneID, lines, automations, agents, text, delivery
-        case runID, action, mode, scope, deadline, sweepChildren
+        case runID, action, mode, scope, deadline, sweepChildren, waiting
         case outcome
         case snapshot, board, replaced, path, designs, notes
         case comments, comment
@@ -1837,7 +1837,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case .projectChildren:
             self = .projectChildren(id: try c.decode(Int.self, forKey: .id), scope: try c.decode(ProjectChildScope.self, forKey: .scope), action: try c.decode(ProjectChildAction.self, forKey: .action), sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
         case .parentInput:
-            self = .parentInput
+            self = .parentInput(waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting) ?? true)
         case .drainingForUpdate:
             self = .drainingForUpdate
         case .stopManagedBash: self = .stopManagedBash(sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
@@ -2050,8 +2050,9 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .parentInput:
+        case .parentInput(let waiting):
             try c.encode(Kind.parentInput, forKey: .type)
+            if !waiting { try c.encode(false, forKey: .waiting) }
         case .drainingForUpdate:
             try c.encode(Kind.drainingForUpdate, forKey: .type)
         case .stopManagedBash(let sweepChildren):

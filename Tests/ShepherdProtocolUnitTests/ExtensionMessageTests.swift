@@ -536,7 +536,8 @@ struct ExtensionReplyTests {
                                                                   checkRuns: [.init(name: "test", workflow: "CI", state: .passed)]))),
         .projectResult(id: 70, space: Space(id: SpaceID(rawValue: "project"), name: "Project", path: "/tmp/project"), created: true),
         .projectResult(id: 71, space: nil, created: false),
-        .parentInput,
+        .parentInput(),
+        .parentInput(waiting: false),
         .stopManagedBash(),
         .drainingForUpdate,
         .childStart(id: 1, requestID: "queued-1", text: "Review this", images: [NativeImage(mimeType: "image/png", data: Data([1, 2]))]),
@@ -753,9 +754,10 @@ struct ExtensionReplyTests {
         #expect(try Wire.object(explicit)["sweepChildren"] as? Bool == true)
     }
 
-    @Test func parentInputHasNoPayload() throws {
-        #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput"}"#) == .parentInput)
-        #expect(try Wire.object(ExtensionReply.parentInput) as NSDictionary == ["type": "parentInput"] as NSDictionary)
+    @Test func parentInputDefaultsToWaitingAndOnlyWithdrawalNeedsAPayload() throws {
+        #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput"}"#) == .parentInput(waiting: true))
+        #expect(try Wire.object(ExtensionReply.parentInput()) as NSDictionary == ["type": "parentInput"] as NSDictionary)
+        #expect(try Wire.object(ExtensionReply.parentInput(waiting: false)) as NSDictionary == ["type": "parentInput", "waiting": false] as NSDictionary)
     }
 
     @Test func peerReportsCarryDeliveryAndTasksKeepTheLegacyWireShape() throws {

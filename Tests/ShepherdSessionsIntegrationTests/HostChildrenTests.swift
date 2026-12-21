@@ -34,6 +34,25 @@ struct HostChildrenTests {
         return page.messages
     }
 
+    @Test func goalContinuationConsumesTheChildResultBeforeTheNextModelRequest() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.server.setGoalsEnabled(true)
+        var launch = Self.subagents
+        launch.goals = true
+        let thread = try await kestrel.startThread(launch: launch)
+        let ready = try await thread.snapshot("goal commands") { $0.commands?.contains { $0.name == "goal" } == true }
+        _ = try await thread.send("/goal", from: ready)
+        let on = try await thread.snapshot("goal ready") { $0.goal?.state == .ready }
+        _ = try await thread.send("slow hold for result", from: on)
+        let runtime = try #require(HostChildren.runtime(for: thread.agent.id.rawValue))
+        try await eventually("parent working") { runtime.lock.withLock { runtime.parentWorking } }
+        runtime.enqueueNotice("fixture", "goal handoff marker")
+        let met = try await thread.settled("goal received the handoff") { $0.goal?.state == .met }
+        #expect(met.goal?.summary == "saw one handoff")
+        #expect(runtime.lock.withLock { runtime.pending.isEmpty })
+    }
+
     @Test func aKestrelThreadsKestrelHelperAsksItsParentAndFinishesWithTheAnswer() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }

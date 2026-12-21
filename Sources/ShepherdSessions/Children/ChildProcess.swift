@@ -6,13 +6,14 @@ import Foundation
 final class ChildProcess: @unchecked Sendable {
     static let maxFrame = 8 * 1024 * 1024
     /// The frames the runtime acts on; an oversized frame of any other type is dropped.
-    static let received: Set<String> = ["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled", "tool_request", "tool_cancel"]
+    static let received: Set<String> = ["response", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "extension_ui_request", "agent_settled", "tool_request", "tool_cancel"]
 
     let process = Process()
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let lock = NSLock()
     private var stderrTail = ""
     private var stdinClosed = false
+    private let writer = DispatchSemaphore(value: 1)
     private var exitSeen = false
     private var drained = false
     private var exitStatus: (code: Int32?, signal: Int32?) = (nil, nil)
@@ -41,9 +42,14 @@ final class ChildProcess: @unchecked Sendable {
     var stderr: String { lock.withLock { stderrTail } }
 
     func start() throws {
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let fd = input.fileHandleForWriting.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         process.terminationHandler = { [weak self] process in
             guard let self else { return }
+            self.closeInput()
             let signalled = process.terminationReason == .uncaughtSignal
             self.lock.withLock {
                 self.exitSeen = true
@@ -77,22 +83,35 @@ final class ChildProcess: @unchecked Sendable {
 
     /// One JSON line to the helper; false when it can't take it.
     @discardableResult
-    func send(_ object: [String: Any]) -> Bool {
+    func send(_ object: [String: Any], timeout: TimeInterval = 2) -> Bool {
         guard JSONSerialization.isValidJSONObject(object),
               var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return false }
         data.append(10)
-        return lock.withLock {
-            guard !stdinClosed else { return false }
-            let fd = input.fileHandleForWriting.fileDescriptor
-            var sent = 0
-            while sent < data.count {
-                let n = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + sent, data.count - sent) }
-                if n < 0 && errno == EINTR { continue }
-                guard n > 0 else { return false }
-                sent += n
+        // Serialize frames, but never hold the lifecycle lock while waiting for pipe space. Close and
+        // cancellation can interrupt even a multi-megabyte prompt to a helper that stopped reading.
+        let deadline = DispatchTime.now() + timeout
+        guard writer.wait(timeout: deadline) == .success else { return false }
+        defer { writer.signal() }
+        var sent = 0
+        while sent < data.count, DispatchTime.now() < deadline {
+            var descriptor = pollfd(fd: -1, events: Int16(POLLOUT), revents: 0)
+            let count = lock.withLock { () -> Int in
+                guard !stdinClosed else { return -1 }
+                descriptor.fd = input.fileHandleForWriting.fileDescriptor
+                let n = data.withUnsafeBytes { Darwin.write(descriptor.fd, $0.baseAddress! + sent, data.count - sent) }
+                return n < 0 && (errno == EAGAIN || errno == EINTR) ? 0 : n
             }
-            return true
+            if count < 0 { return false }
+            if count == 0 { _ = poll(&descriptor, 1, 20) }
+            else { sent += count }
         }
+        guard sent == data.count else {
+            // Never append another frame to a partially written line.
+            closeInput()
+            onProtocolError?("Child stopped reading commands")
+            return false
+        }
+        return true
     }
 
     /// EOF on stdin: an RPC helper flushes its session and exits.

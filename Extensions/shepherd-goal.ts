@@ -431,7 +431,7 @@ export default function shepherdGoal(pi: ExtensionAPI) {
     if (!ctx || data?.owner !== ctx.sessionManager.getSessionId() || !Array.isArray(data.children)) return;
     const hadChildren = childrenActive;
     // A child asks its parent, not the user. Let the native child controller wake the parent first.
-    childrenActive = data.children.some((c) => ["running", "queued"].includes(c.state) || c.needsAttention);
+    childrenActive = data.noticePending === true || data.children.some((c) => ["running", "queued"].includes(c.state) || c.needsAttention);
     let delta = 0;
     for (const child of data.children) {
       const n = tokensOf({ totalTokens: child.tokens });
@@ -442,8 +442,9 @@ export default function shepherdGoal(pi: ExtensionAPI) {
     if (childrenActive) startClock(ctx);
     else if (ctx.isIdle()) {
       stopClock(); publish(ctx);
-      // Report-only children do not wake the parent. An active goal still needs a turn to consume their results.
-      if (hadChildren && active(goal) && !yielding && !ctx.hasPendingMessages()) kickoff(ctx);
+      // A successful child follow-up owns the turn even if pi still looks idle.
+      // A report needs one goal turn, but only after it reached context.
+      if (hadChildren && !data.noticeHandled && active(goal) && !yielding && !ctx.hasPendingMessages()) kickoff(ctx);
     }
   });
   pi.on("message_start", (event) => {

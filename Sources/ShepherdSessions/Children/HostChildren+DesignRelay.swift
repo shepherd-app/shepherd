@@ -100,9 +100,9 @@ extension HostChildren {
         let requestID = event["id"] ?? ""
         let title = event["title"] as? String ?? ""
         let callID = String(title.dropFirst(Self.relayTitle.count))
-        let answer: ([String: Any]) -> Void = { [weak run] reply in
-            guard let run, let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) else { return }
-            _ = run.process?.send(["type": "extension_ui_response", "id": requestID, "value": String(decoding: data, as: UTF8.self)])
+        let answer: ([String: Any]) -> Void = { [weak process = run.process] reply in
+            guard let process, let data = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) else { return }
+            _ = process.send(["type": "extension_ui_response", "id": requestID, "value": String(decoding: data, as: UTF8.self)])
         }
         let fail: (String) -> Void = { answer(["ok": false, "error": $0]) }
         guard callID.wholeMatch(of: #/[\w-]{1,64}/#) != nil, lock.withLock({ run.relays[callID] == nil }) else {
@@ -151,12 +151,12 @@ extension HostChildren {
         guard let id = event["id"] as? String, !id.isEmpty else { return }
         let arguments = event["arguments"] as? [String: Any] ?? [:]
         let model = AgentEngine.parse(lock.withLock { run.model }).model
-        startRelayed(run, callID: "tool-" + id, name: event["toolName"] as? String, arguments: arguments) { [weak self, weak run] result in
+        startRelayed(run, callID: "tool-" + id, name: event["toolName"] as? String, arguments: arguments) { [weak self, weak process = run.process] result in
             let (content, isError): ([[String: Any]], Bool) = switch result {
             case .success(let content): ((self?.forKestrelHelper(content, model: model) ?? content).map(\.json), false)
             case .failure(let message): ([["type": "text", "text": message]], true)
             }
-            _ = run?.process?.send(["type": "tool_response", "id": id, "content": content, "isError": isError])
+            _ = process?.send(["type": "tool_response", "id": id, "content": content, "isError": isError])
         }
     }
 
@@ -203,8 +203,12 @@ extension HostChildren {
             do { result = .success(try cancellation.run { try relay.run(tool, arguments) }) }
             catch { result = .failure(Self.clip(String(describing: error), 4000)) }
             // A cancelled call has no one left to answer.
-            let current = self?.lock.withLock { run.relays.removeValue(forKey: callID) } === cancellation
-            guard current, !cancellation.isCancelled else { return }
+            let current = self?.lock.withLock {
+                guard run.relays[callID] === cancellation else { return false }
+                run.relays[callID] = nil
+                return true
+            }
+            guard current == true, !cancellation.isCancelled else { return }
             done(result)
         }
         thread.name = "shepherd.child-relay"
