@@ -97,7 +97,7 @@ struct ThreadHoverTests {
     }
 
     /// VoiceOver never depends on the pointer: while it runs the footer's buttons (Copy
-    /// response, Retry turn, the subagents link) show at rest exactly as they do on hover.
+    /// response, Continue, the subagents link) show at rest exactly as they do on hover.
     @Test(.timingSensitive) func underVoiceOverTheFootersControlsShowAtRest() async throws {
         func footer(revealed: Bool, voiceOver: Bool) -> some View {
             SHTurnFooter(meta: "2:44 PM · 3m 12s · 23 tool calls", link: "3 subagents", onLink: {}, onCopy: {}, onRetry: {},

@@ -200,7 +200,8 @@ final class RPCSession: @unchecked Sendable {
         let argv = params.command
         self.command = argv
 
-        var env = ProcessInfo.processInfo.environment
+        // Do not let a shell's META_API_KEY silently switch a subscription thread to metered billing.
+        var env = argv.dropFirst().first == "--muse-rpc" ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
         }

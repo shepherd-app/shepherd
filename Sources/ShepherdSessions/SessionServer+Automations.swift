@@ -93,7 +93,7 @@ extension SessionServer {
         // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
         // may take another installed harness by default. Refuse a missing engine before adding its tab.
         var config = config
-        if harnessOffer.runtimes != nil {
+        if harnessOffer.runtimeStore(for: config.model.map { AgentEngine.parse($0).engine } ?? .pi) != nil {
             let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
             config.model = try await spawnModel(requested, validateModel: false).get()
         }

@@ -264,6 +264,8 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
     public var signIn: HostProviderSignIn?
     /// Its limit windows as the host last read them (a subscription's own, or its extension's); nil from an older host.
     public var usage: [HostUsageWindow]?
+    /// Observation time in epoch seconds, when reported by the provider.
+    public var usageObservedAt: Double?
     /// A prepaid balance its extension reports.
     public var balance: HostBalance?
 
@@ -296,7 +298,7 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
 /// One limit window of a provider's usage: "Week", 84% used, resetting then (seconds since 1970).
 public struct HostUsageWindow: Codable, Hashable, Sendable {
     public var name: String
-    /// 0–100.
+    /// May exceed 100 when the provider reports overage.
     public var usedPercent: Double
     public var resetsAt: Double?
 

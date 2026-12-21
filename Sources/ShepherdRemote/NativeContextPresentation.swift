@@ -49,6 +49,15 @@ public struct NativeContextMeter: Equatable, Sendable {
         percent > 85 ? .critical : percent >= 60 ? .warning : .calm
     }
 
+    static func tone(pressure: String?, percent: Double) -> Tone {
+        switch pressure {
+        case "normal": .calm
+        case "warning": .warning
+        case "blocked": .critical
+        default: tone(percent: percent)
+        }
+    }
+
     /// nil from a host that reports no context (an older one): no ring at all.
     public init?(_ context: NativeThreadContext?, replying: Bool = false) {
         guard let context else { return nil }
@@ -58,9 +67,15 @@ public struct NativeContextMeter: Equatable, Sendable {
             self.init(ring: .compacting, tooltip: "Compacting\(size)…", accessibilityLabel: "Context: compacting")
         } else if let tokens = context.tokens, let windowTokens = context.window, windowTokens > 0 {
             let percent = nativeContextPercent(tokens, of: windowTokens)
-            self.init(ring: .fill(min(1, Double(tokens) / Double(windowTokens)), Self.tone(percent: percent)),
+            self.init(ring: .fill(min(1, Double(tokens) / Double(windowTokens)), Self.tone(pressure: context.pressure, percent: percent)),
                       tooltip: "\(nativeContextTokens(tokens)) of \(window ?? "") · \(nativeContextPercentText(percent))",
                       accessibilityLabel: "Context \(nativeContextPercentText(percent)) full")
+        } else if let tokens = context.tokens {
+            let count = nativeContextTokens(tokens)
+            self.init(ring: .empty, tooltip: "\(count) tokens", tooltipNote: "Window unavailable",
+                      accessibilityLabel: "Context: \(count) tokens, window unavailable")
+        } else if context.supportsCompactInstructions == false {
+            self.init(ring: .empty, tooltip: "Waiting for context usage", accessibilityLabel: "Context usage unavailable")
         } else if let estimate = context.estimate {
             self.init(ring: .estimated, tooltip: "about \(nativeContextTokens(estimate))" + (window.map { " of \($0)" } ?? ""),
                       tooltipNote: replying ? "exact after this reply" : "exact after the next reply", accessibilityLabel: "Context: updating after compaction")
@@ -191,6 +206,7 @@ public struct NativeContextDetails: Equatable, Sendable {
     public var summaryEntryID: String?
     /// Compact now is offered (not while compacting).
     public var compactOffered: Bool
+    public var supportsCompactInstructions: Bool
 
     public static let footnoteText = "The total is the agent’s. The split is Shepherd’s estimate from the messages."
     /// With an Other row: what it is.
@@ -225,6 +241,7 @@ public struct NativeContextDetails: Equatable, Sendable {
         breakdown = nil
         summaryEntryID = context.summaryEntryID
         compactOffered = context.compacting == nil
+        supportsCompactInstructions = context.supportsCompactInstructions ?? true
 
         if let run = context.compacting {
             variant = .compacting(startedAt: run.startedAt)
@@ -240,7 +257,11 @@ public struct NativeContextDetails: Equatable, Sendable {
             return
         }
         guard let tokens = context.tokens, let window, window > 0 else {
-            if let estimate = context.estimate {
+            if let tokens = context.tokens {
+                variant = .simple
+                total = nativeContextTokens(tokens)
+                note = "The agent hasn’t reported a context window."
+            } else if let estimate = context.estimate {
                 variant = .compacted
                 meta = "just compacted"
                 total = "~" + nativeContextTokens(estimate)
@@ -250,7 +271,8 @@ public struct NativeContextDetails: Equatable, Sendable {
                     + (context.before.map { " Was \(nativeContextTokens($0))." } ?? "")
             } else {
                 variant = .empty
-                note = "The agent reports its context after its first reply."
+                note = supportsCompactInstructions ? "The agent reports its context after its first reply."
+                    : "Waiting for the agent’s next context reading."
             }
             return
         }
@@ -269,12 +291,17 @@ public struct NativeContextDetails: Equatable, Sendable {
         } else {
             segments = [Segment(part: nil, fraction: fraction(tokens))]
         }
-        let full = percent > 85
+        let full = NativeContextMeter.tone(pressure: context.pressure, percent: percent) == .critical
         if full {
             variant = .almostFull
             title = "Context almost full"
             meta = nil
-            note = Self.almostFullNote(split: split, autoCompact: context.autoCompact ?? false, at: context.autoCompactAt)
+            if !supportsCompactInstructions {
+                title = context.pressure == "blocked" ? "Context limit reached" : "Context almost full"
+                note = "Compact the conversation to free up space."
+            } else {
+                note = Self.almostFullNote(split: split, autoCompact: context.autoCompact ?? false, at: context.autoCompactAt)
+            }
         }
         guard let split else { return }
         let files = split.instructionFiles

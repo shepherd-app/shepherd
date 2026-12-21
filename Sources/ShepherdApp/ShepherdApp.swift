@@ -270,13 +270,11 @@ extension ShepherdHost {
         settings.onProjectsChange = { [weak server] in server?.setProjectsEnabled($0) }
         server.setThreadGroupsEnabled(settings.threadGroupsEnabled)
         settings.onThreadGroupsChange = { [weak server] in server?.setThreadGroupsEnabled($0) }
-        #if SHEPHERD_MANAGED_ENGINES
         _ = DistributedNotificationCenter.default().addObserver(
             forName: .init("Shepherd.harnessInstallationChanged"), object: server.supportDirectory.path, queue: .main
         ) { [weak server] _ in
             server?.harnessInstallationChanged()
         }
-        #endif
         server.setHarnesses(settings.harnesses)
         settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)

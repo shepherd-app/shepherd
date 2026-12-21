@@ -318,7 +318,7 @@ final class NewThreadModel {
         // "Host default" is no model named: the host's own.
         let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
         guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
-        return modelOptions.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
+        return modelOptions.isEmpty ? "No models available. In Settings, choose a harness to enable it or sign in." : "Choose a model."
     }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
@@ -363,7 +363,7 @@ final class NewThreadModel {
         panel = nil
         Self.reclaimed = self
         navigator.dismissPresented()
-        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
+        navigator.open(.settings(SettingsPage.harness(engine).route(host: hostID)))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }

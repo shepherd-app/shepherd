@@ -513,6 +513,14 @@ extension NativeActivityCall {
                 .map { String($0).trimmingCharacters(in: .whitespaces).prefix(120) }.flatMap { $0.isEmpty ? nil : String($0) }
         }
         switch name {
+        case "read_skill":
+            kind = .other
+            label = "read skill"
+            // Older Muse events carried the selector only in the result envelope.
+            let attribute = firstLine.firstMatch(of: #/^<read-skill-result\s+name="([^"]+)"/#)
+            let selector = string("name") ?? string("selector") ?? string("skill") ?? attribute.map { String($0.1) } ?? ""
+            detail = selector.hasPrefix("bundled:") ? String(selector.dropFirst("bundled:".count)) : selector
+            if failed { failure = nil }
         case "read":
             kind = .explore
             explore = .read
@@ -1032,7 +1040,7 @@ public func nativeActivityBurst(_ calls: [NativeActivityCall], thoughts: [Native
         let call = calls[index]
         kind = call.kind
         label = call.description ?? nativeRunningLabel(call)
-        meta = [call.detail]
+        meta = call.name == "read_skill" ? [] : [call.detail]
         if calls.count > 1 { meta.append("step \(index + 1)") }
     case .failed:
         label = described(calls).map(nativePastTense) ?? failedLabel(last)

@@ -46,6 +46,7 @@ struct RPCSessionTests {
             case .agentEnd: "agent_end"
             case .agentSettled: "agent_settled"
             case .sessionInfoChanged: "session_info_changed"
+            case .sessionStatsChanged: "session_stats_changed"
             case .skillsChanged: "skills_changed"
             case .skillsWatchError: "skills_watch_error"
             case .turnStart: "turn_start"

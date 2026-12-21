@@ -138,6 +138,33 @@ public enum HostInventoryPresentation {
         return parts.joined(separator: " · ")
     }
 
+    /// Use the viewing device's clock and time zone, including for a paired Mac.
+    public static func subscriptionUsage(_ provider: HostProviderStatus, now: Date = Date()) -> String? {
+        guard provider.isSignedIn, provider.badge == "Subscription", provider.accounts <= 1 else { return nil }
+        return remainingUsage(provider.usage ?? [], observedAt: provider.usageObservedAt, now: now)
+    }
+
+    public static func remainingUsage(_ windows: [HostUsageWindow], observedAt: Double?, now: Date = Date()) -> String? {
+        func stamp(_ seconds: Double) -> String {
+            let date = Date(timeIntervalSince1970: seconds)
+            if Calendar.current.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+            return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        }
+        var lines = windows.compactMap { window -> String? in
+            guard window.usedPercent.isFinite, window.usedPercent >= 0 else { return nil }
+            let remaining = Int(max(0, 100 - window.usedPercent).rounded())
+            var line = "\(window.name): \(remaining)% left"
+            if let reset = window.resetsAt {
+                guard reset > now.timeIntervalSince1970 else { return nil }
+                line += " · Resets " + stamp(reset)
+            }
+            return line
+        }
+        guard !lines.isEmpty else { return nil }
+        if let observedAt { lines.append("As of " + stamp(observedAt)) }
+        return lines.joined(separator: "\n")
+    }
+
     /// "84% of the week used", as the Mac's row says it.
     public static func usageWords(_ window: HostUsageWindow) -> String {
         "\(Int(window.usedPercent.rounded()))% of the \(window.name.lowercased()) used"
