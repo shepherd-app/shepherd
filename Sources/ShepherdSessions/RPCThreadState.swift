@@ -241,6 +241,8 @@ final class RPCThreadState {
     var enginesKeepServiceTier = false
     /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
     var hostTools: ShepherdHostTools?
+    /// What pi's Shepherd extensions do, done by the host for a Kestrel thread (`KestrelFeatures`); nil for pi's.
+    var kestrelFeatures: KestrelFeatures?
     private(set) var stats: NativeThreadStats?
     /// pi's `autoCompactionEnabled` (get_state).
     private(set) var autoCompaction: Bool?
@@ -1149,7 +1151,7 @@ final class RPCThreadState {
         case .entryAppended(let entry):
             entryAppended(entry)
         // A host tool's call is the server's to run (`ShepherdHostTools`); the thread shows it from the tool events.
-        case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .unknown:
+        case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .harnessRequest, .unknown:
             break
         }
         runDueFold()
@@ -3311,6 +3313,14 @@ final class RPCThreadState {
         for dialog in open { session.send(.extensionUIResponse(id: dialog.id, cancelled: true)) }
         dialogs.removeAll { $0.unavailable == nil }
         if session.isAlive { for dialog in open { recordQuestion(dialog, answer: .cancel) } }
+    }
+
+    /// A question its asker took back unanswered (the call that asked it was cancelled): the thread stops showing it and
+    /// records it as not answered.
+    func withdrawDialog(id: String) {
+        guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
+        recordQuestion(dialogs.remove(at: index), answer: nil)
+        commit()
     }
 
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {

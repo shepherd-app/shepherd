@@ -243,6 +243,12 @@ extension SessionServer {
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 launch.toolEnvironment.merge(harnessEnvironment) { $1 }
+                // Settings ▸ Hooks, which the host runs on the thread's events (`KestrelHooks`); a coordinator runs none.
+                if agent.coordinatorFor == nil {
+                    launch.toolEnvironment[HooksExtension.environmentKey] = pi.home.deletingLastPathComponent()
+                        .appendingPathComponent("hooks", isDirectory: true).path
+                }
+                if let model { launch.toolEnvironment["SHEPHERD_MODEL"] = model }
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))

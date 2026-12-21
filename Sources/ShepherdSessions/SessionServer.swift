@@ -11315,18 +11315,43 @@ public final class SessionServer: @unchecked Sendable {
                         session.send(.toolResponse(id: id, content: [.text("The tool's answer was too large to send.")], isError: true))
                     }
                 })
+                // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
+                let stateDirectory = (harnesses[.kestrel] as? KestrelHarness)?.engine.home
+                    ?? ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true)
+                let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
+                let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],
+                                               userHome: pi.userHome, stateDirectory: stateDirectory, queue: sessionQueue)
+                features.session = session
+                features.thread = thread
+                features.onName = { [weak serverWeak] name, provisional in
+                    serverWeak?.applyAgentName(agentID: agent, name: name, sessionID: nil, provisional: provisional)
+                }
+                features.siblingNames = { [weak serverWeak] in
+                    serverWeak?.store.state.agents.filter { $0.id != agent }.map(\.name) ?? []
+                }
+                thread.kestrelFeatures = features
+                session.interceptCommand = { [weak features] command, answer in features?.intercept(command, answer: answer) ?? false }
             }
             session.onEvent = { [weak thread, weak serverWeak] event in
                 switch event {
                 case .toolRequest(let id, let name, let arguments):
-                    thread?.hostTools?.call(id: id, name: name, arguments: arguments)
+                    if let features = thread?.kestrelFeatures, features.handlesTool(name) {
+                        features.call(id: id, name: name, arguments: arguments)
+                    } else {
+                        thread?.hostTools?.call(id: id, name: name, arguments: arguments)
+                    }
                     return
                 case .toolCancel(let id, _):
+                    thread?.kestrelFeatures?.cancel(id: id)
                     thread?.hostTools?.cancel(id: id)
+                    return
+                case .harnessRequest(let kind, let id, let fields):
+                    if let features = thread?.kestrelFeatures { features.handle(kind: kind, id: id, fields: fields) }
                     return
                 default:
                     break
                 }
+                thread?.kestrelFeatures?.observe(event)
                 if case .sessionInfoChanged(let name) = event {
                     if let name, let thread, let server = serverWeak, let agentID = server.agentID(forSession: sid) {
                         server.sessionNameChanged(name, agentID: agentID, owner: thread)
@@ -11393,6 +11418,7 @@ public final class SessionServer: @unchecked Sendable {
             session.onExit = { [weak serverWeak, weak thread] code in
                 thread?.cancelPreparingPrompts()
                 thread?.hostTools?.end()
+                thread?.kestrelFeatures?.end()
                 // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
@@ -11474,14 +11500,20 @@ public final class SessionServer: @unchecked Sendable {
                 // The list may take the computer use driver's start to read: off the queue, then registered ahead of the
                 // bootstrap, so no prompt reaches the thread before its tools.
                 let environment = ShepherdHostTools.environment(launch: params.env ?? [:])
+                let extra = thread.kestrelFeatures?.tools ?? []
                 DispatchQueue.global(qos: .userInitiated).async { [weak thread] in
-                    let registration = tools.registration(environment: environment)
+                    var registration = tools.registration(environment: environment)
+                    if case .registerTools(let list) = registration, !extra.isEmpty {
+                        registration = .registerTools(list + extra.filter { tool in !list.contains { $0.name == tool.name } })
+                    }
                     sessionQueue.async {
                         guard let thread else { return }
                         thread.session.request(registration, timeout: 30) { result in
                             if case .success(let response) = result, response.success { return }
                             ShepherdLog.warning("rpc session \(sid) did not take Shepherd's tools: \(String(describing: result))")
                         }
+                        // Its gates and the host's commands are set before any prompt reaches it.
+                        thread.kestrelFeatures?.start()
                         thread.bootstrap()
                     }
                 }

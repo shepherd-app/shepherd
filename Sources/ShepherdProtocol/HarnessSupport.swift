@@ -5,7 +5,7 @@ import Foundation
 public enum HarnessFeature: String, CaseIterable, Sendable {
     case hooks, subagentProfiles
 
-    /// How a sentence names it ("Hooks and subagent profiles aren’t on Kestrel yet").
+    /// How a sentence names it ("Subagent profiles aren’t on Kestrel yet").
     public var title: String {
         switch self {
         case .hooks: "hooks"
@@ -17,11 +17,11 @@ public enum HarnessFeature: String, CaseIterable, Sendable {
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
-    /// Pi runs every Shepherd feature; Kestrel doesn't run hooks or subagent profiles yet. A harness this build doesn't know
+    /// Pi runs every Shepherd feature; Kestrel doesn't run subagent profiles yet (its hooks are the host's: `KestrelHooks`). A harness this build doesn't know
     /// is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
-        case ("kestrel", .hooks), ("kestrel", .subagentProfiles): true
+        case ("kestrel", .subagentProfiles): true
         default: false
         }
     }
@@ -43,7 +43,7 @@ public enum HarnessSupport {
         return "Not on \(names.formatted(.list(type: .or))) yet"
     }
 
-    /// What a harness's page says it lacks: "Hooks and subagent profiles aren’t on Kestrel yet."; nil when it lacks nothing.
+    /// What a harness's page says it lacks: "Subagent profiles aren’t on Kestrel yet."; nil when it lacks nothing.
     public static func gapSentence(harness: HostSettings.Harness) -> String? {
         let features = missing(harness: harness.id).map(\.title)
         guard let first = features.first else { return nil }
@@ -53,7 +53,7 @@ public enum HarnessSupport {
     }
 
     /// The footnote on a harness's own page other than pi's: what it shares of Shepherd, then what it lacks ("Kestrel uses
-    /// Shepherd’s instructions, skills, tools and local MCP servers. Hooks and subagent profiles aren’t on Kestrel yet.").
+    /// Shepherd’s instructions, skills, tools and local MCP servers. Subagent profiles aren’t on Kestrel yet.").
     public static func pageFootnote(harness: HostSettings.Harness) -> String? {
         guard harness.id != "pi" else { return nil }
         return (["\(harness.name) uses Shepherd’s instructions, skills, tools and local MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })

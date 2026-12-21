@@ -66,6 +66,7 @@ struct RPCSessionTests {
             case .entryAppended: "entry_appended"
             case .toolRequest: "tool_request"
             case .toolCancel: "tool_cancel"
+            case .harnessRequest(let kind, _, _): "\(kind)_request"
             case .unknown(let type): "unknown:\(type)"
             }
         }

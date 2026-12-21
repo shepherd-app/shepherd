@@ -188,6 +188,10 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
+    /// A command of Kestrel's own host protocol, with its fields as they go: its gates (`set_tool_gate`,
+    /// `set_settle_gate`, `set_input_gate`) and their answers, a host message (`custom_message`), a one-off reply
+    /// (`complete`). pi takes none of them.
+    case harness(type: String, fields: [String: JSONValue])
 
     /// The wire `type` field.
     public var type: String {
@@ -216,6 +220,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
+        case .harness(let type, _): return type
         }
     }
 
@@ -279,10 +284,24 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
+        case .harness(_, let fields):
+            var fieldsContainer = encoder.container(keyedBy: AnyCodingKey.self)
+            for (key, value) in fields.sorted(by: { $0.key < $1.key }) where key != "type" && key != "id" {
+                try fieldsContainer.encode(value, forKey: AnyCodingKey(key))
+            }
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }
     }
+}
+
+/// A key named at run time.
+struct AnyCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(_ string: String) { stringValue = string }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
 }
 
 /// One stdin record: a command plus its optional correlation id.
@@ -867,6 +886,22 @@ public struct RPCExtensionUIRequest: Decodable, Hashable, Sendable {
         case statusKey, statusText, widgetKey, widgetLines, widgetPlacement, text
     }
 
+    /// One the host raises itself, for a harness whose features it runs (`KestrelFeatures`).
+    public init(id: String, method: String, title: String? = nil, message: String? = nil, options: [String]? = nil,
+                placeholder: String? = nil, statusKey: String? = nil, statusText: String? = nil,
+                widgetKey: String? = nil, widgetLines: [String]? = nil) {
+        self.id = id
+        self.method = method
+        self.title = title
+        self.message = message
+        self.options = options
+        self.placeholder = placeholder
+        self.statusKey = statusKey
+        self.statusText = statusText
+        self.widgetKey = widgetKey
+        self.widgetLines = widgetLines
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -930,6 +965,10 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// The harness no longer waits for that call's answer (the run was stopped, or it timed out): `reason` is
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
+    /// Kestrel asks the host before a step goes on (`<kind>_request`: `tool_gate`, `tool_result`, `settle_gate`,
+    /// `input_gate`); the host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
+    /// whole record.
+    case harnessRequest(kind: String, id: String, fields: JSONValue)
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1047,6 +1086,10 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))
+        case "tool_gate_request", "tool_result_request", "settle_gate_request", "input_gate_request":
+            self = .harnessRequest(kind: String(type.dropLast("_request".count)),
+                                   id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
+                                   fields: (try? JSONValue(from: decoder)) ?? .object([:]))
         default:
             self = .unknown(type: type)
         }

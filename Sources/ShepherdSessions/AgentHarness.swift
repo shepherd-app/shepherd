@@ -44,6 +44,15 @@ public struct AgentHarnessLaunch: Sendable {
         if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
+        // where a person watches, the goal controller, and a title while the thread's name is open.
+        if !isAutomation { env[AskExtension.environmentKey] = "1" }
+        env[GoalExtension.environmentKey] = "1"
+        env["SHEPHERD_GOALS_ENABLED"] = settings.goals ? "1" : "0"
+        if !agent.nameIsFinal {
+            env["SHEPHERD_NEEDS_NAME"] = "1"
+            if !settings.textGenerationModel.isEmpty { env["SHEPHERD_TEXT_GENERATION_MODELS"] = settings.textGenerationModel }
+        }
         if let origin = agent.automationOrigin, let step = origin.loopStep {
             env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
         }
@@ -209,7 +218,7 @@ extension ModelListing {
 public enum AgentHarnesses {
     /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
     public static let footnote = "Turning one off hides its models. Threads already on it keep working. "
-        + "Kestrel threads don't support subagents, goals or hooks yet, and can't be searched, forked or moved."
+        + "Kestrel threads don't support subagents yet, and can't be searched, forked or moved."
 
     /// pi's own row in Settings ▸ Harnesses.
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)

@@ -1,0 +1,318 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// What pi's Shepherd extensions do for a pi thread (`ask_user`, goals, hooks, titles), done by the host for a Kestrel
+/// thread over Kestrel's own RPC: tools the host serves (`register_tools`), its gates (`set_tool_gate` with results,
+/// `set_settle_gate`, `set_input_gate`), host messages (`custom_message`), commands it lists for the host
+/// (`register_commands`) and one-off replies (`complete`). The thread's questions, goal and hook rows reach
+/// `RPCThreadState` as pi's extensions' would, so every client shows them the same.
+///
+/// Runs on the session's queue. A hook's command, or a reply the host waits for, runs off it and comes back.
+final class KestrelFeatures {
+    /// A dialog's answer, as `extension_ui_response` carries it.
+    enum DialogAnswer: Equatable {
+        case value(String)
+        case confirmed(Bool)
+        case cancelled
+    }
+
+    let agentID: AgentID
+    let sessionID: String
+    let cwd: String
+    let environment: [String: String]
+    let queue: DispatchQueue
+    weak var session: RPCSession?
+    weak var thread: RPCThreadState?
+    /// A title for the thread (`KestrelNamer`): the name and whether a better one may follow.
+    var onName: ((String, Bool) -> Void)?
+    /// The other threads' names, so a title doesn't repeat one.
+    var siblingNames: (() -> [String])?
+
+    /// `ask_user` is offered: a person watches this thread (never an automation's run).
+    let asks: Bool
+    private(set) var hooks: KestrelHooks?
+    private(set) var goal: KestrelGoal?
+    private(set) var namer: KestrelNamer?
+
+    /// Kestrel is running a turn (`agent_start` … `agent_settled`).
+    private(set) var running = false
+    private var calls: [String: () -> Void] = [:]
+    private var dialogs: [String: (DialogAnswer) -> Void] = [:]
+    private var ended = false
+
+    /// `stateDirectory` keeps what the host remembers of a thread between its launches (a goal).
+    init(agentID: AgentID, sessionID: String, cwd: String, environment: [String: String], userHome: String,
+         stateDirectory: URL, queue: DispatchQueue) {
+        self.agentID = agentID
+        self.sessionID = sessionID
+        self.cwd = cwd
+        self.environment = environment
+        self.queue = queue
+        asks = environment[AskExtension.environmentKey] == "1"
+        if let directory = environment[HooksExtension.environmentKey], !directory.isEmpty {
+            hooks = KestrelHooks(features: self, settingsDirectory: URL(fileURLWithPath: directory, isDirectory: true),
+                                 home: HookCatalog.home(fallback: userHome))
+        }
+        if environment[GoalExtension.environmentKey] == "1" {
+            goal = KestrelGoal(features: self, file: stateDirectory.appendingPathComponent("goals", isDirectory: true)
+                .appendingPathComponent(sessionID + ".json"), enabled: environment["SHEPHERD_GOALS_ENABLED"] == "1")
+        }
+        if environment["SHEPHERD_NEEDS_NAME"] == "1" {
+            namer = KestrelNamer(features: self, models: environment["SHEPHERD_TEXT_GENERATION_MODELS"] ?? "",
+                                 threadModel: environment["SHEPHERD_MODEL"])
+        }
+    }
+
+    /// Whether an automation runs it (nobody answers there).
+    var unattended: Bool {
+        environment["SHEPHERD_AUTOMATION"] == "1" || (environment["SHEPHERD_PROJECT_CONTEXT"].map { !$0.isEmpty } ?? false)
+    }
+
+    // MARK: - Tools
+
+    /// The tools the host serves for these features, offered with Shepherd's others.
+    var tools: [RPCHostTool] {
+        var tools: [RPCHostTool] = []
+        if asks { tools.append(KestrelAsk.tool) }
+        if goal != nil { tools += KestrelGoal.tools }
+        if let hooks, hooks.proposes { tools.append(KestrelHooks.proposeTool) }
+        return tools
+    }
+
+    func handlesTool(_ name: String) -> Bool { tools.contains { $0.name == name } }
+
+    /// Runs one of its tools; the answer goes back under `id` unless the call is cancelled first.
+    func call(id: String, name: String, arguments: JSONValue?) {
+        let arguments = arguments ?? .object([:])
+        let answer: (String, Bool) -> Void = { [weak self] text, isError in
+            guard let self, self.calls.removeValue(forKey: id) != nil else { return }
+            self.session?.send(.toolResponse(id: id, content: [.text(text)], isError: isError))
+        }
+        calls[id] = {}
+        switch name {
+        case KestrelAsk.tool.name: KestrelAsk.call(id: id, arguments: arguments, features: self, answer: answer)
+        case KestrelHooks.proposeTool.name: hooks?.propose(id: id, arguments: arguments, answer: answer)
+        default:
+            if let goal, let result = goal.callTool(name, arguments: arguments) { answer(result.text, result.isError) }
+            else { answer("Unknown tool: \(name)", true) }
+        }
+    }
+
+    /// Kestrel no longer waits for `id`: what it waits on goes, and its answer is dropped.
+    func cancel(id: String) {
+        calls.removeValue(forKey: id)?()
+    }
+
+    /// What a cancelled call stops: run when Kestrel gives up on `id`.
+    func onCancel(_ id: String, _ stop: @escaping () -> Void) {
+        guard calls[id] != nil else { return }
+        calls[id] = stop
+    }
+
+    // MARK: - Starting and ending
+
+    /// Before the thread's first prompt: Kestrel's gates and the commands the host runs, then what a thread's start runs.
+    func start() {
+        if goal != nil {
+            send("register_commands", ["commands": .array([
+                .object(["name": .string("goal"), "description": .string(KestrelGoal.commandDescription)]),
+            ])])
+        }
+        send("set_settle_gate", ["enabled": .bool(true)])
+        send("set_input_gate", ["enabled": .bool(true)])
+        if hooks != nil { send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true)]) }
+        goal?.restore()
+        hooks?.sessionStart()
+    }
+
+    /// The thread's process ended.
+    func end() {
+        guard !ended else { return }
+        ended = true
+        for stop in calls.values { stop() }
+        calls.removeAll()
+        let open = dialogs
+        dialogs.removeAll()
+        for answer in open.values { answer(.cancelled) }
+        goal?.shutdown()
+        hooks?.sessionEnd()
+    }
+
+    // MARK: - Events
+
+    /// A request Kestrel waits on the host's answer to (`RPCEvent.harnessRequest`).
+    func handle(kind: String, id: String, fields: JSONValue) {
+        switch kind {
+        case "tool_gate":
+            guard let hooks else { respond("tool_gate", id: id, ["action": .string("allow")]); return }
+            hooks.beforeTool(name: fields["toolName"]?.stringValue ?? "", callID: fields["toolCallId"]?.stringValue ?? "",
+                             arguments: fields["arguments"] ?? .object([:])) { [weak self] verdict in
+                var answer: [String: JSONValue] = ["action": .string(verdict.allowed ? "allow" : "deny")]
+                if let reason = verdict.reason { answer["reason"] = .string(reason) }
+                if let arguments = verdict.arguments { answer["arguments"] = arguments }
+                self?.respond("tool_gate", id: id, answer)
+                if verdict.stop { self?.session?.send(.abort) }
+            }
+        case "tool_result":
+            guard let hooks else { respond("tool_result", id: id, [:]); return }
+            hooks.afterTool(name: fields["toolName"]?.stringValue ?? "", callID: fields["toolCallId"]?.stringValue ?? "",
+                            arguments: fields["arguments"] ?? .object([:]), content: fields["content"]?.stringValue ?? "",
+                            isError: fields["isError"]?.boolValue ?? false) { [weak self] content, stop in
+                self?.respond("tool_result", id: id, content.map { ["content": .string($0)] } ?? [:])
+                if stop { self?.session?.send(.abort) }
+            }
+        case "settle_gate":
+            let outcome = fields["outcome"]?.stringValue ?? "completed"
+            // As pi's extensions run in order: the goal first; a hook's Stop only when the goal didn't carry the run on.
+            let decision = goal?.beforeSettle(outcome: outcome) ?? KestrelGoal.Settle()
+            guard !decision.continues, let hooks else {
+                respond("settle_gate", id: id, ["messages": .array(decision.messages.map(\.json)), "continue": .bool(decision.continues)])
+                return
+            }
+            hooks.stop(outcome: outcome) { [weak self] messages, continues in
+                self?.respond("settle_gate", id: id, ["messages": .array((decision.messages + messages).map(\.json)), "continue": .bool(continues)])
+            }
+        case "input_gate":
+            let text = fields["text"]?.stringValue ?? ""
+            let streaming = fields["isStreaming"]?.boolValue ?? running
+            let carryOn: ([KestrelRow]) -> Void = { [weak self] rows in
+                guard let self else { return }
+                self.goal?.userMessage(text, streaming: streaming)
+                self.namer?.opening(text)
+                self.respond("input_gate", id: id, ["action": .string("continue"), "messages": .array(rows.map(\.json))])
+            }
+            guard let hooks else { carryOn([]); return }
+            hooks.prompt(text) { [weak self] rows, handled in
+                if handled { self?.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array(rows.map(\.json))]) }
+                else { carryOn(rows) }
+            }
+        default:
+            respond(kind, id: id, [:])
+        }
+    }
+
+    /// Every other event, before the thread reads it.
+    func observe(_ event: RPCEvent) {
+        switch event {
+        case .agentStart:
+            running = true
+        case .agentSettled:
+            running = false
+        default:
+            break
+        }
+        goal?.observe(event)
+        hooks?.observe(event)
+        namer?.observe(event)
+    }
+
+    /// A command the thread sends that these features answer instead of Kestrel: a dialog of theirs, a goal command.
+    func intercept(_ command: RPCCommand, answer: @escaping (RPCResponse) -> Void) -> Bool {
+        switch command {
+        case .extensionUIResponse(let id, let value, let confirmed, let cancelled):
+            guard let reply = dialogs.removeValue(forKey: id) else { return false }
+            if cancelled == true { reply(.cancelled) }
+            else if let confirmed { reply(.confirmed(confirmed)) }
+            else { reply(value.map(DialogAnswer.value) ?? .cancelled) }
+            return true
+        case .prompt(let message, _, _):
+            guard let goal, let result = goal.command(message) else { return false }
+            if let failure = result {
+                // As pi reports a command that threw: the thread hears it before the prompt's answer.
+                thread?.handle(.extensionError(extensionPath: "command:shepherd-goal", event: "command", error: failure))
+            }
+            answer(RPCResponse(command: "prompt", success: true))
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Talking to Kestrel and the thread
+
+    func send(_ type: String, _ fields: [String: JSONValue], id: String? = nil) {
+        session?.send(.harness(type: type, fields: fields), id: id)
+    }
+
+    func respond(_ kind: String, id: String, _ fields: [String: JSONValue]) {
+        send(kind + "_response", fields, id: id)
+    }
+
+    /// A row in the thread, as a pi extension's custom message: shown, and read by the model when `context` says.
+    func post(_ rows: [KestrelRow], triggerTurn: Bool = false) {
+        for row in rows {
+            var fields = row.json.objectFields
+            if triggerTurn { fields["triggerTurn"] = .bool(true) }
+            send("custom_message", fields)
+        }
+    }
+
+    /// One reply from the thread's model outside the conversation (`complete`); nil when it has none.
+    func complete(prompt: String, systemPrompt: String, model: String?, tools: [RPCHostTool] = [],
+                  timeout: TimeInterval = 60, completion: @escaping (JSONValue?) -> Void) {
+        guard let session else { completion(nil); return }
+        var fields: [String: JSONValue] = ["prompt": .string(prompt), "systemPrompt": .string(systemPrompt)]
+        if let model { fields["model"] = .string(model) }
+        if !tools.isEmpty {
+            fields["tools"] = .array(tools.map { .object(["name": .string($0.name), "description": .string($0.description), "parameters": $0.parameters]) })
+        }
+        session.request(.harness(type: "complete", fields: fields), timeout: timeout) { result in
+            guard case .success(let response) = result, response.success, case .json(let data)? = response.payload else { completion(nil); return }
+            completion(data)
+        }
+    }
+
+    /// Opens a question in the thread, as pi's `ctx.ui.*` does; `reply` hears how it ended.
+    func openDialog(id: String, method: String, title: String, options: [String]? = nil, placeholder: String? = nil,
+                    reply: @escaping (DialogAnswer) -> Void) {
+        guard !ended, let thread else { reply(.cancelled); return }
+        dialogs[id] = reply
+        thread.handle(.extensionUIRequest(RPCExtensionUIRequest(id: id, method: method, title: title, options: options,
+                                                                placeholder: placeholder)))
+        hooks?.notify(reason: "question", message: String(title.split(separator: "\n", maxSplits: 1).first ?? ""))
+    }
+
+    /// Takes a question back that no one answered: the thread stops showing it.
+    func withdrawDialog(id: String) {
+        guard dialogs.removeValue(forKey: id) != nil else { return }
+        thread?.withdrawDialog(id: id)
+    }
+
+    func ui(_ request: RPCExtensionUIRequest) {
+        thread?.handle(.extensionUIRequest(request))
+    }
+
+    /// Runs `work` off the session's queue and hands its result back on it.
+    func offQueue<T>(_ work: @escaping () -> T, then: @escaping (T) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async { [queue] in
+            let value = work()
+            queue.async { then(value) }
+        }
+    }
+}
+
+/// A row a feature adds to the thread: pi's custom message (`customType`, `content`, `display`, `details`), and whether
+/// the model reads it.
+struct KestrelRow: Equatable {
+    var customType: String
+    var content: String
+    var display: Bool = true
+    var details: JSONValue? = nil
+    var context: Bool = true
+
+    var json: JSONValue {
+        var fields: [String: JSONValue] = ["customType": .string(customType), "content": .string(content),
+                                           "display": .bool(display), "context": .bool(context)]
+        if let details { fields["details"] = details }
+        return .object(fields)
+    }
+}
+
+extension JSONValue {
+    var objectFields: [String: JSONValue] {
+        if case .object(let fields) = self { return fields }
+        return [:]
+    }
+}
