@@ -103,14 +103,13 @@ public enum KestrelLaunch {
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
     }
 
-    /// Whether a new agent can run on Kestrel: any thread but a design's agent, whose tools are pi's extension's. A fork, a
-    /// side chat or a thread another Mac moved here continues a Kestrel conversation its caller copied (`KestrelSessionFile`);
-    /// an automation's run, a loop's step and a Project's coordinator and workers get Shepherd's tools for them natively
-    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`). One that resumes a conversation
-    /// only pi had, or that changed harness, takes it with it (`AgentHarnessLaunch.seedHistory`).
-    public static func runs(_ config: NewAgentConfig) -> Bool {
-        config.designID == nil
-    }
+    /// Whether a new agent can run on Kestrel: every kind of thread. A fork, a side chat or a thread another Mac moved here
+    /// continues a Kestrel conversation its caller copied (`KestrelSessionFile`); an automation's run, a loop's step, a
+    /// Project's coordinator and workers and a design's agent get Shepherd's tools for them natively
+    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`, `ShepherdTools.design`), and a design's agent its skill
+    /// and its design's facts before each run (`DesignLiveContext`). One that resumes a conversation only pi had, or that
+    /// changed harness, takes it with it (`AgentHarnessLaunch.seedHistory`).
+    public static func runs(_ config: NewAgentConfig) -> Bool { true }
 
     /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
     /// `AGENTS.md`, then the `AGENTS.md` (or `CLAUDE.md`) of each folder from the outermost down to `cwd`, then

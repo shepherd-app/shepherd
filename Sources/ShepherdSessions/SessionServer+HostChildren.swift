@@ -10,7 +10,7 @@ extension SessionServer {
 
     /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
     func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue,
-                           threadMarker: String?) -> HostChildren? {
+                           threadMarker: String?, hostTools: ShepherdHostTools? = nil) -> HostChildren? {
         guard env[HostChildren.environmentKey] == "1", env["SHEPHERD_NATIVE_CHILDREN"] == "1",
               let owner = env[Self.harnessSessionKey], !owner.isEmpty else { return nil }
         let defaults: ChildProfiles.Defaults
@@ -35,6 +35,10 @@ extension SessionServer {
         configuration.ownedThread = threadMarker
         configuration.projectWorker = env["SHEPHERD_PROJECT_CONTEXT"] != nil
         configuration.projectCoordinator = env["SHEPHERD_PROJECT_COORDINATOR"] == "1"
+        // A design's agent has its design tools, which its helpers may use through it (`HostChildren+DesignRelay`), as pi's
+        // children extension reads them from the parent's active tools.
+        let drawsDesign = !(env["SHEPHERD_DESIGN_ID"] ?? "").isEmpty
+        if drawsDesign { configuration.parentTools += ChildProfiles.designTools }
         if let bound = childStallBound { configuration.stallBound = bound }
         let transcript = kestrel.map { $0.sessionFile(sessionID: owner, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript") }
         let catalog = modelCatalog
@@ -71,7 +75,8 @@ extension SessionServer {
                                                 details: .object(["backgroundReport": .bool(true)]), triggerTurn: trigger, deliverAs: .followUp))
                 }
                 return true
-            }))
+            },
+            designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil }))
         HostChildren.register(runtime)
         DispatchQueue.global(qos: .utility).async { runtime.restore() }
         return runtime

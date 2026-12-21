@@ -313,12 +313,19 @@ final class NewDesignState {
     }
     /// Why Send waits for the images being read; nil when none are.
     var imagesPending: String? { preparingImages > 0 ? "Adding images…" : nil }
-    /// The model and level the design agent starts with (This Mac's defaults until picked); a
-    /// blank model is pi's default. They stay with the design's pi session after that.
+    /// The model and level the design agent starts with (This Mac's defaults until picked), as New thread's picker names it:
+    /// pi's bare, another harness's led by its id (`AgentEngine.qualified`), so the agent starts on that harness. A blank
+    /// model is the default. They stay with the design's agent after that.
     private(set) var model = ""
     private(set) var thinking: ThinkingLevel = .medium
-    /// This Mac's catalog, for the model picker and the levels its model takes.
-    private(set) var listing: ModelListing?
+    /// What New thread offers on This Mac (every harness that is on), for the model picker and the levels its model takes.
+    private(set) var listing: ModelListing? {
+        didSet { if listing != oldValue { harnessPicker = listing.map { HarnessModelPicker(listing: $0, on: harnessesOn) } } }
+    }
+    /// The picker's harnesses and models, derived once per listing (`HarnessModelPicker`).
+    private(set) var harnessPicker: HarnessModelPicker?
+    /// This Mac's harnesses that are on, so one with nothing signed in still shows in the rail.
+    @ObservationIgnored private var harnessesOn: [HarnessModelPicker.Harness]?
     private(set) var catalog: ModelCatalog?
     @ObservationIgnored private var edited = (model: false, thinking: false)
     @ObservationIgnored private var loadingDefaults = false
@@ -352,26 +359,42 @@ final class NewDesignState {
         edited.thinking = true
     }
 
-    /// The levels the chosen model takes before its pi starts; empty when it takes none.
+    /// The levels the chosen model takes before its agent starts; empty when it takes none.
     func thinkingLevels() -> [ThinkingLevel] {
         ThinkingLevel.offered(model: model, listing: listing, hostTakesAllLevels: true)
     }
 
-    /// This Mac's model and level (Settings, else pi's default model) and its catalog, the
-    /// catalog read once.
+    /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
+    var harnessName: String? {
+        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
+        return harnessPicker.name(of: AgentEngine.parse(model).engine)
+    }
+
+    /// This Mac's model and level (Settings, else pi's default model) and what New thread offers, the listing read once.
     private func loadDefaults(_ vm: ShepherdViewModel) {
         if !edited.model { model = vm.settings.defaultModel(piHome: vm.pi.home) ?? "" }
         if !edited.thinking { thinking = vm.settings.defaultThinking }
+        harnessesOn = vm.harnessesOn
         guard listing == nil, !loadingDefaults else { return }
         loadingDefaults = true
-        let pi = vm.pi
         Task {
             defer { loadingDefaults = false }
-            let listing = await vm.modelListing()
-            let catalog = await ModelCatalog.loadLocal(from: pi.catalog)
-            self.listing = listing
-            self.catalog = catalog
+            await load(vm)
         }
+    }
+
+    /// Opening the picker reads the harnesses' models again, as New thread's does: one signed in or turned on since shows.
+    func refreshModels(_ vm: ShepherdViewModel) async {
+        harnessesOn = vm.harnessesOn
+        await load(vm)
+    }
+
+    /// Every harness's models that New thread offers on This Mac (`ModelListing.forNewThreads`), as the picker lists them.
+    private func load(_ vm: ShepherdViewModel) async {
+        let listing = (await vm.modelListing()).forNewThreads
+        let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: true)
+        self.listing = listing
+        self.catalog = catalog
     }
 
     /// Makes the design on a connected host that serves designs, or nil on This Mac. Its systems

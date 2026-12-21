@@ -416,14 +416,17 @@ struct KestrelThreadTests {
         #expect(alone.forNewThreads.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.forNewThreads.defaultModel == "kestrel:acme/large")
     }
 
-    /// A design's agent needs tools only pi's extensions give it: picking another harness's model for one is refused.
-    @Test func aThreadOnlyPiCanRunIsRefusedOnAnotherHarnesssModel() async throws {
+    /// Kestrel runs every kind of thread; a harness that says it can't run one (`AgentHarness.runs`) refuses it by name rather
+    /// than it starting on the wrong engine.
+    @Test func aThreadAHarnessCannotRunIsRefusedOnItsModel() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
+        var config = kestrel.config()
+        config.designID = DesignID()
+        #expect(kestrel.host.server.harnesses[.kestrel]?.runs(config) == true, "a design's agent runs on Kestrel")
+        kestrel.host.server.harnesses[.kestrel] = RefusingHarness()
         var failure: AgentStartFailure?
         do {
-            var config = kestrel.config()
-            config.designID = DesignID()
             _ = try await kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         } catch let error as AgentStartFailure { failure = error }
         #expect(failure?.message == "Kestrel can't run this kind of thread yet. Pick a Pi model.")
@@ -550,6 +553,16 @@ private struct ListedHarness: AgentHarness {
         ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large", withoutThinking: ["acme/small"],
                      thinkingLevels: ["acme/large": ["off", "high"]], contexts: ["acme/large": "200K"], withoutImages: [])
     }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/usr/bin/true"], env: [:]) }
+}
+
+/// A harness that runs no kind of thread.
+private struct RefusingHarness: AgentHarness {
+    var id: AgentEngine { .kestrel }
+    var name: String { "Kestrel" }
+    var note: String { "Experimental" }
+    func runs(_ config: NewAgentConfig) -> Bool { false }
+    func models() -> ModelListing { ModelListing(models: [], defaultModel: nil) }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/usr/bin/true"], env: [:]) }
 }
 

@@ -34,6 +34,8 @@ struct ChildLauncher: Sendable {
         var attempt: String?
         var seed: URL?
         var ownedThread: String?
+        /// The design tools a pi helper's bridge proxies to its design agent (`HostChildren.relaySpecs`), as JSON; nil for none.
+        var relay: String? = nil
     }
 
     struct Command {
@@ -82,6 +84,7 @@ struct ChildLauncher: Sendable {
         let own = Self.own(run.tools)
         if own.contains(Self.waitTool) { env["SHEPHERD_CHILD_WAIT"] = "1" }
         env["SHEPHERD_CHILD_TOOLS"] = String(decoding: try JSONSerialization.data(withJSONObject: run.tools + own), as: UTF8.self)
+        if let relay = run.relay { env["SHEPHERD_CHILD_RELAY"] = relay }
         let trusted = PiHome.canonical(run.cwd) != PiHome.canonical(userHome)
         var words = ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", trusted ? "--approve" : "--no-approve",
                      "-e", bridge, "--session", Self.sessionFile(dir: run.dir, engine: .pi).path, "--model", run.model, "--thinking", run.thinking,

@@ -42,7 +42,11 @@ public struct AgentHarnessLaunch: Sendable {
             env["SHEPHERD_COMPUTER_USE"] = driver
             env["SHEPHERD_COMPUTER_USE_HOME"] = ComputerUseExtension.home()
         }
-        if settings.designTool && agent.designID == nil && agent.coordinatorFor == nil
+        // A design's agent draws its own design (`SHEPHERD_DESIGN_ID`), as pi's design extension is given it; an ordinary thread
+        // may target designs while Settings ▸ Experiments ▸ Design tool is on.
+        if let design = agent.designID {
+            env["SHEPHERD_DESIGN_ID"] = design.rawValue
+        } else if settings.designTool && agent.coordinatorFor == nil
             && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions) {
             env["SHEPHERD_DESIGN_TOOLS"] = "1"
         }

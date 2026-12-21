@@ -6,7 +6,7 @@ import Foundation
 final class ChildProcess: @unchecked Sendable {
     static let maxFrame = 8 * 1024 * 1024
     /// The frames the runtime acts on; an oversized frame of any other type is dropped.
-    static let received: Set<String> = ["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled"]
+    static let received: Set<String> = ["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled", "tool_request", "tool_cancel"]
 
     let process = Process()
     private let input = Pipe(), output = Pipe(), errors = Pipe()

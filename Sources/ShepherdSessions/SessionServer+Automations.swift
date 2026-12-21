@@ -97,7 +97,7 @@ extension SessionServer {
         config.model = picked?.model.isEmpty == false ? picked?.model : nil
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if let engine = picked?.engine, engine != .pi {
-            // What only pi can run (a design's agent, an automation's run) says so, rather than starting on the wrong engine.
+            // A harness that can't run this kind of thread says so, rather than it starting on the wrong engine.
             guard harnesses[engine]?.runs(config) != false else {
                 throw AgentStartFailure(message: "\(harnesses[engine]?.name ?? engine.rawValue) can't run this kind of thread yet. Pick a Pi model.")
             }
