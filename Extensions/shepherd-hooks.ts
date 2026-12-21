@@ -193,9 +193,14 @@ export function matcherMatches(matcher, name) {
 // MARK: Files and settings
 
 const real = (dir) => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
+/** The variable naming the home whose This Mac files the hooks read: the one the app's catalog reads (`HookCatalog.home`), which
+ * the host passes every agent's pi (`StatusExtension`), and the tests' scratch home. */
+export const HOME_ENV = "SHEPHERD_HOOKS_HOME";
+/** The home folder this Mac's hook files are in: `SHEPHERD_HOOKS_HOME` when set, else `HOME`. */
+export const hooksHome = () => process.env[HOME_ENV] || os.homedir();
 /** `dir` is the home folder or one of its ancestors: never a space. */
 function atOrAboveHome(dir) {
-  const home = real(os.homedir());
+  const home = real(hooksHome());
   return dir === home || home.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 }
 
@@ -214,7 +219,7 @@ export function spaceRoot(cwd) {
 const isSpace = (root) => !!root && !atOrAboveHome(root);
 
 // The path in a hook's slot and hash: $HOME as given (never resolved) for This Mac, the real root for a space.
-export const macFile = (relative) => `${os.homedir().replace(/\/+$/, "")}/${relative}`;
+export const macFile = (relative) => `${hooksHome().replace(/\/+$/, "")}/${relative}`;
 export const spaceFile = (root, relative) => `${real(root).replace(/\/+$/, "")}/${relative}`;
 
 export function hookFiles(root) {
@@ -339,7 +344,7 @@ export const AGENT_ONLY_ENV = [
   "SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_EXT_STATUS",
   "SHEPHERD_EXT_PANES", "SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_NEEDS_NAME", "SHEPHERD_TEXT_GENERATION_MODELS", "SHEPHERD_AUTOMATION",
   "SHEPHERD_MODEL", "SHEPHERD_INSTRUCTIONS_DIR", "SHEPHERD_SUGGEST_FILES",
-  "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR", "SHEPHERD_OWNED_THREAD", "SHEPHERD_OWNED_BASH", "SHEPHERD_ORCHESTRATOR_ROLE",
+  "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR", "SHEPHERD_HOOKS_HOME", "SHEPHERD_OWNED_THREAD", "SHEPHERD_OWNED_BASH", "SHEPHERD_ORCHESTRATOR_ROLE",
   "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR", "PI_OFFLINE",
 ];
 export function hookEnv(env, extra) {

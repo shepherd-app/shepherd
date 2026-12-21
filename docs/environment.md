@@ -107,7 +107,9 @@
   value is never looked up on PATH.
 - **`SHEPHERD_HOOKS_HOME`** (Debug builds only) names the home folder whose This Mac hooks files
   (`.shepherd/hooks.json`, `.claude/settings.json`, `.codex/…`) Settings › Hooks reads and writes,
-  instead of `HOME`. The test isolation sets it.
+  instead of `HOME`. The test isolation sets it. Every agent's pi is given the home Settings › Hooks
+  reads under this name, in any build, and its hooks runtime (`shepherd-hooks.ts`) reads it instead
+  of `HOME`.
 - **`SHEPHERD_YOUR_PI`** (Debug builds only) names a decoy standalone pi folder in tests: what a
   user's `~/.pi/agent` would be, planted to prove Shepherd never reads it. Shepherd sets no home
   from it and copies nothing from it; the test isolation points it at a scratch folder.

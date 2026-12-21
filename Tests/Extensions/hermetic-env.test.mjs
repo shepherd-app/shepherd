@@ -10,10 +10,23 @@ import { runnerControls } from "./hermetic-env.mjs";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 
-// What survives hermetic-env.mjs when the process starts with `env`.
-const surviving = (env) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
-  `await import(${JSON.stringify(path.join(dir, "hermetic-env.mjs"))}); console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PI|SHEPHERD)_/.test(k)))))`],
+// The environment hermetic-env.mjs leaves when the process starts with `env`.
+const after = (env) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
+  `await import(${JSON.stringify(path.join(dir, "hermetic-env.mjs"))}); const fs = await import("node:fs"), os = await import("node:os");
+   console.log(JSON.stringify({ env: process.env, homedir: os.homedir(), exists: fs.existsSync(process.env.HOME) }))`],
 { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" }));
+// What survives of the PI_ and SHEPHERD_ variables, beside the scratch hooks home it sets itself.
+const surviving = (env) => Object.fromEntries(Object.entries(after(env).env).filter(([k]) => /^(PI|SHEPHERD)_/.test(k) && k !== "SHEPHERD_HOOKS_HOME"));
+
+test("hermetic-env gives every test a scratch home, for its hooks too, never the person's", () => {
+  const real = "/Users/someone-real";
+  const { env, homedir, exists } = after({ HOME: real, SHEPHERD_HOOKS_HOME: real });
+  assert.notEqual(env.HOME, real);
+  assert.ok(exists, "the scratch home exists while the test runs");
+  assert.equal(homedir, env.HOME, "os.homedir() is the scratch home");
+  assert.equal(env.SHEPHERD_HOOKS_HOME, env.HOME, "the hooks runtime reads the scratch home's hook files");
+  assert.ok(!fs.existsSync(env.HOME), "and it is removed when the process exits");
+});
 
 test("hermetic-env drops the surrounding thread's PI_ and SHEPHERD_ variables", () => {
   const thread = { PI_MODEL: "m", PI_CODING_AGENT_DIR: "/home", SHEPHERD_EXT_VISION: "/v", SHEPHERD_CLI_SOCKET: "/s", SHEPHERD_SOCKET: "/s", SHEPHERD_AGENT_ID: "a",

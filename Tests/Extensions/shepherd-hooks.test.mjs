@@ -32,6 +32,7 @@ const hooks = await jiti.import(path.join(root, "Extensions/shepherd-hooks.ts"))
 // Every test runs with a scratch home and pi home: never the person's ~/.shepherd, ~/.claude or ~/.pi.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sh-hooks-")));
 process.env.HOME = path.join(scratch, "home");
+process.env.SHEPHERD_HOOKS_HOME = process.env.HOME;
 process.env.PI_CODING_AGENT_DIR = path.join(scratch, "pi");
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
@@ -207,6 +208,26 @@ test("every configured hook runs unless switched off; settings apply on the next
   fs.rmSync(claude);
   await pi.emit("tool_call", editCall(), ctx);
   assert.deepEqual(ran(), ["claude", "space"]);
+});
+
+test("This Mac's hook files are read from SHEPHERD_HOOKS_HOME, never HOME, when the host names it", () => {
+  const { dir, project, hooksDir } = fixture();
+  const real = path.join(dir, "real-home"), named = process.env.SHEPHERD_HOOKS_HOME;
+  for (const home of [real, named]) {
+    writeJSON(path.join(home, ".claude/settings.json"), { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `echo ${home === real ? "real" : "named"}` }] }] } });
+  }
+  const saved = process.env.HOME;
+  process.env.HOME = real;
+  try {
+    const found = hooks.runnableHooks(project, hooksDir);
+    assert.deepEqual(found.map((hook) => hook.handler.command), ["echo named"]);
+    assert.equal(hooks.macFile(".claude/settings.json"), `${named}/.claude/settings.json`);
+    delete process.env.SHEPHERD_HOOKS_HOME;
+    assert.deepEqual(hooks.runnableHooks(project, hooksDir).map((hook) => hook.handler.command), ["echo real"], "unset, HOME it is");
+  } finally {
+    process.env.HOME = saved;
+    process.env.SHEPHERD_HOOKS_HOME = named;
+  }
 });
 
 test("a damaged settings.json fails closed: no hook runs, and it is not rewritten", async () => {
