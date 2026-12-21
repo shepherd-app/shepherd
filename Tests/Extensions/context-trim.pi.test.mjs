@@ -535,11 +535,14 @@ for (const automatic of [false, true]) {
     const summaries = [];
     const thread = await lone(t, {
       contextWindow: 1_048_576, switchWindow: 272_000,
-      settings: { compaction: { enabled: automatic, keepRecentTokens: 1 } },
+      settings: { compaction: { enabled: automatic } },
       usage: entry => ({ input: entry.body.model === "fixture-small" ? 100 : 987_000, output: 10 }),
       onRequest: entry => {
         const input = JSON.stringify(entry.body.input);
-        if (!input.includes("<conversation>") && !input.includes("# Conversation")) return { outputText: "ready" };
+        if (!input.includes("<conversation>") && !input.includes("# Conversation")) {
+          if (entry.body.model === "fixture-small" && input.length > 544000) return { status: 400, text: "maximum context length exceeded" };
+          return { outputText: "ready" };
+        }
         summaries.push(entry.body);
         return { outputText: `Saved plan ${summaries.length}` };
       },
@@ -557,7 +560,9 @@ for (const automatic of [false, true]) {
     assert.ok(summaries.every(body => body.model === "fixture-small" && JSON.stringify(body.input).length < 544000));
     assert.ok(JSON.stringify(summaries[1].input).includes("Saved plan 1"));
     const entries = sessionEntries(thread);
-    assert.equal(entries.filter(e => e.type === "compaction").length, 1);
+    const checkpoints = entries.filter(e => e.type === "compaction");
+    assert.equal(checkpoints.length, 1);
+    assert.ok(JSON.stringify(entries.find(e => e.id === checkpoints[0].firstKeptEntryId)).includes("Latest decision"));
     assert.ok(JSON.stringify(entries).includes("Original plan"));
     assert.equal(entries.filter(e => e.message?.role === "assistant").at(-1).message.content[0].text, "ready");
   });

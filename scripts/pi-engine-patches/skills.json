@@ -795,8 +795,12 @@
     {
       "path": "dist/core/compaction/compaction.js",
       "before": "8a2fe48e5d783b1e3f679cf625d1b691db3a17f7c3df3bbd537888b07df08feb",
-      "after": "294187d7633ff13773401c0a5a42f3b7654152345c63fc1bec287755db166610",
+      "after": "ec5eadcb85b4f0a5044af5a46037693d2f302d907dd05a04d1f44a45ef6d744d",
       "edits": [
+        {
+          "old": "            cutIndex = cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];\n            break;\n        }\n    }\n    // A recovery attempt",
+          "new": "            // A single large entry can overshoot the retention target by an entire\n            // model window. Summarize that completed turn when a newer turn exists;\n            // never discard the latest input or separate a tool call from its result.\n            const newerTurn = messageTokens > keepRecentTokens\n                ? cutPoints.find(candidate => candidate > i && isProjectedTurnStart(entries[candidate]))\n                : undefined;\n            cutIndex = newerTurn ?? cutPoints.find((candidate) => candidate >= i) ?? cutPoints[cutPoints.length - 1];\n            break;\n        }\n    }\n    // A recovery attempt"
+        },
         {
           "old": "import { combineUsage } from \"../usage-totals.js\";",
           "new": "import { combineUsage } from \"../usage-totals.js\";\nimport { windowedSummary } from \"./shepherd-windowed-summary.js\";"
