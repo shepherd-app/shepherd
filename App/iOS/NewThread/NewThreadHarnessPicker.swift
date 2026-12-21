@@ -50,7 +50,7 @@ struct HarnessModelField: View {
         }
         .accessibilityLabel(title)
         .accessibilityValue(label)
-        .popover(isPresented: presentation(regular: true)) { content(regular: true) }
+        .popover(isPresented: presentation(regular: true), arrowEdge: .top) { content(regular: true) }
         .sheet(isPresented: presentation(regular: false)) { content(regular: false) }
     }
 
@@ -66,7 +66,6 @@ struct HarnessModelField: View {
         if regular {
             HarnessModelPopover(picker: picker, models: choices, current: current, host: hostID, settings: settings,
                                 choose: choose, openSettings: openSettings, close: { presented = false }, resetTitle: resetTitle)
-                .frame(width: SHHarnessPickerMetrics.width)
         } else {
             HarnessModelSheet(picker: picker, models: choices, current: current, host: hostID, settings: settings,
                               choose: choose, openSettings: openSettings, resetTitle: resetTitle)
