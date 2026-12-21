@@ -37,6 +37,61 @@ public enum SHTouchComposerMetrics {
     public static let commandHeaderHeight: CGFloat = 42
 }
 
+/// The touch composer's + (the boards' `.gt-att`): a light plus in `textSecondary`, centred in a `side`-point square. A thread's
+/// composer and New thread draw this one label, each inside its own menu or photo picker.
+public struct SHTouchAttachLabel: View {
+    let side: CGFloat
+
+    /// Nonisolated: a photo picker builds its label off the main actor.
+    nonisolated public init(side: CGFloat = SHTouchComposerMetrics.attachSize) {
+        self.side = side
+    }
+
+    public var body: some View {
+        Image(systemName: "plus")
+            .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
+            .foregroundStyle(Color.sh.textSecondary)
+            .frame(width: side, height: side)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The touch composer's model chip (the boards' `.md`): the harness quiet before the model where one is named ("Kestrel gpt-6"),
+/// the model, its thinking level dimmed after it, and the chevron where it can change, in 13pt `textSecondary`. A thread's
+/// composer and New thread draw this one label inside their own buttons.
+public struct SHTouchModelChipLabel: View {
+    let model: String
+    let harness: String?
+    let thinking: String?
+    let changeable: Bool
+    let padding: CGFloat
+    let minHeight: CGFloat
+
+    public init(model: String, harness: String? = nil, thinking: String? = nil, changeable: Bool = true,
+                padding: CGFloat = SH.Space.xs, minHeight: CGFloat = SHTouchComposerMetrics.attachSize) {
+        self.model = model
+        self.harness = harness
+        self.thinking = thinking
+        self.changeable = changeable
+        self.padding = padding
+        self.minHeight = minHeight
+    }
+
+    public var body: some View {
+        HStack(spacing: SH.Space.xs) {
+            if let harness { Text(harness).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize() }
+            Text(model).lineLimit(1).truncationMode(.middle)
+            if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
+            if changeable { SHChipChevron() }
+        }
+        .font(.shSans(SHTouchComposerMetrics.chipSize))
+        .foregroundStyle(Color.sh.textSecondary)
+        .padding(.horizontal, padding)
+        .frame(minHeight: minHeight)
+        .contentShape(Rectangle())
+    }
+}
+
 /// The thread's field on every touch screen (MobileThread, MobileQueue, iPadThread, DuoClosedThread boards): one pill, the
 /// attach button at its leading edge, the words growing to a few lines, the model chip, then the
 /// context ring and action (Send or Stop). A flat `bgRaised` capsule on the `lift` shadow with a

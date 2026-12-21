@@ -30,11 +30,7 @@ struct AttachButton: View {
                 Button("Commands", systemImage: "slash.circle", action: commands)
             }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
-                .foregroundStyle(Color.sh.textSecondary)
-                .frame(width: SHTouchComposerMetrics.attachSize, height: SHTouchComposerMetrics.attachSize)
-                .contentShape(Rectangle())
+            SHTouchAttachLabel()
                 .shTouchTarget(height: SHTouchComposerMetrics.attachSize, width: SHTouchComposerMetrics.attachSize)
         }
         .disabled(!canAttach && commands == nil)
@@ -90,16 +86,7 @@ struct ModelChip: View {
     var body: some View {
         let title = model.map(short ? NativeModelChoices.compactName : NativeModelChoices.shortName) ?? "Model"
         Button(action: open) {
-            HStack(spacing: SH.Space.xs) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                if canChange { SHChipChevron() }
-            }
-            .font(.shSans(SHTouchComposerMetrics.chipSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.xs)
-            .frame(minHeight: SHTouchComposerMetrics.attachSize)
-            .contentShape(Rectangle())
+            SHTouchModelChipLabel(model: title, thinking: thinking, changeable: canChange)
         }
         .buttonStyle(.plain)
         .disabled(!canChange)

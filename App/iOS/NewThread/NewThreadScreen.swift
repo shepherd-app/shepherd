@@ -251,18 +251,11 @@ private struct NewThreadForm: View {
     private var modelChip: some View {
         let short = NewThreadRules.shortModel(model.defaults.model)
         return Button { open(.model) } label: {
-            HStack(spacing: SH.Space.xs) {
-                // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6").
-                if let harness = model.harnessName { Text(harness).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize() }
-                Text(short).lineLimit(1).truncationMode(.middle)
-                if pad, model.offersThinking { Text(model.thinking.title).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                SHChipChevron()
-            }
-            .font(.shSans(SHTouchComposerMetrics.chipSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.m)
-            .frame(minHeight: SH.Height.touch)
-            .contentShape(Rectangle())
+            // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6"). The row's 44pt and wider
+            // inset, where a thread's pill uses 42 and 4.
+            SHTouchModelChipLabel(model: short, harness: model.harnessName,
+                                  thinking: pad && model.offersThinking ? model.thinking.title : nil,
+                                  padding: SH.Space.m, minHeight: SH.Height.touch)
         }
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")

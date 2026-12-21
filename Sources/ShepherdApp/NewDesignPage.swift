@@ -136,11 +136,8 @@ struct NewDesignPage: View {
             .frame(minHeight: AppLayout.newDesignFieldMinHeight, alignment: .topLeading)
             .accessibilityLabel("What do you want to design?")
         } controls: {
-            Button { picking = true } label: { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
-                .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            SHComposerAttachButton(help: "Attach a screenshot or file", label: "Attach a screenshot or file") { picking = true }
                 .disabled(draft.attachments.isFull)
-                .help("Attach a screenshot or file")
-                .accessibilityLabel("Attach a screenshot or file")
             Spacer(minLength: SH.Space.m)
             if draft.host == nil {
                 Button { openModels() } label: {
@@ -153,11 +150,7 @@ struct NewDesignPage: View {
                 .background { ComposerMenuRegion(dismissal: dismissal) }
                 .help(draft.model.isEmpty ? "Model settings: the default" : "Model settings: \(draft.model)")
             }
-            if draft.starting {
-                SHBusyLabel("Starting…")
-                    .frame(height: SHComposerMetrics.actionSize)
-                    .accessibilityLabel("Starting")
-            } else {
+            SHComposerActionSlot(busy: draft.starting ? "Starting…" : nil, busyAccessibility: "Starting") {
                 SHComposerActionButton(.send, enabled: blocker == nil) { draft.send(vm) }
                     .help(blocker ?? "Send (\(KeybindingsStore.shared.sendDisplay))")
             }
