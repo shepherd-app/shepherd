@@ -46,24 +46,30 @@ struct HarnessModelField: View {
 
     var body: some View {
         Button { presented = true } label: {
-            SettingsMenuLabel(label, mono: !selection.isEmpty)
+            SettingsMenuLabel(label, mono: !selection.isEmpty, wraps: true)
         }
         .accessibilityLabel(title)
         .accessibilityValue(label)
-        .popover(isPresented: $presented) {
-            let choices = Self.choices(listing, imagesOnly: imagesOnly)
-            let current = selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection
-            let settings = HarnessPickerSettings(thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
-                                                 chooseThinking: { _ in }, chooseSpeed: { _ in })
-            if size == .regular {
-                HarnessModelPopover(picker: picker, models: choices, current: current, host: hostID, settings: settings,
-                                    choose: choose, openSettings: openSettings, close: { presented = false }, resetTitle: resetTitle)
-                    .frame(idealWidth: SHHarnessPickerMetrics.width)
-            } else {
-                HarnessModelSheet(picker: picker, models: choices, current: current, host: hostID, settings: settings,
-                                  choose: choose, openSettings: openSettings, resetTitle: resetTitle)
-                    .presentationCompactAdaptation(.sheet)
-            }
+        .popover(isPresented: presentation(regular: true)) { content(regular: true) }
+        .sheet(isPresented: presentation(regular: false)) { content(regular: false) }
+    }
+
+    private func presentation(regular: Bool) -> Binding<Bool> {
+        Binding(get: { presented && (size == .regular) == regular }, set: { presented = $0 })
+    }
+
+    @ViewBuilder private func content(regular: Bool) -> some View {
+        let choices = Self.choices(listing, imagesOnly: imagesOnly)
+        let current = selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection
+        let settings = HarnessPickerSettings(thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
+                                             chooseThinking: { _ in }, chooseSpeed: { _ in })
+        if regular {
+            HarnessModelPopover(picker: picker, models: choices, current: current, host: hostID, settings: settings,
+                                choose: choose, openSettings: openSettings, close: { presented = false }, resetTitle: resetTitle)
+                .frame(width: SHHarnessPickerMetrics.width)
+        } else {
+            HarnessModelSheet(picker: picker, models: choices, current: current, host: hostID, settings: settings,
+                              choose: choose, openSettings: openSettings, resetTitle: resetTitle)
         }
     }
 }

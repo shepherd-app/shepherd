@@ -827,7 +827,10 @@ struct SettingsMenuLabel: View {
     let text: String
     let mono: Bool
 
-    init(_ text: String, mono: Bool = false) {
+    private let wraps: Bool
+
+    init(_ text: String, mono: Bool = false, wraps: Bool = false) {
+        self.wraps = wraps
         self.text = text
         self.mono = mono
     }
@@ -837,7 +840,9 @@ struct SettingsMenuLabel: View {
             Text(text)
                 .font(mono ? .shMono(MobileLayout.settingsNoteSize) : .shSans(MobileLayout.settingsNoteSize))
                 .foregroundStyle(Color.sh.textSecondary)
-                .lineLimit(1)
+                .lineLimit(wraps ? nil : 1)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: wraps)
                 .truncationMode(.middle)
             Image(systemName: SHGlyph.popupChevrons.symbolName)
                 .font(.shSans(MobileLayout.settingsChevronSize, .medium))
