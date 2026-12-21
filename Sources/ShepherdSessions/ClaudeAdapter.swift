@@ -6,6 +6,7 @@ import Foundation
 final class ClaudeAdapter: @unchecked Sendable {
     typealias Frame = [String: Any]
     private let options: [String: String]
+    private let skillRoots: [URL]
     private let file: URL
     private let session: String
     private var binding: URL { file.deletingLastPathComponent().appendingPathComponent("native.json") }
@@ -31,15 +32,24 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
 
     static func run(arguments: [String], account: ClaudeAccount? = nil) throws {
-        let adapter = try ClaudeAdapter(arguments, account: account)
-        defer { adapter.lock.withLock { adapter.stop() } }
+        let paths = ProcessInfo.processInfo.environment["SHEPHERD_CLAUDE_SKILLS"] ?? "[]"
+        let roots = try JSONDecoder().decode([String].self, from: Data(paths.utf8)).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let adapter = try ClaudeAdapter(arguments, account: account, skillRoots: roots)
+        let queue = DispatchQueue(label: "shepherd.claude.skills")
+        let watcher = FleetWatcher(queue: queue) { adapter.relay.emit(["type": "skills_changed"]) }
+        let existing = roots.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !existing.isEmpty { queue.sync { watcher.watch(trees: existing) } }
+        defer {
+            queue.sync { watcher.stop() }
+            adapter.lock.withLock { adapter.stop() }
+        }
         while let line = readLine() {
             guard let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Frame else { continue }
             try adapter.receive(frame)
         }
     }
 
-    init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared) throws {
+    init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = []) throws {
         self.account = account
         self.relay = relay
         guard arguments.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -53,6 +63,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(["type": "extension_ui_request", "method": "notify", "id": UUID().uuidString,
                         "message": String(decoding: record, as: UTF8.self)])
         }
+        self.skillRoots = skillRoots
         options = args
         file = URL(fileURLWithPath: path)
         session = file.deletingLastPathComponent().lastPathComponent
@@ -137,10 +148,11 @@ final class ClaudeAdapter: @unchecked Sendable {
             reply(["sessionId": session, "sessionFile": file.path, "isStreaming": process != nil,
                    "isCompacting": false, "pendingMessageCount": pending.count,
                    "model": ["provider": "anthropic", "id": model], "thinkingLevel": effort ?? "off"])
-        case "get_available_models": reply(["models": [["provider": "anthropic", "id": model]]])
+        case "get_available_models": reply(["models": ClaudeHarness.aliases.map { ["provider": "anthropic", "id": $0] }])
         case "get_messages": reply(try page(command))
         case "get_session_stats": reply(stats)
-        case "get_commands", "refresh_skills": reply(["commands": [String]()])
+        case "get_commands": reply(["commands": ClaudeSkills(skillRoots).commands])
+        case "refresh_skills": reply(["changed": true])
         case "get_available_thinking_levels": reply(["levels": model == "haiku" ? ["off"] : ["low", "medium", "high"]])
         case "set_thinking_level":
             guard let value = command["level"] as? String, ["low", "medium", "high"].contains(value), model != "haiku" else {
@@ -163,6 +175,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
             guard process == nil else { return reply(error: "Wait for Claude Code to finish this turn.") }
             do { try prompt(command, custom: type == "custom_message"); reply() }
+            catch is ClaudeSkills.Unavailable { reply(error: "This skill is no longer available. Remove it or reattach it and retry.") }
             catch { stop(); reply(error: "Could not start Claude Code. Check the installation and sign-in in Settings.") }
         default: if command["id"] != nil { reply(error: "Claude Code does not support this command.") }
         }
@@ -186,7 +199,9 @@ final class ClaudeAdapter: @unchecked Sendable {
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let text = command[custom ? "content" : "message"] as? String ?? ""
+        let skills = ClaudeSkills(skillRoots)
+        let raw = command[custom ? "content" : "message"] as? String ?? ""
+        let text = try custom ? raw : skills.expanded(raw)
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {
@@ -204,7 +219,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         let frame: Frame = ["type": "user", "message": ["role": "user", "content": blocks] as Frame]
         let input = try JSONSerialization.data(withJSONObject: frame) + Data([10])
         let settings = #"{"disableAllHooks":true,"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]}"#
-        let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
+        let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",

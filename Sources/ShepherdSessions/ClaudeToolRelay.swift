@@ -80,7 +80,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
         func executable(_ pid: pid_t) -> String? {
             var path = [CChar](repeating: 0, count: 4096)
             guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
-            return String(cString: path)
+            return String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
         guard let cli = parent(pid), parent(cli) == getpid(), let own = executable(getpid()) else { return false }
         return executable(pid) == own

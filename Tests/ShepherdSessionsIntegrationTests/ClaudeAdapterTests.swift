@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdRemote
 import ShepherdTestKit
 import ShepherdTestSupport
 import Testing
@@ -6,6 +7,71 @@ import Testing
 
 struct ClaudeAdapterTests {
     private let scratch = ScratchDirectories()
+
+    private struct EmptyKeys: ClaudeAPIKeyStore {
+        func read() -> String? { nil }
+        func write(_ value: String?) throws {}
+    }
+
+    @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
+        let root = try scratch.make()
+        let manifest = root.appendingPathComponent("SKILL.md")
+        let text = "---\nname: taste\ndescription: Review typography\ndisable-model-invocation: true\n---\nReview the baseline."
+        try text.write(to: manifest, atomically: true, encoding: .utf8)
+        let cli = root.appendingPathComponent("fixture-cli")
+        let fixture = #"""
+        #!/bin/sh
+        test "$CLAUDE_CONFIG_DIR" -ef "$PWD/profile/config" || exit 1
+        test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
+        IFS= read -r request
+        printf '%s' "$request" > received
+        echo '{"type":"result","is_error":false,"result":"ok"}'
+        """#
+        try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
+        let file = root.appendingPathComponent("messages.jsonl")
+        let frames = Locked<[Data]>([])
+        let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
+                                         "--executable", cli.path, "--workspace", root.path, "--tools", "Read",
+                                         "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        account: account, relay: relay, skillRoots: [root])
+        func lastResponse() throws -> [String: Any] {
+            let frame = try #require(frames.withValue { $0.last })
+            return try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        }
+        try adapter.receive(["type": "get_commands", "id": "list"])
+        let data = try #require(try lastResponse()["data"] as? [String: Any])
+        let commands = try #require(data["commands"] as? [[String: String]])
+        #expect(commands.map { $0["name"] } == ["skill:taste"])
+        #expect(commands.first?["source"] == "skill")
+        try adapter.receive(["type": "prompt", "message": "/skill:taste Check $taste and " + "\u{60}$taste\u{60} $HOME"])
+        try await eventually("Claude skill turn") {
+            frames.withValue { $0.contains { String(decoding: $0, as: UTF8.self).contains("agent_settled") } }
+        }
+        let input = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("received"))) as? [String: Any]
+        let user = try #require(input?["message"] as? [String: Any])
+        let body = try #require((user["content"] as? [[String: String]])?.first?["text"])
+        let parsed = try #require(NativeSentCommand.parse(body, typed: nil))
+        #expect(parsed.name == "taste" && parsed.location == manifest.path)
+        #expect(parsed.text == "Review the baseline.")
+        #expect(parsed.words == "Check and \u{60}$taste\u{60} $HOME")
+        let system = try String(contentsOf: root.appendingPathComponent("system.md"), encoding: .utf8)
+        #expect(!system.contains("Review typography"))
+        let before = try Data(contentsOf: file)
+        let first = try #require(before.split(separator: 10).first)
+        let row = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
+        #expect((row["content"] as? [[String: String]])?.first?["text"] == body)
+        try FileManager.default.removeItem(at: manifest)
+        try adapter.receive(["type": "refresh_skills", "id": "refresh"])
+        try adapter.receive(["type": "get_commands", "id": "list"])
+        let refreshed = try lastResponse()
+        #expect(((refreshed["data"] as? [String: Any])?["commands"] as? [[String: String]])?.isEmpty == true)
+        try adapter.receive(["type": "prompt", "id": "stale", "message": "/skill:taste Review"])
+        let refused = try lastResponse()
+        #expect(refused["success"] as? Bool == false)
+        #expect(try Data(contentsOf: file) == before)
+    }
 
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
         let root = try scratch.make()

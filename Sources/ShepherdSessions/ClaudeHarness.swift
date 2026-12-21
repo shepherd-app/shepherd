@@ -2,14 +2,14 @@ import Darwin
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdRemote
 
 /// Shepherd starts the RPC adapter, never a `claude` found on the user's PATH. The adapter
 /// owns the MCP endpoint so the host's existing thread/PID check still applies to every call.
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    private static let models = ["anthropic/sonnet", "anthropic/opus", "anthropic/haiku"]
+    static let aliases = ["sonnet", "opus", "haiku"]
+    private static let models = aliases.map { "anthropic/" + $0 }
     private let support: URL
     private let runtimes: HarnessRuntimeStore
     private var home: URL { support.appendingPathComponent("ClaudeCode", isDirectory: true) }
@@ -63,22 +63,6 @@ public struct ClaudeHarness: AgentHarness {
         return child
     }
 
-    static func skills(in directories: [URL]) -> String {
-        var seen = Set<String>(), entries = [String]()
-        for root in directories {
-            let folders = FileManager.default.fileExists(atPath: root.appendingPathComponent("SKILL.md").path)
-                ? [root] : ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
-            for folder in folders.sorted(by: { $0.path < $1.path }) {
-                let manifest = folder.appendingPathComponent("SKILL.md")
-                guard let text = try? String(contentsOf: manifest, encoding: .utf8) else { continue }
-                let fields = SkillsText.frontmatter(text)
-                let name = fields.name ?? folder.lastPathComponent
-                guard seen.insert(name).inserted, fields.invocation == .automatic, let detail = fields.description else { continue }
-                entries.append("- \(name): \(detail)\n  \(manifest.path)")
-            }
-        }
-        return entries.isEmpty ? "" : "Read the matching Shepherd skill before working on its task:\n" + entries.joined(separator: "\n")
-    }
 
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
@@ -100,7 +84,7 @@ public struct ClaudeHarness: AgentHarness {
         var sections = [String]()
         if !coordinator {
             sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
-            sections.append(Self.skills(in: launch.skillDirectories))
+            env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             sections.append("Your working directory is \(cwd). Use absolute paths there and cd there for shell commands. The CLI's private starting folder is not the project.")
             if !readOnly {
                 sections.append(KestrelLaunch.threadRules)
@@ -151,10 +135,10 @@ public struct ClaudeHarness: AgentHarness {
         if run.inheritProjectContext != false {
             prompt += "\n" + KestrelLaunch.instructions(cwd: run.cwd, instructionsDirectory: instructions, userHome: userHome)
         }
-        prompt += "\n" + Self.skills(in: run.skills.map {
+        prompt += "\n" + ClaudeSkills(run.skills.map {
             let source = URL(fileURLWithPath: $0)
             return source.lastPathComponent == "SKILL.md" ? source.deletingLastPathComponent() : source
-        })
+        }).automatic
         prompt += "\nWork in \(run.cwd) using absolute paths. Use mcp__shepherd__shepherd_parent_message to ask the parent."
         let path = run.dir.appendingPathComponent("instructions.md")
         try PiHome.write(Data(prompt.utf8), to: path, mode: 0o600)
