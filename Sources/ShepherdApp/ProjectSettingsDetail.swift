@@ -338,7 +338,7 @@ struct ProjectSettingsDetail: View {
             if model.category == .instructions {
                 readingCard
                 hostsCard
-                Text("APPEND_SYSTEM.md adds to the system prompt and SYSTEM.md replaces it. Both live in the space's .shepherd or .pi folder.")
+                Text("For Pi only, APPEND_SYSTEM.md adds to the system prompt and SYSTEM.md replaces it. Both live in the space's .shepherd or .pi folder.")
                     .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.settingsMuted)
                     .lineSpacing(AppLayout.projectSideLineExtra).fixedSize(horizontal: false, vertical: true)
             } else { hostsCard }
@@ -349,7 +349,7 @@ struct ProjectSettingsDetail: View {
 
     private var readingCard: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text("WHAT AN AGENT READS HERE").font(.shMono(SHTextStyle.micro.size))
+            Text("WHAT PI READS HERE").font(.shMono(SHTextStyle.micro.size))
                 .tracking(SHTextStyle.micro.size * AppLayout.projectReadingTracking).foregroundStyle(Color.sh.settingsMuted)
             VStack(spacing: 0) {
                 ForEach(model.readRows) { row in
@@ -367,7 +367,7 @@ struct ProjectSettingsDetail: View {
                 }
             }.clipShape(RoundedRectangle(cornerRadius: SHCardRowMetrics.settingsCardRadius))
                 .shBorder(Color.sh.projectDivider, radius: SHCardRowMetrics.settingsCardRadius)
-            Text("Pi loads every context file from the folder up to the root. A file in a folder applies there and below.")
+            Text("Pi loads every context file from the folder up to the root. Kestrel reads only the global AGENTS.md and the one at the repo root.")
                 .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.settingsMuted)
                 .lineSpacing(AppLayout.projectSideLineExtra).fixedSize(horizontal: false, vertical: true)
         }

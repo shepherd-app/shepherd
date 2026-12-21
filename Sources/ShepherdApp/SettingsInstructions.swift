@@ -3,17 +3,9 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-/// Settings ▸ Instructions (SettingsInstructions): the root instructions Shepherd hands every pi it
-/// starts, `AGENTS.md` and `APPEND_SYSTEM.md`. They are the fleet's: one copy that every Mac holds,
-/// so the page has no host to pick. A wide page: the header, then the open file's editor beside a
-/// 330pt side column (how pi reads the files).
+/// Settings ▸ Instructions lists AGENTS.md. Pi opens the same editor for APPEND_SYSTEM.md.
 struct InstructionsSettings: View {
     @Bindable var model: InstructionsModel
-
-    /// What each file is for, as its row's hint says.
-    static func purpose(_ file: InstructionFile) -> String {
-        file == .agents ? "how you work" : "overrides everything else"
-    }
 
     var body: some View {
         Group {
@@ -27,20 +19,8 @@ struct InstructionsSettings: View {
             if let problem = model.local?.historyProblem {
                 SHInlineProblem(problem)
             }
-            SettingsGroup(title: "Every agent reads", footnote: "Synced to every Mac in your fleet. A repo can add its own AGENTS.md.") {
-                ForEach(InstructionFile.allCases, id: \.self) { file in
-                    SettingsRow(title: file.fileName, subtitle: "\(Self.size(model.text(file))) · \(Self.purpose(file))") {
-                        HStack(spacing: AppLayout.settingsControlsSpacing) {
-                            SettingsOpenIn(text: Binding(get: { model.text(file) }, set: { model.setText($0, file: file) }), name: file.fileName)
-                            Button("Edit") {
-                                model.file = file
-                                model.editing = true
-                            }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .accessibilityLabel("Edit \(file.fileName)")
-                        }
-                    }
-                }
+            SettingsGroup(title: "Every agent reads", footnote: "Synced to every Mac in your fleet. Kestrel reads only this file and the repo’s root AGENTS.md.") {
+                InstructionFileRow(model: model, file: .agents)
             }
         }
     }
@@ -48,6 +28,27 @@ struct InstructionsSettings: View {
     private var editor: some View {
         SettingsPage(title: model.file.fileName) {
             InstructionsMainColumn(model: model)
+        }
+    }
+
+}
+
+struct InstructionFileRow: View {
+    let model: InstructionsModel
+    let file: InstructionFile
+
+    var body: some View {
+        let purpose = file == .agents ? "how you work" : "adds to Pi’s system prompt"
+        SettingsRow(title: file.fileName, subtitle: "\(Self.size(model.text(file))) · \(purpose)") {
+            HStack(spacing: AppLayout.settingsControlsSpacing) {
+                SettingsOpenIn(text: Binding(get: { model.text(file) }, set: { model.setText($0, file: file) }), name: file.fileName)
+                Button("Edit") {
+                    model.file = file
+                    model.editing = true
+                }
+                .buttonStyle(.sh(.secondary, size: .s))
+                .accessibilityLabel("Edit \(file.fileName)")
+            }
         }
     }
 
@@ -66,10 +67,10 @@ struct InstructionsMainColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.l) {
             if let copy = model.adoptable(model.file) {
-                // What came over from your pi is read by every agent already; this file is empty, so say where it is and offer it here.
+                // Pi already reads this copy from its own home.
                 SHNoteCard(glyph: "square.and.arrow.down", link: "Use it here", action: { model.adoptImported(model.file) }) {
                     (Text("Your pi’s \(copy.name)").fontWeight(.semibold).foregroundColor(Color.sh.textPrimary)
-                        + Text(" came over into Shepherd’s pi (\((copy.path as NSString).abbreviatingWithTildeInPath)), where every agent reads it. ")
+                        + Text(" came over into Shepherd’s pi (\((copy.path as NSString).abbreviatingWithTildeInPath)), where Pi already reads it. ")
                         + Text("Shepherd’s own \(model.file.fileName) is empty; use the copy here to edit it as Shepherd’s, without doubling it."))
                         .shText(size: SHPiSignInMetrics.noteProseSize, lineHeight: SHPiSignInMetrics.proseLeading)
                         .foregroundStyle(Color.sh.textSecondary)

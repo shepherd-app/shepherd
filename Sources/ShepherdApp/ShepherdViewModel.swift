@@ -567,7 +567,11 @@ final class ShepherdViewModel {
     /// Last Settings category visited. View-model state survives closing the
     /// overlay but naturally resets when Shepherd restarts.
     var settingsSection: SettingsSection = .general {
-        didSet { if oldValue != settingsSection { harnessSettingsHostID = nil } }
+        didSet {
+            if oldValue != settingsSection { harnessSettingsHostID = nil }
+            // A link to Pi (including from its editor) must land on the page, not the previous file.
+            if oldValue == .pi, instructions.file == .appendSystem { instructions.editing = false }
+        }
     }
     /// A group the Settings page scrolls to once it shows (its view's `id`), then nil.
     var settingsScrollTarget: String?

@@ -20,7 +20,7 @@ struct ExperimentsSettings: View {
     let showsProjects: Bool
     /// The Orchestrators row, where this Mac's host has the switch; it stands where Projects was.
     let orchestrators: OrchestratorsExperimentRow?
-    /// Opens Settings ▸ Instructions (where the lines go).
+    /// Opens Settings ▸ Instructions for the shared AGENTS.md.
     let openInstructions: () -> Void
     /// The drill-in open, owned by the view model so Esc and the back button reach it.
     @Binding var page: ExperimentsPage?
@@ -126,7 +126,7 @@ struct ExperimentsSettings: View {
                     }
                     .accessibilityLabel("Learn from")
                 }
-                SettingsRow(title: "Can suggest for", subtitle: "APPEND_SYSTEM.md overrides everything else") {
+                SettingsRow(title: "Can suggest for", subtitle: "Only Pi reads APPEND_SYSTEM.md") {
                     SHPopupMenu(InstructionFile.allCases.filter { model.settings.files.contains($0) }.map(\.fileName).joined(separator: ", ").nonEmpty ?? "Nothing",
                                 mono: true, minWidth: 0) {
                         ForEach(InstructionFile.allCases, id: \.self) { file in
@@ -136,7 +136,7 @@ struct ExperimentsSettings: View {
                     }
                     .accessibilityLabel("Can suggest for")
                 }
-                SettingsRow(title: "Where lines go", subtitle: "Settings › Instructions, shared by the whole fleet") {
+                SettingsRow(title: "Where lines go", subtitle: "AGENTS.md in Instructions, APPEND_SYSTEM.md in Pi") {
                     Button("Open Instructions", action: openInstructions).buttonStyle(.sh(.secondary, size: .s))
                 }
             }
@@ -571,13 +571,13 @@ private struct SuggestedInstructionsCard: View {
                         checkbox("Automations", on: model.settings.sources.contains(.automation)) { await model.setLearns(from: .automation, $0) }
                     }
                     ExperimentOptionRow(title: "Can suggest for",
-                                        note: "APPEND_SYSTEM.md overrides everything else, so it stays off unless you want it.") {
+                                        note: "Only Pi reads APPEND_SYSTEM.md. Suggestions for it are off by default.") {
                         ForEach(InstructionFile.allCases, id: \.self) { file in
                             checkbox(file.fileName, on: model.settings.files.contains(file)) { await model.setSuggests(for: file, $0) }
                         }
                     }
                     ExperimentOptionRow(title: "Hosts",
-                                        note: "Lines go to Settings › Instructions, which the whole fleet shares.") {
+                                        note: "Find AGENTS.md in Instructions and APPEND_SYSTEM.md in Pi. Both sync across your fleet.") {
                         Button("Open Instructions", action: openInstructions)
                             .buttonStyle(.shLink(font: .shSans(AppLayout.experimentOptionNoteSize)))
                     }
