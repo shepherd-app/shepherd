@@ -1,6 +1,7 @@
 import Foundation
 import KestrelRPC
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSessions
 
 /// Credentials stay on the host. Only provider status and an active browser challenge can cross the wire.
@@ -24,6 +25,16 @@ final class KestrelAccountStore {
     private let validate: @Sendable (String, String) async throws -> Void
     private(set) var pending: Set<String> = []
     var didChange: () -> Void = {}
+    /// Kestrel's providers whose sign-in or key a Kestrel thread's turn was refused with (`noteTurnError`), until it is
+    /// signed in or saved again: the page says so beside it, as Settings ▸ Pi ▸ Sign-in does for pi's.
+    private(set) var refused: Set<String> = []
+
+    /// A Kestrel thread's turn failed: when the provider refused its sign-in or key, its row on Settings ▸ Kestrel says so.
+    /// `provider` is Kestrel's id (`KestrelLaunch.kestrelProvider`).
+    func noteTurnError(_ message: String, provider: String?) {
+        guard let provider, PiAuthText.isSignInFailure(message) || NativeTurnError(text: message).kind == .auth else { return }
+        refused.insert(provider)
+    }
 
     init(secrets: any MCPSecretStore, logins: [Login], environment: [String: String],
          validate: @escaping @Sendable (String, String) async throws -> Void) {
@@ -78,8 +89,10 @@ final class KestrelAccountStore {
         for login in logins {
             do {
                 let account = try await login.status()
-                rows.append(.init(id: login.id, name: login.name, badge: "Subscription", auth: account == nil ? .notSignedIn : .signedIn,
-                                  detail: login.id == "openai" ? account.map { $0 == "ChatGPT" ? $0 : "ChatGPT · \($0)" } : account))
+                let refused = account != nil && self.refused.contains(login.id)
+                rows.append(.init(id: login.id, name: login.name, badge: "Subscription", auth: account == nil ? .notSignedIn : refused ? .expired : .signedIn,
+                                  detail: login.id == "openai" ? account.map { $0 == "ChatGPT" ? $0 : "ChatGPT · \($0)" } : account,
+                                  problem: refused ? "A Kestrel thread’s sign-in expired or was revoked. Sign in again." : nil))
             } catch {
                 rows.append(.init(id: login.id, name: login.name, badge: "Subscription", auth: .expired, problem: "Couldn’t read this account. Sign in again."))
             }
@@ -89,7 +102,8 @@ final class KestrelAccountStore {
             let fromShell = !(environment[variable] ?? "").isEmpty
             let auth: HostProviderStatus.Auth = saved.contains(id) ? .apiKey : fromShell ? .environment : .notSignedIn
             rows.append(.init(id: id, name: name, badge: "API key", auth: auth,
-                              detail: auth == .apiKey ? "Key saved in Kestrel" : fromShell ? variable : nil))
+                              detail: auth == .apiKey ? "Key saved in Kestrel" : fromShell ? variable : nil,
+                              problem: auth != .notSignedIn && refused.contains(id) ? "A Kestrel thread’s request was refused with this key. Check it." : nil))
         }
         return rows
     }
@@ -116,6 +130,7 @@ final class KestrelAccountStore {
                         run.progress.wantsCode = login.id == "openai" || login.id == "gemini"
                         return true
                     }
+                    refused.remove(provider)
                     didChange()
                     guard let run, !Task.isCancelled else { return }
                     run.progress = .init(id: run.progress.id, phase: .done, name: login.name)
@@ -157,6 +172,7 @@ final class KestrelAccountStore {
             try Task.checkCancellation()
             do { try await Task.detached { [secrets] in try secrets.set(value, for: provider) }.value }
             catch { throw RemoteCreateAgentError("Couldn’t save this key to the Mac’s Keychain.") }
+            refused.remove(provider)
         case .signOut where knownKey:
             let removed = await Task.detached { [secrets] in
                 secrets.remove(provider)

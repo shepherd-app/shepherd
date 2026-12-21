@@ -192,6 +192,9 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// `triggerTurn`): it joins now on an idle thread, else after the run's next tool batch or as the run ends, and comes
     /// back as a `custom` message of `customType`, hidden unless `display`.
     case contextMessage(content: String, customType: String, details: JSONValue? = nil, display: Bool = false)
+    /// A harness that takes the host's own words for its system prompt (Kestrel): what the host adds, for the runs that start
+    /// after it. Each replaces the last. pi's extensions add theirs themselves.
+    case setInstructions(text: String)
 
     /// The wire `type` field.
     public var type: String {
@@ -221,11 +224,12 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
         case .contextMessage: return "context_message"
+        case .setInstructions: return "set_instructions"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -289,6 +293,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
+        case .setInstructions(let text):
+            try c.encode(text, forKey: .text)
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }

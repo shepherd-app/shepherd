@@ -88,13 +88,16 @@ final class ThreadOriginStore: @unchecked Sendable {
         /// The send this host delivered as the message (`NativeThreadMessage.operationID`), kept past a restart so a Project's
         /// own wake-ups stay recognizable in a relaunched coordinator's history.
         var operationID: UUID?
+        /// A Project owner's own input to its coordinator (`NativeProjectInput`), for a harness whose session keeps no mark of
+        /// it (a Kestrel coordinator's; pi's keeps it on the message, `shepherdInput`).
+        var projectInput: NativeProjectInput?
 
         init(references: [String]? = nil, command: String? = nil) {
             self.references = references
             self.command = command
         }
 
-        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, operationID }
+        private enum CodingKeys: String, CodingKey { case steered, parts, references, command, fleetResultID, operationID, projectInput }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -104,6 +107,7 @@ final class ThreadOriginStore: @unchecked Sendable {
             command = try fields.decodeWhenPresent(.command)
             fleetResultID = try fields.decodeWhenPresent(.fleetResultID)
             operationID = try fields.decodeWhenPresent(.operationID)
+            projectInput = try? fields.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
         }
 
         init?(_ origin: NativeMessageOrigin) {

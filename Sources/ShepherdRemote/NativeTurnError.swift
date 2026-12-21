@@ -214,7 +214,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
         }
     }
 
-    /// pi's provider ids as people write them; an id Shepherd doesn't know shows as it is.
+    /// pi's and Kestrel's provider ids as people write them; an id Shepherd doesn't know shows as it is.
     public static func providerName(_ id: String) -> String {
         let names: [String: String] = [
             "anthropic": "Anthropic", "openai": "OpenAI", "openai-codex": "OpenAI", "azure": "Azure OpenAI", "azure-openai-responses": "Azure OpenAI",
@@ -227,6 +227,8 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
             "cloudflare-workers-ai": "Cloudflare Workers AI", "baseten": "Baseten", "opencode": "OpenCode",
             "opencode-go": "OpenCode", "qwen-token-plan": "Qwen", "qwen-token-plan-cn": "Qwen",
             "qwen-token-plan-individual": "Qwen", "xiaomi": "Xiaomi", "ant-ling": "Ant Ling",
+            // Kestrel's own ids, for one it names without the catalog's (`KestrelLaunch.providers`).
+            "openai-api": "OpenAI", "kimi": "Kimi", "gemini": "Google",
         ]
         return names[id.lowercased()] ?? id
     }

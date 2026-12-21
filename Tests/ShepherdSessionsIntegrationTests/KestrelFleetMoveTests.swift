@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+@testable import ShepherdSessions
+import ShepherdTestKit
+import ShepherdTestSupport
+
+/// A Kestrel thread moves to another Mac (`fleet.move.harness.v1`) between two real scratch hosts, each with its own Kestrel home:
+/// its conversation goes packed (`KestrelSessionFile.pack`), the other Mac's Kestrel makes it its own for the worktree there, and the
+/// thread goes on running on Kestrel with all of it.
+@Suite("Fleet move of a Kestrel thread", .mainActorExclusive, .integrationTimeLimit,
+       .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
+@MainActor
+struct KestrelFleetMoveTests {
+    typealias Mac = FleetDispatchTests.Mac
+
+    /// A Kestrel thread of `mac` in a worktree, started and bound as opening it does.
+    private func thread(on mac: Mac, engine: KestrelEngine) async throws -> (KestrelThread, URL) {
+        let path = try GitWorktree.add(repo: mac.folder.path, branch: FleetMoveTests.branch, from: "HEAD")
+        let id = AgentID()
+        let pane = LeafPane(cwd: path, agentID: id)
+        let tab = ShepherdCore.Tab(spaceID: mac.space.id, order: 0, layout: .leaf(pane))
+        var agent = Agent(id: id, name: "Speed up checkout CI", spaceID: mac.space.id, tabID: tab.id, paneID: pane.id, status: .idle, nameIsFinal: true,
+                          worktreeBranch: FleetMoveTests.branch, worktreeBase: "origin/main", worktreePath: path)
+        agent.engine = .kestrel
+        agent.model = "fixture/fixture"
+        try await mac.server.addAgent(agent, withTab: tab)
+        _ = try #require(try await mac.server.respawnAgent(AgentSpawn(agent: agent, cwd: path, settings: AgentLaunchSettings())))
+        return (try await bound(id, on: mac), URL(fileURLWithPath: path))
+    }
+
+    /// `id`'s thread on `mac` once its Kestrel is bound to its pane.
+    private func bound(_ id: AgentID, on mac: Mac) async throws -> KestrelThread {
+        func session() -> SessionID? {
+            guard let agent = mac.server.state.agents.first(where: { $0.id == id }),
+                  let tab = mac.server.state.tabs.first(where: { $0.id == agent.tabID }) else { return nil }
+            return agent.paneID.flatMap { tab.layout.leaf(withID: $0)?.sessionID }
+        }
+        try await eventuallyOnMain("the thread's Kestrel bound") { session() != nil }
+        let agent = try #require(mac.server.state.agents.first { $0.id == id })
+        let session = try #require(session())
+        return KestrelThread(pi: PiAgent(host: mac.host, agent: agent, sessionID: session, log: mac.host.dir.appendingPathComponent("unused.log")))
+    }
+
+    @Test func aKestrelThreadMovesWithItsConversationAndGoesOnOnKestrelThere() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let (a, b, _) = try await FleetMoveTests.pair()
+        defer { a.stop(); b.stop() }
+        func engine(of mac: Mac) -> KestrelEngine {
+            var engine = kestrel.engine
+            engine.home = mac.host.dir.appendingPathComponent("kestrel", isDirectory: true)
+            return engine
+        }
+        for mac in [a, b] { mac.server.harnesses[.kestrel] = KestrelHarness(engine(of: mac)) }
+
+        let (thread, _) = try await thread(on: a, engine: engine(of: a))
+        _ = try await thread.send("hello", from: try await thread.ready())
+        let before = try await thread.settled("the reply") { @Sendable in $0.messages.last?.blocks.last?.text == "ok" }
+
+        let started = try await FleetMoveTests.move(thread.agent.id, from: a, to: "Mac mini")
+        #expect(started.move?.messages == nil || started.move?.messages == 2)
+        try await FleetMoveTests.finish(started.id, from: a)
+
+        let moved = try #require(FleetMoveTests.copy(of: thread.agent.id, on: b))
+        #expect(moved.engine == .kestrel && moved.model == "fixture/fixture", "it runs on Kestrel there too")
+        #expect(FleetMoveTests.copy(of: thread.agent.id, on: a)?.movedTo != nil)
+        let there = try #require(moved.worktreePath)
+        #expect(KestrelSessionFile.transcriptFile(sessionID: moved.effectivePiSessionID, cwd: there, home: engine(of: b).home) != nil)
+
+        let resumed = try await bound(moved.id, on: b)
+        let arrived = try await resumed.settled("the conversation on the Mac mini") { @Sendable in $0.messages.count == 3 && $0.model != nil }
+        #expect(Array(arrived.messages.prefix(2).map(\.entryID)) == before.messages.map(\.entryID), "each message keeps its identity")
+        #expect(arrived.messages.last?.customType == "shepherd.move", "the divider says where it came from")
+        _ = try await resumed.send("hello", from: arrived)
+        _ = try await resumed.settled("a turn on the Mac mini") { @Sendable in $0.messages.last?.blocks.last?.text == "ok" && $0.messages.count == 5 }
+    }
+}

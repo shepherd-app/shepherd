@@ -1927,11 +1927,15 @@ public final class SessionServer: @unchecked Sendable {
                 let clock = fleetClock ?? Date.init
                 let facts = fleetLocalFacts
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
-                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer.
-                let catalog = modelCatalog
+                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
+                // harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { catalog().models })
+                                     models: { [weak self] in
+                                         guard let listing = self?.offeredModels() else { return [] }
+                                         var seen = Set<String>()
+                                         return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
+                                     })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -3414,9 +3418,15 @@ public final class SessionServer: @unchecked Sendable {
         let stale = NativeOutcome.result(.failure(code: "stale_session", message: "The transcript changed. Nothing was copied."))
         guard expectedSessionID == nil || expectedSessionID == sessionID else { completion(stale); return }
         let root = pi.sessionsRoot
+        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let file = PiSessionFile.file(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionsRoot: root)
-            let result = PiSessionFile.transcriptSnapshot(file: file, sessionID: sessionID, beforeEntryID: beforeEntryID)
+            let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
+            let result = if let kestrel {
+                KestrelSessionFile.transcriptSnapshot(sessionID: sessionID, cwd: cwd, home: kestrel, beforeEntryID: beforeEntryID)
+            } else {
+                PiSessionFile.transcriptSnapshot(file: PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
+                                                 sessionID: sessionID, beforeEntryID: beforeEntryID)
+            }
             self.queue.async {
                 guard authorized(), !self.movingThreads.contains(agent.id),
                       let current = self.store.state.agents.first(where: { $0.id == agent.id }),
@@ -3443,10 +3453,17 @@ public final class SessionServer: @unchecked Sendable {
         let root = pi.sessionsRoot
         let origins = originStore
         let model = agent.model, thinking = agent.thinkingLevel?.rawValue
+        // Another harness's thread is read from its own files (`KestrelSessionFile`).
+        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var snapshot = PiSessionPreview.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins) }
-                ?? PiSessionPreview.empty(sessionID: sessionID, model: model, thinking: thinking)
+            let saved = if let kestrel {
+                KestrelSessionFile.preview(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(cwd), home: kestrel, model: model, thinking: thinking,
+                                           originStore: origins)
+            } else {
+                PiSessionPreview.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                    .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins) }
+            }
+            var snapshot = saved ?? PiSessionPreview.empty(sessionID: sessionID, model: model, thinking: thinking)
             snapshot.preview = true
             snapshot.supportedActions = []
             snapshot.startProblem = startProblem
@@ -9127,17 +9144,16 @@ public final class SessionServer: @unchecked Sendable {
         let state = await enqueueValue { self.store.state }
         guard let old = state.spaces.first(where: { $0.id == spaceID })?.path else { throw SessionServerError.noSuchSpace(spaceID) }
         let target = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path
-        let moving = state.agents.compactMap { agent -> (session: String, from: String, to: String, live: SessionID?)? in
+        let moving = state.agents.compactMap { agent -> (session: String, from: String, to: String, live: SessionID?, kestrel: Bool)? in
             guard let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID()),
                   let to = Self.relocated(pane.cwd, from: old, to: target) else { return nil }
-            return (agent.effectivePiSessionID, pane.cwd, to, pane.sessionID)
+            return (agent.effectivePiSessionID, pane.cwd, to, pane.sessionID, agent.engine == .kestrel)
         }
-        // Another harness keeps a conversation by its folder, and nothing moves it yet: refuse before anything changes,
-        // rather than leave the thread to start empty.
-        let elsewhere = state.agents.filter { agent in !agent.runsOnPi && moving.contains { $0.session == agent.effectivePiSessionID } }
-        if let first = elsewhere.first {
-            let name = harnesses[first.engine ?? .pi]?.name ?? first.engine?.rawValue ?? "another harness"
-            throw ProjectFileError("unsupported", "\(elsewhere.count == 1 ? "A thread" : "\(elsewhere.count) threads") here run on \(name), whose conversations can't follow a moved folder yet. Nothing was moved. Delete \(elsewhere.count == 1 ? "it" : "them") first, or put the folder back.")
+        // A Kestrel thread's conversation is kept by its folder too: Kestrel copies it for the new one.
+        let kestrel = kestrelEngine
+        if let first = state.agents.first(where: { agent in agent.engine == .kestrel && moving.contains { $0.session == agent.effectivePiSessionID } }),
+           kestrel == nil {
+            throw ProjectFileError("unsupported", "“\(first.name)” runs on Kestrel, which this Shepherd doesn't have. Nothing was moved.")
         }
         // A pi still running would write to the conversation being moved.
         let deadline = ContinuousClock.now + .seconds(10)
@@ -9152,7 +9168,14 @@ public final class SessionServer: @unchecked Sendable {
         _ = try await relocateSpace(spaceID, to: path)
         let root = pi.sessionsRoot
         await Task.detached(priority: .userInitiated) {
-            for thread in moving { PiSessionFile.relocate(sessionID: thread.session, from: thread.from, to: thread.to, sessionsRoot: root) }
+            for thread in moving {
+                if thread.kestrel, let kestrel {
+                    do { try KestrelSessionFile.copy(engine: kestrel, sessionID: thread.session, cwd: thread.from, to: thread.to, move: true) }
+                    catch { ShepherdLog.info("couldn't move Kestrel session \(thread.session) to \(thread.to): \(error)") }
+                } else {
+                    PiSessionFile.relocate(sessionID: thread.session, from: thread.from, to: thread.to, sessionsRoot: root)
+                }
+            }
         }.value
     }
 
@@ -9650,7 +9673,14 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        let deleted = state.agents.first { $0.id == agentID }
         let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
+        // conversation stays where Kestrel keeps it, as a pi thread's session file does.
+        if let deleted, deleted.engine == .kestrel, let home = kestrelEngine?.home {
+            let sessionID = deleted.effectivePiSessionID
+            await Task.detached { KestrelSessionFile.removeLaunchFiles(sessionID: sessionID, home: home) }.value
+        }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
         for sideChat in state.agents where sideChat.sideChatOf == agentID {
             do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
@@ -11088,8 +11118,16 @@ public final class SessionServer: @unchecked Sendable {
             }
             let root = pi.sessionsRoot
             let allowMissing = pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil
+            // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
+            let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
+            if agent.engine == .kestrel, kestrel == nil {
+                throw ProjectFileError("unsupported", "This thread runs on Kestrel, which this Shepherd doesn't have. Nothing was moved.")
+            }
             _ = try await Task.detached(priority: .userInitiated) {
-                try ThreadSessionMove.preflight(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
+                if let kestrel {
+                    return try ThreadSessionMove.preflight(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, kestrel: kestrel, allowMissing: allowMissing)
+                }
+                return try ThreadSessionMove.preflight(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
             }.value
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 queue.async {
@@ -11119,7 +11157,10 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             copy = try await Task.detached(priority: .userInitiated) {
-                try ThreadSessionMove.prepare(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
+                if let kestrel {
+                    return try ThreadSessionMove.prepare(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, kestrel: kestrel, allowMissing: allowMissing)
+                }
+                return try ThreadSessionMove.prepare(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
             }.value
             try await enqueue {
                 guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }),
@@ -11224,7 +11265,9 @@ public final class SessionServer: @unchecked Sendable {
             // types can pass for one (`RPCThreadState.markProjectInput`).
             var launch = params
             let coordinator = params.env?["SHEPHERD_AGENT_ID"].map { store.state.isProjectCoordinator(AgentID(rawValue: $0)) } ?? false
-            let inputMark = coordinator && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
+            // Only pi's project extension takes a mark off; another harness's coordinator keeps its inputs with the thread instead.
+            let onPi = params.env?["SHEPHERD_AGENT_ID"].flatMap { id in store.state.agents.first { $0.id.rawValue == id } }?.runsOnPi != false
+            let inputMark = coordinator && onPi && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
             if let inputMark { launch.env?["SHEPHERD_PROJECT_INPUT_MARK"] = inputMark }
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
@@ -11246,6 +11289,7 @@ public final class SessionServer: @unchecked Sendable {
             session.dropsSignal = dropsSignal
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
             thread.projectInputMark = inputMark
+            thread.keepsProjectInputs = coordinator && !onPi
             thread.stallBound = threadStallBound
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
             if let id = session.launchAgentID {
@@ -11473,12 +11517,23 @@ public final class SessionServer: @unchecked Sendable {
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
             }
-            thread.beforePrompt = { [weak serverWeak] completion in
+            thread.beforePrompt = { [weak serverWeak, weak thread] completion in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { completion(); return }
-                let phase = Self.storageSignposter.beginInterval("Before prompt capture", id: Self.storageSignposter.makeSignpostID())
-                server.changes.prepareTurn(agentID: agentID) {
-                    Self.storageSignposter.endInterval("Before prompt capture", phase)
-                    sessionQueue.async(execute: completion)
+                let capture = {
+                    let phase = Self.storageSignposter.beginInterval("Before prompt capture", id: Self.storageSignposter.makeSignpostID())
+                    server.changes.prepareTurn(agentID: agentID) {
+                        Self.storageSignposter.endInterval("Before prompt capture", phase)
+                        sessionQueue.async(execute: completion)
+                    }
+                }
+                // A Project's thread on a harness other than pi hears its Project's live context before the run, as pi's
+                // project extension tells pi's (`ProjectLiveContext`).
+                server.projectLiveContext(agentID: agentID) { block in
+                    guard let block else { capture(); return }
+                    sessionQueue.async {
+                        guard let thread else { capture(); return }
+                        thread.session.request(.setInstructions(text: block), timeout: 10) { _ in capture() }
+                    }
                 }
             }
             thread.captureSettledTurn = { [weak serverWeak] completion in

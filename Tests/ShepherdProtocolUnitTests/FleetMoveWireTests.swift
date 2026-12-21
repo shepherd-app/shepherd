@@ -22,6 +22,18 @@ struct FleetMoveWireTests {
         let minimal = try JSONDecoder().decode(FleetMoveHandoff.self, from: Data(#"{"agentID":"agent-1"}"#.utf8))
         #expect(minimal.sessionID == "agent-1" && minimal.startedBy == nil && !minimal.pushMuted && minimal.uncommittedFiles == 0 && minimal.isValid)
         #expect(!FleetMoveHandoff(agentID: AgentID(rawValue: "a"), sessionID: "../escape", name: "", nameIsFinal: false, movedAt: 0).isValid)
+        #expect(minimal.engine == nil, "an older Mac's thread is pi's")
+    }
+
+    /// Another harness's thread names it, and only then: a pi thread's handoff reads as every older Mac's.
+    @Test func aHandoffNamesAHarnessOtherThanPi() throws {
+        let kestrel = FleetMoveHandoff(agentID: AgentID(rawValue: "agent-1"), sessionID: "s", name: "Fix it", nameIsFinal: true,
+                                       model: "anthropic/claude", movedAt: 1, engine: .kestrel)
+        let encoded = try JSONEncoder().encode(kestrel)
+        #expect(String(decoding: encoded, as: UTF8.self).contains(#""engine":"kestrel""#))
+        #expect(try JSONDecoder().decode(FleetMoveHandoff.self, from: encoded) == kestrel)
+        let pi = FleetMoveHandoff(agentID: AgentID(rawValue: "agent-1"), sessionID: "s", name: "Fix it", nameIsFinal: true, movedAt: 1, engine: .pi)
+        #expect(!String(decoding: try JSONEncoder().encode(pi), as: UTF8.self).contains("engine"))
     }
 
     @Test func aTombstoneDecodesWithoutItsOptionalFields() throws {
@@ -41,5 +53,8 @@ struct FleetMoveWireTests {
         #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetMoveCapability))
         #expect(FleetAccess.device.isOffered(RemoteProtocol.fleetMoveViewCapability))
         #expect(!FleetAccess.device.isOffered(RemoteProtocol.fleetMoveCapability))
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetMoveHarnessCapability))
+        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(RemoteProtocol.fleetMoveHarnessCapability))
+        #expect(!FleetAccess.device.isOffered(RemoteProtocol.fleetMoveHarnessCapability))
     }
 }

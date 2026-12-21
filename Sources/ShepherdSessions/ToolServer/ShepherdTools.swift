@@ -17,11 +17,18 @@ public enum ShepherdTools {
     /// `computerUseTools` is the driver's own list of its tools; left out, it is read from the driver when computer use is on.
     public static func available(environment: [String: String], computerUseTools: [[String: Any]]? = nil) -> [ShepherdTool] {
         let context = Context(environment: environment)
+        // A Project's coordinator works through its Project's typed tools alone, as pi's extension leaves it (`setActiveTools`).
+        if context.projectCoordinator, !context.projectID.isEmpty { return projectContext(context) }
         let panes = environment["SHEPHERD_PANES"] == "0" ? [] :
             terminals + [notify] + apps(context) + projects(context) + agents(context) + fleet(context) + automations(context) + loops(context)
         let reviews = environment["SHEPHERD_REVIEW"] == "0" ? [] : review(context)
-        return panes + reviews + suggestions(context) + design(context) + designReferences(context) + browser(context)
+        let all = panes + reviews + suggestions(context) + design(context) + designReferences(context) + browser(context)
             + computerUse(context, driverTools: computerUseTools) + projectContext(context) + orchestrator(context)
+        // A Project's worker reports extra work to its coordinator: peer threads and schedules would outlive the Project's pause
+        // and cancel, so they aren't offered (and the host refuses them), as pi's extension blocks them.
+        guard !context.projectID.isEmpty else { return all }
+        let peers: Set<String> = ["shepherd_schedule", "agent_spawn", "agent_send", "agent_steer", "agent_interrupt"]
+        return all.filter { !peers.contains($0.name) }
     }
 
     private static let terminalID = #""terminalID":{"type":"string","description":"Terminal id from terminal_open or terminal_list"}"#
