@@ -37,6 +37,45 @@ struct HarnessCatalogTests {
         }
     }
 
+    @Test func claudeUsesOnlyPinnedAnthropicRelease() throws {
+        var release = entry(ClaudeRelease.version)
+        release["id"] = "claude"
+        let data = try signed([release])
+        #expect(throws: HarnessFailure.manifest) { try HarnessCatalog.verify(data, key: key.publicKey.rawRepresentation) }
+        #expect(ClaudeRelease.url.absoluteString == "https://downloads.claude.ai/claude-code-releases/2.1.352/\(ClaudeRelease.platform)/claude")
+        #if arch(arm64)
+        #expect(ClaudeRelease.platform == "darwin-arm64")
+        #expect(ClaudeRelease.bytes == 332_306_800)
+        #else
+        #expect(ClaudeRelease.platform == "darwin-x64")
+        #expect(ClaudeRelease.bytes == 311_676_112)
+        #endif
+        #expect(ClaudeRelease.sha256.wholeMatch(of: #/[a-f0-9]{64}/#) != nil)
+    }
+
+    @Test func claudeRequiresRootExecutableAndLeavesOtherFilesAlone() async throws {
+        let root = try scratch.make()
+        let folder = root.appendingPathComponent("claude")
+        let tree = folder.appendingPathComponent("versions/2.1.0")
+        let file = tree.appendingPathComponent("claude")
+        let files = FileManager.default
+        try files.createDirectory(at: tree, withIntermediateDirectories: true)
+        try Data(#"{"active":"2.1.0"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+        let store = HarnessRuntimeStore(root: root)
+        try Data("fixture".utf8).write(to: file)
+        #expect(store.active("claude") == nil)
+        #expect(throws: HarnessFailure.claudeDigest) { try ClaudeRelease.verify(file) }
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        #expect(store.active("claude")?.path == tree.path)
+        let other = root.appendingPathComponent("other")
+        try files.moveItem(at: file, to: other)
+        try files.createSymbolicLink(at: file, withDestinationURL: other)
+        #expect(store.active("claude") == nil)
+        try await HarnessInstaller(root: root, catalog: root, key: Data()).uninstall("claude")
+        #expect(files.fileExists(atPath: other.path))
+        #expect(!files.fileExists(atPath: tree.path))
+    }
+
     @Test func refusesUnsafeZipMembersBeforeExtraction() throws {
         let safe = TestZip.make([.file("Helpers/node", "fixture")])
         try HarnessArchive.validate(safe)

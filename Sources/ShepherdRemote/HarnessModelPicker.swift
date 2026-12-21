@@ -119,7 +119,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     /// "Pi", "Kestrel"; another as its id, capitalized.
     public static func name(of engine: AgentEngine) -> String {
-        engine == .pi ? "Pi" : engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst()
+        engine == .claude ? "Claude Code" : engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst()
     }
 
     public func name(of engine: AgentEngine) -> String { harnesses.first { $0.id == engine }?.name ?? Self.name(of: engine) }
@@ -214,7 +214,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
     public static func emptyTitle(_ name: String) -> String { "Nothing signed in for \(name)" }
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
-        engine == .kestrel
+        if engine == .claude { return "Sign in with your Claude subscription or add an API key." }
+        return engine == .kestrel
             ? "\(name) runs models from the providers you sign in to: OpenAI with ChatGPT, Google Cloud, or an API key."
             : "\(name) runs models from the providers you sign in to, or an API key."
     }

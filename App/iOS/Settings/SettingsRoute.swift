@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -37,7 +38,8 @@ struct SettingsDestination: View {
         case .hookSources: HookSourcesScreen()
         // An older saved route to Harnesses opens Pi, where the providers moved.
         case .harnesses, .pi: PiScreen()
-        case .kestrel: KestrelScreen()
+        case .kestrel: HarnessAccountScreen(engine: .kestrel)
+        case .claude: HarnessAccountScreen(engine: .claude)
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -52,12 +54,20 @@ struct SettingsDestination: View {
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, pi, kestrel, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, claude, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+
+    static func accounts(for engine: AgentEngine) -> Self {
+        switch engine {
+        case .claude: .claude
+        case .kestrel: .kestrel
+        default: .pi
+        }
+    }
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
-        ("Harnesses", [.pi, .kestrel]),
+        ("Harnesses", [.pi, .kestrel, .claude]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -69,6 +79,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .appearance: "Appearance"
         case .pi: "Pi"
         case .kestrel: "Kestrel"
+        case .claude: "Claude Code"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -91,6 +102,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .appearance: .appearance
         case .pi: .pi
         case .kestrel: .kestrel
+        case .claude: .claude
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

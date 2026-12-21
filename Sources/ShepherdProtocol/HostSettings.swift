@@ -30,8 +30,11 @@ public struct HostSettings: Codable, Hashable, Sendable {
         public var note: String
         /// Off hides its models from pickers; threads already on it keep working.
         public var on: Bool
+        /// Missing on earlier hosts, which only listed available runtimes.
+        public var installed: Bool?
 
-        public init(id: String, name: String, note: String, on: Bool) {
+        public init(id: String, name: String, note: String, on: Bool, installed: Bool? = nil) {
+            self.installed = installed
             self.id = id
             self.name = name
             self.note = note

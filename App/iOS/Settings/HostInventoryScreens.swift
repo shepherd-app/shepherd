@@ -731,7 +731,7 @@ struct HostConfigBody<Content: View>: View {
             }
         }
         .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes,
-                       catalog: configPage == .kestrel ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
+                       catalog: configPage?.isHarness == true ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
             if let host, let configPage { await config.refresh(configPage, on: host) }
         }
     }

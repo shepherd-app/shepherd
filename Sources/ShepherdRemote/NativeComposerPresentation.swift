@@ -360,7 +360,7 @@ public enum NativeModelChoices {
     public static func sectionTitle(_ provider: String, mixed: Bool) -> String {
         let (engine, name) = AgentEngine.parse(provider)
         guard mixed || engine != .pi else { return NativeTurnError.providerName(provider) }
-        return engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst() + " · " + NativeTurnError.providerName(name)
+        return HarnessModelPicker.name(of: engine) + " · " + NativeTurnError.providerName(name)
     }
 
     /// Whether `models` hold another harness's beside pi's (`AgentEngine.qualified`).

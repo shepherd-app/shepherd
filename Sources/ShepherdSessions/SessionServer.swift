@@ -1629,13 +1629,12 @@ public final class SessionServer: @unchecked Sendable {
 
     public func invalidateHarnessModels(_ id: AgentEngine) { harnessOffer.invalidate(id) }
 
-    #if SHEPHERD_MANAGED_ENGINES
     public func harnessInstallationChanged() {
         pi.catalog.invalidate()
         invalidateHarnessModels(.kestrel)
+        invalidateHarnessModels(.claude)
         settingsChanged(.harnessAccounts)
     }
-    #endif
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
@@ -1704,6 +1703,7 @@ public final class SessionServer: @unchecked Sendable {
                                              globalDirectories: { [pi.home] }, pi: pi)
         let offer = HarnessOffer(pi: pi)
         self.harnessOffer = offer
+        harnesses[.claude] = ClaudeHarness(support: pi.home.deletingLastPathComponent())
         #if SHEPHERD_MANAGED_ENGINES
         if let root = pi.engine.managedRoot {
             let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
@@ -3489,11 +3489,12 @@ public final class SessionServer: @unchecked Sendable {
         let stale = NativeOutcome.result(.failure(code: "stale_session", message: "The transcript changed. Nothing was copied."))
         guard expectedSessionID == nil || expectedSessionID == sessionID else { completion(stale); return }
         let root = pi.sessionsRoot
-        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
+        let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async {
             let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
-            let result = if let kestrel {
-                KestrelSessionFile.transcriptSnapshot(sessionID: sessionID, cwd: cwd, home: kestrel, beforeEntryID: beforeEntryID)
+            let result = if let harness {
+                KestrelSessionFile.transcriptSnapshot(file: harness.transcript(sessionID: sessionID, cwd: cwd),
+                                                     sessionID: sessionID, beforeEntryID: beforeEntryID)
             } else {
                 PiSessionFile.transcriptSnapshot(file: PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
                                                  sessionID: sessionID, beforeEntryID: beforeEntryID)
@@ -3525,11 +3526,11 @@ public final class SessionServer: @unchecked Sendable {
         let origins = originStore
         let model = agent.model, thinking = agent.thinkingLevel?.rawValue
         // Another harness's thread is read from its own files (`KestrelSessionFile`).
-        let kestrel = agent.engine == .kestrel ? kestrelEngine?.home : nil
+        let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let saved = if let kestrel {
-                KestrelSessionFile.preview(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(cwd), home: kestrel, model: model, thinking: thinking,
-                                           originStore: origins)
+            let saved = if let harness {
+                KestrelSessionFile.preview(transcript: harness.transcript(sessionID: sessionID, cwd: AgentLaunch.resolvedCwd(cwd)),
+                                           sessionID: sessionID, model: model, thinking: thinking, originStore: origins)
             } else {
                 PiSessionPreview.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins) }
@@ -11196,7 +11197,9 @@ public final class SessionServer: @unchecked Sendable {
                 throw ProjectFileError("no_such_directory", missing)
             }
             let root = pi.sessionsRoot
-            let allowMissing = pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil
+            // Claude's native session and portable transcript are keyed by thread,
+            // not checkout. Move an earlier Pi conversation only if one exists.
+            let allowMissing = agent.engine == .claude || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
             // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
             let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
             if agent.engine == .kestrel, kestrel == nil {

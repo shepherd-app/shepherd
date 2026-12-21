@@ -242,7 +242,7 @@ enum HarnessHistory {
                 if message["role"] as? String == "assistant" {
                     // Another harness's reply: pi gives its next model the words and calls, never its reasoning.
                     let api = message["api"] as? String ?? "unknown"
-                    if !api.hasPrefix("kestrel:") { message["api"] = "kestrel:" + api }
+                    if !api.hasPrefix("kestrel:"), !api.hasPrefix("claude:") { message["api"] = "kestrel:" + api }
                 }
                 kept.append(add("message", at: time, ["message": message]))
             case "custom":

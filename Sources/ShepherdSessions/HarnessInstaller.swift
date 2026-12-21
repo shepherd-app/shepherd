@@ -11,17 +11,19 @@ public struct HarnessRuntimeStore: Sendable {
     public func previous(_ id: String) -> URL? { lookup(id, previous: true) }
 
     private func lookup(_ id: String, previous: Bool) -> URL? {
-        guard HarnessRelease.supports(id), root.isFileURL, root.isHarnessDirectory else { return nil }
+        guard Self.supports(id), root.isFileURL, root.isHarnessDirectory else { return nil }
         let location = HarnessLocation(root: root, id: id)
         guard location.directory.isHarnessDirectory, let state = try? location.read(),
               let version = previous ? state.previous : state.active else { return nil }
         return location.runtime(version)
     }
 
+    private static func supports(_ id: String) -> Bool { id == "claude" || HarnessRelease.supports(id) }
+
     /// flock on the stable per-ID directory also excludes another installer instance/process
     /// and reentrant calls while the actor is suspended. No blocking waits, even on contention.
     fileprivate func lock(_ id: String) throws -> HarnessLocation {
-        guard root.isFileURL, HarnessRelease.supports(id) else { throw HarnessFailure.layout }
+        guard root.isFileURL, Self.supports(id) else { throw HarnessFailure.layout }
         let location = HarnessLocation(root: root, id: id)
         try root.ensureHarnessDirectory()
         try location.directory.ensureHarnessDirectory()
@@ -95,6 +97,10 @@ private final class HarnessLocation {
     }
 
     func valid(_ tree: URL) -> Bool {
+        if id == "claude" {
+            let binary = tree.appendingPathComponent("claude", isDirectory: false)
+            return tree.isHarnessDirectory && binary.isHarnessFile && FileManager.default.isExecutableFile(atPath: binary.path)
+        }
         let helpers = tree.appendingPathComponent("Helpers", isDirectory: true)
         let executable = helpers.appendingPathComponent(id == "pi" ? "node" : "kestrel", isDirectory: false)
         guard tree.isHarnessDirectory, helpers.isHarnessDirectory, executable.isHarnessFile,
@@ -148,13 +154,33 @@ public actor HarnessInstaller {
         let url = catalog.deletingLastPathComponent().appendingPathComponent(release.archive, isDirectory: false)
         let archive = try await HarnessCatalog.fetch(url, limit: release.bytes)
         try Task.checkCancellation()
-        let staging = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
+        let staging = try makeStaging(in: location)
         defer { try? FileManager.default.removeItem(at: staging) }
         let tree = try HarnessArchive.unpack(archive, release: release, into: staging)
         try Task.checkCancellation()
         try location.activate(tree, version: release.version)
+    }
+
+    /// Explicit user action only. No shell installer, PATH writes, or private catalog access.
+    public func installClaude() async throws {
+        let location = try store.lock("claude")
+        defer { location.unlock() }
+        let staging = try makeStaging(in: location)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let executable = staging.appendingPathComponent("claude", isDirectory: false)
+        try await ClaudeRelease.download(to: executable)
+        try Task.checkCancellation()
+        try ClaudeRelease.verify(executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        try Task.checkCancellation()
+        try location.activate(staging, version: ClaudeRelease.version)
+    }
+
+    private func makeStaging(in location: HarnessLocation) throws -> URL {
+        let staging = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        return staging
     }
 
     public func rollback(_ id: String) throws {
@@ -162,6 +188,9 @@ public actor HarnessInstaller {
         defer { location.unlock() }
         guard let state = try location.read(), let previous = state.previous, location.runtime(previous) != nil else {
             throw HarnessFailure.rollbackUnavailable
+        }
+        if id == "claude", let runtime = location.runtime(previous) {
+            try ClaudeRelease.verifySigner(runtime.appendingPathComponent("claude"))
         }
         try location.write(.init(active: previous, previous: state.active))
     }

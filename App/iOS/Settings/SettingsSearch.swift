@@ -29,6 +29,7 @@ enum SettingsSearch {
               "API keys", "Add an API key", "Custom providers", "Extensions", "Add from Git", "Commands in the / menu",
               "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
               "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context"],
+        .claude: ["Claude Code", "Subscriptions", "Sign in", "Sign out", "API keys", "Add an API key"],
         .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
                    "API keys", "Add an API key", "Remove"],
         .hooks: ["Add hook", "Sources", "When", "Command",
@@ -98,7 +99,7 @@ enum SettingsSearch {
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .hooks || showsHooks else { return nil }
-            guard page != .pi || (showsPi ?? showsHarnesses), page != .kestrel || showsHarnesses else { return nil }
+            guard page != .pi || (showsPi ?? showsHarnesses), (page != .kestrel && page != .claude) || showsHarnesses else { return nil }
             // Models keeps the providers only where no host offers harnesses (Pi would list them); Agents and Tools follow the settings host.
             let legacy = page == .models || page == .pi ? !showsHarnesses : !harnessLayout
             let pageRows = (legacy ? legacyRows[page] : nil) ?? rows[page, default: []]

@@ -556,6 +556,7 @@ struct SHHarnessRailButton: View {
     var body: some View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.railRadius)
+        let wraps = item.id == "reset" || item.id == "harness:claude"
         HStack(spacing: SH.Space.s) {
             mark.frame(width: 16, height: 16).accessibilityHidden(true)
             Text(item.title)
@@ -565,8 +566,8 @@ struct SHHarnessRailButton: View {
                 .font(.shSans(SHHarnessPickerMetrics.searchSize, selected ? .medium : .regular))
                 #endif
                 .foregroundStyle(sh.textPrimary)
-                .lineLimit(item.id == "reset" ? nil : 1)
-                .fixedSize(horizontal: false, vertical: item.id == "reset")
+                .lineLimit(wraps ? nil : 1)
+                .fixedSize(horizontal: false, vertical: wraps)
             Spacer(minLength: 0)
             if let count = item.count {
                 Text("\(count)").font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit()
@@ -619,6 +620,8 @@ public struct SHHarnessLogo: View {
             #else
             Image(uiImage: logo).renderingMode(.original).resizable().scaledToFit()
             #endif
+        } else if id == "claude" {
+            SHGlyph.Settings.terminal.image.resizable().scaledToFit()
         } else {
             Image(systemName: "cpu")
         }

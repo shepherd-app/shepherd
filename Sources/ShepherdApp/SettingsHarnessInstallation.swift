@@ -73,9 +73,11 @@ struct HarnessInstallationCard: View {
                             Button("Cancel", role: .cancel) {}
                         } message: { Text("Uninstalling keeps your accounts and threads.") }
                     }
-                    let automatic = "Install compatible updates automatically"
-                    SettingsRow(title: automatic) {
-                        SettingsSwitch(label: automatic, isOn: Binding(get: { state.automatic }, set: { manager.setAutomatic($0, for: id) }))
+                    if id != "claude" {
+                        let automatic = "Install compatible updates automatically"
+                        SettingsRow(title: automatic) {
+                            SettingsSwitch(label: automatic, isOn: Binding(get: { state.automatic }, set: { manager.setAutomatic($0, for: id) }))
+                        }
                     }
                 }
             }

@@ -34,6 +34,8 @@ extension SessionServer {
               let leaf = agent.paneID.flatMap({ tab.layout.leaf(withID: $0) }) else { return nil }
         let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
         let session = agent.effectivePiSessionID
+        // A native Claude session cannot be picked up on another Mac from a Pi transcript.
+        guard agent.engine != .claude else { return nil }
         // A Kestrel thread's conversation is Kestrel's two files, packed as the move reads them (`KestrelSessionFile.pack`).
         if agent.engine == .kestrel {
             return FleetMoveSource(sessionID: session, transcript: nil, cwd: cwd, kestrelHome: kestrelEngine?.home)
@@ -86,6 +88,7 @@ extension SessionServer {
         let note = moved.note
         // A Kestrel thread's conversation arrives packed, and Kestrel makes it its own for this folder (`KestrelSessionFile.install`).
         let (engine, model) = request.model.map(AgentEngine.parse) ?? (.pi, "")
+        if engine == .claude { throw RemoteCreateAgentError("Switch this Claude Code thread to Pi before moving it to another Mac.") }
         if engine == .kestrel {
             guard let kestrel = kestrelEngine else { throw RemoteCreateAgentError("This Mac's Shepherd doesn't have Kestrel, which this thread runs on.") }
             if let packed = moved.transcript {

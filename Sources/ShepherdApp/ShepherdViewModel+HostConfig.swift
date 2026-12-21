@@ -87,6 +87,8 @@ extension HostStores {
             try await Task.detached(priority: .userInitiated) { try store.restore(expected: expected) }.value
             return try await subagentProfiles()
 
+        case .harnessAccount("claude", let provider, let action):
+            return try await claude.perform(action, provider: provider, runs: remoteSignIns)
         case .harnessAccount(let harness, let provider, let action):
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return try await kestrel.perform(action, provider: provider, runs: remoteSignIns)

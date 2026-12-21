@@ -230,7 +230,10 @@ final class HarnessOffer: @unchecked Sendable {
     private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
 
+    private let claudeStore: HarnessRuntimeStore
+
     init(pi: PiSetup) {
+        claudeStore = HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
         #if SHEPHERD_MANAGED_ENGINES
         runtimes = pi.engine.managedRoot.map(HarnessRuntimeStore.init(root:))
         #else
@@ -240,8 +243,8 @@ final class HarnessOffer: @unchecked Sendable {
 
     /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
     func isOn(_ engine: AgentEngine) -> Bool {
-        if let runtimes, runtimes.active(engine.rawValue) == nil { return false }
-        return lock.withLock { switched[engine.rawValue] ?? (runtimes != nil || engine == .pi) }
+        if let store = engine == .claude ? claudeStore : runtimes, store.active(engine.rawValue) == nil { return false }
+        return lock.withLock { switched[engine.rawValue] ?? (runtimes != nil || engine == .pi || engine == .claude) }
     }
 
     func set(_ switched: [String: Bool]) -> Bool {
@@ -262,8 +265,9 @@ final class HarnessOffer: @unchecked Sendable {
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
     func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
-        let runtime = runtimes?.active(harness.id.rawValue)
-        if runtimes != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
+        let store = harness.id == .claude ? claudeStore : runtimes
+        let runtime = store?.active(harness.id.rawValue)
+        if store != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
         let (cached, request) = lock.withLock { (cache[harness.id], generation) }
         if let cached, cached.runtime == runtime, now.timeIntervalSince(cached.at) < 60 { return cached.listing }
         let listing = harness.models()
@@ -301,13 +305,15 @@ public enum AgentHarnesses {
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)
 
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
-    public static func rows(_ harnesses: [any AgentHarness] = [KestrelHarness()], switched: [String: Bool]) -> [HostSettings.Harness] {
+    public static func rows(_ harnesses: [any AgentHarness] = [KestrelHarness(), ClaudeHarness()], switched: [String: Bool]) -> [HostSettings.Harness] {
         let offer = HarnessOffer(pi: .app)
         _ = offer.set(switched)
         var rows = [pi]
         rows[0].on = offer.isOn(.pi)
         rows += harnesses.sorted { $0.name < $1.name }.map {
-            HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: offer.isOn($0.id))
+            let installed = ($0 as? ClaudeHarness)?.installed
+            return HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: installed != false && offer.isOn($0.id),
+                                        installed: installed)
         }
         return rows
     }

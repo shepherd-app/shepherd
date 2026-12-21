@@ -39,7 +39,7 @@ struct HarnessModelField: View {
 
     private func openSettings(_ engine: AgentEngine) {
         presented = false
-        let page: SettingsPage = engine == .kestrel ? .kestrel : .pi
+        let page = SettingsPage.accounts(for: engine)
         if inColumn { navigator.settingsSelection.page = page }
         else { navigator.open(.settings(page.route)) }
     }
@@ -363,11 +363,16 @@ struct HarnessModelSheet: View {
         .onChange(of: models) { _, models in picker.update(models, current: current) }
     }
 
-    /// Recent | Pi | Kestrel, or past four harnesses, a menu of them.
+    /// Recent and the harnesses, or a menu when the full names don't fit.
     @ViewBuilder private var harnesses: some View {
         let items = picker.rail
         let selected = picker.query.isEmpty ? picker.tabID : nil
-        if items.count - 1 > MobileLayout.modelSheetMaxSegments {
+        ViewThatFits(in: .horizontal) {
+            if items.count - 1 <= MobileLayout.modelSheetMaxSegments {
+                NewThreadSegments("Harness", selected: selected, options: items.map { ($0.id, $0.title + ($0.count.map { " \($0)" } ?? ""), false) }) {
+                    picker.choose(tab: $0)
+                }
+            }
             Menu {
                 Picker("Harness", selection: Binding(get: { selected ?? "" }, set: { picker.choose(tab: $0) })) {
                     ForEach(items) { item in Text(item.title + (item.signIn ? " · Sign in" : "")).tag(item.id) }
@@ -384,10 +389,6 @@ struct HarnessModelSheet: View {
                 .background(Color.sh.bgSelected, in: Capsule())
             }
             .accessibilityLabel("Harness, \(items.first { $0.id == selected }?.title ?? "none")")
-        } else {
-            NewThreadSegments("Harness", selected: selected, options: items.map { ($0.id, $0.title + ($0.count.map { " \($0)" } ?? ""), false) }) {
-                picker.choose(tab: $0)
-            }
         }
     }
 
@@ -496,6 +497,7 @@ struct NewThreadSegments: View {
                     }
                     .font(.sh(.ui, weight: on ? .medium : .regular))
                     .foregroundStyle(on ? sh.textPrimary : sh.textSecondary)
+                    .fixedSize(horizontal: option.id.hasPrefix("harness:"), vertical: false)
                     .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetSegmentHeight - 2 * SH.Space.xxs)
                     .background { Color.clear.shLift(Capsule(), fill: sh.bgRaised).opacity(on ? 1 : 0) }
                     .contentShape(Capsule())

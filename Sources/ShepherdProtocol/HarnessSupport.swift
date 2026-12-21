@@ -21,8 +21,7 @@ public enum HarnessSupport {
     /// subagents (`HostChildren`). A harness this build doesn't know is assumed to have them, so Settings never names one it
     /// can't speak for. A harness that lacks one names it here.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
-        // e.g. `case ("codex", .hooks): true`
-        false
+        id == "claude" && feature == .hooks
     }
 
     /// The features `harness` lacks, in a stable order.
@@ -55,6 +54,7 @@ public enum HarnessSupport {
     /// Shepherd’s instructions, skills, tools and MCP servers. Hooks aren’t on Codex yet." for a harness that lacked them).
     public static func pageFootnote(harness: HostSettings.Harness) -> String? {
         guard harness.id != "pi" else { return nil }
+        if harness.id == "claude" { return gapSentence(harness: harness) }
         return (["\(harness.name) uses Shepherd’s instructions, skills, tools and MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })
             .joined(separator: " ")
     }

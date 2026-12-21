@@ -264,6 +264,8 @@ public struct HostProviderStatus: Codable, Hashable, Sendable, Identifiable {
     public var signIn: HostProviderSignIn?
     /// Its limit windows as the host last read them (a subscription's own, or its extension's); nil from an older host.
     public var usage: [HostUsageWindow]?
+    /// Observation time in epoch seconds, when reported by the provider.
+    public var usageObservedAt: Double?
     /// A prepaid balance its extension reports.
     public var balance: HostBalance?
 

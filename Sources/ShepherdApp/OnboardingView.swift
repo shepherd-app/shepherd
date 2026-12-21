@@ -105,7 +105,7 @@ struct OnboardingView: View {
                 case .harnesses:
                     if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
-                    if model.signInHarness == "kestrel" { kestrelSignIn }
+                    if let id = model.signInHarness, id == "kestrel" || id == "claude" { harnessSignIn(AgentEngine(rawValue: id)) }
                     else { signIn }
                 case .space: space
                 case .fleet: fleet
@@ -191,7 +191,10 @@ struct OnboardingView: View {
 
     private var installing: Bool {
         guard let manager = vm.settings.harnessManager else { return false }
-        return vm.settings.harnessRows.contains { manager.state($0.id).busy && manager.state($0.id).version == nil }
+        return vm.settings.harnessRows.contains { row in
+            let state = (row.id == "claude" ? HarnessManager.claudeManager : manager).state(row.id)
+            return state.busy && state.version == nil
+        }
     }
 
     private var skipTitle: String? {
@@ -300,13 +303,14 @@ struct OnboardingView: View {
     }
 
     private func harnesses(_ manager: HarnessManager) -> some View {
-        let lead = "Install one or both on this Mac. You can change this later in Settings."
+        let lead = "Install one or more on this Mac. You can change this later in Settings."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(vm.settings.harnessRows, id: \.id) { row in
-                        let state = manager.state(row.id)
+                        let installer = row.id == "claude" ? HarnessManager.claudeManager : manager
+                        let state = installer.state(row.id)
                         if row.id != "pi" {
                             Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
                         }
@@ -324,10 +328,10 @@ struct OnboardingView: View {
                             } else if state.busy {
                                 SHBusyLabel("Preparing \(row.name)…")
                             } else if state.available == nil {
-                                Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                Button("Try again") { installer.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Check for \(row.name) again")
                             } else {
-                                Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                Button("Install") { installer.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Install \(row.name)")
                             }
                         }.padding(.vertical, SH.Space.l)
@@ -337,7 +341,10 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
         }
-        .task { manager.refresh() }
+        .task {
+            manager.refresh()
+            if manager !== HarnessManager.claudeManager { HarnessManager.claudeManager.refresh() }
+        }
     }
 
     private var providers: [(id: String, title: String, detail: String)] {
@@ -351,14 +358,15 @@ struct OnboardingView: View {
         return !survey.missingSignIns(for: ["\(provider)/any"]).contains(provider)
     }
 
-    private var kestrelSignIn: some View {
-        VStack(spacing: 0) {
-            heading("Sign in to Kestrel", Text("You can also sign in later in Settings."))
+    private func harnessSignIn(_ engine: AgentEngine) -> some View {
+        let page = ClientHostConfig.Page.accounts(for: engine)
+        return VStack(spacing: 0) {
+            heading("Sign in to \(HarnessModelPicker.name(of: engine))", Text("You can also sign in later in Settings."))
             if let local = vm.localHost, let client = local.settingsClient {
                 let host = SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
                 let config = vm.harnessAccountConfig
                 VStack(spacing: SH.Space.xs) {
-                    if let rows = config.kestrel[host.id] {
+                    if let rows = config.accounts(on: host, page: page) {
                         ForEach(rows.filter { $0.badge == "Subscription" }) { row in
                             OnboardingRow(title: row.name, detail: row.detail) {
                                 OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
@@ -383,12 +391,12 @@ struct OnboardingView: View {
                         }
                     } else if let problem = config.problems[host.id] {
                         SHInlineProblem(problem)
-                        Button("Retry") { Task { await config.refresh(.kestrel, on: host) } }
+                        Button("Retry") { Task { await config.refresh(page, on: host) } }
                     } else { SHBusyLabel("Loading accounts…") }
                 }
                 .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
-                .task(id: vm.harnessAccountsRevision) { await config.refresh(.kestrel, on: host) }
-                .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0) }
+                .task(id: vm.harnessAccountsRevision) { await config.refresh(page, on: host) }
+                .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0, engine: engine) }
             } else { SHBusyLabel("Connecting…") }
         }
     }

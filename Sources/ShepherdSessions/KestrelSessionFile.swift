@@ -62,8 +62,14 @@ public enum KestrelSessionFile {
     /// and thinking level its record keeps (Kestrel's session keeps none Shepherd reads). Nil when there is no transcript.
     static func preview(sessionID: String, cwd: String, home: URL, model: String?, thinking: String?,
                         originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home),
-              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        preview(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID,
+                model: model, thinking: thinking, originStore: originStore, window: window, maxWindow: maxWindow)
+    }
+
+    /// A harness's portable transcript is one RPC message per line, regardless of its native session format.
+    static func preview(transcript: URL?, sessionID: String, model: String?, thinking: String?,
+                        originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
+        guard let url = transcript, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return nil }
         var window = min(Int(size), window)
@@ -102,7 +108,11 @@ public enum KestrelSessionFile {
     /// What was said, oldest first, as "user: …" and "assistant: …" paragraphs, as `PiSessionFile.transcript` says a pi
     /// thread's: never thinking, tool calls or their results. Nil when nothing was said.
     public static func transcriptText(sessionID: String, cwd: String, home: URL) -> String? {
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home), let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        transcriptText(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home))
+    }
+
+    package static func transcriptText(file: URL?) -> String? {
+        guard let url = file, let data = FileManager.default.contents(atPath: url.path) else { return nil }
         let paragraphs = said(messages(data)).map { "\($0.role): \($0.text)" }
         return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
@@ -126,9 +136,13 @@ public enum KestrelSessionFile {
     /// A page of the transcript for a client's Copy Transcript (`NativeThreadRequest.transcriptSnapshot`), as
     /// `PiSessionFile.transcriptSnapshot` pages a pi thread's.
     static func transcriptSnapshot(sessionID: String, cwd: String, home: URL, beforeEntryID: String?) -> NativeThreadResult {
+        transcriptSnapshot(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, beforeEntryID: beforeEntryID)
+    }
+
+    static func transcriptSnapshot(file: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
         var snapshot = PiSessionPreview.empty(sessionID: sessionID, model: nil, thinking: nil)
         snapshot.supportedActions = []
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home) else {
+        guard let url = file else {
             return beforeEntryID == nil ? .snapshot(value: snapshot)
                 : .failure(code: "stale_cursor", message: "The saved transcript changed. Try copying it again.")
         }
@@ -305,6 +319,14 @@ extension SessionServer {
     /// Kestrel's session and transcript (`KestrelSessionFile`). For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
+        if agent.engine == .claude {
+            // Use the ordinary handoff import on first launch. Never share the parent's
+            // native resume ID with a fork or a read-only side chat.
+            let harness = harnesses[.claude] as? ClaudeHarness, root = pi.sessionsRoot
+            return try await Task.detached(priority: .userInitiated) {
+                try harness?.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+            }.value
+        }
         if agent.engine == .kestrel {
             guard let kestrel = kestrelEngine else {
                 throw RemoteCreateAgentError("This thread runs on Kestrel, which this Shepherd doesn't have.")

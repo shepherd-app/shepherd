@@ -344,7 +344,7 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case hookSources
     /// Retain the old switch list's destination when restoring an existing scene.
     case harnesses
-    case pi, kestrel
+    case pi, kestrel, claude
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.

@@ -1,6 +1,34 @@
 import Compression
 import CryptoKit
 import Foundation
+import Security
+
+extension ClaudeRelease {
+    static func verify(_ executable: URL) throws {
+        let data = try Data(contentsOf: executable, options: .mappedIfSafe)
+        guard data.count == bytes,
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else {
+            throw HarnessFailure.claudeDigest
+        }
+        try verifySigner(executable)
+    }
+
+    /// Developer ID Application, Anthropic's team *and* CLI identifier (not Claude Desktop).
+    /// https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing
+    static func verifySigner(_ executable: URL) throws {
+        let identity = """
+        anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+        and certificate leaf[subject.OU] = "Q6L2SF6YDW" and identifier "com.anthropic.claude-code"
+        """
+        var requirement: SecRequirement?
+        var code: SecStaticCode?
+        guard SecRequirementCreateWithString(identity as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess else {
+            throw HarnessFailure.claudeSignature
+        }
+    }
+}
 
 /// Only for signed, digest-checked test releases. Accept ordinary ZIP32 from ditto, zip or
 /// zipfile. Check both sets of names before invoking ditto, not just the resulting tree.

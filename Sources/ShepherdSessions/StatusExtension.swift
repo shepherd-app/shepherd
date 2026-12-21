@@ -3,7 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// Command spec for an app-spawned session.
-public struct SessionCommand {
+public struct SessionCommand: Sendable {
     public var argv: [String]
     public var env: [String: String]
 

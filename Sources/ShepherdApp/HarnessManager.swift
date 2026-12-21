@@ -27,6 +27,11 @@ struct HarnessInstallState: Equatable {
         #endif
     }()
 
+    /// Standard builds still bundle Pi and Kestrel. Only Claude uses the runtime store there.
+    static let claudeManager = shared ?? HarnessManager(
+        root: ShepherdPaths.supportDirectory().appendingPathComponent("harnesses"), catalog: nil, key: nil, claudeOnly: true)
+
+    private let catalogIDs: [String]
     private let store: HarnessRuntimeStore
     private let installer: HarnessInstaller
     private let defaults: UserDefaults
@@ -47,7 +52,7 @@ struct HarnessInstallState: Equatable {
     private let configured: Bool
     private let changed: @MainActor (String, Bool?) -> Void
 
-    init(root: URL, catalog: URL?, key: Data?, defaults: UserDefaults = .standard,
+    init(root: URL, catalog: URL?, key: Data?, defaults: UserDefaults = .standard, claudeOnly: Bool = false,
          changed: @escaping @MainActor (String, Bool?) -> Void = { id, enabled in
              if let enabled { AppSettings.shared.harnesses[id] = enabled }
              DistributedNotificationCenter.default().postNotificationName(.init("Shepherd.harnessInstallationChanged"),
@@ -56,11 +61,13 @@ struct HarnessInstallState: Equatable {
         self.defaults = defaults
         orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
         self.changed = changed
-        configured = catalog != nil && key?.count == 32
+        catalogIDs = claudeOnly ? [] : ["pi", "kestrel"]
+        configured = !claudeOnly && catalog != nil && key?.count == 32
         store = HarnessRuntimeStore(root: root)
         installer = HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
-        for id in ["pi", "kestrel"] { readInstallation(id) }
-        let installed = ["pi", "kestrel"].filter { state($0).version != nil }
+        let ids = catalogIDs + ["claude"]
+        for id in ids { readInstallation(id) }
+        let installed = ids.filter { state($0).version != nil }
         installOrder = (defaults.stringArray(forKey: orderKey) ?? []).filter(installed.contains)
         for id in installed where !installOrder.contains(id) { installOrder.append(id) }
     }
@@ -75,11 +82,18 @@ struct HarnessInstallState: Equatable {
             guard let current = next.version, current.compare(candidate, options: .numeric) == .orderedDescending else { return nil }
             return candidate
         }
-        next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
+        if id == "claude" {
+            next.available = ClaudeRelease.version
+            next.bytes = ClaudeRelease.bytes
+            next.automatic = false
+        } else {
+            next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
+        }
         states[id] = next
     }
 
     func setAutomatic(_ enabled: Bool, for id: String) {
+        guard id != "claude" else { return }
         defaults.set(enabled, forKey: "harness.automatic.\(id)")
         states[id]?.automatic = enabled
     }
@@ -94,9 +108,10 @@ struct HarnessInstallState: Equatable {
     }
 
     private func check(automatic: Bool) {
+        readInstallation("claude")
         guard !checking else { return }
         guard configured else {
-            for id in states.keys { states[id]?.error = "Connect the private test catalog to install or update." }
+            for id in catalogIDs { states[id]?.error = "Connect the private test catalog to install or update." }
             return
         }
         checking = true
@@ -105,7 +120,7 @@ struct HarnessInstallState: Equatable {
             do {
                 let catalog = try await installer.check()
                 releases = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
-                for id in ["pi", "kestrel"] {
+                for id in catalogIDs {
                     readInstallation(id)
                     let release = releases[id]
                     states[id]?.available = release?.version
@@ -117,20 +132,24 @@ struct HarnessInstallState: Equatable {
                        release.version.compare(version, options: .numeric) == .orderedDescending { install(id) }
                 }
             } catch {
-                for id in states.keys { states[id]?.error = error.localizedDescription }
+                for id in catalogIDs { states[id]?.error = error.localizedDescription }
             }
         }
     }
 
     func install(_ id: String) {
-        guard let release = releases[id] else { refresh(); return }
-        if let current = state(id).version, current.compare(release.version, options: .numeric) == .orderedDescending {
-            states[id]?.error = "The catalog only offers an older version. Use Roll back instead."
+        guard let version = state(id).available else { refresh(); return }
+        if let current = state(id).version, current.compare(version, options: .numeric) == .orderedDescending {
+            states[id]?.error = "Only an older version is available. Use Roll back instead."
             return
         }
         // Requests can finish in a different order from the clicks.
         if state(id).version == nil, !installOrder.contains(id) { installOrder.append(id) }
-        perform(id) { try await self.installer.install(release) }
+        if id == "claude" {
+            perform(id) { try await self.installer.installClaude() }
+        } else if let release = releases[id] {
+            perform(id) { try await self.installer.install(release) }
+        }
     }
 
     func rollback(_ id: String) {

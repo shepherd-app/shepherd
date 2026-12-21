@@ -25,8 +25,8 @@ struct HarnessSwitchGroup: View {
 struct HarnessAccountSettings: View {
     let vm: ShepherdViewModel
     var engine: AgentEngine = .kestrel
-    private var name: String { engine == .pi ? "Pi" : "Kestrel" }
-    private var inventory: ClientHostConfig.Page { engine == .pi ? .providers : .kestrel }
+    private var name: String { HarnessModelPicker.name(of: engine) }
+    private var inventory: ClientHostConfig.Page { .accounts(for: engine) }
     var preview: [HostProviderStatus]? = nil
     private var config: ClientHostConfig { vm.harnessAccountConfig }
     @State private var selected: HostProviderStatus?
@@ -43,13 +43,13 @@ struct HarnessAccountSettings: View {
     var body: some View {
         let target = host
         let remote = vm.harnessSettingsHostID != nil
-        let manager = remote ? nil : vm.settings.harnessManager
-        let version = manager?.state("kestrel").version
+        let manager: HarnessManager? = remote ? nil : (engine == .claude ? HarnessManager.claudeManager : vm.settings.harnessManager)
+        let version = manager?.state(engine.rawValue).version
         let showAccounts = manager == nil || version != nil
         let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
         SettingsPage(title: remote ? "\(name) on \(target?.name ?? "another Mac")" : name) {
             if let manager {
-                HarnessInstallationCard(manager: manager, settings: vm.settings, id: "kestrel")
+                HarnessInstallationCard(manager: manager, settings: vm.settings, id: engine.rawValue)
             } else if !remote {
                 HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
             }
@@ -76,10 +76,10 @@ struct HarnessAccountSettings: View {
                 accounts(preview, on: nil)
             } else if let target, target.isConnected {
                 if supported != true {
-                    SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage \(name) accounts." : "Restart Shepherd’s background service to manage Kestrel accounts.")
+                    SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage \(name) accounts." : "Restart Shepherd’s background service to manage \(name) accounts.")
                 } else {
                     if let problem = config.problems[target.id], selected == nil { SHInlineProblem(problem) }
-                    if let rows = engine == .pi ? config.providers[target.id] : config.kestrel[target.id] {
+                    if let rows = config.accounts(on: target, page: inventory) {
                         accounts(rows, on: target)
                             .disabled(config.busy.contains(target.id))
                     } else if config.problems[target.id] == nil {
@@ -92,7 +92,7 @@ struct HarnessAccountSettings: View {
                 let problem = remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…"
                 SHInlineProblem(problem).accessibilityLabel(Text(problem))
             }
-            if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.gapSentence(harness: row) {
+            if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == engine.rawValue }), let footnote = HarnessSupport.gapSentence(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
             }
         }
@@ -107,9 +107,9 @@ struct HarnessAccountSettings: View {
     @ViewBuilder private func accounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {
         let subscriptions = rows.filter { $0.badge == "Subscription" }
         let keys = rows.filter { $0.badge == "API key" }
-        SettingsGroup(title: "Subscriptions", trailing: vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
+        SettingsGroup(title: "Subscriptions", trailing: engine == .kestrel && vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
             ForEach(subscriptions) { row in
-                SettingsRow(title: row.name, subtitle: row.detail ?? (row.isSignedIn ? "Signed in" : "Not signed in"), problem: row.problem) {
+                SettingsRow(title: row.name, subtitle: HostInventoryPresentation.subscriptionUsage(row) ?? row.detail ?? (row.isSignedIn ? "Signed in" : "Not signed in"), problem: row.problem) {
                     if row.isSignedIn {
                         remove(row, on: host)
                     } else {
@@ -141,7 +141,7 @@ struct HarnessAccountSettings: View {
         Button(row.badge == "Subscription" ? "Sign out" : "Remove") {
             guard let host else { return }
             let request: RemoteHostConfigRequest = engine == .pi ? .providerSignOut(provider: row.id)
-                : .harnessAccount(harness: "kestrel", provider: row.id, action: .signOut)
+                : .harnessAccount(harness: engine.rawValue, provider: row.id, action: .signOut)
             Task { await config.perform(request, on: host) }
         }
         .buttonStyle(.sh(.secondary, size: .s))
@@ -162,9 +162,9 @@ struct HarnessLoginSheet: View {
     @State private var attempt = 0
     @State private var saving = false
 
-    private var name: String { engine == .pi ? "Pi" : "Kestrel" }
+    private var name: String { HarnessModelPicker.name(of: engine) }
     private var key: Bool { provider.badge == "API key" && (engine != .pi || provider.signIn?.keyForm != false) }
-    private var page: ClientHostConfig.Page { engine == .pi ? .providers : .kestrel }
+    private var page: ClientHostConfig.Page { .accounts(for: engine) }
     private var progress: HostSignInProgress? { config.progress(on: host, page: page) }
     private var url: URL? {
         // A paired host can send an address to open automatically. Never dispatch app or file URLs.
@@ -180,7 +180,7 @@ struct HarnessLoginSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SHSheetHeader(key ? "API key for \(provider.name)" : "Sign in to \(provider.name)",
-                          subtitle: remoteName.map { "For \(name) on \($0)" } ?? (provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For Kestrel"),
+                          subtitle: remoteName.map { "For \(name) on \($0)" } ?? (engine == .kestrel && provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For \(name)"),
                           leading: .badge(PiSignInCatalog.badge(provider.id)), close: { if !saving { dismiss() } })
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }
@@ -264,7 +264,7 @@ struct HarnessLoginSheet: View {
             guard !Task.isCancelled else { return }
             let request: RemoteHostConfigRequest = engine == .pi
                 ? .providerSignIn(provider: provider.id, method: provider.badge == "API key" ? .apiKey : .oauth)
-                : .harnessAccount(harness: "kestrel", provider: provider.id, action: .signIn)
+                : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: .signIn)
             await config.perform(request, on: host)
             if Task.isCancelled { await config.cancelSignIn(on: host); return }
             await config.follow(signInOn: host, page: page)
@@ -285,7 +285,7 @@ struct HarnessLoginSheet: View {
             defer { saving = false }
             if key {
                 let request: RemoteHostConfigRequest = engine == .pi ? .providerKey(provider: provider.id, key: value)
-                    : .harnessAccount(harness: "kestrel", provider: provider.id, action: .saveKey(value))
+                    : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: .saveKey(value))
                 if await config.perform(request, on: host) != nil { dismiss() }
             } else {
                 await config.complete(signInOn: host, with: value, signInID: question?.id, promptID: question?.prompt?.id)

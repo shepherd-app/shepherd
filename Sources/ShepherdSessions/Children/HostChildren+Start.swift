@@ -78,6 +78,9 @@ extension HostChildren {
         let fix = explicit != nil ? "Pass model as one of those, or omit model to use the thread's."
             : profile?.model != nil ? "Fix model: in the profile, or pass model as one of those." : "Pass model as one of those."
         switch engine {
+        case .claude:
+            guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
+            try claude.check(model: model)
         case .kestrel:
             guard let kestrel = configuration.launcher.kestrel else {
                 throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Kestrel, or pass a Pi model.")
@@ -90,7 +93,7 @@ extension HostChildren {
                 throw Failure("Model \(name) isn't loaded. \(Self.modelNotFound(requested, models: models, origin: origin, where: "this Pi")) \(fix)")
             }
         default:
-            throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): helpers run on Pi or Kestrel.")
+            throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): helpers run on Pi, Kestrel or Claude Code.")
         }
         return (engine, model, thinking)
     }
@@ -221,6 +224,9 @@ extension HostChildren {
         if model.engine == .kestrel, !profile.extensions.isEmpty {
             throw Failure("Agent profile \(roleName) loads pi extensions (\(profile.extensions.joined(separator: ", "))), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from \(profile.filePath ?? "its file").")
         }
+        if model.engine == .claude, !profile.extensions.isEmpty {
+            throw Failure("Claude Code helpers cannot load Pi extensions. Choose a Pi model or a different profile.")
+        }
         let skills = try childSkills(profile, cwd: cwd)
         try cancellation?.check()
 
@@ -256,7 +262,11 @@ extension HostChildren {
             if run.context == "fork" {
                 let (kept, omitted) = ChildFork.complete(ChildFork.context(host.parentMessages()))
                 lock.withLock { run.omittedInFlight = omitted }
-                if run.engine == .kestrel {
+                if run.engine == .claude {
+                    let file = dir.appendingPathComponent("fork.json")
+                    try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept.map(HarnessHistory.readable)]), to: file, mode: 0o600)
+                    seed = file
+                } else if run.engine == .kestrel {
                     seed = dir.appendingPathComponent("fork.jsonl")
                     try ChildFork.writeSeed(kept, to: seed!)
                 } else {
@@ -265,7 +275,7 @@ extension HostChildren {
             } else if run.engine == .pi {
                 try ChildFork.writePiSession([], cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
             }
-            let wait = run.tools.contains("bash") ? " \(Self.waitRule)" : ""
+            let wait = run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
             let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(Self.askRule)\n"
             try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
             appendIndex(["kind": "child", "child": lock.withLock { descriptor(run) }])
@@ -401,7 +411,7 @@ extension HostChildren {
             }
             // A Kestrel helper is offered its relayed design tools as host tools, which the parent answers.
             var registered: [String] = []
-            if run.engine == .kestrel, !relayTools.isEmpty {
+            if run.engine != .pi, !relayTools.isEmpty {
                 _ = try command(run, "register_tools", ["tools": relayDefinitions(relayTools)])
                 registered = relayTools
             }
@@ -410,6 +420,7 @@ extension HostChildren {
             let (missing, expected): ([String], String) = lock.withLock {
                 (run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
+            if !missing.isEmpty, run.engine == .claude { throw Failure("Claude Code helper cannot use: \(missing.joined(separator: ", ")).") }
             if !missing.isEmpty {
                 throw Failure("Tools unavailable in child \(run.engine == .kestrel ? "Kestrel" : "Pi"): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
             }
@@ -420,6 +431,7 @@ extension HostChildren {
             }
             let reported = stateModel.flatMap { model in (model["provider"] as? String).flatMap { p in (model["id"] as? String).map { "\(p)/\($0)" } } }
             if reported != expected || !listed.contains(expected) {
+                if run.engine == .claude { throw Failure("Choose an available Claude Code model and sign in again.") }
                 let place = run.engine == .kestrel ? "the helper's Kestrel" : "the helper's Pi"
                 throw Failure("Model \(expected) is unavailable in isolated \(run.engine == .kestrel ? "Kestrel" : "Pi"). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
             }

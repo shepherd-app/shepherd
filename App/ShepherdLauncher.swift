@@ -12,6 +12,7 @@ struct ShepherdLauncher {
     @MainActor
     static func main() {
         if ShepherdCaptureCommand.requested { ShepherdCaptureCommand.main() }
+        if ShepherdClaude.requested { ShepherdClaude.main() }
         if ShepherdKestrel.requested { ShepherdKestrel.main() }
         if ShepherdToolServer.requested { ShepherdToolServer.main() }
         #if DEBUG

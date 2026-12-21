@@ -23,6 +23,18 @@ struct HarnessModelPickerTests {
         #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
+    @Test func claudeCodeKeepsItsOwnModelAndSettingsDestination() {
+        let model = "anthropic/claude-sonnet"
+        let id = AgentEngine.claude.qualified(model)
+        let picker = Picker(entries: [.init(id: model), .init(id: id)])
+        #expect(picker.rail().map(\.title) == ["Recent", "Pi", "Claude Code"])
+        #expect(picker.openingTab(current: id) == .harness(.claude))
+        let recent = picker.sections(tab: .recent, recent: [id, model], current: id)
+        #expect(recent.map(\.title) == ["Claude Code · Anthropic", "Pi · Anthropic"])
+        #expect(recent.first?.rows.first?.id == id)
+        #expect(ClientHostConfig.Page.accounts(for: .claude) == .claude)
+    }
+
     @Test func itOpensOnTheCurrentModelsHarness() {
         #expect(picker.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.kestrel))
         #expect(picker.openingTab(current: "anthropic/claude-opus-5") == .harness(.pi))

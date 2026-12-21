@@ -24,7 +24,7 @@ struct ModelPickerContext: Equatable {
 
     /// Settings ▸ Harnesses' rows that are on, This Mac's.
     var harnesses: [HarnessModelPicker.Harness]
-    /// Opens Settings ▸ Pi or Settings ▸ Kestrel.
+    /// Opens the selected harness’s settings.
     var openSettings: (AgentEngine, UUID?) -> Void
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
@@ -41,7 +41,7 @@ extension ShepherdViewModel {
 
     /// Settings ▸ Pi, or the harness's own page.
     func openHarnessSettings(_ engine: AgentEngine, hostID: UUID? = nil) {
-        settingsSection = engine == .kestrel ? .kestrel : .pi
+        settingsSection = engine == .claude ? .claude : engine == .kestrel ? .kestrel : .pi
         harnessSettingsHostID = hostID != localHost?.id ? hostID : nil
         showSettings = true
     }

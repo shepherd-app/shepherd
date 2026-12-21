@@ -81,6 +81,40 @@ struct HarnessInstallerTests {
         try HarnessArchive.validate(Data(contentsOf: zip))
     }
 
+    @Test func rejectsValidSignatureFromAnotherPublisher() {
+        #expect(throws: HarnessFailure.claudeSignature) {
+            try ClaudeRelease.verifySigner(URL(fileURLWithPath: "/usr/bin/true"))
+        }
+    }
+
+    @Test func streamsBoundedDownloadsToDiskWithoutFollowingRedirects() async throws {
+        let server = try LoopbackServer { fd in
+            guard let head = LoopbackServer.readHead(fd)?.head else { return }
+            let status = head.contains("/redirect") ? "302 Found\r\nLocation: /binary" : "200 OK"
+            LoopbackServer.writeAll(fd, Data("HTTP/1.1 \(status)\r\nConnection: close\r\n\r\n12345".utf8))
+        }
+        defer { server.stop() }
+        let base = try #require(URL(string: "http://127.0.0.1:\(server.port)"))
+        let directory = try scratch.make()
+        for (name, limit) in [("binary", 5), ("redirect", 5), ("oversize", 4)] {
+            let file = directory.appendingPathComponent(name)
+            try Data().write(to: file)
+            let handle = try FileHandle(forWritingTo: file)
+            let url = base.appendingPathComponent(name)
+            if name == "binary" {
+                let response = try await HarnessCatalog.fetch(url, limit: limit, output: handle)
+                #expect(response.isEmpty)
+                #expect(try Data(contentsOf: file) == Data("12345".utf8))
+            } else {
+                await #expect(throws: HarnessFailure.download) {
+                    try await HarnessCatalog.fetch(url, limit: limit, output: handle)
+                }
+                #expect(try Data(contentsOf: file).count <= limit)
+            }
+        }
+        #expect(server.connections.current == 3)
+    }
+
     @Test func rejectsRedirectAndOversizeResponses() async throws {
         let server = try LoopbackServer { fd in
             guard let head = LoopbackServer.readHead(fd)?.head else { return }
