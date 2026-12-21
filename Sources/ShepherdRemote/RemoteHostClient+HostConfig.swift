@@ -16,6 +16,10 @@ extension RemoteHostClient {
             guard supports(.harnessAccounts) else {
                 throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd to manage harness accounts.")
             }
+        case .worktreeStorage:
+            guard supports(.worktreeStorage) else {
+                throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to review worktree storage.")
+            }
         case .extensionSetEnabled, .extensionRemove, .extensionAddGit:
             // An older host can't decode these and would answer with a decoding error.
             guard supports(.hostExtensions) else {
@@ -26,7 +30,7 @@ extension RemoteHostClient {
         // Saving or refreshing a server connects it on the host; a key is checked with the provider.
         let timeout: TimeInterval = switch request {
         // Adding from Git clones the repository on the host.
-        case .mcpSave, .mcpImport, .mcpRefresh, .mcpSetEnabled, .providerKey, .harnessAccount, .extensionAddGit: 120
+        case .worktreeStorage, .mcpSave, .mcpImport, .mcpRefresh, .mcpSetEnabled, .providerKey, .harnessAccount, .extensionAddGit: 120
         default: RemoteHostClient.requestTimeout
         }
         let reply = try await self.request(timeout: timeout) { .hostConfig(id: $0, request: request) }

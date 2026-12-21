@@ -77,6 +77,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let forgeBrowse = Capability("issuesAndPRs.browse.v1")
     public static let goalExperiment = Capability("experiments.goals.v1")
     public static let hooks = Capability("hooks.v1")
+    public static let worktreeStorage = Capability("worktreeStorage.v1")
     public static let hostConfig = Capability("hostConfig.v1")
     public static let hostDrain = Capability("host.drain.v1")
     public static let hostExtensions = Capability("hostExtensions.v1")

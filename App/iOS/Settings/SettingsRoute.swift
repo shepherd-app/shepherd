@@ -15,6 +15,7 @@ struct SettingsDestination: View {
         case .models: ModelsScreen()
         case .agents: AgentsScreen()
         case .worktrees: WorktreesScreen()
+        case .worktreeStorage: WorktreeStorageScreen()
         case .apps: AppsScreen()
         case .app(let host, let id): AppScreen(hostID: host, rowID: id)
         case .tools: ToolsScreen()

@@ -468,6 +468,7 @@ enum RemoteSamples {
         .closeOnMerge(true), .closeOnMerge(false),
     ]
     static let configRequests: [RemoteHostConfigRequest] = [
+        .worktreeStorage(confirmation: nil), .worktreeStorage(confirmation: UUID()),
         .mcpEntry(name: "github"),
         .mcpSave(json: #"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#, secrets: ["LINEAR_TOKEN": "lin_123"], replacing: nil),
         .mcpSave(json: #"{"mcpServers":{"pg":{"command":"uvx"}}}"#, secrets: [:], replacing: "postgres"),
@@ -490,6 +491,8 @@ enum RemoteSamples {
         .extensionAddGit(url: "https://github.com/acme/pi-login"),
     ]
     static let configResults: [RemoteHostConfigResult] = [
+        .worktreeStorage([.init(repository: "Atlas", path: "/fixture/linked", branch: "topic", ownership: "External",
+                                status: "Inactive", bytes: 512, actions: [.init(id: UUID(), output: nil, bytes: 512)])]),
         .mcp(mcpInventory), .mcpEntry(json: #"{"mcpServers":{"github":{"url":"https://x"}}}"#),
         .subagents([HostSubagentProfile(file: "reviewer.md", name: "reviewer", isDefault: true, fingerprint: "ab12")]),
         .subagent(HostSubagentProfileText(file: "reviewer.md", text: "Review.\n", fingerprint: "ab12")),
@@ -1709,7 +1712,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.harnessAccountsCapability,
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
-            RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
+            RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
             RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
             RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
@@ -1783,6 +1786,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.hostSettingsCloseOnMergeCapability == "hostSettings.closeOnMerge.v1")
         #expect(RemoteProtocol.hostSettingsBackgroundServiceCapability == "hostSettings.backgroundService.v1")
         #expect(RemoteProtocol.hostConfigCapability == "hostConfig.v1")
+        #expect(RemoteProtocol.worktreeStorageCapability == "worktreeStorage.v1")
         #expect(RemoteProtocol.hostExtensionsCapability == "hostExtensions.v1")
         #expect(RemoteProtocol.designToolExperimentCapability == "experiments.designTool.v1")
         #expect(RemoteProtocol.computerUseExperimentCapability == "experiments.computerUse.v1")

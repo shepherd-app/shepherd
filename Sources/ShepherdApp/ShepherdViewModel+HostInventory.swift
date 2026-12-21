@@ -33,9 +33,9 @@ struct HostStores {
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
-        server.onRemoteHostConfig = { request, completion in
+        server.onRemoteHostConfig = { [weak server] request, completion in
             Task { @MainActor in
-                do { completion(.success(try await hostConfig(request))) }
+                do { completion(.success(try await hostConfig(request, server: server))) }
                 catch let error as RemoteCreateAgentError { completion(.failure(error)) }
                 catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }

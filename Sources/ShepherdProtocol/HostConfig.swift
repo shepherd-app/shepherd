@@ -13,6 +13,7 @@ public enum HarnessAccountAction: Codable, Hashable, Sendable {
 
 /// What a client changes on a host (`RemoteRequest.hostConfig`, `RemoteProtocol.hostConfigCapability`).
 public enum RemoteHostConfigRequest: Codable, Hashable, Sendable {
+    case worktreeStorage(confirmation: UUID?)
     /// One server's entry as `{"mcpServers": {name: …}}` JSON for editing: Keychain secrets stay
     /// `${keychain:…}` references. Answers `.mcpEntry`.
     case mcpEntry(name: String)
@@ -178,6 +179,7 @@ public struct HostSignInProgress: Codable, Hashable, Sendable {
 
 /// A host's answer: the shape the request names, as it is afterwards.
 public enum RemoteHostConfigResult: Codable, Hashable, Sendable {
+    case worktreeStorage([WorktreeStorageRow])
     case mcp(HostMCPInventory)
     case mcpEntry(json: String)
     case subagents([HostSubagentProfile])

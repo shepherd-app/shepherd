@@ -290,6 +290,7 @@ extension SessionServer {
     @discardableResult
     public func serveAgentQueries(_ hosting: WorktreeHosting) -> WorktreeQueries {
         let queries = WorktreeQueries(server: self)
+        storageQueries = queries
         queries.hosting = hosting
         verifyCheckoutAvailable = { [weak queries] in try queries?.verifyCheckoutAvailable($0) }
         let children = HostedChildren()

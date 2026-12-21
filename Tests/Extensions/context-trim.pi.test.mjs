@@ -530,6 +530,44 @@ test("a restarted pi sends what the first one sent, markers and all, and makes n
   assert.equal(sessionEntries(second).filter((e) => e.type === "custom" && e.customType === ENTRY).length, batches.length, "the session already said where it stopped: no new batch");
 });
 
+for (const automatic of [false, true]) {
+  test(`switching from 1M to 272k compacts oversized history (${automatic ? "automatic" : "manual"})`, async t => {
+    const summaries = [];
+    const thread = await lone(t, {
+      contextWindow: 1_048_576, switchWindow: 272_000,
+      settings: { compaction: { enabled: automatic } },
+      usage: entry => ({ input: entry.body.model === "fixture-small" ? 100 : 987_000, output: 10 }),
+      onRequest: entry => {
+        const input = JSON.stringify(entry.body.input);
+        if (!input.includes("<conversation>") && !input.includes("# Conversation")) {
+          if (entry.body.model === "fixture-small" && input.length > 544000) return { status: 400, text: "maximum context length exceeded" };
+          return { outputText: "ready" };
+        }
+        summaries.push(entry.body);
+        return { outputText: `Saved plan ${summaries.length}` };
+      },
+    });
+    await thread.turn("Original plan " + "design detail ".repeat(80000));
+    await thread.turn("Latest decision");
+    const switched = await thread.request({ type: "set_model", provider: "openai", modelId: "fixture-small" });
+    assert.equal(switched.success, true, switched.error);
+    if (!automatic) {
+      const result = await thread.request({ type: "compact" });
+      assert.equal(result.success, true, result.error);
+    }
+    await thread.turn("continue");
+    assert.ok(summaries.length > 1);
+    assert.ok(summaries.every(body => body.model === "fixture-small" && JSON.stringify(body.input).length < 544000));
+    assert.ok(JSON.stringify(summaries[1].input).includes("Saved plan 1"));
+    const entries = sessionEntries(thread);
+    const checkpoints = entries.filter(e => e.type === "compaction");
+    assert.equal(checkpoints.length, 1);
+    assert.ok(JSON.stringify(entries.find(e => e.id === checkpoints[0].firstKeptEntryId)).includes("Latest decision"));
+    assert.ok(JSON.stringify(entries).includes("Original plan"));
+    assert.equal(entries.filter(e => e.message?.role === "assistant").at(-1).message.content[0].text, "ready");
+  });
+}
+
 test("compaction does not resurrect cleared design HTML, including a split-turn prefix", { timeout: 120000 }, async (t) => {
   for (const [trim, automatic] of [[false, false], [true, false], [true, true]]) {
     const summaries = [];
@@ -577,9 +615,15 @@ test("compaction does not resurrect cleared design HTML, including a split-turn 
     const compacted = automatic
       ? { success: thread.events.some(e => e.type === "compaction_end" && e.reason === "threshold" && e.result) }
       : await thread.request({ type: "compact" });
-    assert.equal(compacted.success, trim, JSON.stringify(compacted));
+    assert.equal(compacted.success, true, JSON.stringify(compacted));
     if (!trim) {
-      assert.match(compacted.error, /prompt is too long/);
+      // The untrimmed control still trips the provider limit, but compaction now
+      // retries smaller chunks instead of failing the entire command.
+      assert.ok(summaries.some(s => s.length > 32_000 && s.includes("old design revision")));
+      const accepted = summaries.filter(s => s.length <= 32_000);
+      assert.ok(accepted.length > 2);
+      assert.ok(accepted.some(s => s.includes("Keep the blue header")));
+      assert.ok(accepted.some(s => s.includes("Keep working navigation")));
       continue;
     }
     assert.equal(summaries.length, 2, "history and the split-turn prefix are both summarized");

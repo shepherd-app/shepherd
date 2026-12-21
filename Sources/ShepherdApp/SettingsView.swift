@@ -238,7 +238,7 @@ struct SettingsView: View {
         case .piSlashCommands: SlashCommandsSettings(model: vm.slashCommands, settings: vm.settings)
         case .hooks: HooksSettings(model: vm.hooks, harnesses: vm.settings.harnessRows)
         case .projects: ProjectsSettings(vm: vm, model: vm.projects)
-        case .worktrees: WorktreeSettings()
+        case .worktrees: WorktreeSettings(client: vm.localHost?.settingsClient)
         case .apps: AppsSettings(vm: vm, model: vm.apps)
         case .fleet:
             FleetSettings(model: vm.fleet, serviceKeepsRunning: vm.backgroundServiceStatus?.keepsAgentsRunning,
@@ -535,7 +535,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Shepherd's pi", "Models"]
         case .models: ["Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Profiles"]
-        case .worktrees: ["Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
+        case .worktrees: ["Worktree storage", "Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
         case .subagents: ["New profile", "Restore defaults", "Folder"]
         case .projects: ["Add space", "Instructions", "Skills", "Prompt templates", "MCP servers", "Subagent profiles",
                          "Harness settings", "Extensions"]
@@ -595,7 +595,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Threads can start threads": ["sub-threads", "subthreads", "agent_spawn", "spawn", "nested", "depth"],
                        "Where they work": ["sub-threads", "worktree", "checkout", "branch", "agent_spawn"],
                        "Profiles": ["subagent", "children", "helpers", "agents", "scout", "reviewer", "planner", "worker"]]
-        case .worktrees: ["Branch from": ["git", "origin", "base branch"], "Fetch first": ["fetch", "remote"],
+        case .worktrees: ["Worktree storage": ["disk", "cleanup", "cache", "build output"],
+                          "Branch from": ["git", "origin", "base branch"], "Fetch first": ["fetch", "remote"],
                           "Draft commit messages": ["pr description", "commit"],
                           "Close the thread when its PR merges": ["merged", "auto-close", "delete branch", "github", "pull request"],
                           "Worktree": ["deleting", "keep", "remove", "ask", "delete"]]

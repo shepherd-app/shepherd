@@ -169,7 +169,7 @@ public final class ClientHostConfig {
                 if case .harnessAccount(_, let provider, .signIn) = request { kestrelLoginProvider[host.id] = provider }
                 if loginPage[host.id] == .kestrel, value.phase == .done { kestrelRead[host.id] = nil }
                 signIns[host.id] = value
-            case .mcpEntry, .subagent: break
+            case .worktreeStorage, .mcpEntry, .subagent: break
             }
             if case .extensions = result {
                 // A provider extension was added, switched or removed: the host lists its providers afresh.
