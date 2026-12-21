@@ -188,6 +188,10 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The host's answer to one `tool_request`. Words alone go as a string, which every harness reads; with a picture
     /// the answer goes as blocks (`{"type":"text","text"}`, `{"type":"image","data","mimeType"}`).
     case toolResponse(id: String, content: [RPCToolResponseBlock], isError: Bool)
+    /// A harness that serves it (Kestrel): while `enabled`, a run holds before its next model request at a boundary any
+    /// harness can continue from and says so (`RPCEvent.boundaryHeld`); off lets it go on. How a thread changes harness
+    /// mid-run. pi holds through its status extension instead (`parkForUpdate`).
+    case holdAtBoundary(enabled: Bool)
 
     /// The wire `type` field.
     public var type: String {
@@ -216,11 +220,12 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .compact: return "compact"
         case .registerTools: return "register_tools"
         case .toolResponse: return "tool_response"
+        case .holdAtBoundary: return "hold_at_boundary"
         }
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, enabled
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -279,6 +284,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(operationID.uuidString, forKey: .operationID)
         case .getRecoveryOperation(let operationID):
             try c.encode(operationID.uuidString, forKey: .operationID)
+        case .holdAtBoundary(let enabled):
+            try c.encode(enabled, forKey: .enabled)
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }
@@ -930,6 +937,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// The harness no longer waits for that call's answer (the run was stopped, or it timed out): `reason` is
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
+    /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
+    case boundaryHeld
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1047,6 +1056,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))
+        case "boundary_held":
+            self = .boundaryHeld
         default:
             self = .unknown(type: type)
         }

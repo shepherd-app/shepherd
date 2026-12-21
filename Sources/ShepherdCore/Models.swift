@@ -152,8 +152,9 @@ public enum SessionRuntime: String, Codable, Hashable, Sendable {
     case rpc
 }
 
-/// The agent harness a thread runs on, by its id. A thread keeps the one it started on: each saves the conversation in
-/// its own format. Open, so a thread on a harness this build does not have keeps its id (and says so when started).
+/// The agent harness a thread runs on, by its id. Each saves the conversation in its own format; a thread moves between
+/// them, its conversation carried across, when a model on another harness is picked for it (`SessionServer+HarnessSwitch`).
+/// Open, so a thread on a harness this build does not have keeps its id (and says so when started).
 public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public var rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -292,7 +293,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// The named group the person or an agent put this thread in (Settings ▸ Experiments ▸ Thread groups). Threads on different
     /// Macs share a group by its id, so every device that lists them draws one group. Persisted, written only when set.
     public var group: ThreadGroup? = nil
-    /// The harness this thread runs on, set when it is created and never changed: nil is pi. Persisted, written only when set.
+    /// The harness this thread runs on now: set when it is created, and when a model on another harness is picked for it
+    /// (the thread moves there, `SessionServer+HarnessSwitch`). nil is pi. Persisted, written only when set, and sent to every
+    /// client with the rest of the state.
     public var engine: AgentEngine? = nil
 
     /// Whether pi runs this thread: Shepherd's extensions report its status and name it. Any other harness has neither.

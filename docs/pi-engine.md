@@ -215,7 +215,7 @@ run the bundle staging rebuilt from the patched modules ([The bundled entry](#th
 host-authorized restart continuation. Both SDK variants continue the existing session without
 synthetic user/custom messages; a durable accepted receipt precedes any provider call. Incomplete
 or unhandled failed tool evidence and unknown accepted operations since the latest explicit user
-input refuse continuation. Old receipts remain unknown after new input; they are never replayed.
+input refuse continuation; a Shepherd hook's own row (`shepherd.hook`) after the boundary does not. Old receipts remain unknown after new input; they are never replayed.
 This does not relax manual Continue's failed-turn executable seal.
 
 Native children launch `dist/bundle/cli.js` too, and SDK-only sign-in and

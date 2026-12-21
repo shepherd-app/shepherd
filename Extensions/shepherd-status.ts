@@ -18,11 +18,13 @@ export const RETRY_COMMAND = "shepherd-retry";
 // Whether the engine's restart recovery (`restartRecoveryState`) would continue a session whose branch ends here, so a host
 // draining for an update may hold pi at this point (`parkForUpdate`). It mirrors the engine's own checks: the turn is unfinished,
 // every tool call has its result, the latest batch has no failure (a failure there reads like an interrupted call), and no
-// summary or extension message ends the branch. Anything else is not offered, and the agent carries on to its next boundary.
+// summary or extension message ends the branch (a hook's own row, `shepherd.hook`, doesn't count). Anything else is not offered,
+// and the agent carries on to its next boundary.
 export function resumableAfterRestart(branch: readonly any[]): boolean {
   const messages: any[] = [];
   for (const entry of branch ?? []) {
     if (entry?.type === "message") { if (entry.message?.role !== "system") messages.push(entry.message); }
+    else if (entry?.type === "custom_message" && entry.customType === "shepherd.hook") continue;
     else if (["custom_message", "compaction", "branch_summary"].includes(entry?.type)) messages.push({ role: entry.type });
   }
   const last = messages.at(-1);

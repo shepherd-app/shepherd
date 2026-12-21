@@ -1,0 +1,259 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+@testable import ShepherdSessions
+import ShepherdTestSupport
+
+/// A thread changing harness, run for real: a model on another harness picked for it (`setModel` with the harness's
+/// lead) moves its conversation there, idle or mid-turn, and back. Kestrel is the built test engine against the scripted
+/// provider (`KestrelHost`); these need no pi.
+@Suite("A thread changing harness", .integrationTimeLimit,
+       .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
+struct HarnessSwitchTests {
+    /// This test host has no pi engine, so pi can't start: the thread stays on Kestrel, as it was, and says why.
+    @Test func aThreadWhoseNewHarnessCannotStartStaysWhereItWasAndSaysWhy() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.server.setHarnesses(["kestrel": true])
+        let thread = try await kestrel.startThread()
+        _ = try await thread.send("hello", from: try await thread.ready())
+        let before = try await thread.settled("the reply") { $0.messages.last?.blocks.last?.text == "ok" }
+
+        let result = try await thread.request(.setModel(expectedSessionID: before.piSessionID, generation: before.generation,
+                                                        operationID: UUID(), model: "pi:fixture/fixture"))
+        #expect(result.failureCode == "harness_failed", "\(result)")
+        #expect(kestrel.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel, "the thread stays on Kestrel")
+        let after = try await HandOff.snapshot(thread, "the thread back on Kestrel, saying why") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text.contains("Couldn't switch this thread to Pi") == true }
+        }
+        #expect(after.messages.filter { $0.role == "user" || $0.role == "assistant" }.count == 2, "nothing was lost")
+        #expect(!after.messages.contains { $0.blocks.first?.text.hasPrefix("Switched to") == true })
+
+        _ = try await thread.send("hello again", from: after)
+        let next = try await thread.settled("the next reply on Kestrel") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.blocks.last?.text == "ok" }
+        #expect(next.model == "fixture/fixture")
+    }
+
+    /// A thread resumed on Kestrel from a conversation pi had (one picked from pi's sessions, or moved here) takes it along.
+    @Test func aKestrelThreadStartedOnPisConversationTakesItAlong() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let root = kestrel.host.server.pi.sessionsRoot, cwd = kestrel.project.path
+        #expect(PiSessionFile.seedIfMissing(sessionID: "pi-conversation", cwd: cwd, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: "pi-conversation", cwd: cwd, sessionsRoot: root))
+        let lines = [#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"what did we decide?","timestamp":1767225601000}}"#,
+                     #"{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"to ship on Friday"}],"timestamp":1767225602000}}"#]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+        try handle.close()
+        var config = kestrel.config()
+        config.piSessionID = "pi-conversation"
+        let thread = try kestrel.thread(try await kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard))
+        let ready = try await thread.snapshot("pi's conversation on Kestrel") { $0.messages.count >= 2 }
+        #expect(ready.messages.map(\.role) == ["user", "assistant"])
+        #expect(ready.messages.last?.blocks.last?.text == "to ship on Friday")
+        _ = try await thread.send("and then?", from: ready)
+        let next = try await thread.settled("Kestrel's reply") { $0.messages.count == 4 }
+        #expect(next.messages.last?.blocks.last?.text == "ok")
+    }
+
+    /// A bare id on a Kestrel thread is one of Kestrel's models, as every client has always sent it: it changes the model
+    /// in place, and a pick on the thread's own harness moves nothing.
+    @Test func aBareModelStaysOnTheThreadsHarness() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        kestrel.host.server.setHarnesses(["kestrel": true])
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.ready()
+        let result = try await thread.request(.setModel(expectedSessionID: ready.piSessionID, generation: ready.generation,
+                                                        operationID: UUID(), model: "kestrel:fixture/other"))
+        #expect(result.failureCode == nil, "\(result)")
+        _ = try await thread.snapshot("the model changed in place") { $0.model == "fixture/other" && $0.generation == ready.generation }
+        #expect(kestrel.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel)
+    }
+}
+
+/// The same with pi for real: the staged engine Shepherd ships, against the same scripted provider. Opt-in like
+/// `EngineThreadTests`:
+///
+///     SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests HarnessSwitchEngineTests
+@Suite("A thread changing harness, with pi", .integrationTimeLimit,
+       .enabled(if: EngineSmoke.engine != nil && StagedPiEngine.found != nil, "set SHEPHERD_ENGINE_SMOKE to a staged engine"))
+struct HarnessSwitchEngineTests {
+    @Test func anIdlePiThreadMovesToKestrelWithItsWholeConversation() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: "fixture/fixture")
+        _ = try await thread.send("hello", from: try await thread.ready())
+        let onPi = try await thread.settled("pi's reply") { $0.messages.last?.blocks.last?.text == "ok" }
+
+        let result = try await thread.request(.setModel(expectedSessionID: onPi.piSessionID, generation: onPi.generation,
+                                                        operationID: UUID(), model: "kestrel:fixture/fixture"))
+        #expect(result.failureCode == nil, "\(result)")
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel, "every client sees the new harness")
+        let onKestrel = try await HandOff.snapshot(thread, "the thread on Kestrel") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
+        #expect(onKestrel.piSessionID == onPi.piSessionID, "one conversation")
+        #expect(HandOff.roles(onKestrel) == ["user", "assistant", "switch"], "\(HandOff.roles(onKestrel))")
+        #expect(onKestrel.messages.last?.blocks.first?.text == "Switched to Kestrel · fixture/fixture")
+
+        _ = try await thread.send("hello again", from: onKestrel)
+        let next = try await thread.settled("Kestrel's reply") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.role == "assistant" }
+        #expect(HandOff.roles(next) == ["user", "assistant", "switch", "user", "assistant"], "\(HandOff.roles(next))")
+        #expect(try HandOff.kestrelContext(host, thread).count == 4, "Kestrel's model is given the whole conversation")
+    }
+
+    /// Kestrel to pi and back, idle: each harness keeps its own session, and gains only what was said on the other.
+    @Test func aThreadGoesToPiAndBackWithoutLosingOrRepeatingAnything() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread()
+        _ = try await thread.send("hello", from: try await thread.ready())
+        var s = try await thread.settled("Kestrel's reply") { $0.messages.last?.blocks.last?.text == "ok" }
+
+        #expect(try await HandOff.pick("pi:fixture/fixture", thread, s).failureCode == nil)
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "pi again, as older clients read it")
+        s = try await HandOff.snapshot(thread, "the thread on pi") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
+        _ = try await thread.send("on pi", from: s)
+        s = try await thread.settled("pi's reply") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.role == "assistant" }
+
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, s).failureCode == nil)
+        s = try await HandOff.snapshot(thread, "the thread back on Kestrel") { $0.messages.filter(HandOff.isSwitch).count == 2 && !$0.running }
+        _ = try await thread.send("back", from: s)
+        s = try await thread.settled("Kestrel's next reply") { $0.messages.filter { $0.role == "user" }.count == 3 && $0.messages.last?.role == "assistant" }
+        #expect(HandOff.roles(s) == ["user", "assistant", "switch", "user", "assistant", "switch", "user", "assistant"], "\(HandOff.roles(s))")
+        #expect(s.messages.filter(HandOff.isSwitch).map { $0.blocks.first?.text } == ["Switched to Pi · fixture/fixture", "Switched to Kestrel · fixture/fixture"])
+        #expect(try HandOff.kestrelContext(host, thread).count == 6, "Kestrel kept its own and took only what was said on pi")
+    }
+
+    /// Kestrel runs a slow tool; the person moves the thread to pi meanwhile. The tool finishes, Kestrel holds, pi gets the
+    /// conversation with that result and finishes the same turn: no new message, the result not run again.
+    @Test func aRunMovesFromKestrelToPiAfterTheToolInFlight() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread()
+        _ = try await thread.send(#"call shell {"command":"sleep 2; echo handed-over"}"#, from: try await thread.ready())
+        let running = try await thread.snapshot("the tool running") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("pi:fixture/fixture", thread, running).failureCode == nil, "taken at once; it moves at the next boundary")
+        let done = try await HandOff.snapshot(thread, "pi finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.role == "assistant" && s.messages.contains(where: HandOff.isSwitch)
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil)
+        #expect(done.messages.filter { $0.role == "user" }.count == 1, "the same turn, with nothing said in the user's name")
+        #expect(HandOff.roles(done) == ["user", "assistant", "toolResult", "switch", "assistant"], "one continuous turn with a quiet line: \(HandOff.roles(done))")
+        #expect(done.messages.last?.blocks.last?.text.contains("handed-over") == true, "pi read the tool's result: \(done.messages.map { $0.blocks.map(\.text) })")
+        #expect(done.messages.filter { $0.role == "toolResult" }.count == 1, "the call ran once")
+    }
+
+    /// pi runs a series of tool calls; the person moves the thread to Kestrel meanwhile. pi holds at its next boundary,
+    /// Kestrel takes the conversation and continues the same turn to its end.
+    @Test func aRunMovesFromPiToKestrelAtItsNextBoundary() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: "fixture/fixture")
+        _ = try await thread.send("work 3", from: try await thread.ready())
+        let running = try await thread.snapshot("the first call running") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        let done = try await HandOff.snapshot(thread, "Kestrel finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.blocks.last?.text == "worked" && s.messages.contains(where: HandOff.isSwitch)
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel)
+        #expect(done.messages.filter { $0.role == "user" }.count == 1, "the same turn")
+        let rows = HandOff.roles(done)
+        let switchAt = try #require(rows.firstIndex(of: "switch"))
+        #expect(rows[switchAt - 1] == "toolResult" && rows[switchAt + 1] == "assistant",
+                "it moved after a call's result, before the next request: \(rows)")
+    }
+
+    /// The person moves a running pi thread to a Kestrel that can't start: the turn continues on pi, nothing lost, and the
+    /// thread says why.
+    @Test func aRunWhoseNewHarnessCannotStartGoesOnWhereItWas() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        var broken = host.engine
+        broken.command = ["/nonexistent/kestrel"]
+        host.host.server.harnesses[.kestrel] = KestrelHarness(broken)
+        let thread = try await host.startThread(model: "fixture/fixture")
+        _ = try await thread.send("work 2", from: try await thread.ready())
+        let running = try await thread.snapshot("the first call running") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        let done = try await HandOff.snapshot(thread, "pi finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.blocks.last?.text == "worked"
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "still pi")
+        #expect(done.messages.filter { $0.role == "user" }.count == 1)
+        #expect(!done.messages.contains(where: HandOff.isSwitch))
+        #expect((done.messages + done.provisional).contains { $0.blocks.first?.text.contains("Couldn't switch this thread to Kestrel") == true })
+    }
+}
+
+enum HandOff {
+    /// A switch's quiet line.
+    static func isSwitch(_ message: NativeThreadMessage) -> Bool { message.entryID.hasPrefix("h:") }
+
+    /// The conversation's rows: its messages, with a switch named as one.
+    static func roles(_ snapshot: NativeThreadSnapshot) -> [String] {
+        // Notices and the hooks' rows (`shepherd-hooks.ts`) are the host's and the extensions' own lines, not the conversation.
+        snapshot.messages.filter { !$0.entryID.hasPrefix("n:") && ($0.role != "custom" || isSwitch($0)) }.map { isSwitch($0) ? "switch" : $0.role }
+    }
+
+    static func pick(_ model: String, _ thread: KestrelThread, _ s: NativeThreadSnapshot) async throws -> NativeThreadResult {
+        try await thread.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(), model: model))
+    }
+
+    /// The first snapshot `condition` holds for, while the thread may be between engines (no snapshot to read).
+    static func snapshot(_ thread: KestrelThread, _ what: String, timeout: Duration = .seconds(60),
+                         where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {
+        var match: NativeThreadSnapshot?
+        var last: NativeThreadSnapshot?
+        do {
+            try await eventually(what, timeout: timeout, poll: .milliseconds(50)) {
+                guard let value = (try? await thread.request(.snapshot()))?.snapshotValue else { return false }
+                last = value
+                guard condition(value) else { return false }
+                match = value
+                return true
+            }
+        } catch {
+            let rows: [NativeThreadMessage] = (last?.messages ?? []) + (last?.provisional ?? [])
+            let texts = rows.map { "\($0.role)[\($0.status ?? "-")]: \($0.blocks.map(\.text).joined(separator: " | "))" }
+            Issue.record(Comment(rawValue: "last seen: running \(last?.running ?? false), queue \(String(describing: last?.queue)), \(texts)"))
+            throw error
+        }
+        return try #require(match)
+    }
+
+    /// The model's context Kestrel keeps for the thread.
+    static func kestrelContext(_ host: KestrelHost, _ thread: KestrelThread) throws -> [[String: Any]] {
+        let agent = try #require(host.host.server.state.agents.first { $0.id == thread.agent.id })
+        let file = host.engine.sessionFile(sessionID: agent.effectivePiSessionID, cwd: host.project.path)
+        var context: [[String: Any]] = []
+        for line in try Data(contentsOf: file).split(separator: 10).dropFirst() {
+            let record = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+            if let messages = (record["messages"] as? [String: Any])?["_0"] as? [[String: Any]] { context += messages }
+            if let checkpoint = (record["checkpoint"] as? [String: Any])?["_0"] as? [[String: Any]] { context = checkpoint }
+        }
+        return context
+    }
+
+    /// A Kestrel host whose pi is the staged engine, with the scripted provider as pi's "fixture" provider.
+    static func hostWithPi() async throws -> KestrelHost {
+        let engine = try #require(EngineSmoke.engine)
+        let host = try await KestrelHost.launch(pi: PiSetup(engine: .bundled(engine),
+                                                            home: try makeScratchDirectory("switch-pi").appendingPathComponent("pi")))
+        let home = host.host.server.pi.files
+        try home.install()
+        let url = try #require(host.engine.environment["HARNESS_BASE_URL"])
+        try """
+            {"providers":{"fixture":{"baseUrl":"\(url)","api":"openai-completions","apiKey":"fixture-key",\
+            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
+            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+        host.host.server.setHarnesses(["kestrel": true])
+        return host
+    }
+}

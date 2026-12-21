@@ -1203,6 +1203,19 @@ public final class SessionServer: @unchecked Sendable {
     /// exists), until another session is bound to their pane: their thread answers with why,
     /// instead of pi.
     private var keptStarts: [SessionID: KeptStart] = [:]
+    /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
+    var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// Server queue: a hand-off's answer by its operation, so the same request asked again answers the same.
+    var harnessSwitchResults: [(id: UUID, result: NativeThreadResult)] = []
+    /// Server queue: agents a hand-off is restoring on their new harness: the person asked for it, so their turn and queue
+    /// continue there whatever kind of thread they are (`allowsAgentRecovery`).
+    var handingOff = Set<AgentID>()
+    /// Main actor: agents whose harness changes now; only the hand-off starts their engine (`respawnAgent`).
+    @MainActor var switchingHarness = Set<AgentID>()
+    /// Main actor: another harness's conversation for an agent's next start (`AgentHarnessLaunch.seedHistory`).
+    @MainActor var pendingSeeds: [AgentID: URL] = [:]
+    /// Main actor: what the host starts threads with (`serveThreads`), for the engine a hand-off starts.
+    @MainActor var harnessSwitchHosting: ThreadHosting?
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
     /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
     private var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
@@ -3235,6 +3248,8 @@ public final class SessionServer: @unchecked Sendable {
             completion(.failure(code: "thread_moving", message: "This thread is moving to another space. Try again when it finishes."))
             return
         }
+        // A model on another harness moves the thread there (`SessionServer+HarnessSwitch`).
+        guard let request = routeHarnessChange(request, agent: agent, reply: { completion(.result($0)) }) else { return }
         if queuePausedExecutionAnswer(agentID: agentID, request: request, completion: { completion(.result($0)) }) { return }
         if queuePausedProjectAnswer(agentID: agentID, request: request, completion: { completion(.result($0)) }) { return }
         // Stop on the coordinator ends its current turn only; the Project keeps running (only Pause pauses it).
@@ -6730,6 +6745,8 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .parkForUpdate(let id, let agentID, let piSessionID):
             unpark(agentID)
+            // A thread moving to another harness holds here until the other one has it (`SessionServer+HarnessSwitch`).
+            if holdForHarnessSwitch(agentID, piSessionID: piSessionID, park: (client.fd, id)) { break }
             guard parksForUpdate(agentID, piSessionID: piSessionID), drainHeldOpen(asking: agentID) == nil else {
                 reply(.ok(id: id), to: client)
                 return
@@ -6754,7 +6771,10 @@ public final class SessionServer: @unchecked Sendable {
             // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
             changes.noteChildren(agentID: agentID, runs: children)
             rpcThread(forAgent: agentID)?.setSubagents(children)
-            if wasActive, !active(children) { noteChildrenSettled(agentID) }
+            if wasActive, !active(children) {
+                noteChildrenSettled(agentID)
+                harnessChildrenSettled(agentID)
+            }
             let touchedFiles = CheckoutMonitor.childrenTouchedFiles(from: before, to: children)
             hopToMain { [weak self] in
                 self?.onAgentChildren?(agentID, children)
@@ -11438,6 +11458,11 @@ public final class SessionServer: @unchecked Sendable {
                 server.scheduleAutomationCleanup(agentID: agentID)
                 server.pushIfSettled(agentID: agentID, thread: thread)
                 if server.continueOnSwitchedAccount.remove(agentID) != nil { server.continueSwitchedTurn(agentID, thread: thread) }
+                server.harnessTurnSettled(agentID: agentID, thread: thread)
+            }
+            thread.onBoundaryHeld = { [weak serverWeak, weak thread] in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                server.harnessBoundaryHeld(agentID: agentID, thread: thread)
             }
             // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
             // one started empty wears its first message until it is renamed (`AgentHarness`).
@@ -12200,7 +12225,60 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func allowsAgentRecovery(_ id: AgentID, thread: RPCThreadState) -> Bool {
-        thread.goal == nil && allowsAgentRecovery(id)
+        handingOff.contains(id) || (thread.goal == nil && allowsAgentRecovery(id))
+    }
+
+    // MARK: - Harness switching (`SessionServer+HarnessSwitch`)
+
+    /// Server queue: asks the agent's pi to hold at its next clean boundary, as a draining host does: its status extension
+    /// offers each one from now on (`parkForUpdate`). False when it has no status connection to ask.
+    func askPiToHoldAtBoundary(_ agentID: AgentID) -> Bool {
+        guard let client = clients.values.first(where: { $0.statusAgentID == agentID }) else { return false }
+        reply(.drainingForUpdate, to: client)
+        return true
+    }
+
+    /// Server queue: lets a pi held at a boundary go on (its park answered).
+    func releaseHandOffPark(_ park: (fd: Int32, id: Int)?) {
+        guard let park, let client = clients[park.fd] else { return }
+        reply(.ok(id: park.id), to: client)
+    }
+
+    /// Server queue: the RPC session and thread bound to `sessionID`.
+    func rpcSession(_ sessionID: SessionID) -> (session: RPCSession, thread: RPCThreadState)? {
+        guard case .rpc(let session, let thread)? = sessions[sessionID] else { return nil }
+        return (session, thread)
+    }
+
+    /// Server queue: stops a thread's engine for a hand-off, as a stop Shepherd asked for, keeping the recovery checkpoint the
+    /// hand-off saved (`stopKeepingAgent` clears it).
+    func stopForHandOff(_ sessionID: SessionID) {
+        guard case .rpc(let session, let thread)? = sessions[sessionID], session.isAlive else { return }
+        startRecords[sessionID]?.requestStop()
+        thread.pushRunArmed = false
+        ShepherdLog.info("rpc session \(sessionID) stopped to hand its thread to another harness")
+        session.kill()
+    }
+
+    /// Server queue: why the engine bound to `sessionID` stopped before it served, when it did: nil while it runs or when
+    /// Shepherd stopped it.
+    func startProblem(of sessionID: SessionID) -> NativeStartProblem? {
+        keptStarts[sessionID]?.problem
+    }
+
+    /// Server queue: the agent's saved recovery checkpoint, and writing one.
+    func handOffCheckpoint(for agentID: AgentID) -> AgentRecoveryStore.Checkpoint? {
+        try? agentRecovery.checkpoint(for: agentID)
+    }
+
+    func saveHandOffCheckpoint(_ checkpoint: AgentRecoveryStore.Checkpoint?, for agentID: AgentID) -> Bool {
+        do {
+            try agentRecovery.save(checkpoint, for: agentID, force: true)
+            return true
+        } catch {
+            ShepherdLog.warning("Could not save the hand-off's recovery checkpoint")
+            return false
+        }
     }
 
     /// StateStore's version covers extension/RPC session races and structural reordering.

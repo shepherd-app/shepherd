@@ -75,13 +75,14 @@ public enum AgentLaunch {
                                   project: Project? = nil, worktreeOwningSpace: String? = nil,
                                   suggestFiles: [InstructionFile] = [], modelOverride: String? = nil,
                                   inherited: SpaceInheritedDefaults? = nil,
+                                  socketPath: String = ShepherdPaths.socketURL().path,
                                   mcp: () throws -> MCPLaunch?) throws -> SessionCommand {
         try StatusExtension.command(
             home: pi.files,
             cwd: cwd,
             agentID: agent.id,
             piSessionID: agent.effectivePiSessionID,
-            socketPath: ShepherdPaths.socketURL().path,
+            socketPath: socketPath,
             extensionPath: try StatusExtension.installedPath(),
             panesExtensionPath: wantsPanes(for: agent, enabled: settings.panes) ? try PanesExtension.installedPath() : nil,
             shepherdSkillDirectory: wantsPanes(for: agent, enabled: settings.panes) ? try PanesExtension.installedSkillDirectory() : nil,

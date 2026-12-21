@@ -69,7 +69,13 @@ struct RPCWireTests {
          #"{"type":"tool_response","id":"hosttool_2","content":[{"type":"text","text":"the window"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false}"#),
         (.toolResponse(id: "hosttool_3", content: [.text("nope (no_such_terminal)")], isError: true), nil,
          #"{"type":"tool_response","id":"hosttool_3","content":"nope (no_such_terminal)","isError":true}"#),
+        (.holdAtBoundary(enabled: true), "hold", #"{"id":"hold","type":"hold_at_boundary","enabled":true}"#),
+        (.holdAtBoundary(enabled: false), nil, #"{"type":"hold_at_boundary","enabled":false}"#),
     ]
+
+    @Test func aHeldBoundaryDecodes() throws {
+        #expect(try Self.event(#"{"type":"boundary_held"}"#) == .boundaryHeld)
+    }
 
     @Test func aHostToolsRequestAndItsCancelDecode() throws {
         #expect(try Self.event(#"{"type":"tool_request","id":"hosttool_4","toolName":"terminal_list","arguments":{"all":true}}"#)

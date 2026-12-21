@@ -164,13 +164,33 @@ struct KestrelLaunchTests {
         #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
     }
 
-    @Test func onlyAFreshOrdinaryThreadRunsOnKestrel() {
+    @Test func anOrdinaryThreadRunsOnKestrelWithTheConversationItResumes() {
         let plain = NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/work", thinking: .off)
         #expect(KestrelLaunch.runs(plain))
+        // A conversation pi had goes with it (`AgentHarnessLaunch.seedHistory`).
+        var resumed = plain; resumed.piSessionID = "saved"
+        #expect(KestrelLaunch.runs(resumed))
         var design = plain; design.designID = DesignID()
         var automation = plain; automation.isAutomation = true
-        var resumed = plain; resumed.piSessionID = "saved"
         var sideChat = plain; sideChat.sideChatOf = AgentID()
-        for other in [design, automation, resumed, sideChat] { #expect(!KestrelLaunch.runs(other)) }
+        for other in [design, automation, sideChat] { #expect(!KestrelLaunch.runs(other)) }
+    }
+
+    @Test func aSeedIsTakenInBeforeKestrelServes() {
+        let line = KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s1",
+                                      model: KestrelLaunch.Model(provider: "anthropic", label: "anthropic", id: "claude"),
+                                      thinking: nil, instructionsFile: nil, seedHistory: URL(fileURLWithPath: "/support/harness-seeds/s1.json"))
+        #expect(line.script.contains("--seed-history '/support/harness-seeds/s1.json'"))
+        #expect(!KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s1",
+                                    model: KestrelLaunch.Model(provider: "anthropic", label: "anthropic", id: "claude"),
+                                    thinking: nil, instructionsFile: nil).script.contains("--seed-history"))
+    }
+
+    @Test func kestrelStartsAgainOnlyForAnotherProvider() {
+        let harness = KestrelHarness(engine)
+        #expect(!harness.relaunches(from: "anthropic/claude-sonnet", to: "anthropic/claude-opus"))
+        #expect(harness.relaunches(from: "anthropic/claude-sonnet", to: "openai-codex/gpt-6"))
+        #expect(!harness.relaunches(from: "anthropic/claude-sonnet", to: "github-copilot/x"), "one it can't run is refused, not started")
+        #expect(throws: KestrelLaunch.Unsupported.self) { try harness.check(model: "github-copilot/x") }
     }
 }

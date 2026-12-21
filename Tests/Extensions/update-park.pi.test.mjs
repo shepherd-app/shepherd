@@ -126,3 +126,20 @@ test("Stop releases a parked agent", { timeout: 60000 }, async (t) => {
     assert.equal(pi.provider.requests.length, 0);
   });
 });
+
+test("a hook's own row after a clean batch leaves it a boundary to hold at; another extension's message does not", async () => {
+  const pkg = process.env.PI_PACKAGE_DIR;
+  const { createRequire } = await import("node:module");
+  const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
+  const jiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js") } });
+  const { resumableAfterRestart } = await jiti.import(status);
+  const message = (m) => ({ type: "message", message: m });
+  const batch = [
+    message({ role: "user", content: "go" }),
+    message({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "bash" }] }),
+    message({ role: "toolResult", toolCallId: "c1", toolName: "bash", isError: false }),
+  ];
+  assert.equal(resumableAfterRestart(batch), true);
+  assert.equal(resumableAfterRestart([...batch, { type: "custom_message", customType: "shepherd.hook", content: "Hook ran" }]), true);
+  assert.equal(resumableAfterRestart([...batch, { type: "custom_message", customType: "other", content: "x" }]), false);
+});

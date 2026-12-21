@@ -87,12 +87,12 @@ public enum KestrelLaunch {
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
     }
 
-    /// Whether a new agent can run on Kestrel: a thread a person or another thread starts fresh. A design's agent, a
-    /// Project's coordinator, a side chat and an automation's run need tools only pi's extensions give them, and one
-    /// that resumes or was moved here continues a pi conversation.
+    /// Whether a new agent can run on Kestrel. A design's agent, a Project's coordinator, a side chat and an automation's
+    /// run need tools only pi's extensions give them. One that resumes a conversation pi had, or was moved here with one,
+    /// takes it with it (`AgentHarnessLaunch.seedHistory`).
     public static func runs(_ config: NewAgentConfig) -> Bool {
         config.designID == nil && config.coordinatorFor == nil && config.sideChatOf == nil && !config.isAutomation
-            && config.automationOrigin == nil && config.piSessionID == nil && config.movedFrom == nil
+            && config.automationOrigin == nil
     }
 
     /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
@@ -131,7 +131,7 @@ public enum KestrelLaunch {
     /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
                             instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
-                            serviceTier: ServiceTier = .standard, mcpServers: [String] = []) -> PiLaunch.Line {
+                            serviceTier: ServiceTier = .standard, mcpServers: [String] = [], seedHistory: URL? = nil) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -149,6 +149,8 @@ public enum KestrelLaunch {
         if engine.shepherdTools { script += " --host-tool-timeout \(hostToolTimeout)" }
         // Settings ▸ Tools ▸ MCP servers (`KestrelMCP`): each names its own timeout, and its values by variable only.
         for server in mcpServers { script += " --mcp \(PiLaunch.quoted(server))" }
+        // Another harness's conversation, taken in before Kestrel serves the session (only what is newer than its own).
+        if let seedHistory { script += " --seed-history \(PiLaunch.quoted(seedHistory.path))" }
         return PiLaunch.Line(script: script)
     }
 
@@ -172,7 +174,7 @@ public enum KestrelLaunch {
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
                                threadsStartThreads: Bool = false, toolEnvironment: [String: String] = [:],
-                               mcp: KestrelMCP.Servers = KestrelMCP.Servers()) throws -> SessionCommand {
+                               mcp: KestrelMCP.Servers = KestrelMCP.Servers(), seedHistory: URL? = nil) throws -> SessionCommand {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         let prompt = [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
@@ -191,7 +193,7 @@ public enum KestrelLaunch {
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
-                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments).argv,
+                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, seedHistory: seedHistory).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]

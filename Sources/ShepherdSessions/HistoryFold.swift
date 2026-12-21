@@ -130,9 +130,10 @@ extension RPCThreadState {
 
     // MARK: - Records
 
-    /// Whether `row` is one the host keeps beside pi's history: a question (`q:`) or a command's notice (`n:`).
+    /// Whether `row` is one the host keeps beside pi's history: a question (`q:`), a command's notice (`n:`) or a change of
+    /// harness (`h:`).
     static func isRecordRow(_ row: NativeThreadMessage) -> Bool {
-        row.entryID.hasPrefix("q:") || row.entryID.hasPrefix("n:")
+        row.entryID.hasPrefix("q:") || row.entryID.hasPrefix("n:") || row.entryID.hasPrefix("h:")
     }
 
     /// The records a whole read has dealt with: every record it was given. One that `interleave` left out (it ends before the

@@ -55,6 +55,7 @@ extension SessionServer {
     /// Serves threads and terminals from here on. Once per server, before clients connect.
     @MainActor
     public func serveThreads(_ hosting: ThreadHosting) {
+        harnessSwitchHosting = hosting
         onRemoteCreationOptions = { [weak self] spaceID, cwd, fetchFirst, completion in
             Task { @MainActor in
                 // An empty space is No space: the defaults alone, as no repository has a base.
