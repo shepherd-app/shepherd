@@ -278,7 +278,7 @@ final class ComposerState {
 final class ComposerStates {
     static let shared = ComposerStates()
     private var states: [AgentRef: ComposerState] = [:]
-    /// Each host's model catalog (`listModels`), asked once per connection.
+    /// Each host's model catalog, keyed by connection and invalidated by a harness change.
     private var models: [UUID: (session: UUID?, listing: ModelListing)] = [:]
     private var forgottenHosts: Set<UUID> = []
 
@@ -314,10 +314,10 @@ final class ComposerStates {
     /// The host's catalog for this connection, asked when not yet known; nil while the host is
     /// offline or when it cannot answer.
     func listing(for host: MobileHost) async -> ModelListing? {
-        if let cached = models(host: host.id, session: host.session) { return cached }
-        let session = host.session
+        let session = host.modelCatalogID
+        if let cached = models(host: host.id, session: session) { return cached }
         guard let client = host.connectedClient, let listing = try? await client.listModels() else { return nil }
-        guard host.session == session, host.connectedClient === client else { return nil }
+        guard host.modelCatalogID == session, host.connectedClient === client else { return nil }
         setModels(listing, host: host.id, session: session)
         return listing
     }

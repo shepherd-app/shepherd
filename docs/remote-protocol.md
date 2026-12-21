@@ -393,6 +393,8 @@
     each profile's fingerprint. With `harnessAccounts.v1`, `harnessAccounts(harness:)` reads
     the selected harness's providers and `hostConfig.harnessAccount` changes only its own sign-in or
     API key. A browser flow uses the existing sign-in progress and cancellation requests.
+    Clients listing `harnessAccounts.v1` also receive `settingsChanged(harnessAccounts)` when accounts or enabled harnesses
+    change. This contains no account details; reload the model catalog and any open account page for that host.
     The original `providers` and `provider…` operations still refer only to Pi.
   - `hostConfig` (`hostConfig.v1`, `RemoteHostConfigRequest`): changes what `hostInventory`
     reads, answered by the host through the stores Settings uses (`HostStores`). MCP: read one entry's

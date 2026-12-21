@@ -2459,7 +2459,7 @@ public final class SessionServer: @unchecked Sendable {
     /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
     /// so switching changes none that exist.
     public func setHarnesses(_ switched: [String: Bool]) {
-        harnessOffer.set(switched)
+        if harnessOffer.set(switched) { settingsChanged(.harnessAccounts) }
     }
 
     public func setThreadGroupsEnabled(_ enabled: Bool) {
@@ -6532,9 +6532,17 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Server queue: tells this Mac's app showing the host's threads as its own that a Settings
-    /// page's data changed here.
-    func pushSettingsChanged(_ page: RemoteSettingsPage) { sendToLocalApps(.settingsChanged(page: page)) }
+    /// Most pages are local. Phones and tablets also opt in to harness changes: the hint
+    /// carries no account data, and only a visible page needs to ask for it.
+    func pushSettingsChanged(_ page: RemoteSettingsPage) {
+        let reply = RemoteReply.settingsChanged(page: page)
+        sendToLocalApps(reply)
+        guard page == .harnessAccounts, offeredCapabilities.contains(RemoteProtocol.harnessAccountsCapability) else { return }
+        for client in clients.values where client.isRemote && !client.isLocal && client.authenticated && client.fleetPeerID == nil
+            && client.clientCapabilities.contains(RemoteProtocol.harnessAccountsCapability) {
+            send(reply, to: client)
+        }
+    }
 
     /// Any thread: `pushSettingsChanged` on the server queue.
     public func settingsChanged(_ page: RemoteSettingsPage) {

@@ -74,6 +74,7 @@ final class NewThreadModel {
     /// Each host's connection, so defaults that failed load again only on a new one.
     @ObservationIgnored private var sessions: [UUID: UUID] = [:]
     @ObservationIgnored private var defaultsSession: UUID?
+    @ObservationIgnored private var catalogs: [UUID: UUID] = [:]
     /// A repo just added, until the host's state push brings it.
     @ObservationIgnored private var pendingSpace: SpaceID?
     /// The host and repo `branches` were read for.
@@ -137,11 +138,19 @@ final class NewThreadModel {
             (hosts.hosts.map { host in
                 NewThreadHostInput(id: host.id, name: host.name, phase: host.phase, capabilities: host.capabilities, state: host.threadState,
                                    lastSeen: host.lastSeen)
-            }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }))
+            }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }),
+             Dictionary(hosts.hosts.compactMap { host in host.modelCatalogID.map { (host.id, $0) } }, uniquingKeysWith: { first, _ in first }))
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }
         }
         sessions = next.1
+        let previous = catalogs
+        catalogs = next.2
+        // A form parked while Settings signs in keeps its draft, model and thinking edits.
+        if let hostID, defaults.ready, catalogs[hostID] != previous[hostID], let client = hosts.host(hostID)?.connectedClient {
+            let requestID = defaults.requestID
+            Task { await loadCatalog(client, hostID: hostID, requestID: requestID) }
+        }
         guard next.0 != inputs else { return }
         inputs = next.0
         hostsChanged()
@@ -381,19 +390,23 @@ final class NewThreadModel {
                 guard defaults.requestID == requestID, self.hostID == hostID else { return }
                 defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking, serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
-                // A catalog failure leaves the editable defaults usable.
-                if let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID {
-                    modelOptions = listing.models
-                    models = listing
-                    // Where another harness is on: the model, and so the harness, the last new thread used.
-                    if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
-                            }
+                await loadCatalog(client, hostID: hostID, requestID: requestID)
             } catch {
                 guard defaults.requestID == requestID else { return }
                 defaults.fail(requestID: requestID)
                 errorText = Self.message(error)
             }
         }
+    }
+
+    /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
+    private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID) async {
+        let catalog = hosts.host(hostID)?.modelCatalogID
+        guard let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID,
+              self.hostID == hostID, let host = hosts.host(hostID), host.connectedClient === client, host.modelCatalogID == catalog else { return }
+        modelOptions = listing.models
+        models = listing
+        if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
     }
 
     /// Resolves the worktree's base for the current target when it is not resolved for it yet.

@@ -41,7 +41,7 @@ struct ThreadModelPicker: View {
                 }
             }
         }
-        .task(id: host?.session) { await load() }
+        .task(id: host?.modelCatalogID) { await load() }
     }
 
     /// The thread's model as the picker lists it: led by its harness, pi's bare.
@@ -78,16 +78,19 @@ struct ThreadModelPicker: View {
     /// The host's catalog: the composer's, else asked for once.
     private func load() async {
         guard let host else { failure = "This host was forgotten."; return }
-        if let cached = ComposerStates.shared.models(host: host.id, session: host.session) {
+        let catalog = host.modelCatalogID
+        if let cached = ComposerStates.shared.models(host: host.id, session: catalog) {
             adopt(cached)
             return
         }
         guard let client = host.connectedClient else { failure = "\(host.name) is offline."; return }
         do {
             let listing = try await client.listModels()
-            ComposerStates.shared.setModels(listing, host: host.id, session: host.session)
+            guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
+            ComposerStates.shared.setModels(listing, host: host.id, session: catalog)
             adopt(listing)
         } catch {
+            guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
             failure = String(describing: error)
         }
     }

@@ -97,7 +97,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// What the background host on this Mac asks of this app's window (`AppRelayJob`); answer it
     /// with `appRelayAnswer` and the same token. Main queue, in order.
     public var onAppRelay: ((Int, AppRelayJob) -> Void)?
-    /// What a Settings page shows changed on the background host on this Mac (`settingsChanged`).
+    /// A Settings page changed on this Mac, or a remote host sent a negotiated harness update.
     /// Main queue, in order.
     public var onSettingsChanged: ((RemoteSettingsPage) -> Void)?
     /// A tool call a thread of the background host on this Mac finished (`toolFinished`). Main queue.

@@ -231,7 +231,13 @@ final class HarnessOffer: @unchecked Sendable {
     /// As a harness ships: pi on, every other off.
     func isOn(_ engine: AgentEngine) -> Bool { lock.withLock { switched[engine.rawValue] ?? (engine == .pi) } }
 
-    func set(_ switched: [String: Bool]) { lock.withLock { self.switched = switched } }
+    func set(_ switched: [String: Bool]) -> Bool {
+        lock.withLock {
+            guard self.switched != switched else { return false }
+            self.switched = switched
+            return true
+        }
+    }
 
     func invalidate(_ id: AgentEngine) {
         lock.withLock {

@@ -73,7 +73,7 @@ public final class ClientHostConfig {
         }
         do {
             let result = try await client.hostInventory(request)
-            guard !forgotten.contains(host.id) else { return }
+            guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if page == .kestrel, case .providers(let rows) = result {
                 kestrel[host.id] = rows
                 return
@@ -86,7 +86,7 @@ public final class ClientHostConfig {
             case .subagent: break
             }
         } catch {
-            guard !forgotten.contains(host.id) else { return }
+            guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             problems[host.id] = settingsProblem(error)
         }
     }

@@ -701,7 +701,8 @@ struct HostConfigBody<Content: View>: View {
                 SettingsFootnote("Add a host in Settings ▸ Fleet to see this.")
             }
         }
-        .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes)) {
+        .task(id: Load(host: host?.id, connected: host?.isConnected == true, generation: store.refreshes,
+                       catalog: configPage == .kestrel ? host.flatMap { store.mobileHost($0.id)?.modelCatalogID } : nil)) {
             if let host, let configPage { await config.refresh(configPage, on: host) }
         }
     }
@@ -710,5 +711,6 @@ struct HostConfigBody<Content: View>: View {
         var host: UUID?
         var connected: Bool
         var generation: Int
+        var catalog: UUID?
     }
 }
