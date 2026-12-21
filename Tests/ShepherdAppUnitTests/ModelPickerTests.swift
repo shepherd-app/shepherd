@@ -161,4 +161,17 @@ struct ModelPickerTests {
         #expect(state.signIn == nil && state.settingsEngine == .kestrel)
     }
 
+    /// The picker under a page's card takes the room down to the page's bottom; only where that is short of its least height and
+    /// there is more above does it open over the card, with that room.
+    @Test func thePickerTakesTheRoomUnderTheCardAndOpensAboveOnlyWhereThatIsShort() {
+        var room = PickerRoom()
+        room.below = 330
+        room.above = 230
+        #expect(!room.opensAbove && room.maxHeight == 330)
+        room.below = SHHarnessPickerMetrics.leastHeight - 1
+        room.above = 400
+        #expect(room.opensAbove && room.maxHeight == 400)
+        room.above = room.below - 1
+        #expect(!room.opensAbove && room.maxHeight == room.below)
+    }
 }
