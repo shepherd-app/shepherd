@@ -565,6 +565,9 @@ final class ShepherdViewModel {
     var settingsSection: SettingsSection = .general
     /// A group the Settings page scrolls to once it shows (its view's `id`), then nil.
     var settingsScrollTarget: String?
+    /// Counts the host's word that a harness's accounts changed (`RemoteSettingsPage.harnessAccounts`: a sign-in, sign-out or key
+    /// from any client): Settings ▸ Kestrel reads its accounts again on each.
+    var harnessAccountsRevision = 0
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?
     /// The Orchestrators the local host serves (`orchestrators`), and what that host last said about them this launch.

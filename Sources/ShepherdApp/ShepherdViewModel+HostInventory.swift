@@ -22,7 +22,11 @@ struct HostStores {
     /// Installs both handlers on `server`. Secrets a client sends go to the Keychain or pi's
     /// auth.json and are never in a reply or a log.
     func serve(on server: SessionServer) {
-        kestrel.didChange = { [weak server] in server?.invalidateHarnessModels(.kestrel) }
+        // Kestrel's models follow its accounts, and so does every app's Settings ▸ Kestrel.
+        kestrel.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.kestrel)
+            server?.settingsChanged(.harnessAccounts)
+        }
         server.onRemoteHostInventory = { request, completion in
             Task { @MainActor in
                 do { completion(.success(try await hostInventory(request))) }

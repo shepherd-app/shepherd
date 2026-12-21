@@ -1192,6 +1192,7 @@ struct RemoteReplyTests {
         .settingsChanged(page: .instructions),
         .settingsChanged(page: .slashCommands),
         .settingsChanged(page: .fleetPressure),
+        .settingsChanged(page: .harnessAccounts),
         .toolFinished(agentID: AgentID(rawValue: "a"), tool: "edit"),
         .designNotesChanged(designID: DesignID(rawValue: "d1")),
         .designGitChanged(designID: DesignID(rawValue: "d1")),

@@ -59,7 +59,9 @@ struct KestrelSettings: View {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
             }
         }
-        .task(id: target?.serves(RemoteProtocol.harnessAccountsCapability)) {
+        // Again whenever the host says Kestrel's accounts changed, wherever that happened (another Mac's or a phone's sign-in, a
+        // sheet with its own config): the page follows without being left, as Settings ▸ Pi follows its store.
+        .task(id: Load(serves: target?.serves(RemoteProtocol.harnessAccountsCapability), revision: vm.harnessAccountsRevision)) {
             guard preview == nil, let target else { return }
             await config.refresh(.kestrel, on: target)
         }
@@ -68,6 +70,11 @@ struct KestrelSettings: View {
                 KestrelLoginSheet(host: target, config: config, provider: provider)
             }
         }
+    }
+
+    private struct Load: Equatable {
+        var serves: Bool?
+        var revision: Int
     }
 
     @ViewBuilder private func accounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {

@@ -51,7 +51,7 @@
   `focusThread` (the thread it shows, so phone pushes for it stay quiet, and the pane with its
   keyboard, which `terminal_list` marks focused; cleared when it disconnects), and while it lists `local.threads.v1` the notify tool's banners go to it as an
   `agentNotify` push instead of posting on the host, and a `settingsChanged` push names the
-  Settings page (instructions, suggestions, dictation, skills, hooks, slash commands, remote) whose data changed on the
+  Settings page (instructions, suggestions, dictation, skills, hooks, slash commands, remote, harness accounts) whose data changed on the
   host, for the app to read again. `toolFinished` (a thread's finished tool call, for the sidebar's
   activity) and `threadNotice` (a line the host says in a thread, such as an account rotation) go to
   it the same way, as do `automationNotify` (an automation's banner, which the host then doesn't

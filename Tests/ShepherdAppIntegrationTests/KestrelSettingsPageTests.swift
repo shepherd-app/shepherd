@@ -1,0 +1,80 @@
+import AppKit
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+import ShepherdSessions
+import ShepherdTestSupport
+import SwiftUI
+import Testing
+@testable import ShepherdApp
+
+/// Settings ▸ Kestrel over a scratch host served as `Shepherd --host` serves it: the page follows its accounts while it is open,
+/// however they change (a ChatGPT sign-in and an API key saved through another client's config), as Settings ▸ Pi follows its
+/// store; and its Add an API key menu names itself. Pressed through the accessibility tree, so each scenario is its own process.
+@Suite("Settings ▸ Kestrel", .integrationTimeLimit)
+struct KestrelSettingsPageTests {
+    @Test func thePageFollowsASignInAndAKeySavedElsewhere() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario { try await Self.following() }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    @MainActor
+    static func following() async throws {
+        AccessibilityNode.enable()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await app.start()
+        let pi = app.server.pi
+        let account = InMemorySecretStore()
+        let login = KestrelAccountStore.Login(id: "openai", name: "OpenAI", status: { account.value(for: "email") }, start: { _, _ in
+            try account.set("alex@example.com", for: "email")
+        }, logout: { account.remove("email") })
+        let store = KestrelAccountStore(secrets: InMemorySecretStore(), logins: [login], environment: [:]) { _, _ in }
+        HostStores(mcp: vm.mcp, subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: vm.piAuth,
+                   yourPi: vm.yourPi, remoteSignIns: RemoteSignIns(), kestrel: store).serve(on: app.server)
+        vm.settings.harnesses = ["kestrel": true]
+        let window = OffscreenWindow(size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight), dark: false)
+        defer { window.close() }
+        vm.settingsSection = .kestrel
+        window.show(SettingsView(vm: vm).environment(\.openURL, OpenURLAction { _ in .handled }))
+        try await eventuallyOnMain("Kestrel's subscriptions") { window.element("Sign in with ChatGPT") != nil }
+
+        // Add an API key's menu reads as what it does, and offers the providers with no key.
+        func addKey() -> AccessibilityNode? {
+            AccessibilityNode.all(under: window.host).first { [ControlRole.popUpButton, ControlRole.menuButton].contains($0.role ?? "") && $0.label == "Add an API key" }
+        }
+        let menu = try #require(addKey(), "Add an API key is a labelled popup: \(AccessibilityNode.all(under: window.host).filter { $0.role == ControlRole.menuButton || $0.role == ControlRole.popUpButton }.map { "\($0.role ?? "?") \($0.label ?? "nil") = \($0.value ?? "nil")" })")
+        #expect(menu.isEnabled && menu.children.compactMap(\.label).contains("Anthropic"), "its providers: \(menu.children.compactMap(\.label))")
+
+        // Another client's config, as a phone's or a second sheet's: the page's own never hears of the change.
+        let host = try #require(vm.localHost)
+        let elsewhere = SettingsHost(id: host.id, name: "This Mac", client: host.settingsClient, capabilities: host.capabilities)
+        let other = ClientHostConfig()
+        other.pollInterval = .milliseconds(20)
+        await other.perform(.harnessAccount(harness: "kestrel", provider: "openai", action: .signIn), on: elsewhere)
+        await other.follow(signInOn: elsewhere, page: .kestrel)
+        #expect(account.value(for: "email") == "alex@example.com")
+        try await eventuallyOnMain("the open page to show the ChatGPT account") {
+            window.layout()
+            return window.element("Sign out") != nil && window.element("Sign in with ChatGPT") == nil
+        }
+
+        let saved = await other.perform(.harnessAccount(harness: "kestrel", provider: "anthropic", action: .saveKey("fixture-key")), on: elsewhere)
+        guard case .providers(let rows)? = saved, rows.contains(where: { $0.id == "anthropic" && $0.isSignedIn }) else {
+            Issue.record("the key was not saved: \(String(describing: saved)) \(other.problems)")
+            return
+        }
+        do {
+            try await eventuallyOnMain("the open page to list the saved key with Remove") {
+                window.layout()
+                return window.element("Remove") != nil
+            }
+        } catch {
+            Issue.record("page controls: \(window.controls().map { $0.label ?? "?" }) revision \(vm.harnessAccountsRevision)")
+            throw error
+        }
+    }
+}

@@ -1968,6 +1968,9 @@ public enum RemoteSettingsPage: String, Codable, Hashable, Sendable, CaseIterabl
     case fleet
     /// An agent added, changed or removed a space's app (`app_save`, `app_remove`).
     case apps
+    /// A harness's accounts changed (a sign-in finished, a sign-out, a key saved or removed), from any client: Settings ▸ Kestrel
+    /// reads them again. An app from before it drops the push it can't read.
+    case harnessAccounts
 }
 
 /// Host → client. Replies correlate by request `id`; `stateChanged` is an
