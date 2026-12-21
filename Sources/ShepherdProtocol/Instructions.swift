@@ -1,8 +1,7 @@
 import Foundation
 
-// Settings ▸ Instructions: Shepherd's root instructions for pi. Shepherd keeps its own `AGENTS.md`
-// and `APPEND_SYSTEM.md` in its support directory (`ShepherdPaths.instructionsDirectory`) and
-// hands them to every pi it launches through the instructions extension, so the user's own
+// Shared AGENTS.md and Pi-only APPEND_SYSTEM.md keep the same storage and history.
+// Kestrel reads AGENTS.md directly. Pi gets both through its extension, so the user's own
 // `~/.pi/agent` is never written. Remote clients read and save a host's files over
 // `RemoteRequest.instructions` (`RemoteProtocol.instructionsCapability`).
 

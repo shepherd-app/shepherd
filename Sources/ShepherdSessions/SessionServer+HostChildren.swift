@@ -21,7 +21,8 @@ extension SessionServer {
         }
         let kestrel = (harnesses[.kestrel] as? KestrelHarness)?.engine
         let pi = self.pi
-        var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel, userHome: pi.userHome)
+        var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel,
+                                     instructionsDirectory: instructions.directory, userHome: pi.userHome)
         launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
         let space = URL(fileURLWithPath: cwd, isDirectory: true)
         var configuration = HostChildren.Configuration(

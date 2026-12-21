@@ -16,12 +16,9 @@ public enum HostSettingsPresentation {
         String(settings.bundledExtensions.filter(\.on).count + settings.installedExtensions.count)
     }
 
-    /// Instructions' value: which files hold anything ("AGENTS.md, APPEND"), or "None".
+    /// Pi's system addendum is separate from shared instructions.
     public static func instructionsValue(_ snapshot: InstructionsSnapshot) -> String {
-        let held = [(InstructionFile.agents, "AGENTS.md"), (.appendSystem, "APPEND")]
-            .filter { !snapshot[$0.0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map(\.1)
-        return held.isEmpty ? "None" : held.joined(separator: ", ")
+        snapshot.agents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "None" : InstructionFile.agents.fileName
     }
 
     /// Experiments' value: "1 on" or "Off" (Suggested instructions is the one experiment).

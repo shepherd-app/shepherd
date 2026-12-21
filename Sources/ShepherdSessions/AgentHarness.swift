@@ -12,7 +12,7 @@ public struct AgentHarnessLaunch: Sendable {
     public var userHome: String
     /// The host's extension socket.
     public var socketPath: String
-    /// Settings ▸ Instructions' files.
+    /// The host’s shared AGENTS.md lives here. APPEND_SYSTEM.md is for Pi only.
     public var instructionsDirectory: URL
     /// Folders of skills (`<name>/SKILL.md`) and of prompt templates (`<name>.md`) the thread is offered, the earlier
     /// overriding the later: the space's own, then Settings ▸ Skills'.

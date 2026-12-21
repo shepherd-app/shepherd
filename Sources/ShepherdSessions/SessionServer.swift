@@ -5455,7 +5455,8 @@ public final class SessionServer: @unchecked Sendable {
         let kind: SuggestionSource.Kind = Self.unattendedAgentIDs(in: store.state).contains(agentID) ? .automation : .thread
         let file = file ?? .agents
         do {
-            guard try suggestions.snapshot().settings.files(for: kind).contains(file) else {
+            guard file == .agents || agent.runsOnPi,
+                  try suggestions.snapshot().settings.files(for: kind).contains(file) else {
                 reply(.error(id: id, code: "suggestions_off",
                              message: "The user hasn't turned on suggestions for \(file.fileName) from this agent."), to: client)
                 return

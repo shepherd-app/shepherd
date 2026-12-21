@@ -13,6 +13,23 @@ import ShepherdTestSupport
 @Suite("A thread on Kestrel", .integrationTimeLimit,
        .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
 struct KestrelThreadTests {
+    @Test func launchUsesOnlyTheOwningHostsGlobalAndRepositoryAgentsFiles() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let store = kestrel.host.server.instructions
+        _ = try store.save(.agents, content: "Shared host rule.")
+        _ = try store.save(.appendSystem, content: "Pi-only rule.")
+        try FileManager.default.createDirectory(at: kestrel.project.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try "Repository rule.".write(to: kestrel.project.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+        let thread = try await kestrel.startThread()
+        _ = try await thread.ready()
+        let url = KestrelSessionFile.promptURL(sessionID: thread.agent.effectivePiSessionID, home: kestrel.engine.home)
+        let prompt = try String(contentsOf: url, encoding: .utf8)
+        #expect(prompt.contains("Shared host rule."))
+        #expect(prompt.contains("Repository rule."))
+        #expect(!prompt.contains("Pi-only rule."))
+    }
+
     @Test func aThreadStartedOnAKestrelModelRunsItsTurnsOnKestrel() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }

@@ -328,8 +328,9 @@
     repository's labels and assignable logins), `createIssue` (answered `created`), `edit`
     (labels, assignees, reviewers) and `postReview` (a review with line comments). A client
     sends none of them to a host without it
-  - `instructions` (`instructions.v1`): Settings ▸ Instructions' files on the host (fetch, save,
-    restore a saved version), answered with the files and their history. When the history file
+  - `instructions` (`instructions.v1`): shared `AGENTS.md` (Settings ▸ Instructions) and Pi-only
+    `APPEND_SYSTEM.md` (Settings ▸ Pi) on the host (fetch, save, restore a saved version),
+    answered with the files and their history. When the history file
     needs repair, the host still returns the current text, with an optional `historyProblem`
     instead of history entries, and refuses saves and restores with `write_failed`.
   - `suggestions` (`suggestions.v1`): Settings ▸ Experiments ▸ Suggested instructions on the host

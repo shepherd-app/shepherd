@@ -230,7 +230,8 @@ extension SessionServer {
                     model = await Task.detached { catalog().defaultModel }.value
                 }
                 let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
-                var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath)
+                var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
+                                                instructionsDirectory: instructions.directory)
                 // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)
                 launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
@@ -244,7 +245,7 @@ extension SessionServer {
                     launch.skillDirectories.append(try DesignExtension.installedSkillFolder())
                 }
                 let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
-                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = agent.coordinatorFor == nil ? files.map(\.fileName).joined(separator: ",") : ""
+                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = agent.coordinatorFor == nil && files.contains(.agents) ? InstructionFile.agents.fileName : ""
                 // A Project's thread gets its Project's tools, as pi's project extension gives them (`ShepherdTools.projectContext`):
                 // a coordinator's typed tools and nothing else, a worker's plan, publish and question beside its own.
                 if let project = self.state.projectContext(for: agent.id) {

@@ -24,6 +24,27 @@ struct SuggestionsTests {
         return (thread.agent, run.agent)
     }
 
+    @Test func onlyPiCanSuggestSystemAdditionsEvenWhenBothFilesAreEnabled() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space()
+        let pi = Fixture.agent(in: space)
+        var kestrel = Fixture.agent(in: space)
+        kestrel.agent.engine = .kestrel
+        try await h.seed(Fixture.workspace([pi, kestrel], space: space))
+        try h.server.suggestions.configure(SuggestedInstructionsSettings(enabled: true, files: [.agents, .appendSystem]))
+        let client = try ExtensionClient(path: h.socketPath)
+        try client.send(.suggestInstruction(id: 1, agentID: kestrel.agent.id, line: "Check dates.", reason: "", file: .appendSystem))
+        guard case .error(1, "suggestions_off", _) = try await client.reply() else {
+            Issue.record("Kestrel submitted a Pi-only suggestion")
+            return
+        }
+        try client.send(.suggestInstruction(id: 2, agentID: kestrel.agent.id, line: "Check dates.", reason: "", file: .agents))
+        #expect(try await client.reply() == .suggestion(id: 2, outcome: .waiting))
+        try client.send(.suggestInstruction(id: 3, agentID: pi.agent.id, line: "Check totals.", reason: "", file: .appendSystem))
+        #expect(try await client.reply() == .suggestion(id: 3, outcome: .waiting))
+    }
+
     @Test func anAgentSuggestsOnlyWhileTheExperimentAllowsIt() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

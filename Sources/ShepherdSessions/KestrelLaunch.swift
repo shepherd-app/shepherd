@@ -111,36 +111,25 @@ public enum KestrelLaunch {
     /// changed harness, takes it with it (`AgentHarnessLaunch.seedHistory`).
     public static func runs(_ config: NewAgentConfig) -> Bool { true }
 
-    /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
-    /// `AGENTS.md`, then the `AGENTS.md` (or `CLAUDE.md`) of each folder from the outermost down to `cwd`, then
-    /// Settings ▸ Instructions' `APPEND_SYSTEM.md`. Empty when there are none. The user's home folder is not a project.
+    /// Only the shared defaults and the nearest repository's root apply. A Git worktree has
+    /// a .git file rather than a directory; an ordinary folder isn't a repository.
     public static func instructions(cwd: String, instructionsDirectory: URL, userHome: String) -> String {
         func read(_ url: URL) -> String {
             ((try? String(contentsOf: url, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         var sections: [String] = []
-        let root = read(instructionsDirectory.appendingPathComponent(InstructionFile.agents.fileName))
-        if !root.isEmpty { sections.append("## Your instructions\n\n" + root) }
-        var folders: [URL] = []
-        var folder = URL(fileURLWithPath: PiHome.canonical(cwd), isDirectory: true)
-        let home = PiHome.canonical(userHome)
-        while folder.path != "/", folder.path != home, folders.count < 64 {
-            folders.append(folder)
-            folder = folder.deletingLastPathComponent()
+        let name = InstructionFile.agents.fileName
+        let global = read(instructionsDirectory.appendingPathComponent(name))
+        if !global.isEmpty { sections.append("## Your instructions\n\n" + global) }
+        if let repo = HookCatalog.spaceRoot(forCwd: cwd, home: userHome),
+           FileManager.default.fileExists(atPath: repo + "/.git") {
+            let url = URL(fileURLWithPath: repo).appendingPathComponent(name)
+            let text = read(url)
+            if !text.isEmpty && text != global { sections.append("## \(url.path)\n\n" + text) }
         }
-        for folder in folders.reversed() {
-            for name in ["AGENTS.md", "CLAUDE.md"] {
-                let text = read(folder.appendingPathComponent(name))
-                guard !text.isEmpty, text != root else { continue }
-                sections.append("## \(folder.appendingPathComponent(name).path)\n\n" + text)
-                break
-            }
-        }
-        var prompt = sections.isEmpty ? "" : "# Project context\n\nInstructions for working here. More specific files come later and win.\n\n"
+        guard !sections.isEmpty else { return "" }
+        return "# Project context\n\nInstructions for working here. More specific files come later and win.\n\n"
             + sections.joined(separator: "\n\n")
-        let append = read(instructionsDirectory.appendingPathComponent(InstructionFile.appendSystem.fileName))
-        if !append.isEmpty { prompt += (prompt.isEmpty ? "" : "\n\n") + append }
-        return prompt
     }
 
     /// Kestrel serving `sessionID` in `cwd`, from a login shell so its tools get the person's PATH and it gets their

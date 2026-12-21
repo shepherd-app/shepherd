@@ -144,7 +144,7 @@ struct KestrelLaunchTests {
         #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
     }
 
-    @Test func instructionsAreYoursThenEachFoldersDownToTheThreadsThenTheOverride() throws {
+    @Test func instructionsUseOnlyGlobalAndNearestRepositoryAgentsFiles() throws {
         let root = try makeScratchDirectory("kestrel-instructions")
         defer { try? FileManager.default.removeItem(at: root) }
         func write(_ text: String, _ path: String) throws {
@@ -155,11 +155,14 @@ struct KestrelLaunchTests {
         try write("Prefer pnpm.\n", "instructions/AGENTS.md")
         try write("Never force-push.\n", "instructions/APPEND_SYSTEM.md")
         try write("Home rules, not a project's.", "home/AGENTS.md")
-        try write("Repo rules.", "home/repo/AGENTS.md")
-        try write("Ignored: AGENTS.md is beside it.", "home/repo/CLAUDE.md")
-        try write("App rules.", "home/repo/app/CLAUDE.md")
-        let cwd = root.appendingPathComponent("home/repo/app").path
-        let repo = PiHome.canonical(root.appendingPathComponent("home/repo").path)
+        try write("Outside rules.", "home/outer/AGENTS.md")
+        try write("gitdir: ../worktrees/fixture", "home/outer/repo/.git")
+        try write("Repo rules.", "home/outer/repo/AGENTS.md")
+        try write("Ignored: AGENTS.md is beside it.", "home/outer/repo/CLAUDE.md")
+        try write("Nested rules.", "home/outer/repo/app/AGENTS.md")
+        try write("App rules.", "home/outer/repo/app/CLAUDE.md")
+        let cwd = root.appendingPathComponent("home/outer/repo/app").path
+        let repo = PiHome.canonical(root.appendingPathComponent("home/outer/repo").path)
         let prompt = KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: root.appendingPathComponent("instructions"),
                                                 userHome: root.appendingPathComponent("home").path)
         #expect(prompt == """
@@ -174,13 +177,22 @@ struct KestrelLaunchTests {
             ## \(repo)/AGENTS.md
 
             Repo rules.
-
-            ## \(repo)/app/CLAUDE.md
-
-            App rules.
-
-            Never force-push.
             """)
+        // A nested repo with only CLAUDE.md doesn't inherit the outer repo or fall back to Claude.
+        let inner = URL(fileURLWithPath: cwd).appendingPathComponent("inner")
+        try FileManager.default.createDirectory(at: inner.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try write("Not a fallback.", "home/outer/repo/app/inner/CLAUDE.md")
+        let defaults = root.appendingPathComponent("instructions")
+        let home = root.appendingPathComponent("home").path
+        let global = KestrelLaunch.instructions(cwd: home, instructionsDirectory: defaults, userHome: home)
+        #expect(global.hasSuffix("Prefer pnpm."))
+        #expect(KestrelLaunch.instructions(cwd: inner.path, instructionsDirectory: defaults, userHome: home) == global)
+        #expect(KestrelLaunch.instructions(cwd: root.appendingPathComponent("home/outer").path,
+                                           instructionsDirectory: defaults, userHome: home) == global)
+        try write("Inner rules.", "home/outer/repo/app/inner/AGENTS.md")
+        let nested = KestrelLaunch.instructions(cwd: inner.path, instructionsDirectory: defaults, userHome: home)
+        #expect(nested.hasSuffix("Inner rules."))
+        #expect(!nested.contains("Repo rules."))
         #expect(KestrelLaunch.instructions(cwd: root.appendingPathComponent("home").path, instructionsDirectory: root.appendingPathComponent("none"),
                                            userHome: root.appendingPathComponent("home").path).isEmpty)
     }
