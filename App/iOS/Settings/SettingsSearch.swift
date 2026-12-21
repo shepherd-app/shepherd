@@ -29,6 +29,7 @@ enum SettingsSearch {
               "API keys", "Add an API key", "Custom providers", "Extensions", "Add from Git", "Commands in the / menu",
               "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
               "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context"],
+        .muse: ["Muse Code", "Subscription", "Sign in with Meta", "Sign out", "Usage limits", "API keys", "Add API key"],
         .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
                    "API keys", "Add an API key", "Remove"],
         .hooks: ["Add hook", "Sources", "When", "Command",
@@ -92,11 +93,12 @@ enum SettingsSearch {
     /// without harnesses; without one, Models keeps the providers and Agents and Tools pi's settings.
     /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`).
     static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil,
-                     showsPi: Bool? = nil) -> [(page: SettingsPage, rows: [String])] {
+                     showsPi: Bool? = nil, showsMuse: Bool = false) -> [(page: SettingsPage, rows: [String])] {
         let harnessLayout = harnessLayout ?? showsHarnesses
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
+            guard page != .muse || showsMuse else { return nil }
             guard page != .hooks || showsHooks else { return nil }
             guard page != .pi || (showsPi ?? showsHarnesses), page != .kestrel || showsHarnesses else { return nil }
             // Models keeps the providers only where no host offers harnesses (Pi would list them); Agents and Tools follow the settings host.

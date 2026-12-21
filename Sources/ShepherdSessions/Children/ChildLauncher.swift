@@ -2,15 +2,14 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-/// How the host starts a helper on the harness its model names: pi (`provider/id`) or Kestrel (`kestrel:provider/id`).
-/// The same command lines as the pi runtime's `childLaunch` for pi, and Kestrel's child mode (`--child`) for Kestrel,
-/// each from a login shell as threads are, so a helper gets the person's PATH and provider keys.
+/// How the host starts a helper on the harness its model names. Keep in step with `childLaunch` in shepherd-children.ts.
 struct ChildLauncher: Sendable {
     /// Shepherd's pi: its launcher, home and the children extension a pi helper loads as its bridge.
     var pi: PiSetup?
     var bridge: String?
     /// Kestrel as this host starts it, when it is there.
     var kestrel: KestrelEngine?
+    var muse: MuseHarness?
     /// Settings ▸ Instructions, which a Kestrel helper gets as a Kestrel thread does (pi reads its own).
     var instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()
     var userHome: String = NSHomeDirectory()
@@ -54,7 +53,11 @@ struct ChildLauncher: Sendable {
 
     /// Where a helper's conversation is kept, as the inspector reads it.
     static func sessionFile(dir: URL, engine: AgentEngine) -> URL {
-        engine == .kestrel ? dir.appendingPathComponent("session.harness-transcript") : dir.appendingPathComponent("session.jsonl")
+        switch engine {
+        case .muse: dir.appendingPathComponent("sessions/session.harness-transcript")
+        case .kestrel: dir.appendingPathComponent("session.harness-transcript")
+        default: dir.appendingPathComponent("session.jsonl")
+        }
     }
 
     private func baseEnvironment(_ run: Run) -> [String: String] {
@@ -73,8 +76,55 @@ struct ChildLauncher: Sendable {
         switch run.engine {
         case .kestrel: try kestrelCommand(run)
         case .pi: try piCommand(run)
-        default: throw Unavailable(description: "Helpers run on pi or Kestrel; \(run.engine.rawValue) isn't one this Shepherd starts helpers on.")
+        case .muse: try museCommand(run)
+        default: throw Unavailable(description: "This Shepherd can't start helpers on \(run.engine.rawValue).")
         }
+    }
+
+    /// Pi receives launch paths only. The adapter, not the parent, resolves the Muse account.
+    static func museSetup(_ muse: MuseHarness) -> String? {
+        guard let executable = Bundle.main.executableURL, let binary = muse.binary else { return nil }
+        let setup = ["command": executable.path, "binary": binary.path, "home": muse.home.path]
+        return (try? JSONEncoder().encode(setup)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// MSP provides these two permission modes, not a per-tool allowlist. Never widen a narrower profile.
+    static func museReadOnly(_ run: Run) throws -> Bool {
+        let tools = Set(run.tools)
+        let readOnly = tools == Set(["read"] + ChildProfiles.readLevelBuiltins)
+        guard (readOnly || tools == Set(ChildProfiles.workerTools)), run.extensions.isEmpty, run.skills.isEmpty,
+              run.inheritProjectContext != false, run.systemPromptMode != "replace" else {
+            throw Unavailable(description: "Muse Code requires the standard read-only or worker tools, project context and an appended prompt, without Pi extensions or skills. Choose a built-in profile or another harness.")
+        }
+        return readOnly
+    }
+
+    private func museCommand(_ run: Run) throws -> Command {
+        guard let muse, let binary = muse.binary, let executable = Bundle.main.executableURL else {
+            throw Unavailable(description: "Enable and install Muse Code before starting a Muse helper.")
+        }
+        try muse.check(model: run.model)
+        let readOnly = try Self.museReadOnly(run)
+        var env = MuseHarness.environment(home: muse.home, inherited: environment)
+        env["SHEPHERD_CHILD"] = "1"
+        env["SHEPHERD_MUSE_BINARY"] = binary.path
+        env["SHEPHERD_MUSE_HOME"] = muse.home.path
+        env["SHEPHERD_MUSE_CHILD_DIR"] = run.dir.path
+        env["SHEPHERD_MUSE_SESSION"] = "session"
+        env["SHEPHERD_MUSE_MODEL"] = String(run.model.dropFirst("meta/".count))
+        env["SHEPHERD_MUSE_THINKING"] = run.thinking
+        env["SHEPHERD_MUSE_SEED"] = run.seed?.path
+        if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" }
+        if let owned = run.ownedThread, let attempt = run.attempt {
+            env["SHEPHERD_OWNED_THREAD"] = owned
+            env["SHEPHERD_OWNED_BASH"] = attempt
+        }
+        let prompt = try String(contentsOf: run.dir.appendingPathComponent("prompt.md"), encoding: .utf8)
+        let context = KestrelLaunch.instructions(cwd: run.cwd, instructionsDirectory: instructionsDirectory, userHome: userHome)
+        let file = run.dir.appendingPathComponent("muse-prompt.md")
+        try PiHome.write(Data((prompt + "\n\n" + context).utf8), to: file, mode: 0o600)
+        env["SHEPHERD_MUSE_INSTRUCTIONS"] = file.path
+        return Command(argv: [executable.path, "--muse-rpc"], environment: env)
     }
 
     private func piCommand(_ run: Run) throws -> Command {

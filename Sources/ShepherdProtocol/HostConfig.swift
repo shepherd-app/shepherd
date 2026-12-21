@@ -142,6 +142,18 @@ public struct HostSignInPrompt: Codable, Hashable, Sendable, Identifiable {
 
 /// One sign-in under way on a host, as a client draws it. Never a token.
 public struct HostSignInProgress: Codable, Hashable, Sendable {
+    /// Validate on both sides: a paired host must not direct a system login to an arbitrary origin.
+    public static func museVerificationURL(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 4096, let url = URL(string: value, encodingInvalidCharacters: false),
+              url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host(percentEncoded: true)?.lowercased(),
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
+                  !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-" &&
+                  label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+              }) else { return nil }
+        return ["meta.ai", "meta.com"].contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
+    }
+
     public enum Phase: String, Codable, Hashable, Sendable {
         case starting
         /// Waiting for the person: open `authorizationURL` (or the device page) and come back.

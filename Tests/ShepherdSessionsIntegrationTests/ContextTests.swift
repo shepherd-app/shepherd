@@ -16,6 +16,22 @@ struct ContextTests {
         try await pi.request(.compact(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(), instructions: instructions))
     }
 
+    @Test func museContextSkipsPiCompactionPolicy() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "muse"])
+        let snapshot = try await agent.ready()
+        let context = try #require(snapshot.context)
+        #expect(context.tokens == 60_000 && context.window == 200_000)
+        #expect(context.autoCompactAt == nil && context.autoCompact == nil && context.keepRecent == nil)
+        #expect(context.supportsCompactInstructions == false)
+        #expect(try await compact(agent, "Keep this", from: snapshot).failureCode == "unsupported")
+        #expect(agent.stdin("compact").isEmpty)
+        #expect(try await compact(agent, from: snapshot).failureCode == nil)
+        let sent = try await agent.waitForStdin("compact")
+        #expect(sent["customInstructions"] == nil)
+    }
+
     /// pi's total and window, the auto-compact mark from pi's settings (the project's here), and
     /// the host's split and largest items scaled to pi's total.
     @Test func theSnapshotCarriesPisTotalAndTheHostsSplit() async throws {

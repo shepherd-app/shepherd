@@ -369,11 +369,11 @@ extension SessionServer {
     func seedFromPi(agent: Agent, cwd: String) async -> URL? {
         let sessionID = agent.effectivePiSessionID, root = pi.sessionsRoot
         let seeds = supportDirectory.appendingPathComponent("harness-seeds", isDirectory: true)
-        let note = HarnessHistory.kestrelNote(readOnly: agent.sideChatOf != nil)
+        let note = agent.engine == .kestrel ? HarnessHistory.kestrelNote(readOnly: agent.sideChatOf != nil) : nil
         return await Task.detached(priority: .userInitiated) { () -> URL? in
             guard let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
                   let seed = (try? Data(contentsOf: file)).flatMap(HarnessHistory.seed(piSession:)) else { return nil }
-            return try? HarnessHistory.writeSeed(HarnessHistory.withNote(seed, text: note), directory: seeds, sessionID: sessionID)
+            return try? HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
         }.value
     }
 

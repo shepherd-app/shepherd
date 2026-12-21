@@ -1,0 +1,141 @@
+import SwiftUI
+import ShepherdProtocol
+import ShepherdRemote
+import ShepherdUI
+
+/// A picker can point at a different Mac than the settings list. Never redirect a
+/// credential or a sign-out to another host if the selected Mac goes away.
+struct MuseScreen: View {
+    let hostID: UUID?
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let store = SettingsStore.of(hosts)
+        let target = hostID == nil ? store.settingsHost : store.hosts.first { $0.id == hostID }
+        SettingsPageScaffold("Muse Code", store: store) {
+            if let target {
+                switch store.hostSettings.state(of: target) {
+                case .offline: SettingsFootnote("\(target.name) is offline.")
+                case .loading: SettingsFootnote("Reading Muse Code on \(target.name)…")
+                case .failed(let problem): SettingsFootnote(problem, tone: .failed)
+                case .loaded(let settings) where target.supports(.harnesses) && settings.harnesses.contains(where: { $0.id == "muse" }):
+                    HarnessSwitchSection(store: store, harness: "muse", name: "Muse Code", target: target)
+                    HostConfigBody(store: store, target: target, configPage: .muse, explanation: nil) { host in
+                        if host.serves(RemoteProtocol.harnessAccountsCapability) {
+                            MuseAccounts(config: store.hostConfig, host: host).id(host.id)
+                        } else {
+                            SettingsFootnote("Update Shepherd on \(host.name) to sign in to Muse Code.")
+                        }
+                    }
+                default: SettingsFootnote("Muse Code isn’t available on \(target.name).")
+                }
+            } else {
+                SettingsFootnote("Reconnect to the Mac that runs Muse Code.")
+            }
+        }
+    }
+}
+
+private struct MuseAccounts: View {
+    let config: ClientHostConfig
+    let host: SettingsHost
+    @State private var signingIn: String?
+    @State private var confirming = false
+    @State private var adding = false
+    @State private var key = ""
+    private var account: MuseAccount { MuseAccount(host: host.name) }
+    private var busy: Bool {
+        let phase = config.progress(on: host, page: .muse)?.phase
+        return signingIn != nil || config.busy.contains(host.id) || phase == .starting || phase == .waiting
+    }
+
+    var body: some View {
+        if let rows = config.muse[host.id] {
+            if let subscription = rows.first(where: { $0.badge == "Subscription" }) {
+                SettingsSection("Subscription") {
+                    SettingsCard {
+                        row(subscription, detail: account.subscription(subscription)) {
+                            if subscription.isSignedIn {
+                                Button("Sign out") { confirming = true }
+                                    .alert("Sign out of Muse Code?", isPresented: $confirming) {
+                                        Button("Sign out", role: .destructive) { perform(.signOut, for: subscription) }
+                                        Button("Cancel", role: .cancel) {}
+                                    } message: { Text(account.warning) }
+                            } else {
+                                Button("Sign in with Meta") { signingIn = subscription.id }
+                            }
+                        }
+                    }
+                    SettingsFootnote(subscription.isSignedIn ? account.warning : account.sharing)
+                    MuseSignIn(config: config, host: host)
+                }
+                .task(id: signingIn) {
+                    guard let provider = signingIn else { return }
+                    defer { signingIn = nil }
+                    let request = RemoteHostConfigRequest.harnessAccount(harness: "muse", provider: provider, action: .signIn)
+                    if case .signIn(let progress) = await config.perform(request, on: host), Task.isCancelled,
+                       config.progress(on: host, page: .muse)?.id == progress.id {
+                        await config.cancelSignIn(on: host)
+                    }
+                }
+            }
+            if let provider = rows.first(where: { $0.badge == "API key" }) {
+                SettingsSection("API keys") {
+                    SettingsCard {
+                        row(provider, detail: MuseAccount.key(provider)) {
+                            if provider.auth == .apiKey {
+                                Button("Remove") { perform(.signOut, for: provider) }
+                            } else if !provider.isSignedIn {
+                                Button("Add API key") { adding = true }
+                            }
+                        }
+                    }
+                    if adding, !provider.isSignedIn, config.canEdit(host) { keyForm(provider) }
+                }
+                .onDisappear { key = ""; adding = false }
+            }
+            if rows.isEmpty { SettingsFootnote("No Muse Code accounts available on \(host.name).") }
+        } else if config.problems[host.id] != nil {
+            Button("Try again") { Task { await config.refresh(.muse, on: host) } }.buttonStyle(.settingsPill)
+        } else {
+            SettingsFootnote("Reading Muse Code accounts on \(host.name)…")
+        }
+    }
+
+    private func row(_ provider: HostProviderStatus, detail: String, @ViewBuilder action: () -> some View) -> some View {
+        HStack(spacing: SH.Space.s) {
+            SettingsRow("Meta", subtitle: provider.problem ?? detail, subtitleTone: provider.problem == nil ? nil : .failed,
+                        chevron: false, wrapsText: true)
+            if config.canEdit(host) {
+                action().buttonStyle(.settingsLink).disabled(busy).padding(.trailing, SH.Space.l)
+            }
+        }
+    }
+
+    private func keyForm(_ provider: HostProviderStatus) -> some View {
+        VStack(alignment: .leading, spacing: SH.Space.m) {
+            SecureField("Meta API key", text: $key)
+                .privacySensitive().textFieldStyle(SHTextFieldStyle(mono: true))
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+            HStack(spacing: SH.Space.l) {
+                Button("Save") {
+                    let value = key
+                    key = ""
+                    perform(.saveKey(value), for: provider)
+                }
+                .buttonStyle(.settingsPill(.dark)).disabled(key.isEmpty || busy)
+                Button("Cancel") { key = ""; adding = false }.buttonStyle(.settingsPill)
+            }
+        }
+        .padding(SH.Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shCard(radius: SHListMetrics.cardRadius)
+    }
+
+    private func perform(_ action: HarnessAccountAction, for provider: HostProviderStatus) {
+        Task {
+            let request = RemoteHostConfigRequest.harnessAccount(harness: "muse", provider: provider.id, action: action)
+            if await config.perform(request, on: host) != nil, case .saveKey = action { adding = false }
+        }
+    }
+}
