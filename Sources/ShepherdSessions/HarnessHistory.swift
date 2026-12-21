@@ -125,7 +125,8 @@ enum HarnessHistory {
     /// taking it derives (from its newest compaction summary on).
     static func seed(transcript: URL) -> Data? {
         guard let data = try? Data(contentsOf: transcript) else { return nil }
-        let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }.map(readable)
+        let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            .filter { !isNote($0) }.map(readable)
         guard !messages.isEmpty else { return nil }
         return try? JSONSerialization.data(withJSONObject: ["version": 1, "messages": messages])
     }
@@ -144,6 +145,44 @@ enum HarnessHistory {
         let url = directory.appendingPathComponent(sessionID + ".json")
         try PiHome.write(seed, to: url, mode: 0o600)
         return url
+    }
+
+    // MARK: - The receiving harness's tool names
+
+    /// A note a harness's model reads where a thread moved to it, so it calls that harness's tools by their own names:
+    /// the history it takes holds the other harness's calls, and a model copies their names. A custom message nobody sees
+    /// (`display` false), which each harness gives its model as a user message; never carried back across.
+    static let noteType = "shepherd.harness"
+
+    /// The note for Kestrel, taking over from pi: `readOnly` for a side chat, which only reads and searches.
+    static func kestrelNote(readOnly: Bool) -> String {
+        "[Shepherd] This thread moved here from Pi, whose tools have other names. Call this harness's tools by their own names: "
+            + (readOnly ? "read, and search (Pi's grep)."
+                : "shell for commands (Pi's bash, find and ls), and codemode for file work (read, edit, write, and search, which is Pi's grep).")
+            + " Then go on where the conversation left off."
+    }
+
+    /// `seed` with `text` as its newest message, in the conversation and in what the model is given, when the conversation
+    /// called tools (else there are no names to copy).
+    static func withNote(_ seed: Data, text: String) -> Data {
+        guard var object = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any],
+              var messages = object["messages"] as? [[String: Any]],
+              messages.contains(where: { $0["role"] as? String == "assistant"
+                  && ($0["content"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "toolCall" } }) else { return seed }
+        let newest = messages.compactMap { $0["timestamp"] as? Double }.max() ?? Date().timeIntervalSince1970 * 1000
+        let note: [String: Any] = ["role": "custom", "customType": noteType, "display": false,
+                                   "content": [["type": "text", "text": text]], "timestamp": newest + 1]
+        messages.append(note)
+        object["messages"] = messages
+        if var context = object["context"] as? [[String: Any]] {
+            context.append(note)
+            object["context"] = context
+        }
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? seed
+    }
+
+    static func isNote(_ message: [String: Any]) -> Bool {
+        message["role"] as? String == "custom" && message["customType"] as? String == noteType
     }
 
     // MARK: - Into pi's session
@@ -194,7 +233,8 @@ enum HarnessHistory {
             parent = id
             return id
         }
-        for message in messages {
+        // A note another harness's model was given (`noteType`) names that harness's tools, not pi's.
+        for message in messages where !isNote(message) {
             guard let time = message["timestamp"] as? Double, time > newest else { continue }
             switch message["role"] as? String {
             case "user", "assistant", "toolResult", "bashExecution":

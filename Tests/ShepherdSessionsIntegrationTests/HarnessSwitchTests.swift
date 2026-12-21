@@ -171,6 +171,53 @@ struct HarnessSwitchEngineTests {
                 "it moved after a call's result, before the next request: \(rows)")
     }
 
+    /// The model copies tool names from the conversation: moved mid-turn from pi to Kestrel, it goes on calling pi's `bash`,
+    /// which Kestrel runs as its `shell`; and Kestrel's model is told its own names where the move happened.
+    @Test func aRunMovedToKestrelRunsTheCallsItMakesByPisNames() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: "fixture/fixture")
+        _ = try await thread.send("work 3 as bash", from: try await thread.ready())
+        let running = try await thread.snapshot("the first call running") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        let done = try await HandOff.snapshot(thread, "Kestrel finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.blocks.last?.text == "worked" && s.messages.contains(where: HandOff.isSwitch)
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel)
+        try HandOff.expectEveryCallRan(done, after: "switch", count: 3)
+        let context = try HandOff.kestrelContext(host, thread).map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        #expect(context.contains { $0.contains("moved here from Pi") && $0.contains("shell for commands") }, "Kestrel's model is told its names: \(context)")
+
+        _ = try await thread.send("recall", from: done)
+        let recalled = try await thread.settled("what Kestrel's model read") { $0.messages.last?.blocks.last?.text.hasPrefix("read:") == true }
+        #expect(recalled.messages.last?.blocks.last?.text.contains("[Shepherd] This thread moved here from Pi") == true)
+        #expect(!recalled.messages.dropLast().contains { $0.blocks.contains { $0.text.contains("[Shepherd] This thread moved") } }, "nobody sees the note")
+    }
+
+    /// The other way: moved mid-turn from Kestrel to pi, the model goes on calling Kestrel's `shell`, which pi runs as its
+    /// `bash`, and pi's model is told pi's names.
+    @Test func aRunMovedToPiRunsTheCallsItMakesByKestrelsNames() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread()
+        _ = try await thread.send("work 3 as shell", from: try await thread.ready())
+        let running = try await thread.snapshot("the first call running") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("pi:fixture/fixture", thread, running).failureCode == nil)
+        let done = try await HandOff.snapshot(thread, "pi finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.blocks.last?.text == "worked" && s.messages.contains(where: HandOff.isSwitch)
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil)
+        try HandOff.expectEveryCallRan(done, after: "switch", count: 3)
+
+        _ = try await thread.send("recall", from: done)
+        let recalled = try await thread.settled("what pi's model read") { $0.messages.last?.blocks.last?.text.hasPrefix("read:") == true }
+        #expect(recalled.messages.last?.blocks.last?.text.contains("[Shepherd] This thread moved here from Kestrel") == true,
+                "\(String(describing: recalled.messages.last?.blocks.last?.text))")
+        #expect(!recalled.messages.dropLast().contains { $0.blocks.contains { $0.text.contains("[Shepherd] This thread moved") } }, "nobody sees the note")
+    }
+
     /// A kind of thread only pi used to run (a side chat, like a Project's coordinator or an automation's run) moves to
     /// Kestrel too, and stays what it is there: a side chat only reads.
     @Test func aSideChatMovesToKestrelAndStillOnlyReads() async throws {
@@ -223,6 +270,18 @@ struct HarnessSwitchEngineTests {
 enum HandOff {
     /// A switch's quiet line.
     static func isSwitch(_ message: NativeThreadMessage) -> Bool { message.entryID.hasPrefix("h:") }
+
+    /// Every one of the turn's `count` calls ran and said so, some of them after the row named `after`.
+    static func expectEveryCallRan(_ snapshot: NativeThreadSnapshot, after: String, count: Int) throws {
+        let results = snapshot.messages.filter { $0.role == "toolResult" }
+        let texts = results.map { $0.blocks.map(\.text).joined() }
+        #expect(results.count == count, "\(texts)")
+        #expect(results.allSatisfy { $0.isError != true }, "no call failed: \(texts)")
+        #expect(texts.allSatisfy { $0.contains("ran-") }, "\(texts)")
+        let rows = roles(snapshot)
+        let at = try #require(rows.firstIndex(of: after))
+        #expect(rows[at...].contains("toolResult"), "a call ran on the new harness: \(rows)")
+    }
 
     /// The conversation's rows: its messages, with a switch named as one.
     static func roles(_ snapshot: NativeThreadSnapshot) -> [String] {

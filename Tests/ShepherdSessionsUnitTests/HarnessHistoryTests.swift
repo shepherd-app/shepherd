@@ -117,6 +117,41 @@ struct HarnessHistoryTests {
         #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult"])
     }
 
+    /// The harness taking pi's conversation is told its own tool names, after everything it takes, unseen; the note never
+    /// comes back to pi, whose model has names of its own.
+    @Test func kestrelIsToldItsToolNamesAndTheNoteStaysThere() throws {
+        let seed = try #require(HarnessHistory.seed(piSession: try jsonl(piSession)))
+        let noted = HarnessHistory.withNote(seed, text: HarnessHistory.kestrelNote(readOnly: false))
+        let object = try #require(try JSONSerialization.jsonObject(with: noted) as? [String: Any])
+        for key in ["messages", "context"] {
+            let rows = try #require(object[key] as? [[String: Any]])
+            let note = try #require(rows.last)
+            #expect(HarnessHistory.isNote(note) && note["display"] as? Bool == false, "\(key)")
+            let newest = rows.dropLast().compactMap { $0["timestamp"] as? Double }.max() ?? 0
+            #expect((note["timestamp"] as? Double ?? 0) > newest, "newer than everything it follows")
+            #expect(((note["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("shell for commands (Pi's bash, find and ls)") == true)
+        }
+        #expect(HarnessHistory.kestrelNote(readOnly: true).contains("read, and search (Pi's grep)"))
+        // A conversation that called no tool has no names to copy.
+        let talk = try #require(HarnessHistory.seed(piSession: try jsonl([piSession[0], piSession[1]])))
+        #expect(HarnessHistory.withNote(talk, text: "note") == talk)
+
+        // Kestrel's transcript, with the note it was given, back to pi: everything but the note.
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let transcript = root.appendingPathComponent("t.harness-transcript")
+        try jsonl([["role": "user", "content": [["type": "text", "text": "start"]], "timestamp": 1_000.0],
+                   ["role": "custom", "customType": HarnessHistory.noteType, "display": false, "content": [["type": "text", "text": "names"]], "timestamp": 1_001.0],
+                   ["role": "custom", "customType": "shepherd.other", "display": false, "content": [["type": "text", "text": "kept"]], "timestamp": 1_002.0]])
+            .write(to: transcript)
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s2", cwd: cwd, sessionsRoot: root, model: nil) == 2)
+        let file = try #require(PiSessionFile.file(sessionID: "s2", cwd: cwd, sessionsRoot: root))
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(HarnessHistory.noteType))
+        #expect(HarnessHistory.seed(transcript: transcript).map { String(decoding: $0, as: UTF8.self).contains(HarnessHistory.noteType) } == false)
+    }
+
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }

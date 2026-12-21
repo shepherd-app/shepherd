@@ -300,6 +300,9 @@ extension SessionServer {
         let source = plan.from == .pi ? nil : harnesses[plan.from]?.transcript(sessionID: sessionID, cwd: cwd)
         let seeds = supportDirectory.appendingPathComponent("harness-seeds", isDirectory: true)
         let target = plan.target, model = plan.model
+        // Kestrel's model, taking pi's conversation, is told Kestrel's tool names (pi's are told theirs by its status
+        // extension, which sees Kestrel's turns in the session).
+        let note = plan.from == .pi && target == .kestrel ? HarnessHistory.kestrelNote(readOnly: plan.agent.sideChatOf != nil) : nil
         return try await Task.detached(priority: .userInitiated) { () throws -> URL? in
             if target == .pi {
                 guard let source else { return nil }
@@ -313,7 +316,9 @@ extension SessionServer {
                 seed = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
             }
-            return try seed.map { try HarnessHistory.writeSeed($0, directory: seeds, sessionID: sessionID) }
+            return try seed.map { seed in
+                try HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
+            }
         }.value
     }
 
@@ -323,10 +328,11 @@ extension SessionServer {
     func seedFromPi(agent: Agent, cwd: String) async -> URL? {
         let sessionID = agent.effectivePiSessionID, root = pi.sessionsRoot
         let seeds = supportDirectory.appendingPathComponent("harness-seeds", isDirectory: true)
+        let note = HarnessHistory.kestrelNote(readOnly: agent.sideChatOf != nil)
         return await Task.detached(priority: .userInitiated) { () -> URL? in
             guard let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root),
                   let seed = (try? Data(contentsOf: file)).flatMap(HarnessHistory.seed(piSession:)) else { return nil }
-            return try? HarnessHistory.writeSeed(seed, directory: seeds, sessionID: sessionID)
+            return try? HarnessHistory.writeSeed(HarnessHistory.withNote(seed, text: note), directory: seeds, sessionID: sessionID)
         }.value
     }
 
