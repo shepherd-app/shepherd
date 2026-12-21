@@ -51,7 +51,7 @@ struct SettingsLinkScrollTests {
         config.pollInterval = .milliseconds(20)
         await config.refresh(.kestrel, on: target)
         let provider = try #require(config.kestrel[host.id]?.first)
-        window.show(KestrelLoginSheet(host: target, config: config, provider: provider)
+        window.show(HarnessLoginSheet(host: target, config: config, provider: provider)
             .environment(\.openURL, OpenURLAction { url in
                 try? memory.set(url.absoluteString, for: "browser")
                 return .handled
@@ -66,6 +66,27 @@ struct SettingsLinkScrollTests {
             ListPerf.settle(window)
             return runs.liveCount == 0 && store.pending.isEmpty
         }
+
+        let id = UUID()
+        app.server.onRemoteHostConfig = { request, reply in
+            switch request {
+            case .providerSignIn("fixture", .oauth, _), .signIn(_, .poll):
+                reply(.success(.signIn(HostSignInProgress(id: id, phase: .waiting, name: "Fixture", authorizationURL: "file:///not-a-login"))))
+            default: reply(.failure(RemoteCreateAgentError("Unexpected request")))
+            }
+        }
+        let piProvider = HostProviderStatus(id: "fixture", name: "Fixture", badge: "Subscription", auth: .notSignedIn)
+        window.show(HarnessLoginSheet(host: target, config: config, provider: piProvider, engine: .pi, remoteName: "Studio")
+            .environment(\.openURL, OpenURLAction { _ in
+                try? memory.set("unexpected", for: "browser")
+                return .handled
+            }))
+        try await eventuallyOnMain("the remote Pi sheet to reject non-browser URLs") {
+            ListPerf.settle(window)
+            return window.element("Try again") != nil && config.progress(on: target, page: .providers)?.id == id
+        }
+        #expect(memory.value(for: "browser") == "https://example.invalid/authorize")
+        #expect(config.progress(on: target, page: .kestrel) == nil)
     }
 
     @Test func addAProviderScrollsPiToExtensions() async {

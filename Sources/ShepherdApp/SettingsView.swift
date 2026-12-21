@@ -138,7 +138,7 @@ struct SettingsView: View {
     }
 
     private func navigate(to section: SettingsSection) {
-        vm.kestrelSettingsHostID = nil
+        vm.harnessSettingsHostID = nil
         if vm.settingsSection == .subagents { vm.subagentDefinitions.leave { vm.settingsSection = section } }
         else { vm.settingsSection = section }
     }
@@ -217,7 +217,9 @@ struct SettingsView: View {
         case .general: GeneralSettings(vm: vm)
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
-        case .kestrel: KestrelSettings(vm: vm, preview: kestrelPreview).id(vm.kestrelSettingsHostID)
+        case .kestrel: HarnessAccountSettings(vm: vm, preview: kestrelPreview).id(vm.harnessSettingsHostID)
+        case .pi where vm.harnessSettingsHostID != nil:
+            HarnessAccountSettings(vm: vm, engine: .pi).id(vm.harnessSettingsHostID)
         case .models: SettingsPage(title: "Models") { AgentModelGroups(pi: vm.pi, settings: vm.settings) }
         case .pi: PiSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
                              slashSummary: vm.slashCommands.presentation.summary,

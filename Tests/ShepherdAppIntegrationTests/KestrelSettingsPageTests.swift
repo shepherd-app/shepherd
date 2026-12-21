@@ -46,7 +46,7 @@ struct KestrelSettingsPageTests {
                    yourPi: vm.yourPi, remoteSignIns: RemoteSignIns(), kestrel: localStore).serve(on: app.server)
         let connection = try await remote.connect(app.remoteHosts)
         vm.modelPickerContext.openSettings(.kestrel, connection.id)
-        #expect(vm.kestrelSettingsHostID == connection.id)
+        #expect(vm.harnessSettingsHostID == connection.id)
         let window = OffscreenWindow(size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight), dark: true)
         defer { window.close() }
         window.show(SettingsView(vm: vm))
@@ -65,7 +65,28 @@ struct KestrelSettingsPageTests {
         }
         #expect(localAccount.value(for: "email") == "local@example.com")
         vm.showSettings = false
-        #expect(vm.kestrelSettingsHostID == nil)
+        #expect(vm.harnessSettingsHostID == nil)
+
+        // Pi uses the existing provider API, not the Kestrel account route or this Mac's Pi store.
+        remote.host.server.onRemoteHostInventory = { request, reply in
+            guard case .providers = request else { reply(.failure(RemoteCreateAgentError("Wrong inventory"))); return }
+            reply(.success(.providers([HostProviderStatus(id: "fixture", name: "Remote Pi", badge: "Subscription", auth: .signedIn)])))
+        }
+        remote.host.server.onRemoteHostConfig = { request, reply in
+            guard case .providerSignOut("fixture") = request else { reply(.failure(RemoteCreateAgentError("Wrong account"))); return }
+            reply(.success(.providers([HostProviderStatus(id: "fixture", name: "Remote Pi", badge: "Subscription", auth: .notSignedIn)])))
+        }
+        vm.modelPickerContext.openSettings(.pi, connection.id)
+        #expect(vm.settingsSection == .pi && vm.harnessSettingsHostID == connection.id)
+        try await eventuallyOnMain("Pi accounts on the other Mac") {
+            window.layout()
+            return window.element("Sign out") != nil && window.element("Sign in with ChatGPT") == nil
+        }
+        try window.press("Sign out")
+        try await eventuallyOnMain("only the other Mac’s Pi account signed out") { window.element("Sign in") != nil }
+        #expect(localAccount.value(for: "email") == "local@example.com")
+        vm.showSettings = false
+        #expect(vm.harnessSettingsHostID == nil)
     }
 
     @Test func thePageFollowsASignInAndAKeySavedElsewhere() async {

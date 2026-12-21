@@ -1,4 +1,5 @@
 import SwiftUI
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
@@ -21,14 +22,17 @@ struct HarnessSwitchGroup: View {
 }
 
 /// Only the host owns the login and key store. The Mac goes through the same requests as a paired phone.
-struct KestrelSettings: View {
+struct HarnessAccountSettings: View {
     let vm: ShepherdViewModel
+    var engine: AgentEngine = .kestrel
+    private var name: String { engine == .pi ? "Pi" : "Kestrel" }
+    private var inventory: ClientHostConfig.Page { engine == .pi ? .providers : .kestrel }
     var preview: [HostProviderStatus]? = nil
     @State private var config = ClientHostConfig()
     @State private var selected: HostProviderStatus?
 
     private var host: SettingsHost? {
-        if let id = vm.kestrelSettingsHostID {
+        if let id = vm.harnessSettingsHostID {
             guard let remote = vm.remoteHosts.connections.first(where: { $0.id == id }) else { return nil }
             return SettingsHost(id: id, name: remote.config.name, client: remote.settingsClient, capabilities: remote.capabilities)
         }
@@ -38,29 +42,30 @@ struct KestrelSettings: View {
 
     var body: some View {
         let target = host
-        let remote = vm.kestrelSettingsHostID != nil
-        SettingsPage(title: remote ? "Kestrel on \(target?.name ?? "another Mac")" : "Kestrel") {
+        let remote = vm.harnessSettingsHostID != nil
+        let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
+        SettingsPage(title: remote ? "\(name) on \(target?.name ?? "another Mac")" : name) {
             if !remote {
                 HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
             }
             if let preview {
                 accounts(preview, on: nil)
             } else if let target, target.isConnected {
-                if !target.supports(.harnessAccounts) {
-                    SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage Kestrel accounts." : "Restart Shepherd’s background service to manage Kestrel accounts.")
+                if supported != true {
+                    SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage \(name) accounts." : "Restart Shepherd’s background service to manage Kestrel accounts.")
                 } else {
                     if let problem = config.problems[target.id], selected == nil { SHInlineProblem(problem) }
-                    if let rows = config.kestrel[target.id] {
+                    if let rows = engine == .pi ? config.providers[target.id] : config.kestrel[target.id] {
                         accounts(rows, on: target)
                             .disabled(config.busy.contains(target.id))
                     } else if config.problems[target.id] == nil {
-                        Text("Reading Kestrel accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                        Text("Reading \(name) accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
                     } else {
-                        Button("Try again") { Task { await config.refresh(.kestrel, on: target) } }
+                        Button("Try again") { Task { await config.refresh(inventory, on: target) } }
                     }
                 }
             } else {
-                SHInlineProblem(remote ? "Reconnect to that Mac to manage its Kestrel accounts." : "Waiting for Shepherd’s background service…")
+                SHInlineProblem(remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…")
             }
             if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == "kestrel" }), let footnote = HarnessSupport.pageFootnote(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)
@@ -68,13 +73,13 @@ struct KestrelSettings: View {
         }
         // Again whenever the host says Kestrel's accounts changed, wherever that happened (another Mac's or a phone's sign-in, a
         // sheet with its own config): the page follows without being left, as Settings ▸ Pi follows its store.
-        .task(id: Load(serves: target?.serves(RemoteProtocol.harnessAccountsCapability), revision: vm.harnessAccountsRevision)) {
-            guard preview == nil, let target else { return }
-            await config.refresh(.kestrel, on: target)
+        .task(id: Load(serves: target?.isConnected == true ? supported : nil, revision: vm.harnessAccountsRevision)) {
+            guard preview == nil, let target, target.isConnected, supported == true else { return }
+            await config.refresh(inventory, on: target)
         }
         .sheet(item: $selected) { provider in
             if let target {
-                KestrelLoginSheet(host: target, config: config, provider: provider, remoteName: remote ? target.name : nil)
+                HarnessLoginSheet(host: target, config: config, provider: provider, engine: engine, remoteName: remote ? target.name : nil)
             }
         }
     }
@@ -87,15 +92,16 @@ struct KestrelSettings: View {
     @ViewBuilder private func accounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {
         let subscriptions = rows.filter { $0.badge == "Subscription" }
         let keys = rows.filter { $0.badge == "API key" }
-        SettingsGroup(title: "Subscriptions", trailing: "~/…/Kestrel") {
+        SettingsGroup(title: "Subscriptions", trailing: vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
             ForEach(subscriptions) { row in
                 SettingsRow(title: row.name, subtitle: row.detail ?? (row.isSignedIn ? "Signed in" : "Not signed in"), problem: row.problem) {
                     if row.isSignedIn {
                         remove(row, on: host)
                     } else {
-                        Button(row.id == "openai" ? "Sign in with ChatGPT" : "Sign in") { selected = row }
+                        Button(engine == .kestrel && row.id == "openai" ? "Sign in with ChatGPT" : "Sign in") { selected = row }
                             .buttonStyle(.sh(.bold, size: .s))
-                            .accessibilityHint("Sign in to \(row.name) for Kestrel")
+                            .disabled(engine == .pi && row.signIn.map { $0.oauth == nil } == true)
+                            .accessibilityHint("Sign in to \(row.name) for \(name)")
                     }
                 }
             }
@@ -119,17 +125,20 @@ struct KestrelSettings: View {
     private func remove(_ row: HostProviderStatus, on host: SettingsHost?) -> some View {
         Button(row.badge == "Subscription" ? "Sign out" : "Remove") {
             guard let host else { return }
-            Task { await config.perform(.harnessAccount(harness: "kestrel", provider: row.id, action: .signOut), on: host) }
+            let request: RemoteHostConfigRequest = engine == .pi ? .providerSignOut(provider: row.id)
+                : .harnessAccount(harness: "kestrel", provider: row.id, action: .signOut)
+            Task { await config.perform(request, on: host) }
         }
         .buttonStyle(.sh(.secondary, size: .s))
-        .accessibilityHint("Remove \(row.name) from Kestrel")
+        .accessibilityHint("Remove \(row.name) from \(name)")
     }
 }
 
-struct KestrelLoginSheet: View {
+struct HarnessLoginSheet: View {
     let host: SettingsHost
     let config: ClientHostConfig
     let provider: HostProviderStatus
+    var engine: AgentEngine = .kestrel
     var remoteName: String? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -138,17 +147,25 @@ struct KestrelLoginSheet: View {
     @State private var attempt = 0
     @State private var saving = false
 
-    private var key: Bool { provider.badge == "API key" }
-    private var progress: HostSignInProgress? { config.signIns[host.id] }
-    private var url: URL? { progress?.authorizationURL.flatMap(URL.init(string:)) }
+    private var name: String { engine == .pi ? "Pi" : "Kestrel" }
+    private var key: Bool { provider.badge == "API key" && (engine != .pi || provider.signIn?.keyForm != false) }
+    private var page: ClientHostConfig.Page { engine == .pi ? .providers : .kestrel }
+    private var progress: HostSignInProgress? { config.progress(on: host, page: page) }
+    private var url: URL? {
+        // A paired host can send an address to open automatically. Never dispatch app or file URLs.
+        guard let address = progress?.authorizationURL, let url = URL(string: address), url.host != nil,
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
+        return url
+    }
     private var failure: String? {
-        config.problems[host.id] ?? (progress?.phase == .failed ? progress?.message ?? "Try again." : nil)
+        if progress?.authorizationURL != nil, url == nil { return "The host sent an invalid sign-in address." }
+        return config.problems[host.id] ?? (progress?.phase == .failed ? progress?.message ?? "Try again." : nil)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SHSheetHeader(key ? "API key for \(provider.name)" : "Sign in to \(provider.name)",
-                          subtitle: remoteName.map { "For Kestrel on \($0)" } ?? (provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For Kestrel"),
+                          subtitle: remoteName.map { "For \(name) on \($0)" } ?? (provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For Kestrel"),
                           leading: .badge(PiSignInCatalog.badge(provider.id)), close: { if !saving { dismiss() } })
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }
@@ -157,13 +174,32 @@ struct KestrelLoginSheet: View {
                 } else if failure == nil {
                     let done = progress?.phase == .done
                     let site = url?.host ?? provider.name
-                    SHSignInSteps {
-                        SHSignInStepRow(url == nil ? "Open \(site) in your browser" : "Opened \(site) in your browser", state: url != nil || done ? .done : .now)
-                        SHSignInStepRow("Waiting for you in the browser", note: "Approve Kestrel on \(site). This closes by itself when you’re done.",
-                                        state: done ? .done : url == nil ? .pending : .now)
-                        SHSignInStepRow("Save the sign-in to Kestrel", state: done ? .done : .pending)
+                    if let deviceCode = progress?.deviceCode {
+                        Text(deviceCode).font(.sh(.mono, weight: .semibold)).textSelection(.enabled)
+                        Text("Enter this code on the sign-in page.")
                     }
-                    if !done, progress?.wantsCode == true {
+                    if let prompt = progress?.prompt {
+                        Text(prompt.message)
+                        if prompt.kind == .select {
+                            Menu("Choose…") {
+                                ForEach(prompt.options, id: \.id) { option in
+                                    Button(option.label) { input = option.id; submit() }
+                                }
+                            }
+                            .disabled(saving)
+                        } else {
+                            SecureField(prompt.placeholder ?? "Answer", text: $input)
+                                .privacySensitive().textFieldStyle(.sh(mono: true)).accessibilityLabel(prompt.message)
+                        }
+                    } else {
+                        SHSignInSteps {
+                            SHSignInStepRow(url == nil ? "Open \(site) in your browser" : "Opened \(site) in your browser", state: url != nil || done ? .done : .now)
+                            SHSignInStepRow("Waiting for you in the browser", note: "Approve \(name) on \(site). This closes by itself when you’re done.",
+                                            state: done ? .done : url == nil ? .pending : .now)
+                            SHSignInStepRow("Save the sign-in to \(name)", state: done ? .done : .pending)
+                        }
+                    }
+                    if !done, progress?.prompt == nil, progress?.wantsCode == true {
                         if paste {
                             SecureField("Paste the callback address", text: $input).privacySensitive().textFieldStyle(.sh(mono: true))
                         } else {
@@ -188,7 +224,7 @@ struct KestrelLoginSheet: View {
                     Button("Done") { dismiss() }.buttonStyle(.sh(.primary)).keyboardShortcut(.defaultAction)
                 } else {
                     Button("Cancel") { dismiss() }.buttonStyle(.sh(.ghost)).keyboardShortcut(.cancelAction).disabled(saving)
-                    if key || paste && failure == nil {
+                    if key || (paste || progress?.prompt.map { $0.kind != .select } == true) && failure == nil {
                         Button(key ? "Save" : "Continue") { submit() }.buttonStyle(.sh(.primary)).keyboardShortcut(.defaultAction)
                             .disabled(input.isEmpty || saving)
                     } else if failure != nil {
@@ -202,6 +238,7 @@ struct KestrelLoginSheet: View {
         .frame(width: SHPiSignInMetrics.sheetWidth)
         .background(Color.sh.bgRaised)
         .interactiveDismissDisabled(saving)
+        .onChange(of: progress?.prompt?.id) { _, _ in input = "" }
         .onChange(of: url) { _, newURL in if let newURL, progress?.phase == .waiting { openURL(newURL) } }
         .task(id: attempt) {
             config.dismissProblem(on: host)
@@ -210,9 +247,12 @@ struct KestrelLoginSheet: View {
             input = ""
             await config.cancelSignIn(on: host)
             guard !Task.isCancelled else { return }
-            await config.perform(.harnessAccount(harness: "kestrel", provider: provider.id, action: .signIn), on: host)
+            let request: RemoteHostConfigRequest = engine == .pi
+                ? .providerSignIn(provider: provider.id, method: provider.badge == "API key" ? .apiKey : .oauth)
+                : .harnessAccount(harness: "kestrel", provider: provider.id, action: .signIn)
+            await config.perform(request, on: host)
             if Task.isCancelled { await config.cancelSignIn(on: host); return }
-            await config.follow(signInOn: host, page: .kestrel)
+            await config.follow(signInOn: host, page: page)
             if !Task.isCancelled, progress?.phase == .done { dismiss() }
         }
         .onDisappear {
@@ -223,14 +263,17 @@ struct KestrelLoginSheet: View {
 
     private func submit() {
         let value = input
+        let question = progress
         input = ""
         saving = true
         Task {
             defer { saving = false }
             if key {
-                if await config.perform(.harnessAccount(harness: "kestrel", provider: provider.id, action: .saveKey(value)), on: host) != nil { dismiss() }
+                let request: RemoteHostConfigRequest = engine == .pi ? .providerKey(provider: provider.id, key: value)
+                    : .harnessAccount(harness: "kestrel", provider: provider.id, action: .saveKey(value))
+                if await config.perform(request, on: host) != nil { dismiss() }
             } else {
-                await config.complete(signInOn: host, with: value)
+                await config.complete(signInOn: host, with: value, signInID: question?.id, promptID: question?.prompt?.id)
                 paste = false
             }
         }
