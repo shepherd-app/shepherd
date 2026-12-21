@@ -29,33 +29,12 @@ struct ProjectComposerTarget {
         var send: (String, [NativeImage]) async -> Bool
         /// The owner carries a message's images (`logicalProjectRuntime.images.v1`).
         var carriesImages: Bool
-        /// The Project's saved conversation model; nil shows the coordinator's own.
-        var model: String?
-        /// Saves a pick as the Project's conversation model; true once the owner accepted it.
-        var chooseModel: (String) async -> Bool
-        /// The model chip is drawn (a host that cannot change the conversation's model draws none).
-        var offersModel = true
-        /// The model picker's thinking level and speed, set for the next message; nil where the thread's own store holds them
-        /// (a Project's coordinator) or where there are none.
-        var models: Models?
+        /// nil where the owner does not offer a model picker.
+        var model: ProjectConversationModel?
         /// Stop for the corner Send leaves while the conversation works with nothing to send; nil where the thread's store aborts.
         var stop: Stop?
         /// A message that is sent even while another is still on its way (a typed "stop"); never one with images.
         var bypassesSending: (String) -> Bool = { _ in false }
-    }
-
-    /// What the conversation's model picker offers beyond the model: read as the picker draws, applied from the next message.
-    struct Models {
-        var catalog: ModelListing?
-        var thinking: String?
-        /// The levels the current model takes, empty when it takes none but Off.
-        var levels: [NativeThinkingLevel]
-        var chooseThinking: (String) -> Bool
-        var serviceTier: ServiceTier
-        var tiers: [ServiceTier]
-        var chooseServiceTier: (ServiceTier) -> Bool
-        /// Reads the catalog again; its answer is what the picker draws.
-        var load: () async -> ModelListing?
     }
 
     struct Stop {
@@ -87,7 +66,13 @@ extension MobileProjects {
             conversation: .init(
                 send: { [model] text, images in await model.sendMessage(ref, text: text, images: images) },
                 carriesImages: host(ref)?.supports(RemoteProtocol.projectMessageImagesCapability) == true,
-                model: project?.settings.conversationModel,
-                chooseModel: { [model] id in await model.saveSettings(ref) { $0.conversationModel = id } }))
+                model: ProjectConversationModel(
+                    current: project?.settings.conversationModel, thinking: project?.settings.conversationThinking,
+                    choose: { [model] id, level in await model.saveSettings(ref) {
+                        $0.conversationModel = id
+                        if let level { $0.conversationThinking = level }
+                    } },
+                    chooseThinking: host(ref)?.supports(RemoteProtocol.projectConversationThinkingCapability) == true
+                        ? { [model] level in await model.saveSettings(ref) { $0.conversationThinking = level } } : nil)))
     }
 }
