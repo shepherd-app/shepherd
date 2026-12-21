@@ -16,9 +16,19 @@ final class KeyboardFlows: FlowCase {
         }
     }
 
-    var otherHeading: FlowElement { .topmost("other-title", type: .staticText, label: otherTitle) }
+    // Both names also exist as static text inside the two-line sidebar buttons.
+    // Only a heading in the detail pane proves which thread Return opened.
+    func showsDetailHeading(_ title: String, timeout: TimeInterval) -> Bool {
+        let edge = row(otherTitle).find(app).frame.maxX
+        let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", title))
+        let visible = NSPredicate { _, _ in
+            matches.allElementsBoundByIndex.contains { $0.exists && $0.frame.minX > edge && $0.isHittable }
+        }
+        let expectation = XCTNSPredicateExpectation(predicate: visible, object: app)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
     /// The thread below the other in the fixture sidebar (Working, then Done), which j reaches.
-    var nextHeading: FlowElement { .topmost("next-title", type: .staticText, label: "Fix remote subagent deletion") }
+    var nextTitle: String { "Fix remote subagent deletion" }
 
     /// Every sidebar thread row currently marked selected (the open thread's row is selected by
     /// the derivation; the list cursor adds a second).
@@ -45,7 +55,7 @@ final class KeyboardFlows: FlowCase {
         // Opening focuses the thread's composer, as a touch app should, so the list engagement
         // hands the keyboard back — tapping the already-open row again engages the list itself.
         step("tap-other", watching: [title, openRow, otherRow]) { tap(otherRow) }
-        XCTAssertTrue(otherHeading.find(app).waitForExistence(timeout: 5), "the tapped thread opened")
+        XCTAssertTrue(showsDetailHeading(otherTitle, timeout: 5), "the tapped thread opened")
         step("tap-other-again", watching: [title, openRow, otherRow]) { tap(otherRow) }
 
         // j draws a second selected row (the cursor) without opening it; Return opens it. No
@@ -53,10 +63,10 @@ final class KeyboardFlows: FlowCase {
         // send away, and in the simulator that key resigns the container's focus.
         step("move-j", watching: [title, openRow, otherRow]) { app.typeKey("j", modifierFlags: []) }
         XCTAssertEqual(selectedThreadRows().count, 2, "j drew the cursor on a second row")
-        XCTAssertTrue(otherHeading.find(app).waitForExistence(timeout: 2), "j moved the cursor without opening it")
+        XCTAssertTrue(showsDetailHeading(otherTitle, timeout: 2), "j moved the cursor without opening it")
         step("open-return", watching: [title, openRow, otherRow]) { app.typeKey("\n", modifierFlags: []) }
-        XCTAssertTrue(nextHeading.find(app).waitForExistence(timeout: 5), "Return opened the cursor thread")
-        XCTAssertFalse(otherHeading.find(app).waitForExistence(timeout: 2), "the previous thread is no longer open")
+        XCTAssertTrue(showsDetailHeading(nextTitle, timeout: 5), "Return opened the cursor thread")
+        XCTAssertFalse(showsDetailHeading(otherTitle, timeout: 2), "the previous thread is no longer open")
 
         // Discoverability, exercised as XCUITest allows: this XCTest rejects a lone-Command
         // key press ("Input key '' is an empty string"), so the hold-⌘ overlay itself cannot be
