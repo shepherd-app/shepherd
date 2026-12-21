@@ -8,7 +8,7 @@ struct SpaceSettingsFormTests {
                                                      ["defaultProvider": "anthropic", "defaultModel": "claude-sonnet-4-6", "compaction": ["reserveTokens": 8000]])
 
     private func row(_ key: String, _ object: [String: Any]) throws -> SpaceSettingsForm.Row {
-        try #require(SpaceSettingsForm.groups(object, inherited: inherited, models: []).flatMap(\.rows).first { $0.key == key })
+        try #require(SpaceSettingsForm.groups(object, inherited: inherited).flatMap(\.rows).first { $0.key == key })
     }
 
     @Test func editsKeepKeysTheFormDoesNotShow() throws {
@@ -39,9 +39,17 @@ struct SpaceSettingsFormTests {
     }
 
     @Test func theModelWritesProviderAndModelTogether() {
-        let set = SpaceSettingsForm.applying("defaultModel", "openai/gpt-5", control: .dropdown([]), to: ["other": 1], inherited: inherited)
+        let control = SpaceSettingsForm.Control.model(resetTitle: "Follow global")
+        let set = SpaceSettingsForm.applying("defaultModel", "openai/gpt-5", control: control, to: ["other": 1], inherited: inherited)
         #expect(set["defaultProvider"] as? String == "openai" && set["defaultModel"] as? String == "gpt-5")
-        let reset = SpaceSettingsForm.applying("defaultModel", "", control: .dropdown([]), to: set, inherited: inherited)
+        let kestrel = SpaceSettingsForm.applying("defaultModel", "kestrel:openrouter/a/b:free", control: control, to: set, inherited: inherited)
+        #expect(kestrel["defaultProvider"] == nil && kestrel["defaultModel"] == nil)
+        #expect(SpaceSettingsForm.model(kestrel) == "kestrel:openrouter/a/b:free")
+        let pi = SpaceSettingsForm.applying("defaultModel", "pi:openrouter/a/b:free", control: control, to: kestrel, inherited: inherited)
+        #expect(SpaceSettingsForm.model(pi) == "openrouter/a/b:free")
+        let cleared = SpaceSettingsForm.applying("defaultModel", "", control: control, to: kestrel, inherited: inherited)
+        #expect(cleared.count == 1 && cleared["other"] as? Int == 1)
+        let reset = SpaceSettingsForm.applying("defaultModel", "", control: control, to: set, inherited: inherited)
         #expect(reset["defaultProvider"] == nil && reset["defaultModel"] == nil && reset["other"] as? Int == 1)
     }
 
@@ -66,10 +74,10 @@ struct SpaceSettingsFormTests {
 
     @Test func aChildSpaceFollowsItsParentForModelAndThinkingOnly() throws {
         let parent: (name: String, settings: [String: Any]) = ("shepherd", ["defaultProvider": "anthropic", "defaultModel": "claude-opus-4-6"])
-        let rows = SpaceSettingsForm.groups(["defaultThinkingLevel": "low"], inherited: inherited, parent: parent, models: []).flatMap(\.rows)
+        let rows = SpaceSettingsForm.groups(["defaultThinkingLevel": "low"], inherited: inherited, parent: parent).flatMap(\.rows)
         let model = try #require(rows.first { $0.key == "defaultModel" })
         #expect(model.source == "Inherited from shepherd · shepherd: anthropic/claude-opus-4-6" && model.resetTo == "parent")
-        if case .dropdown(let options) = model.control { #expect(options.first?.label == "Follow parent · anthropic/claude-opus-4-6") }
+        #expect(model.control == .model(resetTitle: "Follow parent · anthropic/claude-opus-4-6"))
         // The parent sets no thinking level, so thinking follows global; tools and the rest always do.
         let thinking = try #require(rows.first { $0.key == "defaultThinkingLevel" })
         #expect(thinking.source == "Space override · Global: Medium" && thinking.resetTo == "global")

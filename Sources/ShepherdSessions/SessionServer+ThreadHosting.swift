@@ -70,8 +70,11 @@ extension SessionServer {
                     return GitWorktree.resolveBase(repo: cwd, mode: defaults.worktreeBaseMode,
                                                    fetchFirst: fetch, projectBase: space.worktreeBase)
                 }.value
+                var spaceModel: String?
+                if let space { spaceModel = await self?.projects.startupModel(for: space.path) }
                 completion(.success(.init(base: resolution.display, note: resolution.note, fetchFirst: fetch,
-                                          model: defaults.model, thinking: defaults.thinking, serviceTier: defaults.serviceTier)))
+                                          model: defaults.model, thinking: defaults.thinking, serviceTier: defaults.serviceTier,
+                                          spaceModel: spaceModel)))
             }
         }
         onRemoteCreateAgent = { [weak self] request, completion in
@@ -231,8 +234,12 @@ extension SessionServer {
         guard let space = state.spaces.first(where: { $0.id == spaceID }) else {
             throw RemoteCreateAgentError("Space no longer exists")
         }
+        var startupModel = request.model
+        if startupModel == nil, request.piSessionID == nil, !request.standalone {
+            startupModel = await projects.startupModel(for: space.path)
+        }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd ?? space.path,
-                                    model: request.model ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
+                                    model: startupModel ?? defaults.model, thinking: request.thinking ?? defaults.thinking,
                                     initialPrompt: request.initialPrompt, initialImages: request.initialImages,
                                     serviceTier: request.serviceTier)
         config.initialName = request.name

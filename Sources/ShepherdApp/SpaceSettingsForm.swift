@@ -1,4 +1,6 @@
 import Foundation
+import ShepherdCore
+import ShepherdProtocol
 
 /// The space Settings form (ProjectSettings board) over a space's pi `settings.json`. The file stays
 /// the truth: the form reads values out of the editor's draft and writes them back into it, so
@@ -6,7 +8,7 @@ import Foundation
 /// An unset key follows `inherited`: the host's global settings over pi's documented defaults.
 enum SpaceSettingsForm {
     struct Option: Hashable { var value: String; var label: String }
-    enum Control: Equatable { case dropdown([Option]), segments([Option]), field, number, stepper }
+    enum Control: Equatable { case model(resetTitle: String), dropdown([Option]), segments([Option]), field, number, stepper }
 
     struct Row: Equatable, Identifiable {
         var key: String
@@ -134,9 +136,7 @@ enum SpaceSettingsForm {
     // MARK: Rows
 
     static func model(_ object: [String: Any]) -> String? {
-        guard let provider = object["defaultProvider"] as? String, !provider.isEmpty,
-              let model = object["defaultModel"] as? String, !model.isEmpty else { return nil }
-        return provider + "/" + model
+        SpaceInheritedDefaults.startupModel(in: object)
     }
 
     static func display(_ value: Any?, options: [Option]? = nil) -> String {
@@ -149,11 +149,11 @@ enum SpaceSettingsForm {
     }
 
     /// The form's groups for the space's settings `object`, unset values following `inherited`
-    /// (named `inheritedName`, "Global"). `models` are `provider/model` ids to offer.
+    /// (named `inheritedName`, "Global").
     /// `parent` is the nearest parent space's name and the inheritable keys (`SpaceInheritedDefaults.keys`)
     /// its ancestors set: the startup model and thinking follow it, everything else follows global.
     static func groups(_ object: [String: Any], inherited globalInherited: [String: Any], inheritedName globalName: String = "Global",
-                       parent: (name: String, settings: [String: Any])? = nil, models: [String]) -> [Group] {
+                       parent: (name: String, settings: [String: Any])? = nil) -> [Group] {
         var inherited = globalInherited, inheritedName = globalName
         var follow = "Follow " + inheritedName.lowercased()
         func row(_ key: String, _ label: String, _ description: String?, _ control: Control) -> Row {
@@ -174,12 +174,9 @@ enum SpaceSettingsForm {
             if model(parent.settings) != nil { inherited = merged(inherited, parent.settings.filter { $0.key != "defaultThinkingLevel" }); inheritedName = parent.name }
         }
         let baseModel = model(inherited)
-        var modelIDs = models
-        if let current = model(object), !modelIDs.contains(current) { modelIDs.append(current) }
-        var modelRow = row("defaultModel", "Startup model", nil,
-                           .dropdown([Option(value: "", label: "\(follow) · \(baseModel ?? "Automatic")")] + modelIDs.map { Option(value: $0, label: $0) }))
+        var modelRow = row("defaultModel", "Startup model", nil, .model(resetTitle: "\(follow) · \(baseModel ?? "Automatic")"))
         modelRow.value = model(object) ?? ""
-        modelRow.overridden = object["defaultModel"] != nil || object["defaultProvider"] != nil
+        modelRow.overridden = object["defaultModel"] != nil || object["defaultProvider"] != nil || object[SpaceInheritedDefaults.startupKey] != nil
         modelRow.source = (modelRow.overridden ? "Space override" : "Inherited from \(inheritedName)") + " · \(inheritedName): \(baseModel ?? "Automatic")"
         if let parent {
             inherited = globalInherited; inheritedName = globalName
@@ -216,8 +213,12 @@ enum SpaceSettingsForm {
     static func applying(_ key: String, _ input: String, control: Control, to object: [String: Any], inherited: [String: Any]) -> [String: Any] {
         if key == "defaultModel" {
             var next = setting("defaultProvider", to: nil, in: setting("defaultModel", to: nil, in: object))
-            if let slash = input.firstIndex(of: "/"), slash != input.startIndex {
-                next["defaultProvider"] = String(input[..<slash]); next["defaultModel"] = String(input[input.index(after: slash)...])
+            next[SpaceInheritedDefaults.startupKey] = nil
+            let (engine, bare) = AgentEngine.parse(input)
+            if engine != .pi {
+                next[SpaceInheritedDefaults.startupKey] = input
+            } else if let slash = bare.firstIndex(of: "/"), slash != bare.startIndex {
+                next["defaultProvider"] = String(bare[..<slash]); next["defaultModel"] = String(bare[bare.index(after: slash)...])
             }
             return next
         }
