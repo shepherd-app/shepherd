@@ -89,7 +89,7 @@ extension FixtureCatalog {
                                   form.panel = .model
                               }
                               try? await Task.sleep(for: .seconds(1))
-                              NewThreadHarnessPicker.active?.query = "opus"
+                              MobileHarnessPicker.active?.query = "opus"
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
             FixtureScreen(name: "newthread-folders", hosts: NewThreadFixtures.hosts(),

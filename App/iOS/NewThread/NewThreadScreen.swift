@@ -78,7 +78,7 @@ private struct NewThreadForm: View {
     /// Popovers widen with the text size, so a host's name still fits at accessibility sizes.
     @ScaledMetric(relativeTo: .body) private var popoverWidth = MobileLayout.newThreadPopoverWidth
     /// The model picker's search, harness and lists while it is open.
-    @State private var harnessPicker = NewThreadHarnessPicker()
+    @State private var harnessPicker = MobileHarnessPicker()
     /// New thread's prompt as dictation's: the words go at the end of the prompt (its field reports no caret).
     @State private var dictationCaret = DictationCaret()
     /// The prompt's selection, so dictation's words go in at the cursor.

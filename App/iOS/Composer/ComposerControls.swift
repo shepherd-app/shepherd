@@ -186,8 +186,9 @@ struct ConversationModelSettings: View {
     }
 }
 
-/// The model picker (from the model chip): the host's catalog in one section per provider,
-/// searchable, with a check on the current model and each model's thinking levels under its name.
+/// A Project conversation's or worker's model picker (from the model chip): the host's catalog, or the conversation's own, in one
+/// section per provider, searchable, with a check on the current model and each model's thinking levels under its name. A thread's
+/// own picker is New thread's (`ThreadModelPicker`).
 struct ModelPickerSheet<Settings: View>: View {
     let host: MobileHost?
     let current: String?

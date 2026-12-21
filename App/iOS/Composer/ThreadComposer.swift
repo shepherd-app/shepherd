@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
+import ShepherdCore
 
 /// The composer slot at the bottom of `ThreadScreen` (thread track): a question in the field's
 /// place while pi asks one (or a subagent's, once its row's Answer is tapped); otherwise the
@@ -55,6 +56,14 @@ struct ThreadComposer: View {
     @State private var projectSends = 0
 
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
+    /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
+    private var pickerPopover: Bool { navigator.layout == .pad }
+
+    /// Settings ▸ Pi or Settings ▸ Kestrel, from the picker's "Sign in to another provider" or an empty harness.
+    private func openHarnessSettings(_ engine: AgentEngine) {
+        presentation.choosingModel = false
+        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
+    }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
     var body: some View {
@@ -247,9 +256,45 @@ struct ThreadComposer: View {
         }
         // The conversation's own catalog and picks (an Orchestrator's lead), read once the composer is up.
         .task(id: conversation?.models == nil ? nil : host?.session) { _ = await conversation?.models?.load() }
-        .sheet(isPresented: Binding(get: { presentation.choosingModel }, set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
+        .modifier(ModelSheets(composer: self, store: store, state: state, host: host, live: live))
+    }
+
+    /// The model picker's sheets: a thread's (PickerPhone, New thread's sheet), and a Project conversation's or worker's list of its
+    /// own catalog. Their own modifier, so the composer's body stays one the compiler checks in time.
+    private struct ModelSheets: ViewModifier {
+        let composer: ThreadComposer
+        let store: NativeThreadStore
+        let state: ComposerState
+        let host: MobileHost?
+        let live: Bool
+
+        func body(content: Content) -> some View { composer.modelSheets(content, store: store, state: state, host: host, live: live) }
+    }
+
+    private func modelSheets(_ content: some View, store: NativeThreadStore, state: ComposerState, host: MobileHost?, live: Bool) -> some View {
+        content
+        // A thread's picker is New thread's sheet. A Project's conversation or worker keeps the list of its own catalog.
+        .sheet(isPresented: Binding(get: { presentation.choosingModel && project == nil && !pickerPopover },
+                                    set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
+            NavigationStack {
+                ThreadModelPicker(style: .sheet, host: host, store: store, state: state, engine: hosts.agent(ref)?.engine ?? .pi, live: live,
+                                  close: { presentation.choosingModel = false }, openSettings: { openHarnessSettings($0) })
+                    .navigationTitle("Model")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        // A symbol, as New thread's: iPhone Duo's closed display puts it in its column with the sheet's bars.
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button { presentation.choosingModel = false } label: { Label("Done", systemImage: "checkmark") }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Color.sh.bgWindow)
+        }
+        .sheet(isPresented: Binding(get: { presentation.choosingModel && project != nil }, set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
             ModelPickerSheet(host: host, current: conversation?.model ?? store.model, currentLevels: { store.snapshot?.thinkingLevels },
-                             engine: project == nil ? hosts.agent(ref)?.engine ?? .pi : nil, choose: { model in
+                             choose: { model in
                 Task {
                     // A Project's conversation model is its owner's setting: saved first, then the running coordinator's, so the
                     // two never disagree (the Mac's `ProjectConversationModel`). A conversation with its own picks has no
@@ -340,6 +385,15 @@ struct ThreadComposer: View {
                           thinking: (wide && !compact) || stacked ? (conversation?.models?.thinking ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true
+                }
+                // On iPad (and an open iPhone Duo) a thread's picker is New thread's popover (PickerIPad), from the chip.
+                .popover(isPresented: Binding(get: { presentation.choosingModel && project == nil && pickerPopover },
+                                              set: { presentation.choosingModel = $0 }).whenActive(detailActive), arrowEdge: .bottom) {
+                    ThreadModelPicker(style: .popover, host: host, store: store, state: state, engine: hosts.agent(ref)?.engine ?? .pi,
+                                      live: live, close: { presentation.choosingModel = false }, openSettings: { openHarnessSettings($0) })
+                        .presentationCompactAdaptation(.popover)
+                        .presentationBackground(Color.sh.bgRaised)
+                        .accessibilityLabel("Model")
                 }
                 // A design's chat keeps its model whole ("claude-opus Medium"): the field gives way first.
                 .fixedSize(horizontal: designChat, vertical: false)

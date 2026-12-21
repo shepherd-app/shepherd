@@ -16,11 +16,11 @@ extension MobileLayout {
 }
 
 /// An open picker's search, its harness and the lists it shows, derived again only when the query, the harness or the host's
-/// models change (the Mac's `HarnessPickerState`).
+/// models change (the Mac's `HarnessPickerState`). New thread's and a thread's alike.
 @MainActor @Observable
-final class NewThreadHarnessPicker {
+final class MobileHarnessPicker {
     /// The picker on screen, for the screenshot fixtures' `prepare`.
-    @ObservationIgnored static weak var active: NewThreadHarnessPicker?
+    @ObservationIgnored static weak var active: MobileHarnessPicker?
 
     var query = "" {
         didSet { if query != oldValue { rebuild() } }
@@ -33,7 +33,7 @@ final class NewThreadHarnessPicker {
     private(set) var loading = true
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private(set) var current: String?
-    /// The host whose New thread this is: Recent is what threads there started with.
+    /// The host the picker's models are of: Recent is what threads there started with from this device.
     @ObservationIgnored var host: UUID?
 
     func open(_ picker: HarnessModelPicker?, current: String?) {
@@ -107,31 +107,62 @@ final class NewThreadHarnessPicker {
     }
 }
 
-/// The iPad's model popover (PickerIPad): the Mac's picker at touch sizes, under the model chip.
-struct NewThreadModelPopover: View {
-    let model: NewThreadModel
-    @Bindable var picker: NewThreadHarnessPicker
+/// Thinking and Speed as a picker offers them for its model, and what a choice does: New thread's draft, or a thread's agent.
+struct HarnessPickerSettings {
+    var thinking: [SHThinkingOption]
+    var currentThinking: String?
+    var speeds: [SHSpeedOption]
+    var currentSpeed: String
+    /// A thread whose agent is offline takes no change: the segments show, dimmed.
+    var enabled = true
+    var chooseThinking: (String) -> Void
+    var chooseSpeed: (String) -> Void
+}
+
+/// The iPad's model popover (PickerIPad): the Mac's picker at touch sizes, under its chip. New thread's and a thread's: a pick is the
+/// caller's (`choose` passes the model as listed).
+struct HarnessModelPopover: View {
+    @Bindable var picker: MobileHarnessPicker
+    let models: HarnessModelPicker?
+    let current: String?
+    let host: UUID?
+    let settings: HarnessPickerSettings
+    var modelEnabled = true
+    let choose: (String) -> Void
+    let openSettings: (AgentEngine) -> Void
+    let close: () -> Void
 
     var body: some View {
         SHHarnessModelPicker(
             query: $picker.query, rail: picker.rail, tab: picker.query.isEmpty ? picker.tabID : nil, sections: picker.sections,
             empty: picker.empty, signIn: picker.signIn, loading: picker.loading,
-            thinking: NewThreadPickerSettings.thinking(model), currentThinking: model.offersThinking ? model.thinking.rawValue : nil,
-            speeds: NewThreadPickerSettings.speeds(model), currentSpeed: model.defaults.serviceTier.rawValue,
-            chooseTab: { picker.choose(tab: $0) },
-            chooseModel: { id in
-                model.setModel(id)
-                model.panel = nil
-            },
-            openSettings: { model.openSettings(picker.settingsEngine) },
-            chooseThinking: { id in if let level = ThinkingLevel(rawValue: id) { model.setThinking(level) } },
-            chooseSpeed: { id in if let tier = ServiceTier(rawValue: id) { model.setServiceTier(tier) } },
-            close: { model.panel = nil })
+            thinking: settings.thinking, currentThinking: settings.currentThinking,
+            speeds: settings.speeds, currentSpeed: settings.currentSpeed,
+            modelEnabled: modelEnabled, thinkingEnabled: settings.enabled, speedEnabled: settings.enabled,
+            chooseTab: { picker.choose(tab: $0) }, chooseModel: choose,
+            openSettings: { openSettings(picker.settingsEngine) },
+            chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed, close: close)
             .onAppear {
-                picker.host = model.hostID
-                picker.open(model.harnessPicker, current: model.pickerCurrent)
+                picker.host = host
+                picker.open(models, current: current)
             }
-            .onChange(of: model.harnessPicker) { _, models in picker.update(models, current: model.pickerCurrent) }
+            .onChange(of: models) { _, models in picker.update(models, current: current) }
+    }
+}
+
+/// New thread's popover on iPad: its draft's models, Thinking and Speed.
+struct NewThreadModelPopover: View {
+    let model: NewThreadModel
+    let picker: MobileHarnessPicker
+
+    var body: some View {
+        HarnessModelPopover(picker: picker, models: model.harnessPicker, current: model.pickerCurrent, host: model.hostID,
+                            settings: NewThreadPickerSettings.settings(model),
+                            choose: { id in
+                                model.setModel(id)
+                                model.panel = nil
+                            },
+                            openSettings: { model.openSettings($0) }, close: { model.panel = nil })
     }
 }
 
@@ -146,6 +177,13 @@ enum NewThreadPickerSettings {
         guard model.speedOffered else { return [] }
         return model.serviceTiers.map { SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard) }
     }
+
+    @MainActor static func settings(_ model: NewThreadModel) -> HarnessPickerSettings {
+        HarnessPickerSettings(thinking: thinking(model), currentThinking: model.offersThinking ? model.thinking.rawValue : nil,
+                              speeds: speeds(model), currentSpeed: model.defaults.serviceTier.rawValue,
+                              chooseThinking: { id in if let level = ThinkingLevel(rawValue: id) { model.setThinking(level) } },
+                              chooseSpeed: { id in if let tier = ServiceTier(rawValue: id) { model.setServiceTier(tier) } })
+    }
 }
 
 extension NewThreadModel {
@@ -153,11 +191,34 @@ extension NewThreadModel {
     var pickerCurrent: String? { defaults.model.isEmpty ? hostDefaultModel : defaults.model }
 }
 
-/// The phone's model sheet (PickerPhone): a search, Recent and each harness as segments (a menu past four harnesses), the
-/// harness's models by provider in cards, "Sign in to another provider", and Thinking and Speed pinned under the list.
+/// New thread's sheet on iPhone: its draft's models, Thinking and Speed.
 struct NewThreadModelSheet: View {
     let model: NewThreadModel
-    @Bindable var picker: NewThreadHarnessPicker
+    let picker: MobileHarnessPicker
+
+    var body: some View {
+        HarnessModelSheet(picker: picker, models: model.harnessPicker, current: model.pickerCurrent, host: model.hostID,
+                          settings: NewThreadPickerSettings.settings(model),
+                          choose: { id in
+                              model.setModel(id)
+                              model.panel = nil
+                          },
+                          openSettings: { model.openSettings($0) })
+    }
+}
+
+/// The phone's model sheet (PickerPhone): a search, Recent and each harness as segments (a menu past four harnesses), the
+/// harness's models by provider in cards, "Sign in to another provider", and Thinking and Speed pinned under the list. New
+/// thread's and a thread's: a pick is the caller's (`choose` passes the model as listed).
+struct HarnessModelSheet: View {
+    @Bindable var picker: MobileHarnessPicker
+    let models: HarnessModelPicker?
+    let current: String?
+    let host: UUID?
+    let settings: HarnessPickerSettings
+    var modelEnabled = true
+    let choose: (String) -> Void
+    let openSettings: (AgentEngine) -> Void
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -186,7 +247,7 @@ struct NewThreadModelSheet: View {
                         }
                         if let signIn = picker.signIn {
                             SHGroupCard {
-                                Button { model.openSettings(picker.settingsEngine) } label: {
+                                Button { openSettings(picker.settingsEngine) } label: {
                                     HStack {
                                         Text(signIn.replacingOccurrences(of: "…", with: "")).font(.sh(.ui, weight: .regular))
                                             .foregroundStyle(Color.sh.textPrimary)
@@ -206,17 +267,17 @@ struct NewThreadModelSheet: View {
                 .padding(.vertical, SH.Space.l)
             }
             .scrollDismissesKeyboard(.interactively)
-            if !NewThreadPickerSettings.thinking(model).isEmpty || !NewThreadPickerSettings.speeds(model).isEmpty, picker.empty == nil || !picker.query.isEmpty {
+            if !settings.thinking.isEmpty || !settings.speeds.isEmpty, picker.empty == nil || !picker.query.isEmpty {
                 SHHairline()
-                settings
+                settingsRows
             }
         }
         .background(Color.sh.bgWindow)
         .onAppear {
-            picker.host = model.hostID
-            picker.open(model.harnessPicker, current: model.pickerCurrent)
+            picker.host = host
+            picker.open(models, current: current)
         }
-        .onChange(of: model.harnessPicker) { _, models in picker.update(models, current: model.pickerCurrent) }
+        .onChange(of: models) { _, models in picker.update(models, current: current) }
     }
 
     /// Recent | Pi | Kestrel, or past four harnesses, a menu of them.
@@ -248,10 +309,7 @@ struct NewThreadModelSheet: View {
     }
 
     private func row(_ row: SHHarnessModelRow) -> some View {
-        Button {
-            model.setModel(row.id)
-            model.panel = nil
-        } label: {
+        Button { choose(row.id) } label: {
             HStack(spacing: SH.Space.m) {
                 Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(Color.sh.textPrimary)
                     .lineLimit(1).truncationMode(.middle)
@@ -274,6 +332,7 @@ struct NewThreadModelSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: false, radius: 0))
+        .disabled(!modelEnabled)
         .accessibilityLabel(row.title + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }
@@ -284,7 +343,7 @@ struct NewThreadModelSheet: View {
                 Text(empty.title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary).accessibilityAddTraits(.isHeader)
                 Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(empty.action) { model.openSettings(picker.settingsEngine) }
+                Button(empty.action) { openSettings(picker.settingsEngine) }
                     .buttonStyle(.sh(.secondary, size: .m))
                     .padding(.top, SH.Space.xs)
             }
@@ -294,21 +353,19 @@ struct NewThreadModelSheet: View {
     }
 
     /// Thinking and Speed pinned under the list, each label over its segments.
-    private var settings: some View {
-        let thinking = NewThreadPickerSettings.thinking(model)
-        let speeds = NewThreadPickerSettings.speeds(model)
-        return VStack(alignment: .leading, spacing: SH.Space.m) {
-            if !thinking.isEmpty {
+    private var settingsRows: some View {
+        VStack(alignment: .leading, spacing: SH.Space.m) {
+            if !settings.thinking.isEmpty {
                 label("Thinking")
-                NewThreadSegments("Thinking", selected: model.thinking.rawValue, options: thinking.map { ($0.id, $0.title, false) }) { id in
-                    if let level = ThinkingLevel(rawValue: id) { model.setThinking(level) }
-                }
+                NewThreadSegments("Thinking", selected: settings.currentThinking, options: settings.thinking.map { ($0.id, $0.title, false) },
+                                  choose: settings.chooseThinking)
+                    .disabled(!settings.enabled)
             }
-            if !speeds.isEmpty {
+            if !settings.speeds.isEmpty {
                 label("Speed")
-                NewThreadSegments("Speed", selected: model.defaults.serviceTier.rawValue, options: speeds.map { ($0.id, $0.title, $0.boosted) }) { id in
-                    if let tier = ServiceTier(rawValue: id) { model.setServiceTier(tier) }
-                }
+                NewThreadSegments("Speed", selected: settings.currentSpeed, options: settings.speeds.map { ($0.id, $0.title, $0.boosted) },
+                                  choose: settings.chooseSpeed)
+                    .disabled(!settings.enabled)
             }
         }
         .padding(EdgeInsets(top: SH.Space.l, leading: MobileLayout.gutter, bottom: SH.Space.l, trailing: MobileLayout.gutter))
