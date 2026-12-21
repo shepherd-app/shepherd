@@ -16,7 +16,7 @@ public enum WaitingMCP {
         """.utf8).write(to: bridge)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bridge.path)
         return PiSetup(engine: .init(command: ["/usr/bin/false"], packageDirectory: directory.path,
-                                     version: nil, node: .executable(bridge.path)),
+                                     version: "test", node: .executable(bridge.path)),
                        home: directory.appendingPathComponent("pi"), userHome: directory.path)
     }
 }

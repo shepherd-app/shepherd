@@ -161,16 +161,17 @@ struct ProjectMCPAuthTests {
     }
 
     // A project's .pi/mcp.json is standalone pi's and is never approved or read here.
-    @Test(arguments: [".shepherd/mcp.json", ".mcp.json"])
-    func aRemoteProjectCompletesNativeOAuthAndRetainsTokensOnlyOnItsHost(_ file: String) async throws {
+    @Test(arguments: [".shepherd/mcp.json", ".mcp.json"], [false, true])
+    func aRemoteProjectCompletesNativeOAuthAndRetainsTokensOnlyOnItsHost(_ file: String, installed: Bool) async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let engineRoot = root.appendingPathComponent(".build/pi-engine")
         let node = engineRoot.appendingPathComponent(BundledPiEngine.nodePath)
         let package = engineRoot.appendingPathComponent(BundledPiEngine.packagePath)
-        guard FileManager.default.isExecutableFile(atPath: node.path) else { return } // Real engine is staged in the release lane.
+        guard !installed || FileManager.default.isExecutableFile(atPath: node.path) else { return } // Real engine is staged in the release lane.
         let directory = try makeScratchDirectory("project-oauth")
-        let pi = PiSetup(engine: .init(command: [node.path, package.appendingPathComponent(BundledPiEngine.entryPath).path],
-                                      packageDirectory: package.path, version: "test", node: .executable(node.path)),
+        let engine = installed ? PiEngine(command: [node.path, package.appendingPathComponent(BundledPiEngine.entryPath).path],
+                                          packageDirectory: package.path, version: "test", node: .executable(node.path)) : .missing(app: directory)
+        let pi = PiSetup(engine: engine,
                          home: directory.appendingPathComponent("pi"), userHome: directory.path)
         let host = try ScratchServer(dir: directory, pi: pi)
         defer { host.stop() }
@@ -229,16 +230,30 @@ struct ProjectMCPAuthTests {
         }
         client = try await connect(token)
         _ = try await action(.complete(id: id, redirectURL: redirect))
+        _ = try await action(.complete(id: id, redirectURL: redirect)) // Retry after a lost reply.
         try await eventually("host token exchange") { try await action(.poll(id: id)).phase != .waiting }
         #expect(try await action(.poll(id: id)).phase == .done)
         #expect(try await action(.credentials).signedIn == ["issues"])
         let tokens = pi.home.appendingPathComponent("mcp-auth.json")
         #expect(FileManager.default.fileExists(atPath: tokens.path))
+        if !installed {
+            #expect(!FileManager.default.fileExists(atPath: pi.home.appendingPathComponent("shepherd-project-mcp-sign-in.mjs").path))
+            let state = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: tokens)) as? [String: Any])
+            #expect(state.keys.contains("mcp__issues@\(PiHome.canonical(project.path))|\(url)"))
+        }
         #expect(!FileManager.default.fileExists(atPath: project.appendingPathComponent("mcp-auth.json").path))
         let loggedOut = try await action(.logout(server: "issues"))
         let logoutID = try #require(loggedOut.id)
         try await eventually("host logout") { try await action(.poll(id: logoutID)).phase != .waiting }
+        #expect(try await action(.poll(id: logoutID)).phase == .done)
         #expect(try await action(.credentials).signedIn.isEmpty)
+        if !installed {
+            let abandoned = try #require(try await action(.login(server: "issues")).id)
+            try await eventually("native login waiting for callback") { try await action(.poll(id: abandoned)).authorizationURL != nil }
+            _ = try await action(.cancel(id: abandoned))
+            await #expect(throws: RemoteHostClientError.self) { _ = try await action(.poll(id: abandoned)) }
+            #expect(try await action(.credentials).signedIn.isEmpty)
+        }
         #expect(try String(contentsOf: project.appendingPathComponent(file), encoding: .utf8) == text)
     }
 

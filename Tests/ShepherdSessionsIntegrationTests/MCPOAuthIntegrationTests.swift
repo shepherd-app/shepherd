@@ -73,7 +73,8 @@ struct MCPOAuthIntegrationTests {
         guard case .token(let access, _) = result else { Issue.record("No renewed token"); return }
         #expect(access != "at-old")
         let basic = Data("configured:client+secret".utf8).base64EncodedString()
-        #expect(try oauth.log().last?["authorization"] as? String == "Basic " + basic)
+        let exchange = try #require(oauth.log().last { $0["path"] as? String == "/auth/token" })
+        #expect(exchange["authorization"] as? String == "Basic " + basic)
         let json = try String(contentsOf: store.file, encoding: .utf8)
         #expect(json.contains(store.key) && !json.contains("client+secret") && !json.contains(basic))
     }
