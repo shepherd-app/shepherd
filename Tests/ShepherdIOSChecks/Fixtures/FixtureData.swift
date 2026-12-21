@@ -57,6 +57,8 @@ struct FixtureHostData {
     var thinkingLevels: [String: [String]]? = nil
     /// The speed tiers `listModels` says each model offers (`ModelListing.serviceTiers`).
     var serviceTiers: [String: [String]]? = nil
+    /// The context sizes `listModels` gives the pickers' rows (`ModelListing.contexts`).
+    var contexts: [String: String]? = nil
     /// The models `listModels` says take no images; nil answers as an older host does.
     var withoutImages: [String]? = nil
     /// The model `listModels` names as the host's default; nil is the first listed.

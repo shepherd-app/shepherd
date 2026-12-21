@@ -193,6 +193,8 @@ struct ModelPickerSheet<Settings: View>: View {
     let current: String?
     /// The levels pi reports for the current model (the snapshot's), read as the sheet loads.
     let currentLevels: () -> [String]?
+    /// The harness the thread runs on: it switches among that harness's models alone, as that harness names them.
+    var engine: AgentEngine = .pi
     let choose: (String) -> Void
     /// The catalog a conversation keeps itself (an Orchestrator's), and how it reads it again; the host's own is read where nil.
     var listing: ModelListing? = nil
@@ -276,6 +278,7 @@ struct ModelPickerSheet<Settings: View>: View {
     }
 
     private func adopt(_ listing: ModelListing, host: MobileHost) {
+        let listing = listing.models(of: engine)
         models = listing.models
         thinking = NativeModelChoices.thinkingLines(listing, hostTakesAllLevels: host.supports(RemoteProtocol.thinkingLevelsCapability),
                                                     current: current, currentLevels: currentLevels())
