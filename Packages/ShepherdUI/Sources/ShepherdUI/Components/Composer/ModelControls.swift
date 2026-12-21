@@ -68,9 +68,12 @@ struct SHMeterScrub: Equatable {
 
 private struct SHSettingName: View {
     let title: String
+    var flexible = false
+
     var body: some View {
         Text(title).foregroundStyle(Color.sh.textSecondary)
-            .fixedSize().frame(minWidth: Metrics.settingsLabelWidth, alignment: .leading)
+            .fixedSize()
+            .frame(minWidth: flexible ? nil : Metrics.settingsLabelWidth, maxWidth: Metrics.settingsLabelWidth, alignment: .leading)
             .accessibilityHidden(true)
     }
 }
@@ -201,14 +204,14 @@ struct SHSpeedControl: View {
 
     var body: some View {
         HStack(spacing: SH.Space.m) {
-            SHSettingName(title: "Speed")
+            SHSettingName(title: "Speed", flexible: true)
             if options.count == 2, let fast = options.first(where: \.boosted), let standard = options.first(where: { !$0.boosted }) {
                 let isFast = current == fast.id
                 let change = { if enabled { choose(isFast ? standard.id : fast.id) } }
                 HStack(spacing: SH.Space.xs) {
                     HStack(spacing: SH.Space.xs) {
                         SHGlyph.fastBolt.image.font(.system(size: Metrics.boltSize, weight: .medium))
-                        Text(fast.title)
+                        Text(fast.title).fixedSize()
                         Spacer(minLength: 0)
                         if let highlighted, options.indices.contains(highlighted) {
                             Text(options[highlighted].title).foregroundStyle(Color.sh.textSecondary)
