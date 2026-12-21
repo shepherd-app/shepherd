@@ -21,7 +21,7 @@ struct NewThreadPage: View {
     @State private var startingShown = false
     @State private var menu: Menu?
     @State private var placeMenuHeight = SHPlaceMenuMetrics.maxHeight
-    @State private var picker: ModelPickerState?
+    @State private var picker = HarnessPickerState()
     @State private var dropTargeted = false
     @State private var picking = false
     @State private var dismissal = ComposerMenuDismissal()
@@ -40,20 +40,25 @@ struct NewThreadPage: View {
     @State private var window = ComposerKeyMonitor()
     private var dictates: Bool { DictationPreferences.shared.settings.enabled }
 
-    private enum Menu: Equatable { case place, base, models, settings, branch }
+    private enum Menu: Equatable { case place, base, settings, branch }
     /// The Branch picker's New branch…: the name being typed, while its prompt is up.
     @State private var namingBranch = false
     @State private var newBranchName = ""
     /// What a click outside closes: a chip's menu, the slash menu, or the @ picker.
     private enum OpenMenu: Equatable { case none, chip, slash, mention }
 
-    /// `settingsOpen` and `placeOpen` start with the model settings or the place menu open; `whereOpen` is the place menu too, whose
-    /// Where it runs section lists the Macs. For the preview renders.
-    init(vm: ShepherdViewModel, chrome: PageHeaderChrome, settingsOpen: Bool = false, placeOpen: Bool = false, whereOpen: Bool = false) {
+    /// `settingsOpen` and `placeOpen` start with the model picker or the place menu open; `whereOpen` is the place menu too, whose
+    /// Where it runs section lists the Macs. The picker opens searching `modelQuery`, or on the rail's `modelTab`. For the preview
+    /// renders.
+    init(vm: ShepherdViewModel, chrome: PageHeaderChrome, settingsOpen: Bool = false, placeOpen: Bool = false, whereOpen: Bool = false,
+         modelQuery: String = "", modelTab: String? = nil) {
         self.vm = vm
         self.chrome = chrome
         _menu = State(initialValue: settingsOpen ? .settings : placeOpen || whereOpen ? .place : nil)
+        previewPicker = (modelQuery, modelTab)
     }
+
+    private let previewPicker: (query: String, tab: String?)
 
     private var draft: NewThreadState { vm.newThread }
 
@@ -348,6 +353,7 @@ struct NewThreadPage: View {
             return min(SHPlaceMenuMetrics.maxHeight, max(0, room))
         } action: { placeMenuHeight = $0 }
         .overlay(alignment: .bottomLeading) { menus }
+        .overlay(alignment: .bottomTrailing) { modelMenu }
         .overlay(alignment: .bottomLeading) { mentionMenu }
     }
 
@@ -411,13 +417,14 @@ struct NewThreadPage: View {
     private func controlChips(short: Bool) -> some View {
         let levels = draft.thinkingLevels(vm)
         let tiers = draft.serviceTiers(vm)
-        let summary = ModelSettingsSummary(model: draft.model, thinking: draft.thinkingLevel(vm).rawValue, thinkingOffered: !levels.isEmpty,
+        // The harness leads the chip on its own ("Kestrel gpt-6"): the name is the model as its harness knows it.
+        let summary = ModelSettingsSummary(model: AgentEngine.parse(draft.model).model, thinking: draft.thinkingLevel(vm).rawValue, thinkingOffered: !levels.isEmpty,
                                            speed: draft.serviceTier, speedOffered: tiers.count > 1, shortenedName: short,
                                            qualified: draft.catalog?.isAmbiguous(draft.model) ?? false)
-        return Button { toggle(.settings) } label: {
-            SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast)
+        return Button { openModels() } label: {
+            SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harness: draft.harnessName)
         }
-        .buttonStyle(.shComposerChip(active: menu == .settings || menu == .models))
+        .buttonStyle(.shComposerChip(active: menu == .settings))
         .background { ComposerMenuRegion(dismissal: dismissal) }
         .help("Model settings: \(draft.model)")
         .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : draft.model)")
@@ -462,39 +469,9 @@ struct NewThreadPage: View {
                                      close: { menu = .place })
                         .shTransition(.overlay, anchor: .topLeading)
                 }
-            case .models:
-                if let picker {
-                    ModelPicker(state: picker, maxHeight: SHComposerMetrics.modelPickerMaxHeight) { id in
-                        menu = nil
-                        composing = true
-                        RecentModels.record(id, thread: nil)
-                        draft.setModel(id)
-                    } close: { menu = nil; composing = true }
-                    .shTransition(.overlay, anchor: .topLeading)
-                }
             case .settings:
-                let levels = draft.thinkingLevels(vm)
-                let tiers = draft.serviceTiers(vm)
-                SHModelSettings(models: ModelCatalog.settingsModels(catalog: draft.catalog, current: draft.model, recent: RecentModels.load().map(\.id),
-                                                                    currentOffersFast: tiers.count > 1),
-                                searchModels: draft.catalog?.settingsSearchModels ?? [],
-                                thinking: NativeThinkingLevel.levels(levels.map(\.rawValue)).map {
-                                    SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
-                                }, currentThinking: draft.thinkingLevel(vm).rawValue,
-                                speeds: tiers.count > 1 ? tiers.map {
-                                    SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard)
-                                } : [], currentSpeed: draft.serviceTier.rawValue,
-                                chooseModel: { model in
-                                    RecentModels.record(model.id, thread: nil)
-                                    draft.setModel(model.id)
-                                    menu = nil
-                                    composing = true
-                                }, chooseThinking: { id in
-                                    if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) }
-                                }, chooseSpeed: { id in
-                                    if let tier = ServiceTier(rawValue: id) { draft.setServiceTier(tier) }
-                                }, allModels: openModels, close: { menu = nil; composing = true })
-                    .shTransition(.overlay, anchor: .topLeading)
+                // Under the card's trailing edge (`modelMenu`).
+                EmptyView()
             case nil:
                 EmptyView()
             }
@@ -503,6 +480,55 @@ struct NewThreadPage: View {
         .background { ComposerMenuRegion(dismissal: dismissal) }
         .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
         .shAnimation(.overlay, value: menu)
+    }
+
+    /// The model picker (HarnessPicker boards): under the card, its trailing edge on the card's, over the cards beneath.
+    private var modelMenu: some View {
+        ZStack(alignment: .topTrailing) {
+            if menu == .settings {
+                let tiers = draft.serviceTiers(vm)
+                HarnessPicker(state: picker,
+                              thinking: NativeThinkingLevel.levels(draft.thinkingLevels(vm).map(\.rawValue)).map {
+                                  SHThinkingOption(id: $0.id, title: $0.title, note: $0.note)
+                              },
+                              currentThinking: draft.thinkingLevel(vm).rawValue,
+                              speeds: tiers.count > 1 ? tiers.map {
+                                  SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard)
+                              } : [],
+                              currentSpeed: draft.serviceTier.rawValue,
+                              maxHeight: SHHarnessPickerMetrics.searchHeight + SHHarnessPickerMetrics.bodyHeight,
+                              choose: { id in
+                                  RecentModels.record(id, thread: nil)
+                                  draft.setModel(id)
+                                  menu = nil
+                                  composing = true
+                              }, chooseThinking: { id in
+                                  if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) }
+                              }, chooseSpeed: { id in
+                                  if let tier = ServiceTier(rawValue: id) { draft.setServiceTier(tier) }
+                              }, openSettings: { engine in
+                                  menu = nil
+                                  vm.openHarnessSettings(engine)
+                              }, close: { menu = nil; composing = true })
+                    .equatable()
+                    .shTransition(.overlay, anchor: .topTrailing)
+            }
+        }
+        .fixedSize()
+        .background { ComposerMenuRegion(dismissal: dismissal) }
+        .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
+        .shAnimation(.overlay, value: menu == .settings)
+        .onChange(of: draft.harnessPicker) { _, models in
+            if menu == .settings { picker.update(models, current: draft.model) }
+        }
+        .onAppear {
+            // A preview opens with the picker up.
+            if menu == .settings {
+                picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
+                if let tab = previewPicker.tab { picker.choose(tab: tab) }
+                if !previewPicker.query.isEmpty { picker.query = previewPicker.query }
+            }
+        }
     }
 
     private var placeMenu: some View {
@@ -707,15 +733,15 @@ struct NewThreadPage: View {
         }
     }
 
+    /// The chip, or Choose Model… (⌘M): the picker opens on the current model's harness, its search taking the keyboard.
     private func openModels() {
-        guard menu != .models else { menu = nil; return }
-        picker = ModelPickerState(catalog: draft.catalog, recent: RecentModels.load().map(\.id),
-                                  current: draft.model.isEmpty ? nil : draft.model,
-                                  currentLevel: draft.thinkingLevel(vm).rawValue)
-        menu = .models
+        guard menu != .settings else { menu = nil; return }
+        if commandQuery != nil { dismissedQuery = draft.prompt }
+        picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
+        menu = .settings
         Task {
             await draft.refreshModels(vm)
-            if let catalog = draft.catalog { picker?.update(catalog) }
+            picker.update(draft.harnessPicker, current: draft.model)
         }
     }
 }

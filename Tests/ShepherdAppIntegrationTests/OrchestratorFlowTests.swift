@@ -249,13 +249,13 @@ struct OrchestratorFlowTests {
 
         // The host's own picker, with reasoning, applies to this lead's next message.
         try rig.press("Model settings: anthropic/claude-sonnet-4-5")
-        try await eventuallyOnMain("the settings popover") { rig.window.layout(); return rig.window.element("All models\u{2026}") != nil }
-        try rig.press("All models\u{2026}")
+        try await eventuallyOnMain("the settings popover") { rig.window.layout(); return rig.window.element("Model, thinking and speed") != nil }
         let pick = "openai/gpt-5"
+        func listed(_ control: Control) -> Bool { control.label == pick || control.label?.hasPrefix(pick + ", ") == true }
         try await eventuallyOnMain("the host's models") {
-            rig.window.layout(); return rig.window.controls().contains { $0.label?.hasPrefix(pick + ", ") == true && $0.isEnabled }
+            rig.window.layout(); return rig.window.controls().contains { listed($0) && $0.isEnabled }
         }
-        try rig.press(try #require(rig.window.controls().first { $0.label?.hasPrefix(pick + ", ") == true }?.label))
+        try rig.press(try #require(rig.window.controls().first(where: listed)?.label))
         try await eventuallyOnMain("the pick") { rig.window.layout(); return rig.client.composerModel == pick && chip()?.label == "Model settings: \(pick)" }
         #expect(host.sent.count == 1, "choosing sends nothing and changes no engineer")
         try rig.press("Model settings: \(pick)")
@@ -274,7 +274,7 @@ struct OrchestratorFlowTests {
         // Choosing a level leaves the normal thread popover open. A native click outside
         // dismisses it, but an accessibility press on Send need not do so.
         rig.window.layout()
-        if rig.window.element("All models\u{2026}") == nil { try rig.press("Model settings: \(pick)") }
+        if rig.window.element("Model, thinking and speed") == nil { try rig.press("Model settings: \(pick)") }
         try await eventuallyOnMain("the Speed segments") { rig.window.layout(); return !rig.window.buttons(in: "Speed").isEmpty }
         try rig.window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the tier") { rig.client.composerServiceTier == .fast }

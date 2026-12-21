@@ -22,35 +22,20 @@ struct ComposerMenuTests {
 
         var testDescription: String { rawValue }
 
-        /// Its popover's height at rest over a full catalog and command list, and its board width
-        /// (the slash menu spans the card). The model-settings popover is a model section, then a
-        /// segmented Thinking control (one row of segments for pi's standard four levels) and,
-        /// for a model with a Fast tier, a segmented Speed control.
-        /// Picker and slash-menu height; settings menus also need their produced model-row count.
-        var height: CGFloat { height(thinkingRows: 1, modelRows: 0) }
-
-        /// `thinkingRows` counts segment tracks; `modelRows` includes the quick choices and All models.
-        func height(thinkingRows: Int, modelRows: Int) -> CGFloat {
-            let padding = 2 * SH.Space.s
+        /// Its popover's height at rest over a full catalog and command list, and its board width (the slash menu spans the
+        /// card). The model, Thinking and Speed share one popover (HarnessPicker boards): a search row over a body of fixed
+        /// height, the list scrolling inside it.
+        var height: CGFloat {
             switch self {
-            case .slash: return SHComposerMetrics.menuHeaderHeight + CGFloat(SHComposerMetrics.menuMaxRows) * SHComposerMetrics.slashRowHeight + padding
-            case .models: return SHComposerMetrics.modelSearchHeight + 2 * SHComposerMetrics.modelListInset + SHComposerMetrics.modelPickerMaxHeight
-            case .thinking, .speed:
-                // A hairline between sections, a header, a track of 24pt segments in 2pt padding, and 6pt under it.
-                func section(rows: Int) -> CGFloat {
-                    SH.Space.xs * 2 + 1 + SHComposerMetrics.menuHeaderHeight
-                        + CGFloat(rows) * SH.Height.controlS + CGFloat(rows - 1) * SH.Space.xxs + SH.Space.xxs * 2 + SH.Space.s
-                }
-                let models = SHComposerMetrics.menuHeaderHeight + CGFloat(modelRows) * SHComposerMetrics.menuRowHeight + padding
-                return SHComposerMetrics.modelSearchHeight + models + section(rows: thinkingRows) + (self == .speed ? section(rows: 1) : 0)
+            case .slash: SHComposerMetrics.menuHeaderHeight + CGFloat(SHComposerMetrics.menuMaxRows) * SHComposerMetrics.slashRowHeight + 2 * SH.Space.s
+            case .models, .thinking, .speed: SHHarnessPickerMetrics.searchHeight + SHHarnessPickerMetrics.bodyHeight
             }
         }
 
         var width: CGFloat {
             switch self {
             case .slash: .infinity
-            case .models: SHComposerMetrics.modelPickerWidth
-            case .thinking, .speed: SHComposerMetrics.modelSettingsWidth
+            case .models, .thinking, .speed: SHHarnessPickerMetrics.width
             }
         }
 
@@ -107,7 +92,7 @@ struct ComposerMenuTests {
         let band = Int(thread.cardTop - SHComposerMetrics.focusRing - 1)
         let changed = try #require(Pixels.bounds(differing: before, after, rows: 0..<band), "the menu opened")
         let width = min(menu.width, size.width - 2 * thread.columnLeading)
-        let height = menu.height(thinkingRows: 1, modelRows: thread.settingsModelRows)
+        let height = menu.height
         let leading = menu.leading(in: thread)
         let allowed = CGRect(x: leading - Self.shadow, y: thread.cardTop - AppLayout.menuGap - height - Self.shadow,
                              width: width + 2 * Self.shadow, height: height + AppLayout.menuGap + Self.shadow)
@@ -119,13 +104,13 @@ struct ComposerMenuTests {
     }
 
     /// Up to four levels share one row of segments, more wrap onto balanced rows of the same track
-    /// (5 = 3 + 2, 7 = 4 + 3), so no title is cut and the popover stays 328pt wide.
+    /// (5 = 3 + 2, 7 = 4 + 3), so no title is cut and the popover keeps its size.
     @Test(arguments: [
-        (["low", "medium", "high", "xhigh"], 1),
-        (["off", "minimal", "low", "medium", "high"], 2),
-        (["off", "minimal", "low", "medium", "high", "xhigh", "max"], 2),
-    ] as [([String], Int)])
-    func everySupportedThinkingLevelHasItsOwnSegment(_ levels: [String], rows: Int) async throws {
+        ["low", "medium", "high", "xhigh"],
+        ["off", "minimal", "low", "medium", "high"],
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    ])
+    func everySupportedThinkingLevelHasItsOwnSegment(_ levels: [String]) async throws {
         let thread = ComposerThread(thinkingLevels: levels)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -136,8 +121,8 @@ struct ComposerMenuTests {
         let after = FrameTimer.capture(thread.window, whole)
         let band = Int(thread.cardTop - SHComposerMetrics.focusRing - 1)
         let solid = try #require(Self.menu(before, after, rows: 0..<band))
-        #expect(abs(solid.height - Menu.thinking.height(thinkingRows: rows, modelRows: thread.settingsModelRows)) <= 2, "\(rows) row(s) of segments: \(solid)")
-        #expect(abs(solid.width - SHComposerMetrics.modelSettingsWidth) <= 2, "all segments stay inside the popover")
+        #expect(abs(solid.height - Menu.thinking.height) <= 2, "the levels wrap inside the popover: \(solid)")
+        #expect(abs(solid.width - Menu.thinking.width) <= 2, "all segments stay inside the popover")
     }
 
     /// Standard adds nothing to the unified button; Fast adds a bolt without changing height.
@@ -312,7 +297,7 @@ struct ComposerMenuTests {
         defer { thread.close() }
         try await thread.waitUntilReady()
         let threadScroll = try #require(thread.threadScroll)
-        let inPicker = CGPoint(x: Menu.models.leading(in: thread) + SHComposerMetrics.modelPickerWidth / 2,
+        let inPicker = CGPoint(x: Menu.models.leading(in: thread) + SHHarnessPickerMetrics.width / 2,
                                y: thread.cardTop - AppLayout.menuGap - 60)
         let underneath = try #require(thread.hit(inPicker))
         #expect(underneath.isDescendant(of: threadScroll), "the thread is under the pointer before the menu opens")
@@ -408,8 +393,11 @@ struct ComposerMenuTests {
         let pickerOverCommands = try await after { Menu.models.open(in: thread) }
         let pickerDiffers = Pixels.bounds(differing: pickerOverCommands, models, rows: 0..<models.height)
         #expect(pickerDiffers.map(searchField.contains) ?? true, "the picker takes over from the slash menu: \(pickerDiffers.map { "\($0)" } ?? "")")
-        let thinkingOverPicker = try await after { Menu.thinking.open(in: thread) }
-        #expect(thinkingOverPicker == thinking, "the thinking menu takes over from the picker")
+        // The model, Thinking and Speed share one popover: the thinking shortcut over it toggles it closed, as ⇧⌘M does.
+        _ = try await after { Menu.thinking.open(in: thread) }
+        #expect(thread.menuScroll == nil, "the thinking shortcut closes the picker it shares")
+        let thinkingAgain = try await after { Menu.thinking.open(in: thread) }
+        #expect(thinkingAgain == thinking, "and opens it again as it opened alone")
         let commandsOverThinking = try await after { thread.store.draft = "/r" }
         #expect(commandsOverThinking == commands, "typing a command takes over from the thinking menu")
     }
@@ -494,12 +482,6 @@ struct ComposerMenuTests {
 // MARK: Reading the window
 
 extension ComposerThread {
-    /// Use the composer's producer and fixture catalog: another test's model pick can add a recent row.
-    var settingsModelRows: Int {
-        ModelCatalog.settingsModels(catalog: ModelCatalog(ModelCatalogFixture.entries), current: store.model,
-                                    recent: RecentModels.load(modelDefaults).map(\.id)).count + 1 // All models…
-    }
-
     /// The deepest view under `point` (from the window's top-left), as AppKit hit-tests it.
     func hit(_ point: CGPoint) -> NSView? {
         window.layout()

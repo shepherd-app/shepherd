@@ -110,15 +110,19 @@ struct PreviewTests {
         }
     }
 
-    /// New thread's picker where Kestrel is on (HarnessModelPicker): each section names its harness.
-    @Test func modelPickerWithTwoHarnesses() async throws {
-        let entries = [("anthropic/claude-opus-4-5", "200K"), ("anthropic/claude-sonnet-4-5", "1M"), ("openai/gpt-5", "400K"),
-                       ("kestrel:anthropic/claude-opus-4-5", "200K"), ("kestrel:anthropic/claude-sonnet-4-5", "1M")]
-            .map { PiModelCatalog.Entry(id: $0.0, context: $0.1, reasoning: true) }
-        let picker = ModelPickerState(catalog: ModelCatalog(entries), recent: [], current: "anthropic/claude-opus-4-5", currentLevel: "medium")
-        try await Preview.renderMatrix("model-picker-harnesses", size: CGSize(width: 440, height: 520)) {
+    /// New thread's picker where Kestrel is on (HarnessPicker boards): the rail names both harnesses, a search spans them.
+    @Test(arguments: ["", "claude"])
+    func modelPickerWithTwoHarnesses(_ query: String) async throws {
+        let listing = ModelListing(models: ["anthropic/claude-opus-4-5", "anthropic/claude-sonnet-4-5", "openai/gpt-5"], defaultModel: nil,
+                                   contexts: ["anthropic/claude-opus-4-5": "200K", "kestrel:anthropic/claude-opus-4-5": "200K"],
+                                   newThreadModels: ["anthropic/claude-opus-4-5", "anthropic/claude-sonnet-4-5", "openai/gpt-5",
+                                                     "kestrel:anthropic/claude-opus-4-5", "kestrel:anthropic/claude-sonnet-4-5"])
+        let picker = HarnessPickerState(HarnessModelPicker(listing: listing.forNewThreads), recent: [], current: "anthropic/claude-opus-4-5")
+        picker.query = query
+        try await Preview.renderMatrix("model-picker-harnesses\(query.isEmpty ? "" : "-search")", size: CGSize(width: 600, height: 480)) {
             VStack(alignment: .leading) {
-                ModelPicker(state: picker, choose: { _ in }, close: {})
+                HarnessPicker(state: picker, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "standard", choose: { _ in },
+                              chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
                 Spacer(minLength: 0)
             }
             .padding(SH.Space.l)
@@ -129,12 +133,13 @@ struct PreviewTests {
     @Test(arguments: ["loading", "no-results", "long"])
     func modelPickerSearchStates(_ name: String) async throws {
         let id = "provider/" + String(repeating: "long-model-name-", count: 12) + "latest"
-        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id, context: "1M", reasoning: true)])
-        let picker = ModelPickerState(catalog: name == "loading" ? nil : catalog, recent: [], current: id)
+        let models = HarnessModelPicker(entries: [HarnessModelPicker.Entry(id: id, context: "1M")])
+        let picker = HarnessPickerState(name == "loading" ? nil : models, recent: [], current: id)
         if name == "no-results" { picker.query = "not in the catalog" }
-        try await Preview.renderMatrix("model-picker-\(name)", size: CGSize(width: 440, height: 460)) {
+        try await Preview.renderMatrix("model-picker-\(name)", size: CGSize(width: 600, height: 480)) {
             VStack(alignment: .leading) {
-                ModelPicker(state: picker, choose: { _ in }, close: {})
+                HarnessPicker(state: picker, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "standard", choose: { _ in },
+                              chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
                 Spacer(minLength: 0)
             }
             .padding(SH.Space.l)

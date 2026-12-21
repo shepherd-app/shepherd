@@ -8,8 +8,11 @@ public struct SHModelSettingsLabel: View {
   let thinking: String?
   let fast: Bool
   let changeable: Bool
+  /// The harness, quiet before the model, where more than one is on (HarnessPicker boards: "Kestrel gpt-6 Medium").
+  let harness: String?
 
-  public init(model: String, thinking: String? = nil, fast: Bool = false, changeable: Bool = true) {
+  public init(model: String, thinking: String? = nil, fast: Bool = false, changeable: Bool = true, harness: String? = nil) {
+    self.harness = harness
     self.model = model
     self.thinking = thinking
     self.fast = fast
@@ -19,6 +22,9 @@ public struct SHModelSettingsLabel: View {
   public var body: some View {
     // The boards' `.mdl`: the model in `ui`, its level dimmed after it ("claude-opus Medium").
     HStack(spacing: SH.Space.xs + 1) {
+      if let harness {
+        Text(harness).font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary).fixedSize()
+      }
       Text(model.isEmpty ? "Default" : model).font(.sh(.ui)).lineLimit(1).truncationMode(.middle)
       if let thinking {
         Text(thinking).font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary).fixedSize()

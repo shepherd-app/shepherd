@@ -70,18 +70,27 @@ extension FixtureCatalog {
                               await NewThreadFixtures.form { $0.panel = .model }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
-            // The picker where the host has Kestrel on: each section names its harness.
-            FixtureScreen(name: "newthread-models-harnesses", hosts: NewThreadFixtures.hosts().map { host in
-                              var host = host
-                              host.newThreadModels = host.models + ["kestrel:anthropic/claude-opus", "kestrel:anthropic/claude-sonnet"]
-                              return host
-                          },
+            // The picker where the host has Kestrel on (PickerPhone, PickerIPad): it opens on Kestrel, the chosen model's harness.
+            FixtureScreen(name: "newthread-models-harnesses", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
                           prepare: { app in
-                              await NewThreadFixtures.form { $0.panel = .model }
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("kestrel:openai-codex/gpt-6")
+                                  form.panel = .model
+                              }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
-                              // Kestrel's sections are below pi's.
-                              await TriggerFlowCheck.scrollDown(holding: nil)
+                          }),
+            // A search across both harnesses: "opus" in pi's and Kestrel's.
+            FixtureScreen(name: "newthread-models-search", hosts: NewThreadFixtures.harnessHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("kestrel:openai-codex/gpt-6")
+                                  form.panel = .model
+                              }
+                              try? await Task.sleep(for: .seconds(1))
+                              NewThreadHarnessPicker.active?.query = "opus"
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
             FixtureScreen(name: "newthread-folders", hosts: NewThreadFixtures.hosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
@@ -160,6 +169,28 @@ enum NewThreadFixtures {
                           committedAt: now - Double(index) * 5400)
         })
     }()
+
+    /// The boards' hosts where Studio has Kestrel on beside pi (HarnessPicker boards): Kestrel's models with their contexts and
+    /// Fast, after pi's.
+    static func harnessHosts() -> [FixtureHostData] {
+        hosts().enumerated().map { index, host in
+            guard index == 0 else { return host }
+            var host = host
+            let kestrel = ["openai-codex/gpt-6", "openai-codex/gpt-6-mini", "openai-codex/gpt-6-astra", "anthropic/claude-opus-5",
+                           "anthropic/claude-sonnet-5", "deepseek/deepseek-v4"].map { "kestrel:" + $0 }
+            host.models = ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5", "openai-codex/gpt-6", "openrouter/anthropic/claude-opus-5"]
+            host.newThreadModels = host.models + kestrel
+            host.contexts = ["anthropic/claude-opus-5": "200K", "anthropic/claude-sonnet-5": "1M", "openai-codex/gpt-6": "400K",
+                             "openrouter/anthropic/claude-opus-5": "200K", "kestrel:openai-codex/gpt-6": "400K",
+                             "kestrel:openai-codex/gpt-6-mini": "400K", "kestrel:openai-codex/gpt-6-astra": "1M",
+                             "kestrel:anthropic/claude-opus-5": "200K", "kestrel:anthropic/claude-sonnet-5": "1M",
+                             "kestrel:deepseek/deepseek-v4": "128K"]
+            host.serviceTiers = ["openai-codex/gpt-6": ["standard", "fast"], "kestrel:openai-codex/gpt-6": ["standard", "fast"],
+                                 "kestrel:openai-codex/gpt-6-astra": ["standard", "fast"]]
+            host.thinkingLevels = Dictionary(uniqueKeysWithValues: kestrel.map { ($0, ["low", "medium", "high", "xhigh"]) })
+            return host
+        }
+    }
 
     /// FixtureData's hosts with the boards' repos, answering creationOptions and listDir.
     /// `oldBuildHost` makes build-01 an older Shepherd: no creation options, worktrees or

@@ -9,7 +9,7 @@ import ShepherdUI
 import Testing
 @testable import ShepherdApp
 
-/// The model-settings popover, over the real composer in a real window, pressed the way VoiceOver
+/// The model picker (HarnessPicker boards: the model, Thinking and Speed in one popover), over the real composer in a real window, pressed the way VoiceOver
 /// presses: each control is found in the accessibility tree and its press action run
 /// (`ControlPress`), and nothing is posted to the window. SwiftUI draws that tree only for a
 /// process an assistive client is attached to, which is process-wide, so each scenario runs in
@@ -45,6 +45,35 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func aModelOnAnotherHarnessSwitchesTheThreadsHarness() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.switchingHarness() }
+        }
+    }
+
+    /// A pi thread's picker has the rail New thread has: Kestrel's models a click away, none dimmed, and picking one sends the
+    /// thread's model change the Kestrel model led by its harness.
+    @MainActor
+    static func switchingHarness() async throws {
+        AccessibilityNode.enable()
+        let listing = ModelListing(models: ["anthropic/claude-opus-4-5"], defaultModel: "anthropic/claude-opus-4-5",
+                                   contexts: ["kestrel:openai/gpt-6.1": "400K"],
+                                   newThreadModels: ["anthropic/claude-opus-4-5", "kestrel:openai/gpt-6.1"])
+        let thread = ComposerThread(harnessListing: listing)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        try await openPopover(thread, chip: "Model settings: anthropic/claude-opus-4-5")
+        try await eventuallyOnMain("the rail to list Kestrel") { thread.window.element("Kestrel") != nil }
+        #expect(thread.window.element("anthropic/claude-opus-4-5, current") != nil, "it opens on the thread's harness")
+        try thread.window.press("Kestrel")
+        try await eventuallyOnMain("Kestrel's models") { thread.window.element("openai/gpt-6.1") != nil }
+        try thread.window.press("openai/gpt-6.1")
+        try await eventuallyOnMain("the model change to name Kestrel") {
+            thread.requests.contains { if case .setModel(_, _, _, let id) = $0 { id == "kestrel:openai/gpt-6.1" } else { false } }
+        }
+        #expect(thread.window.element("Model, thinking and speed") == nil, "picking a model closes the picker")
+    }
+
     @Test func modelSearchTakesTheKeyboardFromTheChipAndChoosesWithArrowAndReturn() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario {
@@ -65,9 +94,10 @@ struct ModelSettingsPopoverTests {
         let chip = try thread.window.press("Model settings: anthropic/claude-opus-4-5")
         try await thread.settle()
         #expect(ControlPress.undersized([chip], minimum: .desktop).isEmpty)
-        #expect(thread.window.element("Choose a model") == nil, "search needs no second picker")
+        #expect(thread.window.element("Choose a model") == nil, "one popover: no second picker")
         #expect(RecentModels.load(thread.modelDefaults).isEmpty)
-        #expect(thread.window.element("fixture/one") == nil, "a non-recent model is not a quick choice")
+        #expect(thread.window.element("fixture/one") != nil && thread.window.element("fixture/two") != nil, "it opens on pi's models")
+        #expect(thread.window.element("Sign in to another provider…") != nil, "the list ends in the sign-in row")
         let search = try #require(thread.focusedEditor)
         #expect(search.string.isEmpty)
         func capture(_ state: String) throws {
@@ -87,7 +117,7 @@ struct ModelSettingsPopoverTests {
         try capture("no-matches")
         search.insertText("", replacementRange: NSRange(location: 0, length: (search.string as NSString).length))
         try await thread.settle()
-        #expect(thread.window.element("claude-opus-4-5, current") != nil, "clearing search restores quick choices")
+        #expect(thread.window.element("fixture/one") != nil, "clearing search shows the harness's models again")
         thread.type("fixture/")
         try await thread.settle()
         #expect(thread.store.draft == "Preserve my words")
@@ -99,11 +129,8 @@ struct ModelSettingsPopoverTests {
             thread.window.window.sendEvent(event)
             #expect(!thread.window.window.isKeyWindow)
         }
-        #expect(thread.window.element("fixture/one") != nil && thread.window.element("fixture/two") != nil,
-                "search finds every matching catalog model, not just Recent")
-        #expect(thread.window.element("claude-opus-4-5, current") == nil,
-                "filtering removes the quick-choice row instead of reusing its scroll identity")
-        #expect(thread.window.element("Choose a model") == nil)
+        #expect(thread.window.element("fixture/one") != nil && thread.window.element("fixture/two") != nil, "search finds every matching model")
+        #expect(thread.window.element("Sign in to another provider…") == nil, "a search lists models alone")
         try capture("search")
         let options = ModelCatalog(models).settingsSearchModels
         let expected = try #require(options.dropFirst().first).id
@@ -158,7 +185,7 @@ struct ModelSettingsPopoverTests {
         try #require(segments.map(\.label) == ["Standard", "Fast"], "a model with a Fast tier has a Speed control")
         #expect(segments.map(\.isSelected) == [true, false])
 
-        #expect(thread.window.element("gpt-6-luna, current, offers Fast") != nil, "the model row with a Fast tier wears the bolt")
+        #expect(thread.window.element("openai/gpt-6-luna, current, offers Fast") != nil, "the model row with a Fast tier wears the bolt")
         thread.type("no-such-model")
         try await thread.settle()
         #expect(thread.window.elements().contains { $0.role == "AXStaticText" && $0.value == "No matching models" },
@@ -201,7 +228,8 @@ struct ModelSettingsPopoverTests {
             try #require(segments.count == perRow.reduce(0, +), "\(group) has a segment for each choice")
             var index = 0
             for count in perRow {
-                let share = (track.width - 2 * SH.Space.xxs - SH.Space.xxs * CGFloat(count - 1)) / CGFloat(count)
+                // Segments touch: the chosen one's card is the only edge (`hp-segs`).
+                let share = (track.width - 2 * SHHarnessPickerMetrics.segmentTrackPadding) / CGFloat(count)
                 for segment in segments[index..<index + count] {
                     #expect(abs(segment.frame.width - share) <= 1, "\(segment.label ?? "?") fills its share of the row: \(segment.frame.width) of \(share)")
                     #expect(segment.frame.height >= SH.Height.controlS, "\(segment.label ?? "?") is the whole segment tall: \(segment.frame.height)")
@@ -218,7 +246,7 @@ struct ModelSettingsPopoverTests {
     }
 
     /// A model that offers no raised tier has no Speed row (and no bolt), a level changes while the
-    /// popover stays open, and All models… hands over to the full picker.
+    /// popover stays open, and the harness's models are in the same popover.
     @MainActor
     static func choosingWithoutSpeed() async throws {
         AccessibilityNode.enable()
@@ -237,12 +265,10 @@ struct ModelSettingsPopoverTests {
         try await eventuallyOnMain("the button to say Extra high") { thread.window.element(label)?.value == "Extra high" }
         #expect(thread.window.element("Model, thinking and speed") != nil, "a level leaves the popover open")
 
-        // All models… hands over to the full picker (choosing a model would record it in Recent, in
-        // the process's own preferences).
-        try thread.window.press("All models…")
-        try await thread.settle()
-        #expect(thread.window.element("Model, thinking and speed") == nil, "All models… closes the popover")
-        #expect(thread.window.element("Choose a model") != nil, "and opens the full picker")
+        // The models are in the same popover: no All models… hands over to a second picker.
+        #expect(thread.window.element("All models…") == nil)
+        #expect(thread.window.element("Choose a model") == nil)
+        #expect(thread.window.element("Pi") != nil, "the rail names the thread's harness")
     }
 
     /// The New thread page's composer takes the same popover, and its draft follows.

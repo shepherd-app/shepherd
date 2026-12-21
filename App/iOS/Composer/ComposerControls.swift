@@ -193,6 +193,9 @@ struct ModelPickerSheet<Settings: View>: View {
     let current: String?
     /// The levels pi reports for the current model (the snapshot's), read as the sheet loads.
     let currentLevels: () -> [String]?
+    /// The harness the thread runs on: the sheet lists every harness's models, and a pick on another switches the thread's
+    /// harness (`HarnessModelPicker.threadModelChange`). nil for a conversation that keeps to its own catalog (a Project's).
+    var engine: AgentEngine? = nil
     let choose: (String) -> Void
     /// The catalog a conversation keeps itself (an Orchestrator's), and how it reads it again; the host's own is read where nil.
     var listing: ModelListing? = nil
@@ -224,7 +227,7 @@ struct ModelPickerSheet<Settings: View>: View {
                             Section(NativeModelChoices.sectionTitle(section.title, mixed: NativeModelChoices.mixesHarnesses(models ?? []))) {
                                 ForEach(section.models) { model in
                                     Button {
-                                        choose(model.id)
+                                        choose(engine.map { HarnessModelPicker.threadModelChange(for: model.id, on: $0) } ?? model.id)
                                         dismiss()
                                     } label: {
                                         HStack {
@@ -271,14 +274,22 @@ struct ModelPickerSheet<Settings: View>: View {
         }
     }
 
+    /// The thread's model as the list names it: led by its harness, pi's bare.
+    private var listedCurrent: String? {
+        guard let engine, let current, !current.isEmpty else { return current }
+        return engine.qualified(current)
+    }
+
     private func derive() {
-        sections = NativeModelChoices.sections(models ?? [], current: current, query: query, thinking: thinking)
+        sections = NativeModelChoices.sections(models ?? [], current: listedCurrent, query: query, thinking: thinking)
     }
 
     private func adopt(_ listing: ModelListing, host: MobileHost) {
+        // A thread's: pi's models, then every other harness's the host has on.
+        let listing = engine == nil ? listing : listing.everyHarness
         models = listing.models
         thinking = NativeModelChoices.thinkingLines(listing, hostTakesAllLevels: host.supports(RemoteProtocol.thinkingLevelsCapability),
-                                                    current: current, currentLevels: currentLevels())
+                                                    current: listedCurrent, currentLevels: currentLevels())
         derive()
     }
 

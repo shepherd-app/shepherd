@@ -36,11 +36,11 @@ final class NewThreadModel {
     private(set) var defaults = NewThreadDefaults()
     private(set) var modelOptions: [String] = []
     /// The host's catalog, once it answers: whether the chosen model takes a thinking level.
-    private(set) var models: ModelListing?
-    private(set) var modelQuery = ""
-    private(set) var modelMatches: [String] = []
-    /// `modelMatches` by provider, for the picker's sections.
-    private(set) var modelGroups: [NewThreadModelGroup] = []
+    private(set) var models: ModelListing? {
+        didSet { if models != oldValue { harnessPicker = models.map { HarnessModelPicker(listing: $0) } } }
+    }
+    /// The picker's harnesses and models, derived once per catalog (`HarnessModelPicker`).
+    private(set) var harnessPicker: HarnessModelPicker?
     /// The model the host starts a thread with when none is chosen (its `creationOptions`).
     private(set) var hostDefaultModel: String?
     private(set) var repoQuery = ""
@@ -85,7 +85,7 @@ final class NewThreadModel {
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images, agentID: id)
+                 initialImages: images, serviceTier: creation.serviceTier, agentID: id)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -112,6 +112,7 @@ final class NewThreadModel {
                        base: base, attachments: attachments.count, starting: starting)
         draft.pendingImports = pendingImports
         draft.noSpace = noSpace
+        draft.speedOffered = speedOffered
         return draft
     }
 
@@ -302,12 +303,6 @@ final class NewThreadModel {
         defaults.edit(model: id)
     }
 
-    /// The thread takes whatever the host starts with: nothing chosen, or "Host default" chosen.
-    var followsHostDefault: Bool { defaults.model.isEmpty || (!defaults.modelEdited && defaults.model == (hostDefaultModel ?? "")) }
-
-    /// Whether the host's default model is among what New thread offers (not while pi is off on the host).
-    var offersHostDefault: Bool { models?.newThreadModels == nil || hostDefaultModel.map(modelOptions.contains) == true }
-
     /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
     /// only that starts, never pi's default behind it.
     var modelBlocker: String? {
@@ -334,17 +329,32 @@ final class NewThreadModel {
         defaults.edit(thinking: level)
     }
 
-    func setModelQuery(_ query: String) {
-        modelQuery = query
-        rankModels()
+    /// The tiers the chosen model offers, where the host takes a new thread's speed (`createAgentServiceTierCapability`).
+    var serviceTiers: [ServiceTier] {
+        guard hostID.flatMap({ hosts.host($0)?.supports(RemoteProtocol.createAgentServiceTierCapability) }) == true else { return [] }
+        return models?.offeredServiceTiers(defaults.model.isEmpty ? hostDefaultModel : defaults.model) ?? []
     }
 
-    private func rankModels() {
-        let matches = NewThreadRules.rankModels(modelQuery, in: modelOptions)
-        if matches != modelMatches {
-            modelMatches = matches
-            modelGroups = NewThreadRules.groupModels(matches)
-        }
+    /// Speed shows: the model offers a raised tier.
+    var speedOffered: Bool { serviceTiers.count > 1 }
+
+    func setServiceTier(_ tier: ServiceTier) {
+        defaults.edit(serviceTier: tier)
+    }
+
+    /// The harness the chip names before the model ("Kestrel gpt-6"), where the host offers more than one; nil where pi is all.
+    var harnessName: String? {
+        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
+        return harnessPicker.name(of: AgentEngine.parse(defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model).engine)
+    }
+
+    /// The picker's "Sign in to another provider…" or an empty harness's Open Settings: the form goes (it comes back on the next
+    /// New thread, as it was), and Settings opens on the harness's page.
+    func openSettings(_ engine: AgentEngine) {
+        panel = nil
+        Self.reclaimed = self
+        navigator.dismissPresented()
+        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
     }
 
     func retry(host id: UUID) { hosts.retry(id) }
@@ -361,7 +371,6 @@ final class NewThreadModel {
         modelOptions = []
         models = nil
         hostDefaultModel = nil
-        rankModels()
         guard let client = hosts.host(hostID)?.connectedClient, let spaceID else {
             defaults.fail(requestID: requestID)
             return
@@ -370,7 +379,7 @@ final class NewThreadModel {
             do {
                 let options = try await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil)
                 guard defaults.requestID == requestID, self.hostID == hostID else { return }
-                defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking)
+                defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking, serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
                 // A catalog failure leaves the editable defaults usable.
                 if let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID {
@@ -378,8 +387,7 @@ final class NewThreadModel {
                     models = listing
                     // Where another harness is on: the model, and so the harness, the last new thread used.
                     if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
-                    rankModels()
-                }
+                            }
             } catch {
                 guard defaults.requestID == requestID else { return }
                 defaults.fail(requestID: requestID)

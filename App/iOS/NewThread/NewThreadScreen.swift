@@ -77,6 +77,8 @@ private struct NewThreadForm: View {
     @State private var startingShown = false
     /// Popovers widen with the text size, so a host's name still fits at accessibility sizes.
     @ScaledMetric(relativeTo: .body) private var popoverWidth = MobileLayout.newThreadPopoverWidth
+    /// The model picker's search, harness and lists while it is open.
+    @State private var harnessPicker = NewThreadHarnessPicker()
     /// New thread's prompt as dictation's: the words go at the end of the prompt (its field reports no caret).
     @State private var dictationCaret = DictationCaret()
     /// The prompt's selection, so dictation's words go in at the cursor.
@@ -114,8 +116,8 @@ private struct NewThreadForm: View {
         }
         .sheet(isPresented: pad ? .constant(false) : panel(.model)) {
             NavigationStack {
-                NewThreadModelPicker(model: model, thinking: true) { model.panel = nil }
-                    .navigationTitle(model.offersThinking ? "Model and thinking" : "Model")
+                NewThreadModelSheet(model: model, picker: harnessPicker)
+                    .navigationTitle("Model")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         // A symbol, so iPhone Duo's closed display puts it in its column with the sheet's bars.
@@ -124,7 +126,7 @@ private struct NewThreadForm: View {
                         }
                     }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
             .presentationBackground(Color.sh.bgWindow)
         }
@@ -261,6 +263,8 @@ private struct NewThreadForm: View {
         let short = NewThreadRules.shortModel(model.defaults.model)
         return Button { open(.model) } label: {
             HStack(spacing: SH.Space.xs) {
+                // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6").
+                if let harness = model.harnessName { Text(harness).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize() }
                 Text(short).lineLimit(1).truncationMode(.middle)
                 if pad, model.offersThinking { Text(model.thinking.title).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
                 SHChipChevron()
@@ -274,10 +278,11 @@ private struct NewThreadForm: View {
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")
         .popover(isPresented: pad ? panel(.model) : .constant(false), arrowEdge: .top) {
-            popover("Model") {
-                NewThreadModelPicker(model: model, thinking: true) { model.panel = nil }
-                    .frame(idealHeight: MobileLayout.newThreadPopoverHeight)
-            }
+            // The picker with its harness rail (PickerIPad), at its own width.
+            NewThreadModelPopover(model: model, picker: harnessPicker)
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(Color.sh.bgRaised)
+                .accessibilityLabel("Model")
         }
     }
 
