@@ -1925,7 +1925,12 @@ private static func chipsAndLinks() async throws {
         var state = Fixture.state(spaces: [held], agents: [fixture])
         state.projects = [project]
         try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("state.json"))
-        let app = try AppHarness(directory: directory)
+        let app = try AppHarness(directory: directory, modelCatalog: {
+            ModelListing(models: ["openai/gpt-5", "anthropic/claude-opus-4-5"], defaultModel: nil, thinkingLevels: [
+                "openai/gpt-5": ["off", "low", "medium", "high", "xhigh"],
+                "anthropic/claude-opus-4-5": ["off", "low", "medium", "high"]
+            ])
+        })
         defer { app.stop() }
         app.settings.projectsEnabled = true
         let vm = try await app.start()
@@ -1984,9 +1989,7 @@ private static func chipsAndLinks() async throws {
             owner()?.conversationModel == back && owner()?.conversationThinking == "high" && !vm.logicalProjects.busy.contains(ref)
         }
 
-        // The next message relaunches the coordinator: the owner's launch carries the Project's model and level. (This harness's owner
-        // lists stand-in models, not the composer's catalog, so the launch is refused here and the Project re-pauses; the owner applying
-        // both to a running coordinator before delivery is `ProjectCoordinatorFlowTests`'.)
+        // The next message relaunches the coordinator with the saved model and clamped level.
         let launching = app.server.onProjectRuntimeLaunch
         let launched = Locked<[ProjectRuntimeLaunch]>([])
         app.server.onProjectRuntimeLaunch = { request, done in launched.withValue { $0.append(request) }; launching?(request, done) }
@@ -2333,8 +2336,8 @@ private static func chipsAndLinks() async throws {
         #expect(chip.isEnabled, "the model is settable before a coordinator exists")
         #expect(ControlPress.undersized([chip], minimum: .desktop).isEmpty, "the chip is \(chip.frame.size)")
         try window.press(try #require(chip.label))
-        // The popover lists the owner's catalog, and its first model row is the pick (its row says which model: "claude-opus-4-5").
-        let choice = "anthropic/claude-opus-4-5"
+        // Pick the non-default model in the owner's ScratchServer catalog, not a local Pi fixture.
+        let choice = "stub/model-b"
         try await eventuallyOnMain("the popover lists the owner's models") { window.layout(); return window.element("Model, thinking and speed") != nil }
         func listed(_ control: Control) -> Bool { control.label == choice || control.label?.hasPrefix(choice + ", ") == true }
         try await eventuallyOnMain("the picker lists the owner's models") { window.layout(); return window.controls().contains(where: listed) }
@@ -2396,7 +2399,7 @@ private static func chipsAndLinks() async throws {
         try await eventuallyOnMain("the chip is still offered") { window.layout(); return window.controls().contains { $0.label == "Model settings: Default model" && $0.isEnabled } }
         try window.press("Model settings: Default model")
         try await eventuallyOnMain("the popover") { window.layout(); return window.element("Model, thinking and speed") != nil }
-        let choice = "anthropic/claude-opus-4-5"
+        let choice = "stub/model-b"
         func listed(_ control: Control) -> Bool { control.label == choice || control.label?.hasPrefix(choice + ", ") == true }
         try await eventuallyOnMain("the picker lists the owner's models") { window.layout(); return window.controls().contains(where: listed) }
         let choiceLabel = try #require(window.controls().first(where: listed)?.label)
@@ -2406,7 +2409,7 @@ private static func chipsAndLinks() async throws {
             window.layout(); return window.elements().contains { $0.label?.contains(r.vm.logicalProjects.failure?.message ?? "\u{0}") == true }
         }
         #expect(window.element("Model settings: Default model") != nil, "the chip still names the model it had")
-        #expect(window.element("Model settings: anthropic/claude-opus-4-5") == nil, "and never the one that was refused")
+        #expect(window.element("Model settings: \(choice)") == nil, "and never the one that was refused")
     }
 
     /// A served coordinator thread (a scripted host that records every request and applies a model or level as the real one does,
