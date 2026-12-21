@@ -97,6 +97,14 @@ struct RPCWireTests {
         #expect(try Self.event(#"{"type":"tool_cancel","id":7}"#) == .toolCancel(id: "", reason: nil), "an odd field costs the field, not the event")
     }
 
+    /// A remote MCP server's credential request is one Kestrel waits on the host's answer to, as its gates are.
+    @Test func anMCPCredentialRequestDecodesAsAHarnessRequest() throws {
+        let event = try Self.event(#"{"type":"mcp_credential_request","id":"mcp_credential_2","server":"linear","reason":"unauthorized","rejected":"c1"}"#)
+        guard case .harnessRequest(let kind, let id, let fields) = event else { Issue.record("decoded as \(event)"); return }
+        #expect(kind == "mcp_credential" && id == "mcp_credential_2")
+        #expect(fields["server"]?.stringValue == "linear" && fields["reason"]?.stringValue == "unauthorized" && fields["rejected"]?.stringValue == "c1")
+    }
+
     @Test(arguments: commands)
     func commandsEncodeAsDocumented(command: RPCCommand, id: String?, expected: String) throws {
         let line = try NDJSON.encode(RPCCommandFrame(id: id, command: command))

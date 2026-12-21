@@ -52,10 +52,10 @@ public enum HarnessSupport {
     }
 
     /// The footnote on a harness's own page other than pi's: what it shares of Shepherd, then what it lacks ("Codex uses
-    /// Shepherd’s instructions, skills, tools and local MCP servers. Hooks aren’t on Codex yet." for a harness that lacked them).
+    /// Shepherd’s instructions, skills, tools and MCP servers. Hooks aren’t on Codex yet." for a harness that lacked them).
     public static func pageFootnote(harness: HostSettings.Harness) -> String? {
         guard harness.id != "pi" else { return nil }
-        return (["\(harness.name) uses Shepherd’s instructions, skills, tools and local MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })
+        return (["\(harness.name) uses Shepherd’s instructions, skills, tools and MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })
             .joined(separator: " ")
     }
 }

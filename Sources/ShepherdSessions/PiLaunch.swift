@@ -106,6 +106,13 @@ public enum PiLaunch {
                     positional: [script, package, home.directory.path])
     }
 
+    /// A Kestrel thread's remote MCP sign-in, renewed by pi's own OAuth provider (`KestrelMCPCredentials`): `script`
+    /// (Extensions/shepherd-mcp-credential.mjs) on the engine's node with the launcher's pins, as `loopMCP`. The request
+    /// goes on stdin. Nil when the engine ships no package.
+    public static func mcpCredential(home: PiHome, script: String) -> Line? {
+        loopMCP(home: home, script: script)
+    }
+
     /// Whether `cwd` is the user's home folder, which no agent's pi trusts as a project.
     public static func isHomeFolder(_ cwd: String, userHome: String) -> Bool {
         PiHome.canonical(cwd) == PiHome.canonical(userHome)
