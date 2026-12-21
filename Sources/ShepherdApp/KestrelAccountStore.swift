@@ -61,6 +61,9 @@ final class KestrelAccountStore {
     /// Called inside the engine process, not in its parent. Do not put secrets in the launch line,
     /// inherited environment, or the input of an MCP tool process.
     nonisolated static func engineKeys(arguments: [String], store: any MCPSecretStore, visionModel: String? = nil) -> [String: String] {
+        #if SHEPHERD_MANAGED_ENGINES
+        let providers = KestrelBridge.keyProviders(arguments: arguments, visionModel: visionModel)
+        #else
         var providers: Set<String> = []
         if arguments == ["--list-models"] {
             providers = Set(keys.map(\.0))
@@ -75,6 +78,7 @@ final class KestrelAccountStore {
             }
             providers.formIntersection(keys.map(\.0))
         } else { return [:] }
+        #endif
         var result: [String: String] = [:]
         for id in providers { result[id] = store.value(for: id) }
         return result

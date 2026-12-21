@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ShepherdSessions
 
 /// Private, one operation per subprocess. Requests and replies are newline-delimited JSON, never argv.
 package enum KestrelBridge {
@@ -24,11 +25,25 @@ package enum KestrelBridge {
         return "com.bailycase.shepherd.dev.\(digest).kestrel"
     }
 
+    /// Only the named Kestrel reader may add a second account. Pi resolves its own credentials.
+    package static func keyProviders(arguments: [String], visionModel: String?) -> Set<String> {
+        let known: Set<String> = ["anthropic", "deepseek", "kimi", "openai-api"]
+        if arguments == ["--list-models"] { return known }
+        guard let index = arguments.firstIndex(of: "--provider"), index + 1 < arguments.count,
+              !arguments.contains("--base-url"), !arguments.contains("--api-key") else { return [] }
+        var providers: Set<String> = [arguments[index + 1]]
+        if let visionModel, visionModel.hasPrefix("kestrel:"),
+           let reader = try? KestrelLaunch.model(String(visionModel.dropFirst("kestrel:".count))) {
+            providers.insert(reader.provider)
+        }
+        return providers.intersection(known)
+    }
+
     package static func isolatedEnvironment(_ environment: [String: String], home: URL) -> [String: String] {
         var result = environment.filter { key, _ in
             // Gemini still needs the project id, which isn't an account credential.
             if key == "GOOGLE_CLOUD_PROJECT" { return true }
-            return !["CLOUDSDK_", "GOOGLE_", "KESTREL_", "HARNESS_", "OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "KIMI_", "GEMINI_"]
+            return !["CLOUDSDK_", "GOOGLE_", "KESTREL_", "HARNESS_", "OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "KIMI_", "GEMINI_", "XDG_"]
                 .contains(where: key.hasPrefix)
         }
         let path = home.appendingPathComponent("account-home", isDirectory: true).path

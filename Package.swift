@@ -196,7 +196,7 @@ let package = Package(
 
 if managedEngines {
     package.products.append(.executable(name: "ShepherdKestrelRuntime", targets: ["ShepherdKestrelRuntime"]))
-    package.targets.append(.target(name: "ShepherdKestrelBridge"))
+    package.targets.append(.target(name: "ShepherdKestrelBridge", dependencies: ["ShepherdSessions"]))
     package.targets.append(.executableTarget(name: "ShepherdKestrelRuntime",
         dependencies: ["ShepherdKestrelBridge", "ShepherdSessions", kestrelRPC]))
 }
