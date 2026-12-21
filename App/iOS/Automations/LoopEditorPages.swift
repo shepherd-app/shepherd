@@ -14,7 +14,7 @@ struct LoopEditorContext {
     var check: AutomationTriggerForm.Check
     var scheduleNote: String?
     var hostName: String
-    var models: [String]
+    var models: ModelListing
     var servers: [HostMCPServer]
 }
 
@@ -392,19 +392,20 @@ struct LoopPlacementSection: View {
 
 struct LoopStepModelsPage: View {
     @Binding var loop: LoopSpecForm
-    let models: [String]
+    let models: ModelListing
 
     var body: some View {
         ForEach(LoopSpecForm.modelSteps, id: \.self) { step in
-            let own = loop.stepModel(step)
             Section {
-                Picker("Model", selection: Binding(get: { own?.model ?? "" }, set: { loop.setStepModel(step, model: $0, thinking: own?.thinking) })) {
-                    Text("The loop's").tag("")
-                    ForEach(models.contains(own?.model ?? "") || own?.model == nil ? models : [own!.model!] + models, id: \.self) {
-                        Text($0).tag($0)
-                    }
+                LabeledContent("Model") {
+                    HarnessModelField(title: "\(LoopWords.title(step)) model", selection: Binding(
+                        get: { loop.stepModel(step)?.model ?? "" },
+                        set: { loop.setStepModel(step, model: $0, thinking: loop.stepModel(step)?.thinking) }
+                    ), resetTitle: "The loop's", listing: models)
                 }
-                Picker("Thinking", selection: Binding(get: { own?.thinking }, set: { loop.setStepModel(step, model: own?.model, thinking: $0) })) {
+                Picker("Thinking", selection: Binding(get: { loop.stepModel(step)?.thinking }, set: {
+                    loop.setStepModel(step, model: loop.stepModel(step)?.model, thinking: $0)
+                })) {
                     Text("The loop's").tag(ThinkingLevel?.none)
                     ForEach(ThinkingLevel.allCases, id: \.self) { Text($0.title).tag(ThinkingLevel?.some($0)) }
                 }

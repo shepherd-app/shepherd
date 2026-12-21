@@ -93,16 +93,16 @@ struct ClientPiSkillsTests {
     }
 
     @Test func piSkillsInWords() {
-        #expect(SkillsPresentation.groupTitle(.setup) == "From your pi setup")
-        #expect(SkillsPresentation.groupTitle(.packages) == "From pi packages")
+        #expect(SkillsPresentation.groupTitle(.setup) == "External skills")
+        #expect(SkillsPresentation.groupTitle(.packages) == "Packages")
         #expect(SkillsPresentation.source(Self.pi.skills[0]) == "~/.pi/agent/skills")
         #expect(SkillsPresentation.source(Self.pi.skills[2]) == "@acme/skills")
         #expect(SkillsPresentation.folder(of: "~/.pi/agent/skills/notes.md") == "~/.pi/agent/skills")
-        #expect(SkillsPresentation.shadowNote("~/.agents/skills/pdf/SKILL.md") == "Not used: pi uses the one in ~/.agents/skills.")
+        #expect(SkillsPresentation.shadowNote("~/.agents/skills/pdf/SKILL.md") == "Overridden by ~/.agents/skills")
         #expect(SkillsPresentation.automaticCount(3) == "3 automatic skills. Full files load only when used.")
         #expect(SkillsPresentation.mobileSummary(Self.pi.skills[1]) == "/skill only · From settings.")
-        #expect(SkillsPresentation.mobileSummary(Self.pi.skills[3]) == "Not used: pi uses the one in ~/.agents/skills.")
-        #expect(SkillsPresentation.piFootnote(host: "studio").hasPrefix("Read-only: from studio’s own pi"))
+        #expect(SkillsPresentation.mobileSummary(Self.pi.skills[3]) == "Overridden by ~/.agents/skills")
+        #expect(SkillsPresentation.piFootnote(host: "studio").hasPrefix("External skills on studio are read-only here."))
     }
 
     @Test(arguments: ["pi_not_found", "node_not_found", "pi_unsupported", "timed_out", "failed", "something_new"])

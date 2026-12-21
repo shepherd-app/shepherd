@@ -105,6 +105,17 @@ extension FixtureCatalog {
                               selection.select(.models, row: "Image reading model")
                           },
                           verify: { app in
+                              let aliases: [(String, SettingsPage, String)] = [
+                                  ("Claude Code", .hooks, ".claude/settings.json"), ("config.toml", .hooks, ".codex/hooks.json"),
+                                  ("Pi settings", .spaces, "Harness settings"), ("compaction", .spaces, "Context and tools"),
+                                  ("Fetch before creating", .git, "Fetch first"), ("Waiting for you", .experiments, "Waiting"),
+                                  ("Child threads", .agents, "Threads can start threads"), ("queue", .agents, "Send queued messages"),
+                              ]
+                              let matched = aliases.allSatisfy { query, page, row in
+                                  SettingsSearch.hits(for: query, showsHooks: true).contains { $0.page == page && $0.rows.contains(row) }
+                              }
+                              FixtureCheck.report(matched ? "FIXTURE CHECK ok: settings aliases show current labels"
+                                  : "FIXTURE CHECK FAILED: settings aliases did not match current labels")
                               let hits = SettingsSearch.hits(for: "model", showsHooks: true)
                               let selection = app.navigator.settingsSelection
                               let selected = hits.flatMap { page, rows in rows.filter { selection.isSelected(page, row: $0) } }

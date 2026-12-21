@@ -322,7 +322,7 @@ struct OnboardingView: View {
                             if state.version != nil {
                                 Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
                             } else if state.busy {
-                                ProgressView().controlSize(.small).accessibilityLabel("Preparing \(row.name)")
+                                SHBusyLabel("Preparing \(row.name)…")
                             } else if state.available == nil {
                                 Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Check for \(row.name) again")
@@ -384,12 +384,12 @@ struct OnboardingView: View {
                     } else if let problem = config.problems[host.id] {
                         SHInlineProblem(problem)
                         Button("Retry") { Task { await config.refresh(.kestrel, on: host) } }
-                    } else { ProgressView() }
+                    } else { SHBusyLabel("Loading accounts…") }
                 }
                 .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
                 .task(id: vm.harnessAccountsRevision) { await config.refresh(.kestrel, on: host) }
                 .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0) }
-            } else { ProgressView() }
+            } else { SHBusyLabel("Connecting…") }
         }
     }
 

@@ -19,7 +19,7 @@ struct ProjectSettingsScreen: View {
     /// What the owner's record said when the fields were last filled from it.
     @State private var shown: (name: String, goal: String, instructions: String) = ("", "", "")
     /// nil until the owner's catalog answered.
-    @State private var models: [String]?
+    @State private var models: ModelListing?
     @State private var hostOptions: [ProjectHostOption]?
     @State private var confirmingDelete = false
     @State private var deleting = false
@@ -43,8 +43,8 @@ struct ProjectSettingsScreen: View {
                         // the list; Unarchive resumes it.
                         if projects.canArchive(ref) {
                             SettingsControlRow(project.archived ? "Archived" : "Archive project",
-                                               note: project.archived ? "Out of your project list, and nothing runs. Its conversation, memory and threads are kept."
-                                                   : "Stops its threads at a safe point and moves it out of your project list. Its conversation, memory and threads are kept.") {
+                                               note: project.archived ? "Archived projects don’t run. Their conversations, memory and threads are kept."
+                                                   : "Stops threads at a safe point and hides the project. Keeps its conversation, memory and threads.") {
                                 Button(project.archived ? "Unarchive" : "Archive") {
                                     Task { _ = await model.setArchived(ref, !project.archived) }
                                 }
@@ -60,7 +60,7 @@ struct ProjectSettingsScreen: View {
                     }
                 }
             } else {
-                SettingsFootnote("This project is gone. It was deleted on its host.")
+                SettingsFootnote("This project was deleted on its host.")
             }
         }
         .toolbar(.hidden, for: .tabBar)
@@ -69,8 +69,12 @@ struct ProjectSettingsScreen: View {
         .task(id: host?.session) {
             // A summaries host's stub has no memory texts; fetch the full record once.
             await model.ensureFull(ref)
-            if let client = host?.connectedClient, let listing = try? await client.listModels() { models = listing.models } else { models = nil }
             hostOptions = await model.hostOptions(ref.home)
+        }
+        .task(id: host?.modelCatalogID) {
+            models = nil
+            guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
+            models = listing
         }
         .confirmationDialog("Delete project", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete project", role: .destructive) { delete() }
@@ -95,7 +99,7 @@ struct ProjectSettingsScreen: View {
                         .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
                         .accessibilityLabel("Project name")
                 }
-                SettingsControlRow("Goal", note: "One line the project works toward. Optional.") {
+                SettingsControlRow("Goal", note: "One line, optional.") {
                     TextField("Goal", text: $goal)
                         .textFieldStyle(SHTextFieldStyle())
                         .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
@@ -118,15 +122,14 @@ struct ProjectSettingsScreen: View {
         }
     }
 
-    /// A model preference from the owner's real catalog. Default clears it; the saved one stays listed
-    /// even when the owner no longer offers it.
+    /// Default removes the owner's saved preference rather than pinning the current default.
     private func modelPicker(_ label: String, current: String?, editable: Bool,
                              change: @escaping (inout LogicalProjectSettings, String?) -> Void) -> some View {
-        let options = ([current].compactMap { $0 } + (models ?? [])).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return SettingsPicker(label, selection: current, options: [String?.none] + options.map { Optional($0) }, title: { $0 ?? "Default" }) { choice in
+        HarnessModelField(title: label, selection: Binding(get: { current ?? "" }, set: { value in
+            let choice = value.isEmpty ? nil : value
             guard choice != current else { return }
             Task { _ = await model.saveSettings(ref) { change(&$0, choice) } }
-        }
+        }), resetTitle: "Default", listing: models ?? ModelListing(models: [], defaultModel: nil))
         .disabled(!editable || models == nil)
     }
 
@@ -141,7 +144,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Spaces") {
             SettingsCard {
                 if linked.isEmpty {
-                    SettingsControlRow("No spaces yet", note: "Add one, or let the project add one when the work needs it.") { EmptyView() }
+                    SettingsControlRow("No spaces yet") { EmptyView() }
                 }
                 ForEach(linked, id: \.id) { link in
                     let space = link.destination == .local ? owned.first { $0.id == link.spaceID } : nil
@@ -176,7 +179,7 @@ struct ProjectSettingsScreen: View {
         }
         SettingsSection("Where work happens") {
             SettingsCard {
-                SettingsSwitchRow("The project can add spaces", note: "It links a folder when work needs one and says so in the conversation. Off, it only suggests.",
+                SettingsSwitchRow("The project can add spaces", note: "Linked folders appear in the conversation. When off, the project can only suggest spaces.",
                                   isOn: project.settings.canRequestSpaceLinks) { value in
                     Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
                 }
@@ -251,7 +254,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Brief for new threads") {
             SettingsCard {
                 if project.brief.isEmpty {
-                    SettingsControlRow("Nothing pinned", note: "Notes and files pinned here reach every new thread with its task, and you can unpin any of them.") { EmptyView() }
+                    SettingsControlRow("Nothing pinned", note: "Every new thread receives pinned notes and files with its task.") { EmptyView() }
                 }
                 ForEach(project.brief) { item in
                     SettingsControlRow(item.label, note: item.preview) {
@@ -266,7 +269,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("What the project remembers") {
             SettingsCard {
                 if project.memory.isEmpty {
-                    SettingsControlRow("Nothing yet", note: "What you decide and what the project learns is kept here, and you can make it forget any of it.") { EmptyView() }
+                    SettingsControlRow("Nothing yet") { EmptyView() }
                 }
                 ForEach(project.memory) { entry in
                     SettingsControlRow(entry.text) {
@@ -288,7 +291,7 @@ struct ProjectSettingsScreen: View {
         SettingsSection("Automations") {
             SettingsCard {
                 if rows.isEmpty {
-                    SettingsControlRow("No automations yet", note: "Automations that belong to \(project.name) show here with a switch for each.") { EmptyView() }
+                    SettingsControlRow("No automations yet") { EmptyView() }
                 }
                 ForEach(rows) { automation in
                     SettingsSwitchRow(automation.name, note: automation.prompt.split(whereSeparator: \.isNewline).first.map(String.init),

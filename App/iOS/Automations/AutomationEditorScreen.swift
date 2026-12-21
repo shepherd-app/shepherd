@@ -25,7 +25,7 @@ struct AutomationEditorScreen: View {
     @State private var form = AutomationTriggerForm()
     @State private var check = AutomationTriggerForm.Check()
     @State private var scheduleNote: String?
-    @State private var models: [String] = []
+    @State private var models = ModelListing(models: [], defaultModel: nil)
     /// A Goal loop's definition and the built-in it started from.
     @State private var loop = LoopSpecForm()
     @State private var template = "blank"
@@ -170,9 +170,11 @@ struct AutomationEditorScreen: View {
         .onChange(of: store.model) { load(store) }
         .onChange(of: form, initial: true) { recheck(zone, hostName: target?.name ?? "The host") }
         .onChange(of: zone) { recheck(zone, hostName: target?.name ?? "The host") }
-        .task(id: target?.id) {
-            guard triggers, let target else { return }
-            models = await ComposerStates.shared.listing(for: target)?.models ?? []
+        .task(id: target?.modelCatalogID) {
+            models = ModelListing(models: [], defaultModel: nil)
+            guard triggers || loops, let target, let listing = await ComposerStates.shared.listing(for: target),
+                  !Task.isCancelled else { return }
+            models = listing
         }
         .task(id: loops ? target?.id : nil) {
             // A loop names the host's MCP servers; a host that can't list them takes names typed in.

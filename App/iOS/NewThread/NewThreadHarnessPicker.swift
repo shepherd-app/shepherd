@@ -4,6 +4,70 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
+/// A settings or form field chooses only a model. The empty value is the owner's reset action.
+struct HarnessModelField: View {
+    let title: String
+    @Binding var selection: String
+    let resetTitle: String
+    let listing: ModelListing
+    var imagesOnly = false
+    var explicitPi = false
+    var hostID: UUID? = nil
+
+    @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.settingsColumn) private var inColumn
+    @Environment(\.horizontalSizeClass) private var size
+    @State private var picker = MobileHarnessPicker()
+    @State private var presented = false
+
+    private var label: String {
+        guard !selection.isEmpty else { return resetTitle }
+        let (engine, model) = AgentEngine.parse(selection)
+        return HarnessModelPicker.name(of: engine) + " · " + model
+    }
+
+    static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {
+        var available = listing.forNewThreads
+        if imagesOnly { available.models = available.imageCapableModels }
+        return HarnessModelPicker(listing: available, on: listing.pickerHarnesses)
+    }
+
+    private func choose(_ id: String) {
+        presented = false
+        selection = explicitPi && !id.isEmpty && AgentEngine.parse(id).engine == .pi ? "pi:" + id : id
+    }
+
+    private func openSettings(_ engine: AgentEngine) {
+        presented = false
+        let page: SettingsPage = engine == .kestrel ? .kestrel : .pi
+        if inColumn { navigator.settingsSelection.page = page }
+        else { navigator.open(.settings(page.route)) }
+    }
+
+    var body: some View {
+        Button { presented = true } label: {
+            SettingsMenuLabel(label, mono: !selection.isEmpty)
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(label)
+        .popover(isPresented: $presented) {
+            let choices = Self.choices(listing, imagesOnly: imagesOnly)
+            let current = selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection
+            let settings = HarnessPickerSettings(thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
+                                                 chooseThinking: { _ in }, chooseSpeed: { _ in })
+            if size == .regular {
+                HarnessModelPopover(picker: picker, models: choices, current: current, host: hostID, settings: settings,
+                                    choose: choose, openSettings: openSettings, close: { presented = false }, resetTitle: resetTitle)
+                    .frame(idealWidth: SHHarnessPickerMetrics.width)
+            } else {
+                HarnessModelSheet(picker: picker, models: choices, current: current, host: hostID, settings: settings,
+                                  choose: choose, openSettings: openSettings, resetTitle: resetTitle)
+                    .presentationCompactAdaptation(.sheet)
+            }
+        }
+    }
+}
+
 extension MobileLayout {
     /// The phone's model sheet (PickerPhone): mono names at 15, 52pt rows, the harness tabs and the pinned settings' segments 36pt.
     static let modelSheetNameSize: CGFloat = 15
@@ -131,15 +195,23 @@ struct HarnessModelPopover: View {
     let choose: (String) -> Void
     let openSettings: (AgentEngine) -> Void
     let close: () -> Void
+    var resetTitle: String? = nil
+
+    private var rail: [SHHarnessRailItem] {
+        guard let resetTitle, !picker.rail.isEmpty else { return picker.rail }
+        var items = picker.rail
+        items.insert(.init(id: "reset", title: resetTitle), at: 1)
+        return items
+    }
 
     var body: some View {
         SHHarnessModelPicker(
-            query: $picker.query, rail: picker.rail, tab: picker.query.isEmpty ? picker.tabID : nil, sections: picker.sections,
+            query: $picker.query, rail: rail, tab: picker.query.isEmpty ? picker.tabID : nil, sections: picker.sections,
             empty: picker.empty, signIn: picker.signIn, loading: picker.loading,
             thinking: settings.thinking, currentThinking: settings.currentThinking,
             speeds: settings.speeds, currentSpeed: settings.currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: settings.enabled, speedEnabled: settings.enabled,
-            chooseTab: { picker.choose(tab: $0) }, chooseModel: choose,
+            chooseTab: { if $0 == "reset" { choose("") } else { picker.choose(tab: $0) } }, chooseModel: choose,
             openSettings: { openSettings(picker.settingsEngine) },
             chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed, close: close)
             .onAppear {
@@ -219,6 +291,7 @@ struct HarnessModelSheet: View {
     var modelEnabled = true
     let choose: (String) -> Void
     let openSettings: (AgentEngine) -> Void
+    var resetTitle: String? = nil
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -228,6 +301,11 @@ struct HarnessModelSheet: View {
                     VStack(spacing: SH.Space.l) {
                         SHTouchSearchField("Search models", text: $picker.query, focus: $searching)
                         harnesses
+                        if let resetTitle {
+                            Button(resetTitle) { choose("") }
+                                .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetSegmentHeight, alignment: .leading)
+                                .padding(.horizontal, SH.Space.s)
+                        }
                     }
                     if picker.loading {
                         SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s)
@@ -401,6 +479,11 @@ struct NewThreadSegments: View {
                 let on = option.id == selected
                 Button { choose(option.id) } label: {
                     HStack(spacing: SH.Space.xs) {
+                        if option.id.hasPrefix("harness:") {
+                            SHHarnessLogo(id: String(option.id.dropFirst("harness:".count)))
+                                .frame(width: MobileLayout.modelSheetNameSize, height: MobileLayout.modelSheetNameSize)
+                                .accessibilityHidden(true)
+                        }
                         if option.bolt {
                             SHGlyph.fastBolt.image.font(.system(size: MobileLayout.modelSheetBoltSize, weight: .medium))
                         }

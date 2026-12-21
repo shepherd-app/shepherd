@@ -24,12 +24,12 @@ struct SpacesScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         let host = store.settingsHost
-        SettingsPageScaffold(SettingsPage.spaces.title, lead: "The folders a host keeps as spaces, and what each one's .shepherd or .pi folder holds. Hidden spaces are listed too.", store: nil) {
+        SettingsPageScaffold(SettingsPage.spaces.title, lead: "Instructions and settings follow folders on disk, not groups. Includes hidden spaces.", store: nil) {
                 if let host {
                     if !host.isConnected {
-                        SettingsFootnote("\(host.name) is offline. Its spaces show here once it's back.")
+                        SettingsFootnote("\(host.name) is offline.")
                     } else if !host.serves(RemoteProtocol.projectsV2Capability) {
-                        SettingsFootnote("\(host.name)'s Shepherd is too old to share its spaces. Update it to see them here.")
+                        SettingsFootnote("Update Shepherd on \(host.name) to see its spaces.")
                     } else {
                         if host.serves(RemoteProtocol.spaceLifecycleCapability) {
                             SettingsCard {
@@ -205,21 +205,21 @@ private struct SpaceOverview: View {
                         if model.canManageResources { sectionLink(.agents, gap: .subagentProfiles) }
                     }
                 }
-                SettingsSection("Pi") {
+                SettingsSection("Harness settings") {
                     SettingsCard {
                         ForEach(files[.pi] ?? [], id: \.path) { file in
                             NavigationLink {
                                 SpaceFileScreen(file: file.path, model: model)
                                     .environment(\.spaceSettingsConnection, connection)
                             } label: {
-                                SettingsNavRow("Settings", note: file.exists ? file.path : "\(file.path) · Not created", value: "Edit")
+                                SettingsNavRow("Context and tools", note: file.exists ? file.path : "\(file.path) · Not created", value: "Edit")
                             }
                             .buttonStyle(.shRow(radius: 0))
                             .disabled(model.busy)
                         }
                         sectionLink(.extensions, count: files[.extensions]?.count ?? 0)
                     }
-                    SettingsFootnote("Only Pi threads in this space read these.")
+                    SettingsFootnote("Extensions run code on the space’s host.")
                 }
             } else if model.busy {
                 SHBusyLabel("Loading…").frame(maxWidth: .infinity)
@@ -299,6 +299,7 @@ private struct SpaceDraftCard: View {
     let file: String
     let model: ClientSpaceConfiguration
     var compact = false
+    var isAgent = false
     @Environment(\.spaceSettingsConnection) private var connection
     private var host: SettingsHost? { connection?.host }
     @State private var focus = InstructionsEditorFocus()
@@ -306,6 +307,7 @@ private struct SpaceDraftCard: View {
 
     var body: some View {
         if let draft = model.drafts[file] {
+            let text = Binding(get: { model.drafts[file]?.text ?? "" }, set: { model.setText($0, file: file) })
             SettingsCard {
                 HStack(spacing: SH.Space.m) {
                     Text((file as NSString).lastPathComponent)
@@ -323,8 +325,11 @@ private struct SpaceDraftCard: View {
                 }
                 .padding(.horizontal, SH.Space.l)
                 .frame(minHeight: SH.Height.touch)
-                InstructionsTextEditor(text: Binding(get: { model.drafts[file]?.text ?? "" }, set: { model.setText($0, file: file) }),
-                                       saved: draft.saved.text ?? "", metrics: .phone, focus: focus, accessibilityLabel: file)
+                if isAgent, let connection, model.canEdit {
+                    ProfileModelRow(host: connection.store.mobileHost(connection.hostID), text: text, resetTitle: "Use the parent model")
+                        .disabled(model.busy || draft.conflict)
+                }
+                InstructionsTextEditor(text: text, saved: draft.saved.text ?? "", metrics: .phone, focus: focus, accessibilityLabel: file)
                     .frame(height: compact ? MobileLayout.spaceInlineEditorHeight : MobileLayout.instructionsEditorMinHeight)
             }
             .confirmationDialog("Reload the host's version?", isPresented: $reload, titleVisibility: .visible) {
@@ -348,7 +353,7 @@ private struct SpaceFileScreen: View {
     var body: some View {
         SpacePage(title: (file as NSString).lastPathComponent, model: model) {
             SettingsFootnote(file)
-            SpaceDraftCard(file: file, model: model)
+            SpaceDraftCard(file: file, model: model, isAgent: resource?.kind == .agent)
             if let resource, model.canManageResources, let draft = model.drafts[file], draft.saved.text != nil {
                 Button("Delete file…", role: .destructive) { deleting = true }
                     .buttonStyle(.settingsPill)
@@ -594,7 +599,7 @@ private struct SpaceSkillInstall: View {
                 }
                 if let problem { SettingsFootnote(problem, tone: .failed) }
                 SettingsFootnote("Destination · \(model.directory)/.shepherd/skills")
-                SettingsFootnote("Global Skills stays unchanged.")
+                SettingsFootnote("Global skills won’t change.")
                 Button(selectedPaths.count == 1 ? "Add 1 skill" : "Add \(selectedPaths.count) skills") { Task { await install() } }
                     .buttonStyle(.settingsPrimary)
                     .disabled(host?.isConnected != true || !model.canManageResources || repo.isEmpty || selectedPaths.isEmpty || lookingUp || model.busy)

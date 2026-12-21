@@ -17,7 +17,7 @@ enum SettingsSearch {
         .appearance: ["System", "Light", "Dark"],
         .models: ["Model", "Thinking", "Speed",
                   "Text generation model", "Image reading model"],
-        .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
+        .agents: ["Send queued messages", "Threads can start threads", "Where they work",
                   "Profiles", "New profile", "Restore defaults"],
         .instructions: ["Shepherd’s AGENTS.md", "History", "Restore", "Save"],
         .skills: ["Installed", "Update", "Updating", "Add from repo", "Search skills.sh",
@@ -31,20 +31,20 @@ enum SettingsSearch {
               "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context"],
         .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
                    "API keys", "Add an API key", "Remove"],
-        .hooks: ["Add hook", "Sources", "Files a Mac reads hooks from", "When", "Command",
+        .hooks: ["Add hook", "Sources", "When", "Command",
                  "Time limit", "Matches", "Runs", "Output", "Shown in the thread",
                  "While it runs", "Show", "Status while it runs", "Delete hook",
-                 "Read Claude Code hooks", "Read Codex hooks"],
+                 ".claude/settings.json", ".codex/hooks.json"],
         .spaces: ["Spaces", "Instructions", "Skills", "Prompt templates", "MCP servers", "Subagent profiles",
-                  "Pi settings", "Extensions", "Organize spaces"],
-        .git: ["Base branch", "Fetch before creating", "Draft commit messages",
-               "Deleting a worktree agent", "Close threads when their pull request merges", "Worktree"],
+                  "Harness settings", "Context and tools", "Extensions", "Organize spaces"],
+        .git: ["Base branch", "Fetch first", "Draft commit messages",
+               "Worktree storage", "Close threads when their pull request merges", "Worktree"],
         .apps: ["Run", "Stop", "Restart", "Output", "Command", "Folder", "Quick action", "Agents can start it"],
         .fleet: ["Macs", "Add a Mac", "Phones and tablets", "Add a device",
                  "Threads can send work to other Macs", "Room"],
         .advanced: ["Share diagnostics"],
         .experiments: ["Suggested instructions", "Goals", "Orchestrators", "Design tool",
-                       "Computer use", "Automations", "Waiting for you", "Learn from",
+                       "Computer use", "Automations", "Waiting", "Learn from", "Thread groups", "Projects", "Dictation",
                        "Open Instructions"],
     ]
 
@@ -55,7 +55,7 @@ enum SettingsSearch {
         .models: ["Model", "Thinking", "Speed", "Text generation model", "Image reading model",
                   "Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
                   "API keys", "Add an API key", "Custom providers"],
-        .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
+        .agents: ["Send queued messages", "Threads can start threads", "Where they work",
                   "Compact at", "Concurrency", "Subagent context", "Subagent thinking",
                   "Profiles", "New profile", "Restore defaults"],
         .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
@@ -64,7 +64,19 @@ enum SettingsSearch {
     ]
 
     /// Words a row is found by besides its title, where people search for one its title doesn't say.
-    static let keywords: [String: [String]] = ["Profiles": ["subagent"]]
+    static let keywords: [String: [String]] = [
+        "Profiles": ["subagent"],
+        "Send queued messages": ["When a turn ends, send the queue"],
+        "Threads can start threads": ["Child threads"],
+        "Sources": ["Files a Mac reads hooks from"],
+        ".claude/settings.json": ["Read Claude Code hooks", "settings.local.json", "read hooks"],
+        ".codex/hooks.json": ["Read Codex hooks", "config.toml", "read hooks"],
+        "Harness settings": [".shepherd", "Pi settings"],
+        "Context and tools": ["settings.json", "codemode", "compaction"],
+        "Fetch first": ["Fetch before creating"],
+        "Worktree": ["Deleting a worktree agent"],
+        "Waiting": ["Waiting for you"],
+    ]
 
     /// The line under a hit that needs one (SplitPhoneSearch): what a harness that is on doesn't run yet, or where a space's
     /// row is.

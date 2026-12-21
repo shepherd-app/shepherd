@@ -318,11 +318,7 @@ public struct SHHarnessModelPicker: View {
         .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
         .accessibilityElement(children: .contain)
-        #if os(macOS)
         .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
-        #else
-        .accessibilityLabel("Model, thinking and speed")
-        #endif
     }
 
     // MARK: Search
@@ -561,9 +557,7 @@ struct SHHarnessRailButton: View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.railRadius)
         HStack(spacing: SH.Space.s) {
-            #if os(macOS)
             mark.frame(width: 16, height: 16).accessibilityHidden(true)
-            #endif
             Text(item.title)
                 #if os(macOS)
                 .font(.sh(.ui, weight: selected ? .medium : .regular))
@@ -592,7 +586,6 @@ struct SHHarnessRailButton: View {
         .accessibilityAction { choose() }
     }
 
-    #if os(macOS)
     @ViewBuilder private var mark: some View {
         switch item.id {
         case "recent": Image(systemName: "clock")
@@ -602,26 +595,34 @@ struct SHHarnessRailButton: View {
                 .frame(width: item.id == "harness:pi" ? 14 : 18, height: item.id == "harness:pi" ? 14 : 18)
         }
     }
-    #endif
 }
 
-#if os(macOS)
 public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
+    #if os(macOS)
     private static let logos: [String: NSImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
         Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
     }
 
+    #else
+    private static let logos: [String: UIImage] = ["pi": "pi-logo", "kestrel": "kestrel"].compactMapValues { name in
+        Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Glyphs").flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+    #endif
+
     public var body: some View {
         if let logo = Self.logos[id] {
+            #if os(macOS)
             Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit()
+            #else
+            Image(uiImage: logo).renderingMode(.original).resizable().scaledToFit()
+            #endif
         } else {
             Image(systemName: "cpu")
         }
     }
 }
-#endif
 
 /// One row of the list. Equatable on what it draws, so a highlight moving redraws the two rows it moves between.
 struct SHHarnessListRow: View, Equatable {

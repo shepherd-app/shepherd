@@ -24,7 +24,7 @@ struct HooksScreen: View {
         let count = state?.page.map { page in page.groups.reduce(0) { total, group in total + group.rows.count } }
         SettingsPageScaffold(SettingsPage.hooks.title,
                              subtitle: count.flatMap { count in host.map { "\(count) on \($0.name)" } },
-                             lead: "Commands that run at set points in a thread, on the host where the agent runs. Every hook runs unless you turn it off.",
+                             lead: "All matching hooks run on the thread’s host, including those in the space.",
                              store: nil) {
             PadBarPrimary(title: "Add hook", systemImage: "plus", disabled: state?.page == nil) {
                 if let page = state?.page { store.hookEditor = ClientHookEditor(adding: page.snapshot) }
@@ -84,9 +84,9 @@ struct HooksScreen: View {
     private func content(_ state: ClientHooks.State, host: SettingsHost, model: ClientHooks) -> some View {
         switch state {
         case .offline:
-            SettingsFootnote("\(host.name) is offline. Its hooks show here once it's back.")
+            SettingsFootnote("\(host.name) is offline.")
         case .unsupported:
-            SettingsFootnote("\(host.name)'s Shepherd is too old to manage hooks from here. Update it to see them.")
+            SettingsFootnote("Update Shepherd on \(host.name) to manage hooks.")
         case .loading:
             SHBusyLabel("Reading the hooks…").frame(maxWidth: .infinity)
         case .failed(let reason):
@@ -100,7 +100,7 @@ struct HooksScreen: View {
                     SettingsCard { SettingsRow(host.name, trailing: .value(HooksPresentation.hooks(page.groups.reduce(0) { $0 + $1.rows.count })), chevron: false) }
                 }
                 if page.groups.isEmpty {
-                    SettingsFootnote("No hooks yet. Add one, or ask an agent to propose one; Shepherd also reads the hooks in Claude Code's and Codex's files.")
+                    SettingsFootnote("No hooks yet.")
                 }
                 ForEach(page.groups) { group in
                     HookGroupSection(group: group, pad: inColumn) { row in
@@ -233,8 +233,8 @@ struct HookSourcesScreen: View {
         let page = model.state.page
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                SettingsLead(host.map { "Files \($0.name) reads hooks from. Hooks from every file run together." }
-                             ?? "Files a Mac reads hooks from. Hooks from every file run together.")
+                SettingsLead(host.map { "\($0.name) runs all matching hooks across these files." }
+                             ?? "All matching hooks run across these files.")
                 if let problem = model.problem {
                     SettingsFootnote(problem, tone: .failed)
                 }
@@ -273,8 +273,8 @@ private struct HookReaders: View {
 
     var body: some View {
         SettingsCard {
-            reader("Read Claude Code hooks", paths: ".claude/settings.json", on: readers.claude) { set(.claude, $0) }
-            reader("Read Codex hooks", paths: ".codex/hooks.json, config.toml", on: readers.codex) { set(.codex, $0) }
+            reader(".claude/settings.json", paths: "Home folder and each space, plus .claude/settings.local.json in spaces", on: readers.claude) { set(.claude, $0) }
+            reader(".codex/hooks.json", paths: "Home folder and each space, including .codex/config.toml", on: readers.codex) { set(.codex, $0) }
         }
     }
 
@@ -285,7 +285,7 @@ private struct HookReaders: View {
                 Text(paths).font(.shMono(MobileLayout.settingsNoteCodeSize + 1)).foregroundStyle(Color.sh.textSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(title, isOn: Binding(get: { on }, set: toggle))
+            Toggle("Read hooks from \(title)", isOn: Binding(get: { on }, set: toggle))
                 .toggleStyle(.settingsSwitch)
                 .labelsHidden()
         }
@@ -296,7 +296,7 @@ private struct HookReaders: View {
     }
 }
 
-/// A hooks file on the phone: its path (mono) over its format and count, its state trailing, a problem
+/// A hooks file on the phone: its path (mono) over its hook count, its state trailing, a problem
 /// under it in `failed`; dimmed while it isn't read.
 private struct HookFileLine: View {
     let file: HookFileRow
@@ -307,7 +307,7 @@ private struct HookFileLine: View {
         HStack(spacing: SH.Space.l) {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(path).font(.shMono(MobileLayout.hookFieldMonoSize)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.middle)
-                Text(file.count == "–" ? file.format : "\(file.format) · \(file.count)")
+                Text(file.count)
                     .font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
                 if file.tone == .failed {
                     Text(file.state).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(AgentState.failed.textColor).lineLimit(2)
@@ -363,7 +363,7 @@ private struct HookPadFiles: View {
                             .font(.shMono(MobileLayout.settingsNoteSize)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .layoutPriority(1)
-                        Text(file.format).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary)
+                        Text((file.path as NSString).pathExtension.uppercased()).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary)
                             .frame(width: MobileLayout.hookPadFormatWidth, alignment: .leading)
                         HookFileState(file: file, count: true)
                             .frame(minWidth: MobileLayout.hookPadStateMinWidth, maxWidth: MobileLayout.hookPadStateWidth, alignment: .leading)
@@ -395,7 +395,7 @@ struct HookEditScreen: View {
             VStack(alignment: .leading, spacing: SH.Space.xl) {
                 HookSegments(selection: $editor.pane, options: [(.form, "Form"), (.json, "JSON")], label: "Edit as")
                 if editor.readOnly {
-                    SettingsFootnote("This hook is in \(editor.targetFile). Shepherd reads that file but doesn't write it; edit it on \(host.name).")
+                    SettingsFootnote("\(editor.targetFile) is read-only here. Edit it on \(host.name).")
                 }
                 if editor.pane == .form { form } else { json }
                 if let problem = editor.problem { SettingsFootnote(problem, tone: .failed) }
@@ -547,7 +547,7 @@ struct HookEditScreen: View {
             .disabled(editor.readOnly)
             .accessibilityLabel("Hook entry as JSON")
         if let error = editor.jsonError { SettingsFootnote(error, tone: .failed) }
-        SettingsFootnote("This entry in \(editor.targetFile) on \(host.name).")
+        SettingsFootnote("\(editor.targetFile) on \(host.name)")
     }
 }
 

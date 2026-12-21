@@ -21,6 +21,15 @@ struct LoopPresentationTests {
                          options: [LoopOption(id: "b", suggestionID: "s1", letter: "B", title: "In-memory cache", recommended: true)])
     }
 
+    @Test func resettingAStepModelKeepsItsOwnThinking() throws {
+        var form = LoopSpecForm(Self.latency)
+        form.setStepModel(.suggest, model: "kestrel:openai/gpt-5", thinking: .low)
+        var reopened = LoopSpecForm(try form.spec())
+        #expect(reopened.stepModel(.suggest)?.model == "kestrel:openai/gpt-5")
+        reopened.setStepModel(.suggest, model: "", thinking: reopened.stepModel(.suggest)?.thinking)
+        #expect(try reopened.spec()?.stepModels.suggest == LoopStepModel(thinking: .low))
+    }
+
     @Test func aCycleWaitingOnAPickReadsAsTheBoardDoes() {
         let cells = LoopWords.steps(Self.picking, now: Self.now)
         #expect(cells.map(\.word) == ["Done, 4m", "Done, 11m", "Waits on you", "After your pick", "After the PR merges"])

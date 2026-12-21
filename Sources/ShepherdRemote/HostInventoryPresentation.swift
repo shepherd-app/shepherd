@@ -195,7 +195,7 @@ public enum HostInventoryPresentation {
 
     /// A space's status line: its summary, or why it can't be read.
     public static func spaceLine(_ project: ProjectSummary) -> String {
-        project.error ?? project.summary
+        project.error ?? project.summary.replacingOccurrences(of: "pi settings", with: "harness settings")
     }
 
     public static func tone(_ project: ProjectSummary) -> Tone {
@@ -203,6 +203,6 @@ public enum HostInventoryPresentation {
     }
 
     public static func spacesGuidance(host: String) -> String {
-        "Edit a space's instructions, pi settings, resources and MCP file in Settings ▸ Spaces on \(host)."
+        "Edit these files in Settings ▸ Spaces on \(host)."
     }
 }

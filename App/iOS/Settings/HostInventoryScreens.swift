@@ -35,7 +35,7 @@ struct MCPSections: View {
                     } cancel: { store.mcpEditor = nil }
                 }
                 if inventory.servers.isEmpty {
-                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers in the fleet yet.") }
+                    SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
                 } else {
                     SettingsSection("MCP servers", count: inventory.servers.count) {
                     SettingsCard {
@@ -67,7 +67,7 @@ struct MCPSections: View {
                             .disabled(config.busy.contains(host.id))
                     }
                     .padding(.horizontal, SH.Space.xs)
-                    SettingsFootnote("Servers are kept in \(inventory.configPath) on each Mac. Secrets go to its Keychain.")
+                    SettingsFootnote("\(inventory.configPath) on each Mac. Secrets stay in its Keychain.")
                 } else {
                     SettingsFootnote(HostInventoryPresentation.mcpGuidance(host: host.name, configPath: inventory.configPath))
                 }
@@ -222,10 +222,10 @@ struct SubagentProfilesScreen: View {
         let store = SettingsStore.of(hosts)
         let config = store.hostConfig
         HostConfigPage(store: store, title: "Profiles", configPage: .subagents,
-                       explanation: "A subagent is a Markdown file: a name, a description and the instructions it runs with. An agent starts one by name. These are the fleet's profiles; live runs show in each thread.") { host in
+                       explanation: "Profiles are shared across Macs. Agents start subagents by profile name.") { host in
             if let profiles = config.profiles[host.id] {
                 if profiles.isEmpty {
-                    SettingsFootnote("No subagents in the fleet yet.")
+                    SettingsFootnote("No profiles yet.")
                 } else {
                     SettingsCard {
                         ForEach(profiles) { profile in
@@ -265,6 +265,31 @@ struct SubagentProfilesScreen: View {
     }
 }
 
+/// Host and space profiles keep their Markdown as the single draft, including edits made by hand.
+struct ProfileModelRow: View {
+    let host: MobileHost?
+    @Binding var text: String
+    let resetTitle: String
+    @State private var models = ModelListing(models: [], defaultModel: nil)
+
+    var body: some View {
+        SettingsControlRow("Model") {
+            HarnessModelField(title: "Subagent model", selection: Binding(get: {
+                SubagentProfileText(text).scalar("model") ?? ""
+            }, set: { value in
+                var profile = SubagentProfileText(text)
+                profile.set("model", scalar: value.isEmpty ? nil : value)
+                text = profile.text
+            }), resetTitle: resetTitle, listing: models)
+        }
+        .task(id: host?.modelCatalogID) {
+            models = ModelListing(models: [], defaultModel: nil)
+            guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
+            models = listing
+        }
+    }
+}
+
 /// One profile's Markdown: editable on a host that takes changes, fenced to the version read.
 struct SubagentProfileScreen: View {
     /// The route's file for a new profile.
@@ -292,6 +317,10 @@ struct SubagentProfileScreen: View {
                     .textInputAutocapitalization(.never)
             }
             if editable {
+                SettingsCard {
+                    ProfileModelRow(host: store.mobileHost(host.id), text: $text, resetTitle: "Inherit from the thread")
+                        .disabled(config.busy.contains(host.id) || (!isNew && loaded == nil))
+                }
                 TextEditor(text: $text)
                     .font(.sh(.mono))
                     .scrollContentBackground(.hidden)
@@ -326,7 +355,7 @@ struct SubagentProfileScreen: View {
                         }
                     }
                 }
-                SettingsFootnote("A file changed since it was opened here isn't overwritten: open it again.")
+                SettingsFootnote("Reopen the file if it changes elsewhere. Your edits won’t overwrite those changes.")
             } else if let loaded {
                 Text(loaded.text)
                     .font(.sh(.mono))
@@ -688,13 +717,13 @@ struct HostConfigBody<Content: View>: View {
                     }
                 }
                 if !host.isConnected {
-                    SettingsFootnote("\(host.name) is offline. This shows once it's back.")
+                    SettingsFootnote("\(host.name) is offline.")
                 } else if !config.canRead(host) {
-                    SettingsFootnote("\(host.name)'s Shepherd is too old to share this. Update it to see it here.")
+                    SettingsFootnote("Update Shepherd on \(host.name) to view these settings.")
                 } else {
                     content(host)
                     if !config.canEdit(host) {
-                        SettingsFootnote("Changing this from here needs a newer Shepherd on \(host.name).")
+                        SettingsFootnote("Update Shepherd on \(host.name) to edit these settings.")
                     }
                 }
             } else {
