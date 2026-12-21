@@ -114,10 +114,11 @@ struct ProjectWorkerOpenThreadTests {
         let started = try await r.executor.coordinator.perform(projectID: id, expectedRevision: project.revision,
             request: .message(operationID: UUID(), text: "tools:0"))
         let agent = try #require(started.coordinatorAgentID)
-        try await eventuallyOnMain("the viewer receives the paired coordinator") {
-            await vm.logicalProjects.ensureFull(ref)
-            return vm.logicalProjects.project(ref)?.coordinatorAgentID == agent
+        try await eventuallyOnMain("the viewer receives the paired Project") {
+            vm.logicalProjects.list(ref.home).contains { $0.id == id }
         }
+        await vm.logicalProjects.refresh(ref.home)
+        #expect(vm.logicalProjects.project(ref)?.coordinatorAgentID == agent)
         let draft = try #require(vm.projectComposer(ref))
         draft.store.draft = "Keep this draft"
         #expect(draft.store === vm.projectWorkerStore(ref.home, agent))
