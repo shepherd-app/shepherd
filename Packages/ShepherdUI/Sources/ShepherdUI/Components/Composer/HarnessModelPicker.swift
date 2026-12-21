@@ -286,17 +286,21 @@ public struct SHHarnessModelPicker: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .frame(height: bodyHeight)
+            // Its board height, or less where the room under its anchor is less (an iPad popover over the keyboard).
+            .frame(idealHeight: bodyHeight, maxHeight: bodyHeight)
         }
         // The board's width, or narrower when that is all the room offered (a composer beside a docked pane).
         .frame(idealWidth: SHHarnessPickerMetrics.width, maxWidth: SHHarnessPickerMetrics.width)
         .background(sh.bgRaised)
         .shPopover()
         .task {
+            // On the Mac typing searches at once. Touch leaves the keyboard down until the search is tapped: it would cover the list.
+            #if os(macOS)
             // The picker can replace a focused menu: let its focus release finish before claiming the search field.
             await Task.yield()
             guard !Task.isCancelled else { return }
             searching = true
+            #endif
         }
         .onAppear { highlighted = opening }
         .onChange(of: tab) { _, _ in highlighted = opening; zone = .list }
@@ -570,8 +574,15 @@ struct SHHarnessListRow: View, Equatable {
         VStack(spacing: 0) {
             switch item.kind {
             case .header(let title):
+                #if os(macOS)
                 SHMenuHeader(title, inset: SH.Space.m)
-                    .padding(.top, M.headerTop)
+                #else
+                // The touch boards' quiet section title (`gt-sh quiet`): the provider in sentence case, not a mono label.
+                Text(title).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(EdgeInsets(top: M.headerTop + SH.Space.s, leading: SH.Space.m, bottom: SH.Space.xs, trailing: SH.Space.m))
+                    .accessibilityAddTraits(.isHeader)
+                #endif
             case .model(let row):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {
