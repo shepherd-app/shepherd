@@ -23,10 +23,9 @@ extension MobileOrchestrators {
         let takesPicks = client.supportsComposer
         let connected = owner(host)?.connected == true
         // A pick is for the lead it was made on: a callback that outlives this screen's lead changes nothing for another.
-        let models = ProjectComposerTarget.Models(
-            catalog: catalog, thinking: client.composerThinking,
+        let picks = ProjectConversationModel.Lead(
+            catalog: catalog,
             levels: OrchestratorComposerPolicy.menu(levels: OrchestratorComposerPolicy.levels(model: model, catalog: catalog)),
-            chooseThinking: { [client] level in client.selected == lead && client.chooseThinking(level) },
             serviceTier: client.composerServiceTier, tiers: client.offeredServiceTiers,
             chooseServiceTier: { [client] tier in client.selected == lead && client.chooseServiceTier(tier) },
             load: { [client] in
@@ -47,11 +46,11 @@ extension MobileOrchestrators {
                     return true
                 },
                 carriesImages: client.acceptsImages,
-                model: model,
-                // The thinking level that goes with the new model is the client's to keep or clamp (`chooseModel`).
-                chooseModel: { [client] id in client.selected == lead && client.chooseModel(id, thinking: nil) },
-                offersModel: takesPicks && model != nil,
-                models: takesPicks ? models : nil,
+                model: takesPicks ? ProjectConversationModel(
+                    current: model, thinking: client.composerThinking,
+                    // The client keeps or clamps the level with the pick, for the next message only.
+                    choose: { [client] id, _ in client.selected == lead && client.chooseModel(id, thinking: nil) },
+                    chooseThinking: { [client] level in client.selected == lead && client.chooseThinking(level) }, lead: picks) : nil,
                 stop: .init(running: OrchestratorComposerPolicy.running(summary),
                             perform: { [client] in _ = await client.send(to: lead, text: "stop", images: []) }),
                 bypassesSending: { [client] text in
