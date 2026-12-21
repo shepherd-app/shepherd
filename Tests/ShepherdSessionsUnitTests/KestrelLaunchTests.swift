@@ -266,4 +266,22 @@ struct KestrelLaunchTests {
         #expect(agent.modelContinuing(fallback: nil) == "kestrel:")
         #expect(KestrelLaunch.kestrelProvider("openai-codex") == "openai" && KestrelLaunch.kestrelProvider("anthropic") == "anthropic")
     }
+
+    @Test func aSeedIsTakenInBeforeKestrelServes() {
+        let line = KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s1",
+                                      model: KestrelLaunch.Model(provider: "anthropic", label: "anthropic", id: "claude"),
+                                      thinking: nil, instructionsFile: nil, seedHistory: URL(fileURLWithPath: "/support/harness-seeds/s1.json"))
+        #expect(line.script.contains("--seed-history '/support/harness-seeds/s1.json'"))
+        #expect(!KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s1",
+                                    model: KestrelLaunch.Model(provider: "anthropic", label: "anthropic", id: "claude"),
+                                    thinking: nil, instructionsFile: nil).script.contains("--seed-history"))
+    }
+
+    @Test func kestrelStartsAgainOnlyForAnotherProvider() {
+        let harness = KestrelHarness(engine)
+        #expect(!harness.relaunches(from: "anthropic/claude-sonnet", to: "anthropic/claude-opus"))
+        #expect(harness.relaunches(from: "anthropic/claude-sonnet", to: "openai-codex/gpt-6"))
+        #expect(!harness.relaunches(from: "anthropic/claude-sonnet", to: "github-copilot/x"), "one it can't run is refused, not started")
+        #expect(throws: KestrelLaunch.Unsupported.self) { try harness.check(model: "github-copilot/x") }
+    }
 }

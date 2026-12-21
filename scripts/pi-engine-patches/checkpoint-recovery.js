@@ -200,6 +200,10 @@ export function recordRecoveryCheckpoint(session, sessionID, forcedPrompt, cwd) 
     }
 }
 
+// Shepherd's hooks report a hook that ran as a row of its own (`shepherd.hook`), after a tool's result or when a session
+// starts; one that ends the branch does not make the turn there any less resumable.
+const isHookRow = (message) => message?.role === "custom" && message.customType === "shepherd.hook";
+
 // Restart recovery makes a NEW model decision using today's tool runtime. Unlike manual
 // Continue it never authorizes redelivery of an old executable or weakens its sealed checkpoint.
 export function restartRecoveryState(session, cwd) {
@@ -218,7 +222,7 @@ export function restartRecoveryState(session, cwd) {
             throw Error("recovery_unknown");
         }
         const messages = branch.flatMap(sessionEntryToContextMessages);
-        const last = messages.filter(m => m.role !== "system").at(-1);
+        const last = messages.filter(m => m.role !== "system" && !isHookRow(m)).at(-1);
         if (!last || last.role === "assistant" && last.stopReason === "stop") throw Error("recovery_completed");
         if (!["user", "toolResult", "assistant"].includes(last.role)) throw Error("recovery_uncertain_context");
         const pending = new Map();
@@ -274,7 +278,7 @@ export function resumeSession(session, token, operationID, cwd) {
     syncReceipt(session); // A crash from here onward is UNKNOWN, never permission to replay.
     if (!activeOperations.has(session)) activeOperations.set(session, new Set());
     activeOperations.get(session).add(operationID);
-    const last = session.sessionManager.buildSessionProjection().entries.filter(e => e.messages.length).at(-1)?.messages.at(-1);
+    const last = session.sessionManager.buildSessionProjection().entries.flatMap(e => e.messages).filter(m => !isHookRow(m)).at(-1);
     const failed = last?.role === "assistant" && ["error", "aborted"].includes(last.stopReason) ? last : undefined;
     try {
         if (failed) session._omitRecoveryAttempt(failed);

@@ -106,7 +106,8 @@ public enum KestrelLaunch {
     /// Whether a new agent can run on Kestrel: any thread but a design's agent, whose tools are pi's extension's. A fork, a
     /// side chat or a thread another Mac moved here continues a Kestrel conversation its caller copied (`KestrelSessionFile`);
     /// an automation's run, a loop's step and a Project's coordinator and workers get Shepherd's tools for them natively
-    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`).
+    /// (`AgentHarnessLaunch.tools`, `ShepherdTools.projectContext`). One that resumes a conversation
+    /// only pi had, or that changed harness, takes it with it (`AgentHarnessLaunch.seedHistory`).
     public static func runs(_ config: NewAgentConfig) -> Bool {
         config.designID == nil
     }
@@ -202,7 +203,7 @@ public enum KestrelLaunch {
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
                             instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
                             serviceTier: ServiceTier = .standard, mcpServers: [String] = [], coordinator: Bool = false,
-                            context: Context = Context()) -> PiLaunch.Line {
+                            context: Context = Context(), seedHistory: URL? = nil) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -229,6 +230,8 @@ public enum KestrelLaunch {
         if let window = context.contextWindow { script += " --context-window \(window)" }
         if let percent = context.compactAtPercent { script += " --compact-at \(percent)" }
         for describer in context.describers { script += " --describe-images \(PiLaunch.quoted(describer))" }
+        // Another harness's conversation, taken in before Kestrel serves the session (only what is newer than its own).
+        if let seedHistory { script += " --seed-history \(PiLaunch.quoted(seedHistory.path))" }
         return PiLaunch.Line(script: script)
     }
 
@@ -258,7 +261,8 @@ public enum KestrelLaunch {
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
                                threadsStartThreads: Bool = false, toolEnvironment: [String: String] = [:],
-                               mcp: KestrelMCP.Servers = KestrelMCP.Servers(), context: Context = Context()) throws -> SessionCommand {
+                               mcp: KestrelMCP.Servers = KestrelMCP.Servers(), context: Context = Context(),
+                               seedHistory: URL? = nil) throws -> SessionCommand {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         // A side chat (`/btw`) is read-only, as pi's (`PiLaunch.agent`'s `readOnly`).
@@ -284,7 +288,7 @@ public enum KestrelLaunch {
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
                                          serviceTier: agent.serviceTier, mcpServers: mcp.arguments, coordinator: coordinator,
-                                         context: sideChat(context, agent)).argv,
+                                         context: sideChat(context, agent), seedHistory: seedHistory).argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath,

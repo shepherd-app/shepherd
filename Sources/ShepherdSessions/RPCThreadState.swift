@@ -707,6 +707,12 @@ final class RPCThreadState {
     /// The questions pi asked in this session and how they ended, oldest first (persisted with
     /// the origins, `RPCThreadState+Questions.swift`).
     var questions: [ThreadOriginStore.Question] = []
+    /// Where the conversation moved between harnesses, kept with its origins: a quiet line in the thread at each.
+    var harnessSwitches: [ThreadOriginStore.HarnessSwitch] = []
+    /// The host is handing this thread to another harness (`SessionServer+HarnessSwitch`): its queue waits for the new one.
+    var heldForHandOff = false
+    /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
+    var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
     /// (`RPCThreadState+CommandNotices.swift`). Not persisted: they answer a command, and a
     /// command leaves nothing in pi's session.
@@ -893,6 +899,8 @@ final class RPCThreadState {
             refreshSkillsIfIdle()
         case .skillsWatchError(let error):
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
+        case .boundaryHeld:
+            onBoundaryHeld?()
         case .agentStart:
             turnSequence += 1
             actualTurnSettled = false
@@ -2840,6 +2848,7 @@ final class RPCThreadState {
             origins = Dictionary(loaded.entries.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
             originOrder = loaded.entries.map(\.id)
             questions = loaded.questions
+            harnessSwitches = loaded.switches
             // A write acknowledgement can arrive after the thread records a newer change.
             // Keep those changes visible; never replay changes the store already refused.
             for pending in pendingOriginChanges { applyOriginChange(pending.change) }
@@ -2896,6 +2905,8 @@ final class RPCThreadState {
             }
         case .question(let question):
             ThreadOriginStore.keep(question, in: &questions)
+        case .harnessSwitch(let mark):
+            ThreadOriginStore.keep(mark, in: &harnessSwitches)
         }
     }
 

@@ -91,6 +91,32 @@ test("restart RPC continues the reopened session without synthetic input or tool
   });
 });
 
+test("a hook's own row after the interruption (shepherd.hook) leaves the turn resumable", { timeout: 60000 }, async t => {
+  // Shepherd's hooks post a row when a session starts, which a reopened session gets after its interrupted turn.
+  const hooks = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR ?? "/tmp"), "hook-row-"));
+  t.after(() => fs.rmSync(hooks, { recursive: true, force: true }));
+  const extension = path.join(hooks, "hook-row.mjs");
+  fs.writeFileSync(extension, `export default function (pi) {
+  pi.on("session_start", () => pi.sendMessage({ customType: "shepherd.hook", display: true, content: "Hook ran: hook (SessionStart)" }, { triggerTurn: false }));
+}`);
+  await withPi(t, { ...options, args: [...options.args, "-e", extension], onRequest: ({ index }) => index === 0
+    ? { tool: { name: "write", arguments: { path: "completed.txt", content: "done" } } }
+    : index === 1 ? { status: 400, text: "FAKE interrupted stream" } : {} }, async pi => {
+    await pi.prompt("Finish my actual task");
+    const state = (await pi.request({ type: "get_state" })).data;
+    await pi.reopen(state.sessionFile);
+    await until("the hook's row after the reopen", async () => (await entries(pi)).at(-1)?.customType === "shepherd.hook");
+    const checkpoint = (await pi.request({ type: "get_restart_recovery" })).data.checkpoint;
+    assert(checkpoint, "the row does not end the turn");
+    const mark = pi.events.length;
+    const response = await pi.request({ type: "resume_session", token: checkpoint.token, operationID: randomUUID() });
+    assert.equal(response.success, true, JSON.stringify(response));
+    await until("restarted turn settled", () => pi.events.slice(mark).some(e => e.type === "agent_settled"));
+    assert.equal(pi.provider.requests.length, 3);
+    assert.equal(users(await entries(pi)).length, 1);
+  });
+});
+
 test("steering and attachment identities remain unchanged across recovery", { timeout: 60000 }, async t => {
   let release;
   const first = new Promise(resolve => { release = resolve; });

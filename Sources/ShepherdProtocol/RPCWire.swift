@@ -210,6 +210,10 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// `set_settle_gate`, `set_input_gate`) and their answers, a host message with every field (`custom_message`), a one-off
     /// reply (`complete`). pi takes none of them.
     case harness(type: String, fields: [String: JSONValue])
+    /// A harness that serves it (Kestrel): while `enabled`, a run holds before its next model request at a boundary any
+    /// harness can continue from and says so (`RPCEvent.boundaryHeld`); off lets it go on. How a thread changes harness
+    /// mid-run. pi holds through its status extension instead (`parkForUpdate`).
+    case holdAtBoundary(enabled: Bool)
 
     /// The wire `type` field.
     public var type: String {
@@ -241,12 +245,13 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .customMessage: return "custom_message"
         case .setInstructions: return "set_instructions"
         case .harness(let type, _): return type
+        case .holdAtBoundary: return "hold_at_boundary"
         }
     }
 
     enum CodingKeys: String, CodingKey {
         case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
-        case triggerTurn, deliverAs, section
+        case triggerTurn, deliverAs, section, enabled
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -320,6 +325,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             for (key, value) in fields.sorted(by: { $0.key < $1.key }) where key != "type" && key != "id" {
                 try fieldsContainer.encode(value, forKey: AnyCodingKey(key))
             }
+        case .holdAtBoundary(let enabled):
+            try c.encode(enabled, forKey: .enabled)
         case .abort, .abortRetry, .clearQueue, .getState, .getRestartRecovery, .getSessionStats, .getCommands, .refreshSkills, .getAvailableThinkingLevels, .newSession:
             break
         }
@@ -1001,6 +1008,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// `input_gate`); the host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
     /// whole record.
     case harnessRequest(kind: String, id: String, fields: JSONValue)
+    /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
+    case boundaryHeld
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1123,6 +1132,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .harnessRequest(kind: String(type.dropLast("_request".count)),
                                    id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                    fields: (try? JSONValue(from: decoder)) ?? .object([:]))
+        case "boundary_held":
+            self = .boundaryHeld
         default:
             self = .unknown(type: type)
         }

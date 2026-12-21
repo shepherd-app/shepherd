@@ -26,6 +26,9 @@ public struct AgentHarnessLaunch: Sendable {
     public var mcp = KestrelMCP.Servers()
     /// Trimming, compaction, the model's window and who describes pictures (`KestrelLaunch.Context`).
     public var context = KestrelLaunch.Context()
+    /// Another harness's conversation the thread takes before it serves (`HarnessHistory.seed`): a thread that changed
+    /// harness, or one that starts here on a conversation pi had. Nil for none.
+    public var seedHistory: URL?
 
     /// Resolve access in the host. Native tools need the same policy as Pi, but no extension scripts.
     static func tools(for agent: Agent, settings: AgentLaunchSettings, isAutomation: Bool,
@@ -108,6 +111,20 @@ public protocol AgentHarness: Sendable {
     func runs(_ config: NewAgentConfig) -> Bool
     /// The command that serves `agent`'s thread in `cwd`. What it throws is said in the thread as why it can't start.
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand
+    /// Throws why it can't run `model` ("provider/id"), before a thread moves to it.
+    func check(model: String) throws
+    /// Whether changing a running thread from `current` to `model` needs its engine started again (a provider it can't
+    /// change in place), which the host does as it moves a thread between harnesses.
+    func relaunches(from current: String?, to model: String) -> Bool
+    /// The conversation it keeps for `sessionID` in `cwd`, as a file of RPC messages one per line (what `get_messages`
+    /// answers), when there is one: what the host gives another harness when the thread moves there.
+    func transcript(sessionID: String, cwd: String) -> URL?
+}
+
+extension AgentHarness {
+    public func check(model: String) throws {}
+    public func relaunches(from current: String?, to model: String) -> Bool { false }
+    public func transcript(sessionID: String, cwd: String) -> URL? { nil }
 }
 
 public enum AgentHarnessLaunchLine {
@@ -173,12 +190,28 @@ public struct KestrelHarness: AgentHarness {
     }
     public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
 
+    public func check(model: String) throws { _ = try KestrelLaunch.model(model, endpointProviders: engine.endpointProviders) }
+
+    /// Kestrel changes a model in place, but not its provider.
+    public func relaunches(from current: String?, to model: String) -> Bool {
+        let endpoints = engine.endpointProviders
+        guard let next = try? KestrelLaunch.model(model, endpointProviders: endpoints) else { return false }
+        guard let current, let now = try? KestrelLaunch.model(current, endpointProviders: endpoints) else { return true }
+        return now.provider != next.provider || now.label != next.label
+    }
+
+    public func transcript(sessionID: String, cwd: String) -> URL? {
+        let url = engine.sessionFile(sessionID: sessionID, cwd: cwd).deletingPathExtension().appendingPathExtension("harness-transcript")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: launch.model, thinking: launch.thinking,
                                   instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
                                   socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
                                   promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads,
-                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp, context: launch.context)
+                                  toolEnvironment: launch.toolEnvironment, mcp: launch.mcp, context: launch.context,
+                                  seedHistory: launch.seedHistory)
     }
 }
 

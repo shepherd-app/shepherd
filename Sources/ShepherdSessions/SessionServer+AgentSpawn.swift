@@ -30,6 +30,8 @@ public struct AgentSpawn {
     public var reserveCheckout: ((String) throws -> (() -> Void))?
     /// Read last, just before pi spawns: false when the pane no longer wants it.
     public var stillWanted: () -> Bool = { true }
+    /// The start a hand-off makes on the thread's new harness (`SessionServer+HarnessSwitch`): the only one while it moves.
+    var handOff = false
 
     public init(agent: Agent, cwd: String, settings: AgentLaunchSettings) {
         self.agent = agent
@@ -61,7 +63,7 @@ extension SessionServer {
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
-        guard !creatingAgents.contains(agentID),
+        guard !creatingAgents.contains(agentID), spawn.handOff || !switchingHarness.contains(agentID),
               let agent = state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
               let tab = state.tabs.first(where: { $0.id == agent.tabID }),
               let pane = tab.layout.leaf(withID: paneID), pane.agentID == agentID else { return nil }
@@ -145,6 +147,8 @@ extension SessionServer {
                                       suggestFiles: (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? [],
                                       modelOverride: spawn.takeModelOverride(),
                                       inherited: inherited,
+                                      // The server's own socket: what its extensions report to and a hand-off holds them by.
+                                      socketPath: socketPath,
                                       mcp: {
                                           try Self.mcpLaunch(spawn, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree,
                                                              inheritance: inheritance, mcpSpace: mcpSpace)
@@ -262,6 +266,11 @@ extension SessionServer {
                 if let model { launch.toolEnvironment["SHEPHERD_MODEL"] = model }
                 // What pi's context and vision extensions and its Compact at setting give a thread, in Kestrel's own terms.
                 launch.context = await kestrelContext(model: model, harness: harness, settings: spawn.settings)
+                // Another harness's conversation: the one a hand-off wrote, else pi's, when this harness has none yet.
+                launch.seedHistory = pendingSeeds.removeValue(forKey: agent.id)
+                if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
+                    launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
+                }
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))

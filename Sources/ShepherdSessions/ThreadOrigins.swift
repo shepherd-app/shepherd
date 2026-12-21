@@ -48,6 +48,28 @@ final class ThreadOriginStore: @unchecked Sendable {
         }
     }
 
+    /// Where the thread moved to another harness (or another of Kestrel's providers): the quiet line its conversation
+    /// shows there, "Switched to Kestrel · anthropic/claude-sonnet". `at` (ms) places it.
+    struct HarnessSwitch: Codable, Hashable, Sendable {
+        var id: UUID
+        var at: Double
+        /// The harness as the person reads it, and the model as its picker names it ("provider/id").
+        var harness: String
+        var model: String?
+
+        init(id: UUID = UUID(), at: Double, harness: String, model: String?) {
+            self.id = id
+            self.at = at
+            self.harness = harness
+            self.model = model
+        }
+
+        var text: String { "Switched to \(harness)" + (model.map { " · \($0)" } ?? "") }
+    }
+
+    /// The most switches a conversation keeps.
+    static let switchLimit = 64
+
     /// What the file keeps for one message.
     struct Record: Codable, Hashable, Sendable {
         struct Part: Codable, Hashable, Sendable {
@@ -150,13 +172,16 @@ final class ThreadOriginStore: @unchecked Sendable {
         var entries: [Entry] = []
         /// Oldest first. Absent from files written before questions were kept.
         var questions: [Question]?
+        /// Oldest first. Absent until the thread first changed harness, and from older files.
+        var switches: [HarnessSwitch]?
 
-        init(entries: [Entry] = [], questions: [Question]? = nil) {
+        init(entries: [Entry] = [], questions: [Question]? = nil, switches: [HarnessSwitch]? = nil) {
             self.entries = entries
             self.questions = questions
+            self.switches = switches
         }
 
-        private enum CodingKeys: String, CodingKey { case version, entries, questions }
+        private enum CodingKeys: String, CodingKey { case version, entries, questions, switches }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -164,12 +189,20 @@ final class ThreadOriginStore: @unchecked Sendable {
             guard version == 1 else { throw CocoaError(.fileReadCorruptFile) }
             entries = try fields.decode([Entry].self, forKey: .entries)
             questions = try fields.decodeWhenPresent(.questions)
+            switches = try? fields.decodeWhenPresent(.switches)
         }
     }
 
     enum Change: Sendable {
         case origin(id: String, edit: @Sendable (inout Record) -> Void)
         case question(Question)
+        case harnessSwitch(HarnessSwitch)
+    }
+
+    static func keep(_ mark: HarnessSwitch, in switches: inout [HarnessSwitch]) {
+        switches.removeAll { $0.id == mark.id }
+        switches.append(mark)
+        if switches.count > switchLimit { switches.removeFirst(switches.count - switchLimit) }
     }
 
     static func keep(_ question: Question, in questions: inout [Question]) {
@@ -186,6 +219,7 @@ final class ThreadOriginStore: @unchecked Sendable {
     struct Snapshot: Sendable {
         var entries: [(id: String, record: Record)]
         var questions: [Question]
+        var switches: [HarnessSwitch] = []
         var generation: UInt64
         var problem: String?
     }
@@ -215,7 +249,7 @@ final class ThreadOriginStore: @unchecked Sendable {
         var snapshot: Snapshot {
             let visible = fileWithPendingUpdates
             return Snapshot(entries: visible.entries.map { ($0.id, $0.record) }, questions: visible.questions ?? [],
-                            generation: generation, problem: problem)
+                            switches: visible.switches ?? [], generation: generation, problem: problem)
         }
     }
 
@@ -246,8 +280,9 @@ final class ThreadOriginStore: @unchecked Sendable {
               generation: UInt64, refused: ((Snapshot) -> Void)? = nil) {
         let entries = records.suffix(Self.limit).map { Entry(id: $0.id, record: $0.record) }
         let questions = Array(questions.suffix(Self.questionLimit))
-        write(sessionID: sessionID, generation: generation, rebase: false, build: { _ in
-            File(entries: entries, questions: questions.isEmpty ? nil : questions)
+        // The host writes switches by themselves (`update`); a thread's save keeps them.
+        write(sessionID: sessionID, generation: generation, rebase: false, build: { current in
+            File(entries: entries, questions: questions.isEmpty ? nil : questions, switches: current.switches)
         }, receive: { if let snapshot = $0 { refused?(snapshot) } })
     }
 
@@ -266,6 +301,10 @@ final class ThreadOriginStore: @unchecked Sendable {
                 var questions = file.questions ?? []
                 Self.keep(question, in: &questions)
                 file.questions = questions
+            case .harnessSwitch(let mark):
+                var switches = file.switches ?? []
+                Self.keep(mark, in: &switches)
+                file.switches = switches
             }
             return file
         }, receive: receive)
