@@ -7,13 +7,15 @@ extension MuseBridge {
             // Never keep accepting prompts against a stale view. Shepherd can reopen the binding.
             throw MuseFailure("Muse Code session disconnected. Retry to reopen it.")
         case "session/modelChanged":
-            if let id = params["modelId"] as? String { model = id }
+            if let id = params["modelId"] as? String { try changeContextModel(id) }
         case "session/reasoningEffortChanged":
             let level = params["reasoningEffort"] as? String
             thinking = level == "none" ? "off" : level
         case "usage/changed" where configuration.subscription:
             try? MuseUsage.record(params, home: configuration.home)
-        case "session/contextUsage": context(params)
+        case "session/contextUsage":
+            context(params)
+            try host(["type": "session_stats_changed"])
         case "session/tokenUsage":
             if let cumulative = params["cumulative"] as? MuseFrame { usage(cumulative) }
         case "approval/requested", "approval/updated", "userInput/requested": try present(params)
@@ -66,9 +68,17 @@ extension MuseBridge {
         }
     }
 
+    func changeContextModel(_ id: String) throws {
+        guard model != id else { return }
+        model = id
+        stats.removeValue(forKey: "contextUsage")
+        try host(["type": "session_stats_changed"])
+    }
+
     func context(_ params: MuseFrame) {
         guard let used = params["usedTokens"] as? Int else { return }
         var usage: MuseFrame = ["tokens": used]
+        usage["pressure"] = params["pressure"] as? String
         if let window = params["windowTokens"] as? Int, window > 0 {
             usage["contextWindow"] = window
             usage["percent"] = Double(used) * 100 / Double(window)
@@ -132,15 +142,33 @@ extension MuseBridge {
             try finish(["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
                         "content": content, "timestamp": Date().timeIntervalSince1970 * 1000])
         case "compaction":
-            if first { try host(["type": "compaction_start", "reason": "threshold"]) }
+            let reason: String = switch item["trigger"] as? String {
+            case "manual": "manual"
+            case "auto": "threshold"
+            default: "unknown"
+            }
+            if first { try host(["type": "compaction_start", "reason": reason]) }
             if complete {
                 var result: MuseFrame = ["role": "compactionSummary", "timestamp": Date().timeIntervalSince1970 * 1000]
                 result["summary"] = item["text"]
                 result["tokensBefore"] = item["tokensBefore"]
                 result["estimatedTokensAfter"] = item["tokensAfter"]
                 let aborted = item["status"] as? String != "completed" || item["outcome"] as? String != "compacted"
-                if !aborted { try history.append(result) }
-                try host(["type": "compaction_end", "reason": "threshold", "aborted": aborted, "result": result])
+                if !aborted {
+                    // Never carry pre-compaction pressure into the smaller context. A newer
+                    // session/contextUsage may already have superseded the before count.
+                    let prior = stats["contextUsage"] as? MuseFrame
+                    if prior?["tokens"] as? Int == item["tokensBefore"] as? Int || item["tokensBefore"] == nil {
+                        stats.removeValue(forKey: "contextUsage")
+                        if let after = item["tokensAfter"] as? Int {
+                            var measured: MuseFrame = ["usedTokens": after]
+                            measured["windowTokens"] = prior?["contextWindow"]
+                            context(measured)
+                        }
+                    }
+                    try history.append(result)
+                }
+                try host(["type": "compaction_end", "reason": reason, "aborted": aborted, "result": result])
             }
         default: break
         }

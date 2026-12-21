@@ -261,7 +261,7 @@ final class MuseBridge {
                 return try respond(frame, error: "Choose a Muse Code model.")
             }
             try command("session/setModel", ["model": ["modelId": id, "providerId": "meta"]]) { bridge, _, error in
-                if error == nil { bridge.model = id }
+                if error == nil { try bridge.changeContextModel(id) }
                 try bridge.respond(frame, error: error)
             }
         case "set_thinking_level":

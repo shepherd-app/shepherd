@@ -11407,6 +11407,7 @@ public final class SessionServer: @unchecked Sendable {
             // pins it, whatever the environment says) and the project's own. Read, never written.
             let piDirectory = pi.home
             let cwd = params.cwd
+            thread.usesMuseContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.muse.rawValue
             thread.compactionSettings = { model in PiConfig.compactionSettings(model: model, cwd: cwd, in: piDirectory) }
             // pi is idle and nothing continues (the run a done was held across has settled, or the
             // queue did not go after all): the agent is done even though its report was held.

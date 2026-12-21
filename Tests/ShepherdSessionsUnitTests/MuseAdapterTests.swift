@@ -154,6 +154,25 @@ struct MuseAdapterTests {
         #expect(readOnly.config["mcpServers"] == nil)
     }
 
+    @Test func measuredContextAndCompactionDoNotUsePiPolicy() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("session/contextUsage", ["usedTokens": 700, "windowTokens": 1000, "pressure": "blocked"])
+        #expect(fixture.host.last?["type"] as? String == "session_stats_changed")
+        #expect((bridge.stats["contextUsage"] as? MuseFrame)?["pressure"] as? String == "blocked")
+        try bridge.event("item/completed", ["item": ["kind": "compaction", "itemId": "c1",
+            "trigger": "manual", "status": "completed", "outcome": "compacted", "tokensBefore": 700,
+            "tokensAfter": 200, "text": "Brief"] as MuseFrame])
+        #expect(fixture.host.last?["reason"] as? String == "manual")
+        let after = try #require(bridge.stats["contextUsage"] as? MuseFrame)
+        #expect(after["percent"] as? Double == 20 && after["pressure"] == nil)
+        try bridge.event("session/contextUsage", ["usedTokens": 220, "pressure": "normal"])
+        let usage = try #require(bridge.stats["contextUsage"] as? MuseFrame)
+        #expect(usage["tokens"] as? Int == 220 && usage["contextWindow"] == nil)
+        try bridge.changeContextModel("new-model")
+        #expect(bridge.stats["contextUsage"] == nil)
+    }
+
     @Test func streamAndReopen() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
