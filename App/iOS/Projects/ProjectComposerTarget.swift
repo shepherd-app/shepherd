@@ -21,6 +21,7 @@ struct ProjectComposerTarget {
     /// A worker thread's own thread on the owner, where its helpers' rows open (as the Mac opens them in that thread's
     /// inspector); nil for the conversation, and for a worker the owner placed on another Mac (no route from here).
     var helpersThread: AgentRef? = nil
+    var engine: AgentEngine = .pi
 
     struct Conversation {
         /// The words (skill chips spelled `/skill:name`) and the images on the card, through the Project runtime, which queues,
@@ -48,13 +49,17 @@ extension MobileProjects {
     func composer(_ ref: LogicalProjectRef, task: ProjectTaskID? = nil) -> ProjectComposerTarget {
         let thread = thread(ref, task: task)
         let failure = model.failure?.message
-        if let task {
-            let worker = model.project(ref)?.tasks.first { $0.id == task && $0.destination == .local }
-            let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker { AgentRef(host: owner, agent: worker.workerAgentID) } else { nil }
-            return ProjectComposerTarget(store: thread.store, composer: thread.composer, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
-                                         helpersThread: helpers)
-        }
         let project = model.project(ref)
+        if let task {
+            let worker = project?.tasks.first { $0.id == task }
+            let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker, worker.destination == .local {
+                AgentRef(host: owner, agent: worker.workerAgentID)
+            } else { nil }
+            let agent = helpers.flatMap { host(ref)?.agent($0.agent) }
+            return ProjectComposerTarget(store: thread.store, composer: thread.composer, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
+                                         helpersThread: helpers, engine: ProjectConversationModel.engine(agent: agent, saved: worker?.model ?? project?.settings.threadModel))
+        }
+        let coordinator = project?.coordinatorAgentID.flatMap { host(ref)?.agent($0) }
         let archived = project?.archived == true
         let paused = project.map { $0.paused && $0.pausedByPerson } == true
         return ProjectComposerTarget(
@@ -73,6 +78,7 @@ extension MobileProjects {
                         if let level { $0.conversationThinking = level }
                     } },
                     chooseThinking: host(ref)?.supports(RemoteProtocol.projectConversationThinkingCapability) == true
-                        ? { [model] level in await model.saveSettings(ref) { $0.conversationThinking = level } } : nil)))
+                        ? { [model] level in await model.saveSettings(ref) { $0.conversationThinking = level } } : nil)),
+            engine: ProjectConversationModel.engine(agent: coordinator, saved: project?.settings.conversationModel))
     }
 }
