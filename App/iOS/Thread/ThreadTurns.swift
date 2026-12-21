@@ -80,6 +80,9 @@ struct UserTurnView: View, Equatable {
                                 if let command = bubble.command {
                                     SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,
                                                   meta: command.meta, text: command.text)
+                                    ForEach(command.additionalSkills, id: \.name) { skill in
+                                        SHSentCommand(kind: .skill, name: skill.name, meta: skill.meta, text: skill.text)
+                                    }
                                 }
                             }
                         }
