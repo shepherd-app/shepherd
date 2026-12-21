@@ -45,7 +45,6 @@ struct AutomationEditorSheet: View {
     /// The host's time zone, when its trigger status said; nil previews in this Mac's.
     @State private var hostZone: TimeZone?
     @State private var threads: [(id: AgentID, name: String)] = []
-    @State private var models: [String] = []
     @FocusState private var promptFocused: Bool
     /// The Goal sections, and what they say is wrong.
     @State private var loop = LoopSpecForm()
@@ -198,6 +197,7 @@ struct AutomationEditorSheet: View {
             .shAnimation(.disclosure, value: form)
             .shAnimation(.disclosure, value: loop.kind)
         }
+        .environment(\.modelPickerContext, vm.modelPickerContext)
         .onAppear { load() }
         .onChange(of: form, initial: true) { _, form in check(form) }
         .onChange(of: loop, initial: true) { _, _ in checkLoop() }
@@ -209,7 +209,6 @@ struct AutomationEditorSheet: View {
             Text(addingSignal?.message ?? "")
         }
         .onChange(of: host) { _, _ in load(threadsOnly: true) }
-        .task(id: host) { models = await vm.automationEditorModels(host) }
         .task(id: loopsOn ? host : nil) { servers = loopsOn ? await vm.automationEditorMCPServers(host) : [] }
         .sheet(isPresented: $picking) { picker.dialogSheetFrame() }
     }
@@ -438,14 +437,8 @@ struct AutomationEditorSheet: View {
                 .padding(.bottom, SH.Space.m)
         }
         SheetRow("Model") {
-            SHPopupMenu(form.model.isEmpty ? "Default" : form.model, mono: !form.model.isEmpty, minWidth: AppLayout.settingsPopupWidth) {
-                Button("Default") { form.model = "" }
-                if !models.isEmpty { Divider() }
-                ForEach(models, id: \.self) { model in
-                    Button(model) { form.model = model }
-                }
-            }
-            .accessibilityLabel("Model")
+            HarnessModelField(title: "Model", selection: $form.model, resetTitle: "Default",
+                              hostID: host, minWidth: AppLayout.settingsPopupWidth)
         }
         SheetRow("Thinking") {
             SHPopupMenu(ThinkingLevel(rawValue: form.thinking)?.title ?? "Default", minWidth: AppLayout.settingsPopupWidth) {
@@ -882,12 +875,7 @@ extension AutomationEditorSheet {
         }
         SheetRow("Model") {
             HStack(spacing: SH.Space.m) {
-                SHPopupMenu(form.model.isEmpty ? "Default model" : form.model, mono: !form.model.isEmpty, minWidth: 0) {
-                    Button("Default model") { form.model = "" }
-                    if !models.isEmpty { Divider() }
-                    ForEach(models, id: \.self) { model in Button(model) { form.model = model } }
-                }
-                .accessibilityLabel("Model")
+                HarnessModelField(title: "Model", selection: $form.model, resetTitle: "Default model", hostID: host)
                 SHPopupMenu("Thinking: " + (ThinkingLevel(rawValue: form.thinking)?.title.lowercased() ?? "default"), minWidth: 0) {
                     Button("Default") { form.thinking = "" }
                     Divider()
@@ -897,7 +885,9 @@ extension AutomationEditorSheet {
             }
         }
         SheetRow("Step models") {
-            LoopPageButton(title: loop.stepModelsRow.detail ?? "", label: "Step models") { LoopStepModelsPage(loop: $loop, models: models) }
+            LoopPageButton(title: loop.stepModelsRow.detail ?? "", label: "Step models") {
+                LoopStepModelsPage(loop: $loop, hostID: host)
+            }
         }
         SheetRow("On") {
             HStack(spacing: SH.Space.m) {

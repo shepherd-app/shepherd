@@ -348,7 +348,6 @@ extension PreviewTests {
         _ = NSApplication.shared
         let form = LoopSpecForm(Self.mcpLoop)
         let servers = Self.mcpServers
-        let models = ["anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-5", "openai/gpt-5"]
         func page<V: View>(_ name: String, height: CGFloat, @ViewBuilder _ content: @escaping (Binding<LoopSpecForm>) -> V) async throws {
             try await Preview.render(name, size: CGSize(width: LoopEditorMetrics.pageWidth, height: height)) {
                 LoopPagePopover { content(.constant(form)) }
@@ -357,7 +356,7 @@ extension PreviewTests {
         try await page("loop-page-source", height: 470) { LoopMCPSourcePage(loop: $0, index: 1, servers: servers) {} }
         try await page("loop-page-source-new", height: 470) { LoopMCPSourcePage(loop: $0, index: nil, servers: []) {} }
         try await page("loop-page-mcp-metric", height: 300) { LoopMCPMetricPage(loop: $0, servers: servers) }
-        try await page("loop-page-step-models", height: 280) { LoopStepModelsPage(loop: $0, models: models) }
+        try await page("loop-page-step-models", height: 280) { LoopStepModelsPage(loop: $0, hostID: nil) }
         try await page("loop-page-writes", height: 260) { LoopWritesPage(loop: $0) }
     }
 

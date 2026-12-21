@@ -185,6 +185,58 @@ struct AutomationHostingTests {
         }
     }
 
+    /// Record what reaches the harness, before the test RPC process reports its own fixture model.
+    private struct RunHarness: AgentHarness {
+        let id = AgentEngine.kestrel
+        let name = "Kestrel"
+        let note = "fixture"
+        let launches = Locked<[AgentID: String]>([:])
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing { ModelListing(models: ["acme/fast", "acme/large"], defaultModel: "acme/fast") }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            launches.withValue { $0[agent.id] = launch.model }
+            return SessionCommand(argv: StubPi.command, env: [:])
+        }
+    }
+
+    @Test func scheduledRunsAndGoalStepsLaunchTheirPinnedHarness() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let harness = RunHarness()
+        h.server.harnesses = [.kestrel: harness]
+        h.server.setHarnesses(["kestrel": true])
+        try await h.server.addSpace(Space(name: "acme-app", path: h.dir.path))
+        serve(h)
+
+        func run(pin: String?, loop: LoopSpec? = nil) async throws -> Agent {
+            let automation = Automation(name: "Checkout", prompt: "Check latency", cwd: h.dir.path,
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                        workspace: .local, model: pin, loop: loop)
+            try await h.server.addAutomation(automation)
+            try await h.server.startAutomation(automation.id)
+            func thread() -> Agent? { h.server.state.agents.first { $0.automationOrigin?.automationID == automation.id } }
+            try await eventuallyOnMain("the scheduled thread to launch") {
+                guard let agent = thread() else { return false }
+                return harness.launches.withValue { $0[agent.id] != nil } || launch(of: agent.id) != nil
+            }
+            return try #require(thread())
+        }
+
+        let scheduled = try await run(pin: "kestrel:acme/large")
+        #expect(scheduled.engine == .kestrel)
+        #expect(harness.launches.withValue { $0[scheduled.id] } == "acme/large")
+        var goal = LoopSpec(goal: "Reduce checkout latency", stepModels: LoopStepModels(suggest: LoopStepModel(model: "kestrel:acme/fast")))
+        let pinned = try await run(pin: "stub/model-b", loop: goal)
+        #expect(pinned.automationOrigin?.loopStep?.step == .suggest)
+        #expect(harness.launches.withValue { $0[pinned.id] } == "acme/fast")
+        goal.stepModels.suggest = LoopStepModel(model: "kestrel:acme/retired")
+        let inherited = try await run(pin: "kestrel:acme/large", loop: goal)
+        #expect(harness.launches.withValue { $0[inherited.id] } == "acme/large")
+        let fallback = try await run(pin: "kestrel:acme/retired")
+        #expect(launch(of: fallback.id)?.argv.contains("stub/model-a") == true)
+    }
+
     @Test func aTriggeredRunStartsItsThreadOnAWorktree() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()

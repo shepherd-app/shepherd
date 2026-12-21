@@ -264,7 +264,7 @@ extension SessionServer {
         let pins = [stepModel, automation.model].compactMap { $0 }
         if !pins.isEmpty {
             // A pinned model that went away falls back (a step's to the loop's, the loop's to the default) rather than failing.
-            let known = await Task.detached { [self] in modelListing().models }.value
+            let known = await Task.detached { [self] in offeredModels().forNewThreads.models }.value
             model = pins.first { known.isEmpty || known.contains($0) } ?? model
         }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
