@@ -56,7 +56,7 @@ struct ThreadBannersTests {
     }
 
     @Test(arguments: [true, false])
-    @MainActor func failedBannerOffersOnlyItsBoundContinuation(supported: Bool) async throws {
+    func failedBannerOffersOnlyItsBoundContinuation(supported: Bool) async throws {
         let host = try ScratchServer()
         defer { host.stop() }
         let pi = try await PiAgent.launch(on: host, env: supported ? [:] : ["STUB_PI_RECOVERY_UNSUPPORTED": "1"])
@@ -65,12 +65,15 @@ struct ThreadBannersTests {
             !$0.running && $0.messages.last?.status == "error" && (!supported || $0.continuationCheckpoint != nil)
         }
         let posted = Locked<[AgentBanner]>([])
-        let banners = ThreadBanners(server: pi.server, state: { pi.server.state }, sink: .init(
-            post: { banner in posted.withValue { $0.append(banner) } }, remove: { _ in },
-            isWatching: { _ in false }, notifyOnTurnFinished: { true }))
-        var agent = try #require(pi.server.state.agents.first { $0.id == pi.agent.id })
-        agent.status = .done
-        banners.status(agent, from: .working, failure: TurnFailure(message: "Interrupted"))
+        let banners = try await MainActor.run {
+            let banners = ThreadBanners(server: pi.server, state: { pi.server.state }, sink: .init(
+                post: { banner in posted.withValue { $0.append(banner) } }, remove: { _ in },
+                isWatching: { _ in false }, notifyOnTurnFinished: { true }))
+            var agent = try #require(pi.server.state.agents.first { $0.id == pi.agent.id })
+            agent.status = .done
+            banners.status(agent, from: .working, failure: TurnFailure(message: "Interrupted"))
+            return banners
+        }
         try await eventually("the failed turn notification") { !posted.current.isEmpty }
         let banner = try #require(posted.current.first)
         #expect(banner.actions.map(\.title) == (supported ? ["Continue", "Open"] : ["Open"]))
