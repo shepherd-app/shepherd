@@ -80,7 +80,7 @@ extension HostChildren {
         switch engine {
         case .kestrel:
             guard let kestrel = configuration.launcher.kestrel else {
-                throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Harnesses, or pass a Pi model.")
+                throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Kestrel, or pass a Pi model.")
             }
             do { _ = try KestrelLaunch.model(model, endpointProviders: kestrel.endpointProviders) }
             catch { throw Failure("\(origin) names \(name), but \(error)") }

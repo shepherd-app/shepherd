@@ -204,7 +204,7 @@ struct ThreadHostingTests {
         // Off: refused, naming what is on.
         try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/large"))
         let off = outcome(1, try await caller.reply())
-        #expect(off.agent == nil && off.refusal?.contains("Kestrel is off in Settings ▸ Harnesses. Harnesses on: Pi.") == true)
+        #expect(off.agent == nil && off.refusal?.contains("Kestrel is off in Settings ▸ Kestrel. Harnesses on: Pi.") == true)
 
         h.server.setHarnesses(["kestrel": true])
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/small"))

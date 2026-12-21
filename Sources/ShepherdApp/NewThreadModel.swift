@@ -548,7 +548,7 @@ final class NewThreadState {
         } else if loadingDefaults { return "Loading models…" }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
         if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
-            return listing.models.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses, or sign in." : "Choose a model."
+            return listing.models.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
         }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {

@@ -268,7 +268,7 @@ export function kestrelSetup(env = process.env) {
 }
 // The Kestrel provider and model a catalog id names, or why Kestrel can't run it.
 export function kestrelModel(id, setup = kestrelSetup()) {
-  if (!setup) throw Error("Kestrel is off in Settings ▸ Harnesses, so a kestrel: model can't run a helper. Turn Kestrel on, or pass a Pi model.");
+  if (!setup) throw Error("Kestrel is off in Settings ▸ Kestrel, so a kestrel: model can't run a helper. Turn Kestrel on, or pass a Pi model.");
   const slash = id.indexOf("/");
   if (slash <= 0 || slash === id.length - 1) throw Error(`Kestrel needs a model as provider/id, not "${id}".`);
   const label = id.slice(0, slash), provider = setup.providers?.[label] ?? ((setup.endpointProviders ?? []).includes(label) ? label : undefined);

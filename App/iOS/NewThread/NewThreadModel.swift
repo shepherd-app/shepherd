@@ -318,7 +318,7 @@ final class NewThreadModel {
         // "Host default" is no model named: the host's own.
         let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
         guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
-        return modelOptions.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses." : "Choose a model."
+        return modelOptions.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
     }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog

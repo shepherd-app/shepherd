@@ -66,7 +66,7 @@ extension SessionServer {
         guard target == .pi || harnesses[target] != nil else {
             return { refuse("There's no harness called \(target.rawValue) here."); return nil }()
         }
-        guard harnessOffer.isOn(target) else { return { refuse("\(name) is off in Settings ▸ Harnesses."); return nil }() }
+        guard harnessOffer.isOn(target) else { return { refuse("\(name) is off in Settings ▸ \(name)."); return nil }() }
         guard model.contains("/") else { return { refuse("Model must be provider/id."); return nil }() }
         if let harness = harnesses[target] {
             do { try harness.check(model: model) } catch { return { refuse(String(describing: error)); return nil }() }

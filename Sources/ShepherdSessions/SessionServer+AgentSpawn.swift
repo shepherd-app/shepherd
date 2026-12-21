@@ -329,7 +329,7 @@ extension SessionServer {
             return .failure(AgentStartFailure(message: "There's no harness called \(engine.rawValue). Harnesses on: \(names)."))
         }
         guard on.contains(engine) else {
-            return .failure(AgentStartFailure(message: "\(harness.name) is off in Settings ▸ Harnesses. Harnesses on: \(names)."))
+            return .failure(AgentStartFailure(message: "\(harness.name) is off in Settings ▸ \(harness.name). Harnesses on: \(names)."))
         }
         let offer = harnessOffer
         let offered = await Task.detached { offer.models(of: harness).models }.value
