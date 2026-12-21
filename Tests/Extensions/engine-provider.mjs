@@ -11,6 +11,8 @@
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
 //   "work N …"  N bash calls (`sleep 1`), one a turn, then "worked": a long first run
+//   "work N as <tool> …"  the same, each call by that name (offered or not, as a model copying a name from its history
+//               would) running `sleep 1; echo ran-<i>`
 //   propose_title  the namer's request: "Worked fixture title" once it lists the agent's
 //               tool calls (<work>), else "Quick fixture title"
 //   goal continuation  a goal's hidden "Continue work on the entire current goal…" calls goal_finish (met, "all done")
@@ -29,8 +31,15 @@ const server = http.createServer(async (req, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw);
-  const last = body.messages.at(-1);
-  const text = textOf(body.messages.filter((message) => message.role === "user").at(-1));
+  // A harness's note on a moved thread (HarnessHistory.noteType, shepherd-status.ts withHarnessNote) is context, not the
+  // person asking or a turn of the conversation: what is asked is the latest other user message.
+  const isNote = (message) => message.role === "user" && textOf(message).startsWith("[Shepherd] This thread moved here");
+  const conversation = body.messages.filter((message) => !isNote(message));
+  const last = conversation.at(-1);
+  const users = body.messages.filter((message) => message.role === "user");
+  const asked = users.filter((message) => !isNote(message)).at(-1);
+  const text = textOf(asked);
+  const sinceAsked = body.messages.slice(body.messages.lastIndexOf(asked) + 1);
   const chunk = (delta, finish, extra) => `data: ${JSON.stringify({ id: "engine", object: "chat.completion.chunk", created: 1, model: body.model,
     choices: [{ index: 0, delta, finish_reason: finish ?? null }], ...(extra ? { usage: extra } : {}) })}\n\n`;
   let closed = false;
@@ -62,21 +71,21 @@ const server = http.createServer(async (req, res) => {
   // "recall …" says each earlier user message it was sent, so a test sees what the model read (context a harness added
   // reads as a user message).
   if (/^recall/.test(text)) {
-    const earlier = body.messages.filter(message => message.role === "user").slice(0, -1).map(textOf);
+    const earlier = users.filter(message => message !== asked).map(textOf);
     res.write(chunk({ content: `read: ${earlier.join(" | ")}` }));
     return finish("stop");
   }
   // "system a | b" says whether the system prompt holds each of a and b ("yes,no"), so a test sees what the harness told the
   // model before the run.
-  const asked = /^system (.+)$/s.exec(text);
-  if (asked && last.role === "user") {
+  const systemQuery = /^system (.+)$/s.exec(text);
+  if (systemQuery && last.role === "user") {
     const prompt = body.messages.filter(message => message.role === "system" || message.role === "developer").map(textOf).join("\n");
-    res.write(chunk({ content: asked[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
+    res.write(chunk({ content: systemQuery[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
     return finish("stop");
   }
   // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the
   // tool answered and how many pictures came with it.
-  const previous = body.messages.at(-2);
+  const previous = conversation.at(-2);
   if (last.role === "user" && Array.isArray(last.content) && previous?.role === "tool") {
     const pictures = last.content.filter(part => part.type === "image_url" && /^data:image\/png;base64,./.test(part.image_url?.url ?? "")).length;
     if (pictures > 0) {
@@ -109,16 +118,16 @@ const server = http.createServer(async (req, res) => {
     res.write(chunk({ tool_calls: [{ index: 0, id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }));
     return finish("tool_calls");
   }
-  const work = /^work (\d+)/.exec(text);
+  const work = /^work (\d+)(?: as ([a-z_]+))?/.exec(text);
   if (work) {
-    const done = body.messages.slice(body.messages.findLastIndex((message) => message.role === "user") + 1)
-      .filter((message) => message.role === "tool").length;
+    const done = sinceAsked.filter((message) => message.role === "tool").length;
     if (done >= Number(work[1])) {
       res.write(chunk({ content: "worked" }));
       return finish("stop");
     }
+    const command = work[2] ? `sleep 1; echo ran-${done}` : "sleep 1";
     res.write(chunk({ tool_calls: [{ index: 0, id: `work_${done}`, type: "function",
-      function: { name: "bash", arguments: JSON.stringify({ command: "sleep 1" }) } }] }));
+      function: { name: work[2] ?? "bash", arguments: JSON.stringify({ command }) } }] }));
     return finish("tool_calls");
   }
   const lastTool = body.messages.filter(message => message.role === "assistant").at(-1)?.tool_calls?.at(-1)?.function?.name;

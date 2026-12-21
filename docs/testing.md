@@ -165,8 +165,9 @@ extension's output, a formatter), not strings copied from a design.
 **Process-wide state is set once, never by a test.** No `setenv`, `unsetenv`, `signal`, `chdir`
 or `umask`. `Tests/ShepherdTestIsolation` (linked through `ShepherdTestKit`) points the support
 directory, Shepherd's pi home, a decoy standalone pi home (`SHEPHERD_YOUR_PI`, which Shepherd
-never reads), `ZDOTDIR` and git's global config at a scratch root
-before any test runs, puts stand-ins for `gh` and `pi` that refuse to run first on `PATH`, and sets
+never reads), `HOME`, the hooks home (`SHEPHERD_HOOKS_HOME`), `ZDOTDIR` and git's global config at a
+scratch root before any test runs, so no pi, Kestrel, node or hook a test starts reads the user's
+`~/.claude`, `~/.codex` or `~/.pi` (`Tests/Extensions/hermetic-env.mjs` does the same for the Node tests), puts stand-ins for `gh` and `pi` that refuse to run first on `PATH`, and sets
 `SHEPHERD_PI_ENGINE` to a stub that refuses until a test installs over it. A target depends on
 `ShepherdTestKit` whenever the code it tests can reach the support directory, pi's directory,
 `UserDefaults`, the drop directory or a shell. Otherwise pass state in (`PiSetup`,

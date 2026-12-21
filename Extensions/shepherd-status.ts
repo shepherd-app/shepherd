@@ -307,6 +307,65 @@ export function loopRefusal(toolName: string, input: any, cwd: string): string |
   return undefined;
 }
 
+// A thread that moved here from Kestrel (Settings ▸ Harnesses) has Kestrel's tool calls in its history, and the model copies
+// their names. Each call by a Kestrel name runs as pi's tool for the job, in that tool's terms, before pi looks the tool up
+// (`message_end`): `shell` as bash, `search` as grep, `read_output` as a read of the output Kestrel kept, a `codemode`
+// script as pi's, and `edit` with Kestrel's field names as pi's. The names are never offered. `active` is pi's active tools;
+// `outputs` the folder Kestrel keeps long output in. Undefined when the call is pi's own.
+export function piCallForKestrels(call: { name: string; arguments: any }, active: ReadonlySet<string>, outputs: string): { name: string; arguments: any } | undefined {
+  const args = call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments) ? call.arguments : {};
+  const pick = (keys: string[]) => Object.fromEntries(keys.filter((key) => args[key] !== undefined).map((key) => [key, args[key]]));
+  if (active.has(call.name)) {
+    if (call.name === "codemode" && typeof args.script === "string" && args.code === undefined) return { name: "codemode", arguments: { code: args.script } };
+    if (call.name !== "edit") return undefined;
+    const kestrels = (edit: any) => edit && typeof edit === "object" && ("old_string" in edit || "new_string" in edit);
+    const pair = (edit: any) => ({ oldText: edit.old_string ?? edit.oldText, newText: edit.new_string ?? edit.newText });
+    if (Array.isArray(args.edits) && args.edits.some(kestrels)) return { name: "edit", arguments: { path: args.path, edits: args.edits.map(pair) } };
+    if (kestrels(args) && args.edits === undefined) return { name: "edit", arguments: { path: args.path, edits: [pair(args)] } };
+    return undefined;
+  }
+  switch (call.name) {
+    case "shell": return active.has("bash") ? { name: "bash", arguments: pick(["command", "timeout"]) } : undefined;
+    case "search": {
+      if (active.has("grep")) return { name: "grep", arguments: pick(["pattern", "path", "glob", "context"]) };
+      // Without grep (a thread's usual tools), the same search through bash, as Kestrel runs it: rg, a short preview.
+      if (!active.has("bash") || typeof args.pattern !== "string" || !args.pattern) return undefined;
+      const q = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+      const context = Math.min(Math.max(Number.isInteger(args.context) ? args.context : 2, 0), 6);
+      const glob = typeof args.glob === "string" && args.glob ? ` --glob ${q(args.glob)}` : "";
+      const where = typeof args.path === "string" && args.path ? args.path : ".";
+      return { name: "bash", arguments: { command: `rg --line-number --with-filename --color never --max-columns 200 --context ${context}${glob} -e ${q(args.pattern)} -- ${q(where)} | head -n 200` } };
+    }
+    case "read_output": {
+      const id = args.call_id;
+      if (!active.has("read") || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return undefined;
+      return { name: "read", arguments: { path: path.join(outputs, `${id}.txt`), ...pick(["offset", "limit"]) } };
+    }
+    default: return undefined;
+  }
+}
+
+// Where Kestrel keeps long tool output (`ToolOutputStore.standard`): its Application Support, as Foundation finds it.
+export const kestrelOutputs = () => path.join(process.env.CFFIXED_USER_HOME || os.userInfo().homedir, "Library/Application Support/harness/outputs");
+
+// The note a thread that moved here from Kestrel gives the model, after the last of Kestrel's turns (`api` "kestrel:…",
+// HarnessHistory.appendToPi), so it uses pi's names from there on. Only while those turns called tools; the note stays in
+// one place, so the request's prefix does too. Undefined when there is nothing to say.
+export const HARNESS_NOTE_TYPE = "shepherd.harness";
+export function withHarnessNote(messages: any[], active: ReadonlySet<string>): any[] | undefined {
+  const last = messages.findLastIndex((m) => m?.role === "assistant" && String(m.api ?? "").startsWith("kestrel:"));
+  if (last < 0 || !messages.some((m) => m?.role === "assistant" && String(m.api ?? "").startsWith("kestrel:")
+    && (m.content ?? []).some((part: any) => part?.type === "toolCall"))) return undefined;
+  let at = last + 1;
+  while (messages[at]?.role === "toolResult") at++;
+  const names = ["bash", "read", "edit", "write", "grep", "find", "ls"].filter((name) => active.has(name));
+  if (!names.length) return undefined;
+  const text = `[Shepherd] This thread moved here from Kestrel, whose tools have other names. Call this harness's tools by their own names: ${names.join(", ")}`
+    + `${active.has("bash") ? (active.has("grep") ? " (Kestrel's shell is bash here, its search is grep)" : " (Kestrel's shell and search are bash here)") : ""}. Then go on where the conversation left off.`;
+  const note = { role: "custom", customType: HARNESS_NOTE_TYPE, display: false, content: [{ type: "text", text }], timestamp: messages[at - 1]?.timestamp ?? 0 };
+  return [...messages.slice(0, at), note, ...messages.slice(at)];
+}
+
 export default function shepherdStatus(pi: ExtensionAPI) {
   const agentID = process.env.SHEPHERD_AGENT_ID ?? "";
   const socketPath = process.env.SHEPHERD_SOCKET ?? "";
@@ -737,6 +796,34 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     if (message.role !== "assistant" || !["stop", "length"].includes(message.stopReason)) return;
     if (message.content.some((part) => part.type === "text" ? part.text.trim().length > 0 : part.type !== "thinking")) return;
     return { message: { ...message, stopReason: "error", errorMessage: "The provider returned no answer or tool call. Retry to continue the interrupted turn." } };
+  });
+
+  // A call by Kestrel's name for one of pi's tools runs as pi's (piCallForKestrels), before pi looks the tool up.
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant" || !Array.isArray(message.content) || !message.content.some((part: any) => part?.type === "toolCall")) return;
+    try {
+      const active = new Set(pi.getActiveTools()), outputs = kestrelOutputs();
+      let changed = false;
+      const content = message.content.map((part: any) => {
+        if (part?.type !== "toolCall") return part;
+        const mapped = piCallForKestrels(part, active, outputs);
+        if (!mapped) return part;
+        changed = true;
+        return { ...part, name: mapped.name, arguments: mapped.arguments };
+      });
+      return changed ? { message: { ...message, content } } : undefined;
+    } catch {
+      // Unmapped, the call fails as any unknown tool does.
+    }
+  });
+
+  pi.on("context", (event) => {
+    try {
+      const messages = withHarnessNote(event.messages, new Set(pi.getActiveTools()));
+      if (messages) return { messages };
+    } catch {
+      // The note is never worth a failed request.
+    }
   });
 
   pi.registerCommand(RETRY_COMMAND, {

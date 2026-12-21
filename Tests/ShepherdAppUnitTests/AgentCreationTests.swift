@@ -238,6 +238,10 @@ struct AgentLaunchCommandTests {
         for launch in [command(), command(isAutomation: true)] {
             #expect(launch.env["SHEPHERD_HOOKS_DIR"] == "/tmp/support/hooks")
             #expect(launch.argv[3].contains(" -e '/tmp/support/pi/shepherd-hooks.ts'"))
+            // The runtime reads This Mac's files from the home Settings ▸ Hooks lists (the test isolation's scratch one),
+            // never from whatever HOME pi inherited.
+            #expect(launch.env["SHEPHERD_HOOKS_HOME"] == HookCatalog.home(fallback: Self.home.userHome))
+            #expect(launch.env["SHEPHERD_HOOKS_HOME"] == ProcessInfo.processInfo.environment["SHEPHERD_HOOKS_HOME"])
         }
         let coordinator = try StatusExtension.command(home: Self.home, cwd: "/tmp/project", agentID: AgentID(rawValue: "agent-id"),
             piSessionID: "s", socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts",
@@ -245,6 +249,7 @@ struct AgentLaunchCommandTests {
             projectContext: ("/tmp/project-context.ts", "{}", true), model: nil, thinking: nil)
         #expect(coordinator.env["SHEPHERD_HOOKS_DIR"] == "" && !coordinator.argv[3].contains("shepherd-hooks.ts"))
         #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_HOOKS_DIR"] == "")
+        #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_HOOKS_HOME"] == "")
     }
 
     /// A side chat (`/btw`) reads and searches only, carries on no goal it inherited with the fork, and runs no hook's command.

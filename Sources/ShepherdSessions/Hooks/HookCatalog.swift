@@ -17,6 +17,8 @@ public struct HookCatalog: Sendable {
 
     /// Debug builds only: the home folder whose This Mac files the app's catalog reads. The test
     /// isolation sets it, so no test reads or writes the person's `~/.shepherd`, `~/.claude` or `~/.codex`.
+    /// Every agent's pi is given the catalog's home under this name (`StatusExtension`), which its hooks
+    /// runtime reads instead of `HOME` (`shepherd-hooks.ts`), so both read the same files in any build.
     public static let homeOverrideEnvKey = "SHEPHERD_HOOKS_HOME"
 
     /// The app's hooks home: the override where honoured, else `fallback` (pi's user home).

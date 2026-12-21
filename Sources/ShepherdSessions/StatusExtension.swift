@@ -247,6 +247,8 @@ public enum StatusExtension {
         env["SHEPHERD_SUBAGENTS_DIR"] = home.sharedSubagents.path
         // Hooks: the runtime reads trust.json from here; a coordinator runs none.
         env[HooksExtension.environmentKey] = HooksExtension.directory(in: home).path
+        // The home whose This Mac hook files the runtime reads: the one Settings ▸ Hooks lists, never what pi inherited.
+        env[HookCatalog.homeOverrideEnvKey] = HookCatalog.home(fallback: home.userHome)
         env["SHEPHERD_GOALS_ENABLED"] = goalsEnabled ? "1" : "0"
         if let projectContext {
             env["SHEPHERD_PROJECT_CONTEXT"] = projectContext.json
