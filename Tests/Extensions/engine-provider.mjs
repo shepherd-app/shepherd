@@ -77,10 +77,10 @@ const server = http.createServer(async (req, res) => {
   }
   // "system a | b" says whether the system prompt holds each of a and b ("yes,no"), so a test sees what the harness told the
   // model before the run.
-  const asked = /^system (.+)$/s.exec(text);
-  if (asked && last.role === "user") {
+  const systemQuery = /^system (.+)$/s.exec(text);
+  if (systemQuery && last.role === "user") {
     const prompt = body.messages.filter(message => message.role === "system" || message.role === "developer").map(textOf).join("\n");
-    res.write(chunk({ content: asked[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
+    res.write(chunk({ content: systemQuery[1].split(" | ").map(words => prompt.includes(words) ? "yes" : "no").join(",") }));
     return finish("stop");
   }
   // A tool's pictures, which a chat-completions harness sends as a user message after the tool results: say what the
