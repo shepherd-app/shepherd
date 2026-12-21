@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/bailycase/kestrel",
       "state" : {
-        "revision" : "768deec8c6ab082e6f0981b812fcacf7eadeee44",
-        "version" : "0.1.13"
+        "revision" : "67417458023bf3a7c589ae6038934b6dcd86df95",
+        "version" : "0.1.14"
       }
     },
     {
