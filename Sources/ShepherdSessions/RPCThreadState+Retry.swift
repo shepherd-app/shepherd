@@ -188,7 +188,7 @@ extension RPCThreadState {
         guard canRecoverCheckpoint(operationID: intent.operationID) else {
             return .failure(code: "busy", message: "Wait for the agent, queued work and questions before continuing.")
         }
-        guard checkpointRecovery?.checkpoint == intent.checkpoint else {
+        guard checkpointRecovery?.usableCheckpoint == intent.checkpoint else {
             return .failure(code: "recovery_stale", message: checkpointRecovery?.refusalMessage ?? "The failure checkpoint changed. Refresh before continuing.")
         }
         let latestUser = (history + live.map(\.value)).last { $0.role == "user" }

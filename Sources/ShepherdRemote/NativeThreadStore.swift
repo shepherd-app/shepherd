@@ -2768,10 +2768,8 @@ public final class NativeThreadStore {
 
     /// A settled reply anchors recovery, but only the harness knows whether it can safely continue.
     public func canRetry(_ row: NativeThreadRow, running: Bool) -> Bool {
-        guard row.offersRetry, !running, supports("checkpointRecovery"), let snapshot,
-              !snapshot.running, snapshot.dialogs.isEmpty, let recovery = snapshot.checkpointRecovery,
-              recovery.version == 1, recovery.refusal == nil, recovery.checkpoint != nil else { return false }
-        return rows.last == row
+        row.offersRetry && !running && supports("checkpointRecovery")
+            && snapshot?.continuationCheckpoint != nil && rows.last == row
     }
 
     /// Reports a notification action's refusal in the same visible thread notice.
@@ -2804,13 +2802,14 @@ public final class NativeThreadStore {
             notice = "This thread doesn’t support message-free checkpoint recovery."
             return
         }
-        guard let displayed = snapshot, let checkpoint = displayed.checkpointRecovery?.checkpoint else {
+        guard let displayed = snapshot, let checkpoint = displayed.continuationCheckpoint else {
             notice = snapshot?.checkpointRecovery?.refusalMessage ?? "No safe settled failure checkpoint is available."
             if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" { restorePrompt(of: row, wakeups: wakeups) }
             return
         }
         guard await readyToAct(), let current = snapshot, current.piSessionID == displayed.piSessionID,
-              current.generation == displayed.generation, current.checkpointRecovery?.checkpoint == checkpoint else {
+              current.generation == displayed.generation, current.continuationCheckpoint == checkpoint,
+              canRetry(row, running: current.running) else {
             notice = "The thread changed. Refresh before continuing."
             return
         }

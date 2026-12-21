@@ -275,7 +275,7 @@ public struct SHTurnError: View {
             if let retry {
                 Button(action: retry) { Text("Continue").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
                     .buttonStyle(.plain)
-                    .shHelp("Retry this turn")
+                    .shHelp("Continue this reply")
                     .shTransition(.content)
             }
             if let signIn {

@@ -161,6 +161,28 @@ struct RetryTests {
         #expect(h.stdin("recover_checkpoint").count == 1)
     }
 
+    @Test func continueTracksHostReadinessAndNeverDispatchesARefusedCheckpoint() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let h = try await PiAgent.launch(on: host)
+        let failed = try await failedCheckpoint(h)
+        let checkpoint = try #require(failed.continuationCheckpoint)
+        try await h.thread { $0.settleCapture = UUID() }
+        let waiting = try await h.snapshot()
+        #expect(waiting.revision > failed.revision && !waiting.running)
+        #expect(waiting.checkpointRecovery?.refusal == "recovery_busy")
+        #expect(AgentBanners.recovery(in: waiting) == nil)
+        #expect(try await h.request(recoveryRequest(failed)).failureCode == "busy")
+        try await h.thread { $0.settleCapture = nil }
+        let available = try await h.snapshot()
+        #expect(available.revision > waiting.revision && available.continuationCheckpoint == checkpoint)
+        try await h.thread { $0.checkpointRecovery?.refusal = "recovery_uncertain_tool" }
+        let refused = try await h.snapshot()
+        #expect(refused.continuationCheckpoint == nil)
+        #expect(try await h.request(recoveryRequest(failed)).failureCode == "recovery_stale")
+        #expect(h.stdin("recover_checkpoint").isEmpty && h.stdin("prompt").count == 1)
+    }
+
     @Test func staleWrongTurnBusyAndUnsupportedRefuseBeforeAnyDelivery() async throws {
         let host = try ScratchServer()
         defer { host.stop() }

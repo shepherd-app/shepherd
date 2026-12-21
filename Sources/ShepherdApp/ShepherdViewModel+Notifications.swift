@@ -181,8 +181,7 @@ extension ShepherdViewModel {
             store.reportActionNotice("The thread is unavailable. Nothing was continued."); return
         }
         guard !thread.running else { store.reportActionNotice("Wait for the current operation before continuing."); return }
-        guard thread.supportedActions.contains("checkpointRecovery"),
-              let checkpoint = thread.checkpointRecovery?.checkpoint else {
+        guard let checkpoint = thread.continuationCheckpoint else {
             store.reportActionNotice(thread.checkpointRecovery?.refusalMessage ?? "This thread doesn’t support message-free checkpoint recovery.")
             return
         }

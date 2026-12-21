@@ -2209,6 +2209,7 @@ struct NativeThreadStoreTests {
         snapshot.messages.append(F.assistant("interrupted", status: "error", id: "b"))
         let checkpoint = NativeRecoveryCheckpoint(token: "sealed", failedEntryID: "b")
         for recovery in [NativeCheckpointRecovery(), NativeCheckpointRecovery(refusal: "recovery_uncertain_tool"),
+                         NativeCheckpointRecovery(checkpoint: checkpoint, refusal: "recovery_uncertain_tool"),
                          NativeCheckpointRecovery(version: 2, checkpoint: checkpoint), NativeCheckpointRecovery(checkpoint: checkpoint)] {
             snapshot.checkpointRecovery = recovery
             snapshot.revision += 1
@@ -2216,8 +2217,17 @@ struct NativeThreadStoreTests {
             await store.refresh()
             let current = try #require(store.rows.last)
             #expect(!store.canRetry(completed, running: false))
-            #expect(store.canRetry(current, running: false) == (recovery.version == 1 && recovery.checkpoint != nil))
+            let eligible = recovery.version == 1 && recovery.checkpoint != nil && recovery.refusal == nil
+            #expect(store.canRetry(current, running: false) == eligible)
+            if !eligible { await store.retry(current) }
         }
+        snapshot.queue = NativeQueue(items: [.init(id: UUID(), text: "next", sentAt: 1)], paused: true)
+        snapshot.revision += 1
+        host.snapshot = snapshot
+        await store.refresh()
+        let queued = try #require(store.rows.last)
+        #expect(!store.canRetry(queued, running: false))
+        await store.retry(queued)
         #expect(host.actions.isEmpty)
     }
 

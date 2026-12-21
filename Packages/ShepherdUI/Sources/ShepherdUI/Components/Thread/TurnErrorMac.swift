@@ -161,7 +161,7 @@ extension SHTurnError {
             if let retry {
                 Button("Continue", action: retry)
                     .buttonStyle(SHTurnErrorLinkStyle())
-                    .shHelp("Retry this turn")
+                    .shHelp("Continue this reply")
                     .shTransition(.content)
             }
             if let signIn {
