@@ -106,6 +106,7 @@ extension SessionServer {
             guard !thread.piBusy, self.currentProjectChildScope[scope.workerAgentID] == scope else { return }
             self.projectWorkerSettled(agentID: scope.workerAgentID)
             self.executionSettled(agentID: scope.workerAgentID, thread: thread)
+            self.harnessChildrenSettled(scope.workerAgentID)
         }
         return false
     }

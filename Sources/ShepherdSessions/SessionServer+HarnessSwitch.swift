@@ -7,8 +7,13 @@ import ShepherdRemote
 /// provider the thread's harness changes only by starting again) and how far the move has come.
 final class HarnessSwitchPending {
     let operationID: UUID
+    /// The picker's fence before the move. The agent record can change before the replacement is servable.
+    let sourceSession: String?
+    let sourceGeneration: String?
     var target: AgentEngine
     var model: String
+    /// A direct native pick, not the Project replaying its already-saved choice.
+    var projectPick: ProjectModelPick?
     /// The move began: the old engine is stopping or stopped. Before that, it waits for the run's next boundary.
     var started = false
     /// The pi held at its boundary for the move (`parkForUpdate`), answered if the move is called off.
@@ -16,8 +21,10 @@ final class HarnessSwitchPending {
     /// Who waits for the outcome: the pick of an idle thread, answered once the new harness serves it.
     var waiters: [(NativeThreadResult) -> Void] = []
 
-    init(operationID: UUID, target: AgentEngine, model: String) {
+    init(operationID: UUID, target: AgentEngine, model: String, source: RPCThreadState?) {
         self.operationID = operationID
+        self.sourceSession = source?.piSessionID
+        self.sourceGeneration = source?.generation
         self.target = target
         self.model = model
     }
@@ -42,7 +49,7 @@ extension SessionServer {
 
     /// Server queue: a model pick. Nil when it moves the thread (answered through `reply`); otherwise the request to go
     /// on with, a harness's lead taken off a model on the thread's own harness.
-    func routeHarnessChange(_ request: NativeThreadRequest, agent: Agent,
+    func routeHarnessChange(_ request: NativeThreadRequest, agent: Agent, projectReplay: Bool = false,
                             reply: @escaping (NativeThreadResult) -> Void) -> NativeThreadRequest? {
         guard case .setModel(let expected, let generation, let operationID, let picked) = request else { return request }
         let current = agent.engine ?? .pi
@@ -52,6 +59,20 @@ extension SessionServer {
         let (target, model) = parsed.model == picked ? (current, picked) : parsed
         let thread = rpcThread(forAgent: agent.id)
         let live = thread?.session.isAlive == true ? thread : nil
+        // A Project setting can start the move before its picker sends the native request. Join that exact
+        // destination even once the agent record has flipped. A different thread generation still cannot act.
+        if let pending = harnessSwitches[agent.id], pending.started, pending.target == target, pending.model == model {
+            guard (expected == pending.sourceSession && generation == pending.sourceGeneration)
+                    || (expected == live?.piSessionID && generation == live?.generation) else {
+                reply(Self.staleHandOff); return nil
+            }
+            pending.waiters.append { [weak self, original = pending.operationID] result in
+                let own: NativeThreadResult = if case .accepted = result { .accepted(operationID: operationID) } else { result }
+                if operationID == original { reply(own) }
+                else { self?.answer(operationID, own, reply) }
+            }
+            return nil
+        }
         let relaunch = target == current && target != .pi
             && harnesses[target]?.relaunches(from: live?.model ?? agent.model, to: model) == true
         if target == current, !relaunch {
@@ -63,6 +84,10 @@ extension SessionServer {
         if let live, expected != live.piSessionID || generation != live.generation { reply(Self.staleHandOff); return nil }
         let name = harnessName(target)
         func refuse(_ message: String) { reply(.failure(code: "harness_refused", message: message)) }
+        if live?.running != true, !projectAllowsHandOff(agent.id) {
+            refuse("Wait for the Project worker's helpers to finish before changing harness.")
+            return nil
+        }
         guard target == .pi || harnesses[target] != nil else {
             return { refuse("There's no harness called \(target.rawValue) here."); return nil }()
         }
@@ -85,10 +110,12 @@ extension SessionServer {
             // The newer pick wins; the run still moves at its next boundary.
             pending.target = target
             pending.model = model
+            pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
             answer(operationID, .accepted(operationID: operationID), reply)
             return nil
         }
-        let pending = HarnessSwitchPending(operationID: operationID, target: target, model: model)
+        let pending = HarnessSwitchPending(operationID: operationID, target: target, model: model, source: live)
+        pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
         harnessSwitches[agent.id] = pending
         guard let live, live.running else {
             pending.waiters.append(reply)
@@ -150,6 +177,7 @@ extension SessionServer {
     func holdForHarnessSwitch(_ agentID: AgentID, piSessionID: String, park: (fd: Int32, id: Int)) -> Bool {
         guard let pending = harnessSwitches[agentID], !pending.started,
               let thread = rpcThread(forAgent: agentID), thread.piSessionID == piSessionID,
+              projectAllowsHandOff(agentID),
               // Helpers end with their parent's pi: the move waits for a boundary without them.
               !thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) else { return false }
         pending.park = park
@@ -164,7 +192,7 @@ extension SessionServer {
             thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
             return
         }
-        if thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) {
+        if !projectAllowsHandOff(agentID) || thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) {
             // Helpers end with their parent's engine (`HostChildren` is the session's): the run goes on, and the move waits
             // for a boundary without them, or for the run to end.
             thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
@@ -189,7 +217,7 @@ extension SessionServer {
     }
 
     private func beginHarnessSwitch(_ agentID: AgentID, midTurn: Bool) {
-        guard let pending = harnessSwitches[agentID], !pending.started else { return }
+        guard let pending = harnessSwitches[agentID], !pending.started, projectAllowsHandOff(agentID) else { return }
         pending.started = true
         Task { @MainActor in await self.performHarnessSwitch(agentID, midTurn: midTurn) }
     }
@@ -204,6 +232,7 @@ extension SessionServer {
         var target: AgentEngine
         var model: String
         var previousModel: String?
+        var projectPick: ProjectModelPick?
         var checkpoint: AgentRecoveryStore.Checkpoint?
         var at: Double
     }
@@ -236,6 +265,13 @@ extension SessionServer {
             let outcome = await startForHandOff(plan.agent.id, model: plan.model)
             pendingSeeds[agentID] = nil
             if case .failed(let reason) = outcome { throw HarnessHistory.Failure(description: reason) }
+            // Once served, a continued turn may already have made tool calls. Never replay the original
+            // checkpoint just because saving the Project preference failed.
+            let saveFailure: String?
+            do {
+                if let pick = plan.projectPick { try await saveProjectModelPick(pick) }
+                saveFailure = nil
+            } catch { saveFailure = "The thread moved to \(name), but its Project model couldn't be saved: \(error)" }
             let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model)
             await enqueueValue {
                 if let thread = self.rpcThread(forAgent: agentID) {
@@ -244,7 +280,12 @@ extension SessionServer {
                     self.originStore.update(sessionID: plan.agent.effectivePiSessionID, change: .harnessSwitch(mark), generation: 0) { _ in }
                 }
                 ShepherdLog.info("agent \(agentID) moved to \(name) (\(plan.model))\(midTurn ? " mid-turn" : "")")
-                self.finishHarnessSwitch(agentID, .accepted(operationID: self.harnessSwitches[agentID]?.operationID ?? UUID()))
+                if let saveFailure {
+                    self.rpcThread(forAgent: agentID)?.recordHostNotice(saveFailure)
+                    self.finishHarnessSwitch(agentID, .failure(code: "project_model", message: saveFailure))
+                } else {
+                    self.finishHarnessSwitch(agentID, .accepted(operationID: self.harnessSwitches[agentID]?.operationID ?? UUID()))
+                }
             }
         } catch {
             let reason = String(describing: error)
@@ -262,7 +303,7 @@ extension SessionServer {
         handingOff.insert(agentID)
         var plan = HandOffPlan(agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionID: leaf.sessionID, wasRunning: false,
                                from: agent.engine ?? .pi, target: pending.target, model: pending.model,
-                               previousModel: agent.model, checkpoint: handOffCheckpoint(for: agentID),
+                               previousModel: agent.model, projectPick: pending.projectPick, checkpoint: handOffCheckpoint(for: agentID),
                                at: Self.nowMilliseconds())
         if let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive {
             plan.wasRunning = true
@@ -415,5 +456,7 @@ extension SessionServer {
         harnessSwitchResults.append((pending.operationID, answer))
         if harnessSwitchResults.count > 32 { harnessSwitchResults.removeFirst() }
         for waiter in pending.waiters { waiter(answer) }
+        if rpcThread(forAgent: agentID)?.session.isAlive == true { projectRuntimeReady(agentID: agentID) }
+        else { projectRuntimeExited(agentID: agentID) }
     }
 }

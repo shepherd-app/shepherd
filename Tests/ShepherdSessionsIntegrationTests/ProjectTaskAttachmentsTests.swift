@@ -139,7 +139,7 @@ struct ProjectTaskAttachmentsTests {
         await refusal("project_model_images") { try await assign([image], model: "stub/text-only") }
         let current = try #require(rig.host.server.state.projects.first { $0.id == p.id })
         #expect(throws: LogicalProjectsError.self) {
-            try rig.host.server.projectAttachments(current, ids: [image], host: .remote(hostID: UUID(), bindingID: UUID()), model: nil)
+            try rig.host.server.projectAttachments(current, ids: [image], host: .remote(hostID: UUID(), bindingID: UUID()), model: nil, listing: ScratchServer.standInModels)
         }
         #expect(rig.host.server.state.projects.first { $0.id == p.id }?.tasks.isEmpty == true)
 

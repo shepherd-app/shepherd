@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import ShepherdCore
@@ -85,6 +86,119 @@ struct HarnessSwitchTests {
 @Suite("A thread changing harness, with pi", .integrationTimeLimit,
        .enabled(if: EngineSmoke.engine != nil && StagedPiEngine.found != nil, "set SHEPHERD_ENGINE_SMOKE to a staged engine"))
 struct HarnessSwitchEngineTests {
+    @Test func projectPicksSurviveTheNextOwnerDelivery() async throws {
+        let host = try await HandOff.hostWithPi(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true}]}"#)
+        let server = host.host.server
+        defer { server.onProjectRuntimeLaunch = nil; host.stop() }
+        let rig = try ProjectRuntimeTests.Rig(host: host.host)
+        server.onProjectRuntimeLaunch = { launch, done in
+            Task { @MainActor in
+                let config = NewAgentConfig(spaceID: launch.spaceID, workingDirectory: launch.cwd, reservedAgentID: launch.agentID,
+                    coordinatorFor: launch.coordinator ? launch.projectID : nil, model: launch.model, thinking: .off)
+                do { done(.success(try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard))) }
+                catch { done(.failure(error)) }
+            }
+        }
+        let space = try #require(server.state.spaces.first)
+        guard case .project(let project) = try await server.logicalProjects(.create(projectID: .init(), name: "Project", goal: "Work", linkedSpaceIDs: [space.id])) else { throw WireError("missing Project") }
+        let kestrel = "kestrel:fixture/fixture", pi = "fixture/fixture"
+        #expect(server.projectModelListing().models.contains(kestrel))
+        var settings = project.settings
+        settings.conversationModel = kestrel
+        settings.threadModel = kestrel
+        _ = try await server.logicalProjects(.settings(projectID: project.id, expectedRevision: project.revision, settings: settings))
+        let started = try await rig.perform(project.id, .message(operationID: UUID(), text: "first"))
+        let coordinator = try #require(started.coordinatorAgentID)
+        func reply(_ id: AgentID, count: Int, engine: AgentEngine) async throws -> NativeThreadSnapshot {
+            try await eventually("a Project thread starts", timeout: .seconds(20)) {
+                try await server.enqueue { server.rpcThread(forAgent: id)?.isServable == true }
+            }
+            let thread = try host.thread(id)
+            let s = try await HandOff.snapshot(thread, "Project reply \(count) on \(engine.rawValue)") {
+                !$0.running && $0.messages.filter { $0.role == "assistant" && $0.blocks.last?.text == "ok" }.count == count
+            }
+            let actual = try host.thread(id).agent.engine ?? .pi
+            #expect(actual == engine)
+            #expect(s.messages.filter { $0.role == "user" }.count == count)
+            return s
+        }
+        var snapshot = try await reply(coordinator, count: 1, engine: .kestrel)
+        let conversation = try host.thread(coordinator)
+        for (i, model) in ["pi:" + pi, kestrel].enumerated() {
+            #expect(try await HandOff.pick(model, conversation, snapshot).failureCode == nil)
+            #expect(server.state.projects.first?.settings.conversationModel == (i == 0 ? pi : kestrel))
+            _ = try await rig.perform(project.id, .message(operationID: UUID(), text: "again \(i)"))
+            snapshot = try await reply(coordinator, count: i + 2, engine: i == 0 ? .pi : .kestrel)
+        }
+        // The Project picker can also save settings without a native setModel. Replay must switch engines
+        // even when both engines name exactly the same provider and model.
+        for (i, model) in [pi, kestrel].enumerated() {
+            settings.conversationModel = model
+            let current = try #require(server.state.projects.first)
+            _ = try await server.logicalProjects(.settings(projectID: project.id, expectedRevision: current.revision, settings: settings))
+            if i == 0 {
+                // One queue turn pins the race: owner replay starts, then the picker submits the same destination
+                // with its own operation ID before the asynchronous replacement can touch the old process.
+                let ids = [UUID(), UUID()], answers = Locked<[NativeThreadResult]>([])
+                let before = snapshot
+                try await server.enqueue {
+                    let agent = try #require(server.state.agents.first { $0.id == coordinator })
+                    for id in ids {
+                        let change = NativeThreadRequest.setModel(expectedSessionID: before.piSessionID,
+                            generation: before.generation, operationID: id, model: "pi:" + pi)
+                        let local = server.routeHarnessChange(change, agent: agent, projectReplay: id == ids[0]) { result in
+                            answers.withValue { $0.append(result) }
+                        }
+                        #expect(local == nil)
+                    }
+                    #expect(answers.current.isEmpty)
+                }
+                try await eventually("both picker operations answered", timeout: .seconds(30)) { answers.current.count == 2 }
+                #expect(answers.current == ids.map { .accepted(operationID: $0) })
+            }
+            _ = try await rig.perform(project.id, .message(operationID: UUID(), text: "settings \(i)"))
+            let after = try await reply(coordinator, count: i + 4, engine: i == 0 ? .pi : .kestrel)
+            #expect(after.messages.filter(HandOff.isSwitch).count == i + 3)
+        }
+        let assigned = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space.id, title: "Task", prompt: "first task", model: kestrel))
+        let task = try #require(assigned.tasks.first)
+        snapshot = try await reply(task.workerAgentID, count: 1, engine: .kestrel)
+        for (i, model) in [pi, kestrel, "pi:" + pi].enumerated() {
+            try await eventually("worker settled", timeout: .seconds(20)) { server.state.projects.first?.tasks.first?.phase == .settled }
+            if i == 2 {
+                #expect(try await HandOff.pick(model, host.thread(task.workerAgentID), snapshot).failureCode == nil)
+                #expect(server.state.projects.first?.tasks.first?.model == pi)
+                #expect(server.state.projects.first?.settings.threadModel == kestrel)
+            }
+            _ = try await rig.perform(project.id, .followUp(taskID: task.id, operationID: UUID(), text: "continue \(i)", model: i == 2 ? nil : model))
+            snapshot = try await reply(task.workerAgentID, count: i + 2, engine: i == 1 ? .kestrel : .pi)
+        }
+
+        // Hold a real worker tool at a deterministic boundary. The replacement must finish the same activation,
+        // not report a worker exit or start a second turn. No wall-clock delay controls the hand-off.
+        try await eventually("last worker follow-up settled") { server.state.projects.first?.tasks.first?.phase == .settled }
+        let gate = host.project.appendingPathComponent("handoff.fifo").path
+        try #require(mkfifo(gate, 0o600) == 0)
+        let fd = open(gate, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        let worker = try host.thread(task.workerAgentID)
+        let prompt = #"call bash {"command":"read marker < handoff.fifo; echo $marker"}"#
+        _ = try await rig.perform(project.id, .followUp(taskID: task.id, operationID: UUID(), text: prompt))
+        let running = try await worker.snapshot("worker tool in flight") { s in
+            s.running && (s.messages + s.provisional).contains { $0.role == "toolResult" }
+        }
+        #expect(try await HandOff.pick(kestrel, worker, running).failureCode == nil)
+        try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: Data("continued\n".utf8))
+        let finished = try await HandOff.snapshot(worker, "Kestrel finishes the worker turn") { s in
+            !s.running && s.messages.last?.role == "assistant" && s.messages.last?.blocks.last?.text.contains("continued") == true
+        }
+        #expect(finished.messages.filter { $0.role == "user" }.count == 5)
+        #expect(finished.messages.filter { $0.role == "toolResult" }.count == 1)
+        #expect(try host.thread(task.workerAgentID).agent.engine == .kestrel)
+        try await eventually("replacement settles the same assignment") { server.state.projects.first?.tasks.first?.phase == .settled }
+    }
+
     @Test func anIdlePiThreadMovesToKestrelWithItsWholeConversation() async throws {
         let host = try await HandOff.hostWithPi()
         defer { host.stop() }
@@ -329,10 +443,10 @@ enum HandOff {
     }
 
     /// A Kestrel host whose pi is the staged engine, with the scripted provider as pi's "fixture" provider.
-    static func hostWithPi() async throws -> KestrelHost {
+    static func hostWithPi(listedModels: String? = nil) async throws -> KestrelHost {
         let engine = try #require(EngineSmoke.engine)
         let host = try await KestrelHost.launch(pi: PiSetup(engine: .bundled(engine),
-                                                            home: try makeScratchDirectory("switch-pi").appendingPathComponent("pi")))
+                                                            home: try makeScratchDirectory("switch-pi").appendingPathComponent("pi")), listedModels: listedModels)
         let home = host.host.server.pi.files
         try home.install()
         let url = try #require(host.engine.environment["HARNESS_BASE_URL"])
