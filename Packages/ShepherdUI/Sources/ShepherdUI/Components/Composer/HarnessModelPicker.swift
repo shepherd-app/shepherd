@@ -565,7 +565,8 @@ struct SHHarnessRailButton: View {
                 .font(.shSans(SHHarnessPickerMetrics.searchSize, selected ? .medium : .regular))
                 #endif
                 .foregroundStyle(sh.textPrimary)
-                .lineLimit(item.id == "reset" ? 2 : 1)
+                .lineLimit(item.id == "reset" ? nil : 1)
+                .fixedSize(horizontal: false, vertical: item.id == "reset")
             Spacer(minLength: 0)
             if let count = item.count {
                 Text("\(count)").font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit()

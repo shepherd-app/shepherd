@@ -57,10 +57,10 @@ struct NewThreadPage: View {
         self.vm = vm
         self.chrome = chrome
         _menu = State(initialValue: settingsOpen ? .settings : placeOpen || whereOpen ? .place : nil)
-        previewPicker = (modelQuery, modelTab)
+        previewPicker = settingsOpen ? (modelQuery, modelTab) : nil
     }
 
-    private let previewPicker: (query: String, tab: String?)
+    private let previewPicker: (query: String, tab: String?)?
 
     private var draft: NewThreadState { vm.newThread }
 
@@ -530,8 +530,8 @@ struct NewThreadPage: View {
             if menu == .settings { picker.update(models, current: draft.model) }
         }
         .onAppear {
-            // A preview opens with the picker up.
-            if menu == .settings {
+            // A live overlay can remount during layout. Only previews bypass openModels().
+            if let previewPicker, menu == .settings {
                 picker.open(draft.harnessPicker, recent: RecentModels.load().map(\.id), current: draft.model)
                 if let tab = previewPicker.tab { picker.choose(tab: tab) }
                 if !previewPicker.query.isEmpty { picker.query = previewPicker.query }
