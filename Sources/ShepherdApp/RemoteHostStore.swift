@@ -622,7 +622,7 @@ final class RemoteHostStore {
                     token: connection.config.token,
                     clientName: Host.current().localizedName ?? "shepherd",
                     capabilities: RemoteProtocol.clientCapabilities
-                        + (connection.isLocalHost ? [RemoteProtocol.localThreadsCapability] : []),
+                        + [connection.isLocalHost ? RemoteProtocol.localThreadsCapability : RemoteProtocol.harnessAccountsCapability],
                     shouldDrainLocalHost: { [appBuild = self.appBuild] hostBuild, capabilities in
                         BackgroundHostClient.asksToDrain(appBuild: appBuild, hostBuild: hostBuild, capabilities: capabilities)
                     }

@@ -51,6 +51,14 @@ struct KestrelSettingsPageTests {
         defer { window.close() }
         window.show(SettingsView(vm: vm))
         try await eventuallyOnMain("the remote account, not this Mac’s") { window.element("Sign out") != nil }
+        let target = SettingsHost(id: connection.id, name: "Studio", client: connection.settingsClient, capabilities: connection.capabilities)
+        let elsewhere = ClientHostConfig()
+        let saved = await elsewhere.perform(.harnessAccount(harness: "kestrel", provider: "anthropic", action: .saveKey("fixture-key")), on: target)
+        try #require(saved != nil)
+        try await eventuallyOnMain("the paired Mac to hear of an account saved by another client") {
+            window.layout()
+            return window.element("Remove") != nil
+        }
         try window.press("Sign out")
         try await eventuallyOnMain("the remote account to sign out") {
             account.value(for: "email") == nil && window.element("Sign in with ChatGPT") != nil
