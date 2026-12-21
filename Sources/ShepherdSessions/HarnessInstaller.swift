@@ -68,7 +68,13 @@ private final class HarnessLocation {
         pointer = directory.appendingPathComponent("current.json", isDirectory: false)
     }
 
-    deinit { if lockFD >= 0 { close(lockFD) } }
+    func unlock() {
+        // An async frame or a concurrent fork can keep the descriptor alive past return.
+        // End the lock at the operation boundary rather than waiting for the last close.
+        flock(lockFD, LOCK_UN)
+        close(lockFD)
+        lockFD = -1
+    }
 
     func read() throws -> State? {
         guard let info = pointer.harnessStat else { return nil }
@@ -137,6 +143,7 @@ public actor HarnessInstaller {
 
     public func install(_ release: HarnessRelease) async throws {
         let location = try store.lock(release.id)
+        defer { location.unlock() }
         guard try await check().contains(release) else { throw HarnessFailure.changed }
         let url = catalog.deletingLastPathComponent().appendingPathComponent(release.archive, isDirectory: false)
         let archive = try await HarnessCatalog.fetch(url, limit: release.bytes)
@@ -152,6 +159,7 @@ public actor HarnessInstaller {
 
     public func rollback(_ id: String) throws {
         let location = try store.lock(id)
+        defer { location.unlock() }
         guard let state = try location.read(), let previous = state.previous, location.runtime(previous) != nil else {
             throw HarnessFailure.rollbackUnavailable
         }
@@ -160,6 +168,7 @@ public actor HarnessInstaller {
 
     public func uninstall(_ id: String) throws {
         let location = try store.lock(id)
+        defer { location.unlock() }
         defer { withExtendedLifetime(location) {} }
         let files = FileManager.default
         if location.versions.harnessStat != nil, !location.versions.isHarnessDirectory { throw HarnessFailure.layout }

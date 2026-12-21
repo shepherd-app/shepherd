@@ -116,7 +116,16 @@ For [private managed Dev](build-and-run.md) rollback tests, `python3 scripts/pri
 It serves a signed loopback catalog. In an isolated test session, `SHEPHERD_TEST_CATALOG` takes
 the printed URL and `SHEPHERD_TEST_CATALOG_KEY` the base64-encoded contents of the printed
 public key file. Both versions reuse each harness's binary: this tests version selection, not
-compatibility between different engines.
+compatibility between upstream releases. To run the archive smoke test without opening the app,
+keep the server running and pass its URL and the **path** of the public key (not the base64 value):
+
+```bash
+SHEPHERD_MANAGED_ENGINES=1 SHEPHERD_TEST_CATALOG="$url" SHEPHERD_TEST_PUBLIC_KEY="$key_path" \
+  python3 scripts/check.py ShepherdSessionsIntegrationTests ManagedCatalogSmokeTests --verbose
+```
+
+Verify `eachRuntimeCanRunAloneAcrossAnUpdate` ran rather than skipped. The test starts each
+installed runtime with a scratch home; it does not sign in or contact a model provider.
 
 ## Simulator renders
 
