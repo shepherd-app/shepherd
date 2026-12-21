@@ -30,6 +30,9 @@ struct ClaudeAccountTests {
         login)
             echo 'private-diagnostic https://claude.ai.example.invalid/oauth/authorize?bad=1' >&2
             echo 'Open https://claude.ai/oauth/authorize?state=fixture' >&2
+            # Fill more than a pipe buffer before accepting stdin. The host has to
+            # keep draining diagnostics while it forwards the client's code.
+            /usr/bin/yes private-diagnostic | /usr/bin/head -n 12000 >&2
             read -r answer
             test "$answer" = fixture-code
             touch "$CLAUDE_CONFIG_DIR/session"

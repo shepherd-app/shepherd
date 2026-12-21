@@ -107,13 +107,14 @@ public struct ClaudeAccount: Sendable {
         let process = try auth(name)
         let output = Pipe()
         if name == "status" { process.standardOutput = output }
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) { [weak process] in
             if let process { Self.stop(process) }
         }
         let data = name == "status" ? output.fileHandleForReading.readDataToEndOfFile() : Data()
-        process.waitUntilExit()
-        guard process.terminationReason == .exit else { throw Failure.unavailable }
+        guard exited.wait(timeout: .now() + 18) == .success, process.terminationReason == .exit else { throw Failure.unavailable }
         return (process.terminationStatus, data)
     }
 
@@ -155,6 +156,13 @@ public struct ClaudeAccount: Sendable {
         let writer = input.fileHandleForWriting
         guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw Failure.unavailable }
         try Task.checkCancellation()
+        // The callback can fire before the final pipe read. Install it before
+        // launch instead of waiting on a different executor's RunLoop after EOF.
+        let (exits, completion) = AsyncStream<Bool>.makeStream()
+        process.terminationHandler = { cli in
+            completion.yield(cli.terminationReason == .exit && cli.terminationStatus == 0)
+            completion.finish()
+        }
         try process.run()
         defer { try? writer.close(); Self.stop(process) }
         try await withTaskCancellationHandler {
@@ -164,20 +172,37 @@ public struct ClaudeAccount: Sendable {
                 }
             }
             defer { relay.cancel() }
-            var presented = false
-            for try await line in output.fileHandleForReading.bytes.lines {
-                try Task.checkCancellation()
-                if !presented, let url = Self.authorizationURL(line) {
-                    guard await open(url) else { throw CancellationError() }
-                    presented = true
-                }
+            // Drain the pipe independently of Swift concurrency. The CLI can wait
+            // for stdin while the client is still processing its login link.
+            let (links, challenges) = AsyncThrowingStream<URL, Error>.makeStream()
+            Thread.detachNewThread {
+                defer { challenges.finish() }
+                do {
+                    var buffer = Data()
+                    var presented = false
+                    while let bytes = try ClaudeToolRelay.chunk(output.fileHandleForReading) {
+                        if presented { continue }
+                        buffer.append(bytes)
+                        while let end = buffer.firstIndex(of: 10) {
+                            let line = String(decoding: buffer[..<end], as: UTF8.self)
+                            buffer.removeSubrange(...end)
+                            if let url = Self.authorizationURL(line) {
+                                challenges.yield(url)
+                                presented = true
+                                break
+                            }
+                        }
+                        if buffer.count > 65_536 { throw Failure.invalidResponse }
+                    }
+                } catch { challenges.finish(throwing: error) }
             }
-            let succeeded = await Task.detached {
-                process.waitUntilExit()
-                return process.terminationStatus == 0 && process.terminationReason == .exit
-            }.value
+            for try await url in links {
+                try Task.checkCancellation()
+                guard await open(url) else { throw CancellationError() }
+            }
+            let succeeded = await exits.first(where: { _ in true })
             try Task.checkCancellation()
-            guard succeeded, try subscriptionSignedIn() else { throw Failure.unavailable }
+            guard succeeded == true, try subscriptionSignedIn() else { throw Failure.unavailable }
             try ClaudeUsage.clear(home: root)
         } onCancel: { Self.stop(process) }
     }
