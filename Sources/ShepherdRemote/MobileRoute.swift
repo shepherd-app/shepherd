@@ -308,6 +308,7 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case agents
     /// How a host creates worktrees and handles them when the work is done (Git).
     case worktrees
+    case worktreeStorage
     /// Every app on every host: its run, with Run, Stop and Restart (`apps.v2`); one app opens `app`.
     case apps
     /// One app's run and output; `id` is `AppRowValue.id`.

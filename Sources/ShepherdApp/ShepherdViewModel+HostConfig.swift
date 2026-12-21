@@ -4,8 +4,11 @@ import ShepherdProtocol
 import ShepherdSessions
 
 extension HostStores {
-    func hostConfig(_ request: RemoteHostConfigRequest) async throws -> RemoteHostConfigResult {
+    func hostConfig(_ request: RemoteHostConfigRequest, server: SessionServer? = nil) async throws -> RemoteHostConfigResult {
         switch request {
+        case .worktreeStorage(let confirmation):
+            guard let server else { throw RemoteCreateAgentError("Storage is unavailable.") }
+            return .worktreeStorage(try await server.reviewStorage(confirmation: confirmation))
         case .mcpEntry(let name):
             mcp.reload()
             guard let entry = mcp.entry(name) else { throw RemoteCreateAgentError("No MCP server is named \(name).") }
