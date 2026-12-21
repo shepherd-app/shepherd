@@ -105,7 +105,8 @@ struct OnboardingView: View {
                 case .harnesses:
                     if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
-                    if model.signInHarness == "kestrel" { kestrelSignIn }
+                    if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
                     else { signIn }
                 case .space: space
                 case .fleet: fleet
@@ -246,7 +247,9 @@ struct OnboardingView: View {
 
     private func startThread() {
         guard let id = model.addedSpace else { return }
-        let prompt = model.prompt, harness = model.signInHarness
+        let prompt = model.prompt
+        // Let bundled Pi use its normal model defaults, not the first model in the catalog.
+        let harness = model.signInHarness == "pi" && vm.settings.harnessManager?.managesPi == false ? nil : model.signInHarness
         finish()
         vm.openNewThread(in: id)
         vm.newThread.startFromSetup(prompt, harness: harness, vm: vm)
@@ -300,7 +303,8 @@ struct OnboardingView: View {
     }
 
     private func harnesses(_ manager: HarnessManager) -> some View {
-        let lead = "Install one or both on this Mac. You can change this later in Settings."
+        let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
@@ -316,14 +320,16 @@ struct OnboardingView: View {
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                                Text(state.downloadDetail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                Text(manager.manages(row.id) ? state.detail(for: row.id) : "Built in").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             }
                             Spacer(minLength: SH.Space.m)
-                            if state.version != nil {
+                            if !manager.manages(row.id) {
+                                SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
+                            } else if state.version != nil {
                                 Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
                             } else if state.busy {
                                 SHBusyLabel("Preparing \(row.name)…")
-                            } else if state.available == nil {
+                            } else if !manager.canInstall(row.id) {
                                 Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Check for \(row.name) again")
                             } else {
@@ -351,14 +357,15 @@ struct OnboardingView: View {
         return !survey.missingSignIns(for: ["\(provider)/any"]).contains(provider)
     }
 
-    private var kestrelSignIn: some View {
-        VStack(spacing: 0) {
-            heading("Sign in to Kestrel", Text("You can also sign in later in Settings."))
+    private func harnessSignIn(_ engine: AgentEngine) -> some View {
+        let page: ClientHostConfig.Page = engine == .muse ? .muse : .kestrel
+        return VStack(spacing: 0) {
+            heading("Sign in to \(HarnessModelPicker.name(of: engine))", Text("You can also sign in later in Settings."))
             if let local = vm.localHost, let client = local.settingsClient {
                 let host = SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
                 let config = vm.harnessAccountConfig
                 VStack(spacing: SH.Space.xs) {
-                    if let rows = config.kestrel[host.id] {
+                    if let rows = engine == .muse ? config.muse[host.id] : config.kestrel[host.id] {
                         ForEach(rows.filter { $0.badge == "Subscription" }) { row in
                             OnboardingRow(title: row.name, detail: row.detail) {
                                 OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
@@ -366,11 +373,12 @@ struct OnboardingView: View {
                                 if row.isSignedIn {
                                     Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                                 } else {
-                                    Button("Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    Button(engine == .muse ? "Sign in with Meta" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                         .accessibilityLabel("Sign in to \(row.name)")
                                 }
                             }
                         }
+                        if engine == .muse { SettingsNote(text: MuseAccount(host: "this Mac").sharing) }
                         let keys = rows.filter { $0.badge == "API key" }
                         if !keys.isEmpty {
                             OnboardingRow(title: "Use an API key") {
@@ -383,12 +391,12 @@ struct OnboardingView: View {
                         }
                     } else if let problem = config.problems[host.id] {
                         SHInlineProblem(problem)
-                        Button("Retry") { Task { await config.refresh(.kestrel, on: host) } }
+                        Button("Retry") { Task { await config.refresh(page, on: host) } }
                     } else { SHBusyLabel("Loading accounts…") }
                 }
                 .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
-                .task(id: vm.harnessAccountsRevision) { await config.refresh(.kestrel, on: host) }
-                .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0) }
+                .task(id: vm.harnessAccountsRevision) { await config.refresh(page, on: host) }
+                .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0, engine: engine) }
             } else { SHBusyLabel("Connecting…") }
         }
     }

@@ -1272,6 +1272,34 @@ test("a helper launch keeps only the parent's thread marker, with a fresh attemp
   });
 });
 
+test("a Muse helper gets an isolated session, only its profile's permissions and no parent credentials or MCP", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-child-"));
+  try {
+    fs.writeFileSync(path.join(dir, "prompt.md"), "Find evidence.");
+    const setup = { command: "/fixture/Shepherd", binary: "/fixture/Helpers/muse", home: "/fixture/muse" };
+    const parentEnv = { PATH: "/usr/bin", SHEPHERD_MUSE_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock",
+      SHEPHERD_MUSE_MCP: "parent-only", META_API_KEY: "not-inherited", SHEPHERD_INSTRUCTIONS_DIR: dir };
+    const run = { model: "muse:meta/example", engine: "muse", tools: ["read", "grep", "find", "ls"], cwd: dir, dir, thinking: "high", seed: path.join(dir, "fork.json") };
+    const launch = (changes = {}) => mod.childLaunch({ run: { ...run, ...changes }, bridge: source, parentEnv });
+    const { command, args, env } = launch();
+    assert.equal(command, setup.command);
+    assert.deepEqual(args, ["--muse-rpc"]);
+    assert.equal(env.SHEPHERD_MUSE_BINARY, setup.binary);
+    assert.equal(env.SHEPHERD_MUSE_CHILD_DIR, dir);
+    assert.equal(env.SHEPHERD_MUSE_MODEL, "example");
+    assert.equal(env.SHEPHERD_MUSE_SEED, run.seed);
+    assert.equal(env.SHEPHERD_MUSE_READ_ONLY, "1");
+    assert.equal(env.SHEPHERD_SOCKET, undefined);
+    assert.equal(env.SHEPHERD_MUSE_MCP, undefined);
+    assert.equal(env.META_API_KEY, undefined);
+    assert.match(fs.readFileSync(env.SHEPHERD_MUSE_INSTRUCTIONS, "utf8"), /^Find evidence/);
+    assert.equal(launch({ tools: [...run.tools, "bash", "edit", "write"] }).env.SHEPHERD_MUSE_READ_ONLY, undefined);
+    assert.throws(() => launch({ tools: ["read"] }), /standard read-only or worker/);
+    assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
+    assert.throws(() => launch({ model: "muse:fixture/example" }), /muse:meta/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a helper on Kestrel starts Kestrel's child mode with the profile's tools, its instructions and the parent's messages", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kestrel-child-"));
   try {

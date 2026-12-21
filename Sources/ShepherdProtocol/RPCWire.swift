@@ -969,6 +969,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case sessionInfoChanged(name: String?)
     /// The engine's native skill-file watchers invalidated the cached catalog.
     case skillsChanged
+    case sessionStatsChanged
     case skillsWatchError(String)
     case turnStart
     case turnEnd(message: RPCMessage?, toolResults: [RPCMessage])
@@ -1042,6 +1043,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .agentSettled
         case "session_info_changed":
             self = .sessionInfoChanged(name: try c.decodeIfPresent(String.self, forKey: .name))
+        case "session_stats_changed":
+            self = .sessionStatsChanged
         case "skills_changed":
             self = .skillsChanged
         case "skills_watch_error":

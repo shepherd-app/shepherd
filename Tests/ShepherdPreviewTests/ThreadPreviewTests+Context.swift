@@ -30,6 +30,21 @@ extension ThreadPreviewTests {
         return value
     }
 
+    @Test func museContextPressure() async throws {
+        for pressure in ["normal", "blocked"] {
+            let context = NativeThreadContext(tokens: pressure == "normal" ? 42_000 : 194_000, window: 200_000,
+                pressure: pressure, supportsCompactInstructions: false, split: Self.contextSplit)
+            var snapshot = Self.withContext(ActivityThreads.idle, context)
+            snapshot.model = "muse:meta/muse-spark-1.3"
+            let fixture = ThreadFixture(snapshot)
+            defer { fixture.store.stop() }
+            try await Preview.render("thread-muse-context-\(pressure)", size: CGSize(width: 1180, height: 900),
+                                     ready: { fixture.store.ready && fixture.store.contextDetails != nil }) {
+                fixture.thread(contextDetailsOpen: true)
+            }
+        }
+    }
+
     /// ContextDetails: the Main thread with the ring's details open above it (the split, the
     /// three largest items, the footnote, Compact now…).
     func contextDetails() async throws {

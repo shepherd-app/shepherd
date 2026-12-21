@@ -23,6 +23,19 @@ struct HarnessModelPickerTests {
         #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
+    @Test func museAppearsOnlyWhenOfferedAndKeepsItsModelIdentity() {
+        #expect(!picker.tabs.contains(.harness(.muse)))
+        var remote = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
+        let empty = Picker(listing: remote.forNewThreads)
+        #expect(empty.rail().map(\.title) == ["Recent", "Muse Code"])
+        #expect(empty.rail().last?.signIn == true)
+        let id = "muse:meta/fixture"
+        remote.newThreadModels = [id]
+        let offered = Picker(listing: remote.forNewThreads)
+        #expect(offered.openingTab(current: id) == .harness(.muse))
+        #expect(offered.sections(tab: .harness(.muse), current: id).first?.rows.first?.id == id)
+    }
+
     @Test func itOpensOnTheCurrentModelsHarness() {
         #expect(picker.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.kestrel))
         #expect(picker.openingTab(current: "anthropic/claude-opus-5") == .harness(.pi))

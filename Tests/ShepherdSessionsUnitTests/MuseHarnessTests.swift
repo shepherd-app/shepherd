@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+@testable import ShepherdSessions
+
+@Suite("Muse Code harness")
+struct MuseHarnessTests {
+    @Test func directDownloadTrustBoundary() async throws {
+        let address = "https://lookaside.facebook.com/lookaside/muse/download/?fixture=1"
+        let release = try await MuseDistribution.resolve { url, _ in
+            if url.host == "api.meta.ai" {
+                return Data(#"{"version":"1.5.1-R11278.1","manifest_url":"\#(address)"}"#.utf8)
+            }
+            #expect(url.absoluteString == address)
+            let digest = String(repeating: "a", count: 64)
+            return Data(#"{"version":"1.5.1-R11278.1","checksum_algorithm":"sha256","artifacts":{"aarch64_macos":{"url":"\#(address)","size":537735168,"checksum":"\#(digest)"}}}"#.utf8)
+        }
+        #expect(release.0.version == "1.5.1-R11278.1")
+        #expect(release.0.bytes == 537735168)
+        for host in ["lookaside.facebook.com.example.org", "example.org@lookaside.facebook.com", "lookaside.facebook.com:8080"] {
+            let url = try #require(URL(string: "https://\(host)/lookaside/muse/download/"))
+            #expect(!MuseDistribution.validDownload(url))
+        }
+        #expect(!MuseDistribution.validVersion("../1.5.1-R11278.1"))
+    }
+
+    @Test func accountAndCatalogNeverInheritMeteredBilling() {
+        let env = MuseHarness.environment(home: URL(fileURLWithPath: "/fixture/muse"), inherited: [
+            "META_API_KEY": "shell", "MUSE_HOME": "/personal", "XDG_CONFIG_HOME": "/personal",
+            "HOME": "/fixture", "SHEPHERD_SOCKET": "unrelated", "ANTHROPIC_API_KEY": "unrelated"
+        ])
+        #expect(env["META_API_KEY"] == nil && env["ANTHROPIC_API_KEY"] == nil)
+        #expect(env["SHEPHERD_SOCKET"] == nil)
+        #expect(env["MUSE_HOME"] == "/fixture/muse")
+        #expect(env["XDG_CONFIG_HOME"] == "/fixture/muse/config")
+        #expect(env["MUSE_SHELL_DROP_META_API_KEY"] == "1")
+    }
+
+    @Test func modelListPreservesDefaultAndOfferedEfforts() {
+        let listing = MuseHarness.listing([
+            ["modelId": "fixture-large", "variants": ["none", "high"], "contextLimit": 128000],
+            ["modelId": "fixture-fast", "isDefault": true], ["modelId": "fixture-fast"],
+            ["modelId": "pi:other/model"]
+        ])
+        #expect(listing.models == ["meta/fixture-large", "meta/fixture-fast"])
+        #expect(listing.defaultModel == "meta/fixture-fast")
+        #expect(listing.thinkingLevels?["meta/fixture-large"] == ["off", "high"])
+        #expect(listing.contexts?["meta/fixture-large"] == "128K")
+        #expect(AgentEngine.parse("muse:meta/fixture-large").engine == .muse)
+    }
+
+    @Test func olderUsageMustNotReplaceNewerOrSurviveSignOut() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func record(_ time: Int, _ percent: Int) throws {
+            try MuseUsage.record(["observedAtMs": time, "tier": "fixture",
+                                  "window": ["usedPercent": percent, "resetsAtMs": 100000, "windowDurationMins": 300],
+                                  "weekly": ["usedPercent": 101, "resetsAtMs": 200000]], home: home)
+        }
+        try record(2000, 70)
+        try record(1000, 45)
+        var status = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn)
+        MuseUsage.apply(to: &status, home: home)
+        #expect(status.usageObservedAt == 2)
+        #expect(status.usage == [HostUsageWindow(name: "5-hour", usedPercent: 70, resetsAt: 100),
+                                 HostUsageWindow(name: "Week", usedPercent: 101, resetsAt: 200)])
+        MuseUsage.clear(home: home)
+        var next = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn)
+        MuseUsage.apply(to: &next, home: home)
+        #expect(next.usage == nil)
+    }
+}

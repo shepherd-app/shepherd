@@ -345,6 +345,8 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     /// Retain the old switch list's destination when restoring an existing scene.
     case harnesses
     case pi, kestrel
+    /// A picker targets its own Mac, not whichever Mac Settings would normally show.
+    case muse(host: UUID?)
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.

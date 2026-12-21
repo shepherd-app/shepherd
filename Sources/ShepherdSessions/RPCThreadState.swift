@@ -254,6 +254,8 @@ final class RPCThreadState {
     var compactionNotes: [CompactionNote] = []
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
+    var usesMuseContext = false
+    private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
     var settingsFor: (model: String?, value: PiCompactionSettings)?
@@ -893,6 +895,8 @@ final class RPCThreadState {
         lastEventAt = .now
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
+        case .sessionStatsChanged:
+            if usesMuseContext { refreshStats() }
         case .skillsChanged:
             skillsNeedRefresh = true
             skillRefreshFailures = 0
@@ -2596,7 +2600,8 @@ final class RPCThreadState {
             }
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
-            self.stats = Self.projectStats(data)
+            self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
             self.commit()
@@ -2608,9 +2613,9 @@ final class RPCThreadState {
     /// get_session_stats → stats. pi estimates the context from the thread's messages, so a
     /// session with none yet (a first turn before pi's first reply) reports 0: unknown, not a
     /// figure to show.
-    static func projectStats(_ data: JSONValue) -> NativeThreadStats {
+    static func projectStats(_ data: JSONValue, zeroIsKnown: Bool = false) -> NativeThreadStats {
         let usage = data["contextUsage"]
-        let tokens = usage?["tokens"]?.countValue.flatMap { $0 > 0 ? $0 : nil }
+        let tokens = usage?["tokens"]?.countValue.flatMap { zeroIsKnown || $0 > 0 ? $0 : nil }
         return NativeThreadStats(
             contextTokens: tokens,
             contextWindow: usage?["contextWindow"]?.countValue,
@@ -2819,6 +2824,7 @@ final class RPCThreadState {
         estimate = nil
         compactingRun = nil
         compactionNotes.removeAll()
+        if usesMuseContext { stats = nil; contextPressure = nil }
         context = nil
         retryDispatch = nil
         checkpointRecovery = nil

@@ -248,11 +248,12 @@ public struct SHContextDetailsModel: Equatable, Sendable {
     /// Show summary is offered (just compacted).
     public var showsSummary: Bool
     public var compactOffered: Bool
+    public var supportsCompactInstructions: Bool
 
     public init(variant: Variant, title: String, meta: String? = nil, total: String? = nil, ofWindow: String? = nil,
                 trailing: String? = nil, segments: [Segment] = [], mark: Double? = nil, markLabel: String? = nil, rows: [Row] = [],
                 free: String? = nil, items: [Item] = [], note: String? = nil, emphasis: String? = nil, footnote: String? = nil,
-                showsSummary: Bool = false, compactOffered: Bool = true) {
+                showsSummary: Bool = false, compactOffered: Bool = true, supportsCompactInstructions: Bool = true) {
         self.variant = variant
         self.title = title
         self.meta = meta
@@ -271,6 +272,7 @@ public struct SHContextDetailsModel: Equatable, Sendable {
         self.breakdown = nil
         self.showsSummary = showsSummary
         self.compactOffered = compactOffered
+        self.supportsCompactInstructions = supportsCompactInstructions
     }
 
     /// 340pt with the split or the almost-full field, 300pt otherwise.
@@ -532,13 +534,13 @@ public struct SHContextDetails: View {
         case .empty:
             Color.clear.frame(height: SHContextMetrics.side)
         case .almostFull:
-            keepField.padding(.top, 10)
+            if model.supportsCompactInstructions { keepField.padding(.top, 10) }
             compactButton(primary: true, title: "Compact now")
                 .padding(.top, 10).padding(.horizontal, SHContextMetrics.side).padding(.bottom, SHContextMetrics.side)
         case .simple, .split:
             Rectangle().fill(sh.lineSubtle).frame(height: 1).padding(.top, 10)
-            if composing {
-                keepField.padding(.top, SH.Space.l)
+            if composing || !model.supportsCompactInstructions {
+                if model.supportsCompactInstructions { keepField.padding(.top, SH.Space.l) }
                 compactButton(primary: true, title: "Compact now")
                     .padding(.top, 10).padding(.horizontal, SHContextMetrics.side).padding(.bottom, SHContextMetrics.side)
             } else {
@@ -586,7 +588,7 @@ public struct SHContextDetails: View {
 
     func compact() {
         guard model.compactOffered, actions.compactEnabled else { return }
-        actions.compact(keep.trimmingCharacters(in: .whitespacesAndNewlines))
+        actions.compact(model.supportsCompactInstructions ? keep.trimmingCharacters(in: .whitespacesAndNewlines) : "")
         keep = ""
         composing = false
     }

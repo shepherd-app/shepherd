@@ -103,7 +103,7 @@ extension SHContextDetailsModel {
             items: details.largest.map(item),
             note: details.note?.replacingOccurrences(of: "The agent will compact on its own", with: "The agent compacts on its own"),
             emphasis: details.emphasis, footnote: details.footnote, showsSummary: details.summaryEntryID != nil,
-            compactOffered: details.compactOffered)
+            compactOffered: details.compactOffered, supportsCompactInstructions: details.supportsCompactInstructions)
         breakdown = details.breakdown.map { Breakdown(rows: $0.rows.map(row), free: $0.free, items: $0.largest.map(item), footnote: $0.footnote) }
     }
 }

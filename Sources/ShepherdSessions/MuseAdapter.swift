@@ -1,0 +1,195 @@
+import Foundation
+import Darwin
+
+/// Stdio boundary for `Shepherd --muse-rpc`. Only this process speaks both protocols.
+/// MSP v1: meta-models/muse-code-sdk/schema/msp/stable/msp.schema.json.
+public enum MuseAdapter {
+    static func run(environment: [String: String]) throws {
+        let process = Process(), input = Pipe(), output = Pipe()
+        do {
+            let configuration = try MuseConfiguration(environment: environment)
+            defer { if let config = configuration.skillConfig { try? FileManager.default.removeItem(at: config) } }
+            process.executableURL = URL(fileURLWithPath: configuration.binary)
+            process.arguments = configuration.arguments
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.environment = configuration.childEnvironment(environment)
+            let bridge = try MuseBridge(configuration: configuration,
+                                        host: { try write($0, to: .standardOutput) },
+                                        server: { try write($0, to: input.fileHandleForWriting) })
+            try process.run()
+            defer {
+                try? input.fileHandleForWriting.close()
+                if process.isRunning { process.terminate() }
+            }
+            signal(SIGPIPE, SIG_IGN)
+            try bridge.initialize()
+            try pump(bridge, output: output.fileHandleForReading, parent: process.processIdentifier)
+        } catch {
+            // Never print a frame, environment, or child diagnostics (MCP headers can contain secrets).
+            let message = (error as? MuseFailure)?.message ?? "Could not communicate with Muse Code."
+            throw MuseFailure(message)
+        }
+    }
+
+    static func write(_ frame: MuseFrame, to file: FileHandle) throws {
+        var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
+        data.append(10)
+        try file.write(contentsOf: data)
+    }
+
+    /// Own the translator on one thread, including while a prompt waits for human input.
+    private static func pump(_ bridge: MuseBridge, output: FileHandle, parent: pid_t) throws {
+        // Deliver changes on the same poll loop as MSP events, never interleave stdout writes.
+        let changes = Pipe()
+        let queue = DispatchQueue(label: "shepherd.muse.skills")
+        let watcher = FleetWatcher(queue: queue) { try? changes.fileHandleForWriting.write(contentsOf: Data([1])) }
+        let roots = bridge.configuration.skillRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
+        queue.sync { watcher.watch(trees: roots) }
+        defer { queue.sync { watcher.stop() } }
+        var buffers = [Data(), Data(), Data()]
+        var bytes = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let channel = bridge.channel
+            var fds = [STDIN_FILENO, output.fileDescriptor]
+            if let channel { fds.append(channel.descriptor) }
+            let skillsIndex = fds.count
+            fds.append(changes.fileHandleForReading.fileDescriptor)
+            var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            let count = poll(&descriptors, nfds_t(fds.count), -1)
+            if count == -1 && errno == EINTR { continue }
+            guard count > 0 else { throw MuseFailure("Muse Code disconnected.") }
+            for i in descriptors.indices where descriptors[i].revents != 0 {
+                if i == skillsIndex {
+                    if read(descriptors[i].fd, &bytes, bytes.count) > 0 { try bridge.host(["type": "skills_changed"]) }
+                    continue
+                }
+                if i == 2 {
+                    guard let channel, channel === bridge.channel else { continue }
+                    if channel.acceptIfListening(parent: parent) { buffers[i] = Data(); continue }
+                }
+                let n = read(descriptors[i].fd, &bytes, bytes.count)
+                if n == -1 && errno == EINTR { continue }
+                if i == 2, n <= 0 {
+                    channel?.disconnect()
+                    try bridge.relay.cancelAll()
+                    continue
+                }
+                guard n > 0 else {
+                    if i == 0 { return }
+                    throw MuseFailure("Muse Code disconnected. Retry to resume the session.")
+                }
+                let offset = buffers[i].endIndex
+                buffers[i].append(contentsOf: bytes.prefix(n))
+                var start = buffers[i].startIndex, scan = offset
+                while let newline = buffers[i][scan...].firstIndex(of: 10) {
+                    let line = buffers[i][start..<newline]
+                    start = newline + 1
+                    scan = start
+                    guard !line.isEmpty else { continue }
+                    guard let frame = try JSONSerialization.jsonObject(with: line) as? MuseFrame else {
+                        throw MuseFailure("Invalid Muse Code response.")
+                    }
+                    switch i {
+                    case 0: try bridge.receiveHost(frame)
+                    case 1: try bridge.receiveServer(frame)
+                    default: try channel?.receive(frame, relay: bridge.relay)
+                    }
+                }
+                buffers[i].removeFirst(start - buffers[i].startIndex)
+                guard buffers[i].count <= 64 * 1024 * 1024 else { throw MuseFailure("Muse Code response too large.") }
+            }
+        }
+    }
+}
+
+typealias MuseFrame = [String: Any]
+
+struct MuseFailure: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+struct MuseConfiguration {
+    let binary: String
+    let arguments: [String]
+    let home: URL
+    let historyHome: URL
+    let hostTools: Bool
+    let session: String
+    let model: String
+    let thinking: String?
+    let seed: URL?
+    let config: MuseFrame
+    let cwd: String
+    let subscription: Bool
+    let verifySubscription: Bool
+    let skillRoots: [URL]
+    let skillConfig: URL?
+
+    init(environment: [String: String], cwd: String = FileManager.default.currentDirectoryPath) throws {
+        guard let binary = environment["SHEPHERD_MUSE_BINARY"], binary.hasPrefix("/"),
+              let home = environment["SHEPHERD_MUSE_HOME"], home.hasPrefix("/"),
+              let session = environment["SHEPHERD_MUSE_SESSION"], !session.isEmpty,
+              session.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+              let model = environment["SHEPHERD_MUSE_MODEL"], !model.isEmpty else {
+            throw MuseFailure("Incomplete Muse Code launch configuration.")
+        }
+        self.binary = binary
+        let readOnly = environment["SHEPHERD_MUSE_READ_ONLY"] == "1"
+        arguments = readOnly ? ["serve", "--disable-shell", "--disable-write"] : ["serve"]
+        self.home = URL(fileURLWithPath: home, isDirectory: true)
+        historyHome = environment["SHEPHERD_MUSE_CHILD_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? self.home
+        hostTools = !readOnly && environment[KestrelLaunch.hostToolsKey] == "1" && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
+        self.session = session
+        self.model = model
+        self.cwd = cwd
+        subscription = environment["META_API_KEY"]?.isEmpty != false
+        verifySubscription = subscription && environment["SHEPHERD_MUSE_REQUIRE_LOGIN"] == "1"
+        thinking = environment["SHEPHERD_MUSE_THINKING"]
+        seed = environment["SHEPHERD_MUSE_SEED"].map { URL(fileURLWithPath: $0) }
+        var config: MuseFrame = [:]
+        if let path = environment["SHEPHERD_MUSE_INSTRUCTIONS"] {
+            config["developerPrompt"] = try String(contentsOfFile: path, encoding: .utf8)
+        }
+        if !readOnly, environment["SHEPHERD_MUSE_CHILD_DIR"] == nil, let json = environment["SHEPHERD_MUSE_MCP"] {
+            let value = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            var servers = [String: MuseFrame]()
+            if let named = value as? [String: MuseFrame] {
+                servers = named
+            } else if let list = value as? [MuseFrame] {
+                for var server in list {
+                    guard let name = server.removeValue(forKey: "name") as? String, !name.isEmpty, servers[name] == nil else {
+                        throw MuseFailure("Invalid Muse Code MCP server name.")
+                    }
+                    servers[name] = server
+                }
+            } else { throw MuseFailure("Invalid Muse Code MCP configuration.") }
+            if !servers.isEmpty { config["mcpServers"] = servers }
+        }
+        if let raw = environment["SHEPHERD_MUSE_SKILLS"], environment["SHEPHERD_MUSE_CHILD_DIR"] == nil {
+            skillRoots = try JSONDecoder().decode([String].self, from: Data(raw.utf8)).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        } else { skillRoots = [] }
+        skillConfig = skillRoots.isEmpty ? nil : self.home.appendingPathComponent("skill-sessions/\(UUID())", isDirectory: true)
+        let automatic = MuseSkills(skillRoots).automatic
+        if !automatic.isEmpty {
+            config["developerPrompt"] = [config["developerPrompt"] as? String,
+                "For matching tasks, read these Shepherd SKILL.md files instead of similarly named built-in skills:\n" + automatic]
+                .compactMap { $0 }.joined(separator: "\n\n")
+        }
+        self.config = config
+    }
+
+    func childEnvironment(_ environment: [String: String]) -> [String: String] {
+        let allowed = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "META_API_KEY",
+                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+        var result = environment.filter { allowed.contains($0.key) }
+        // Muse keys subscription login to XDG_CONFIG_HOME. Its documented secondary
+        // skill root can point at a private directory without redirecting that login.
+        if let skillConfig { result["CODEX_HOME"] = skillConfig.path }
+        result["MUSE_HOME"] = home.path
+        result["MUSE_SHELL_DROP_META_API_KEY"] = "1"
+        return result
+    }
+}

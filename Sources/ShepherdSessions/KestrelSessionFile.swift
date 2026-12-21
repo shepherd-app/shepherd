@@ -62,8 +62,14 @@ public enum KestrelSessionFile {
     /// and thinking level its record keeps (Kestrel's session keeps none Shepherd reads). Nil when there is no transcript.
     static func preview(sessionID: String, cwd: String, home: URL, model: String?, thinking: String?,
                         originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home),
-              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        preview(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID,
+                model: model, thinking: thinking, originStore: originStore, window: window, maxWindow: maxWindow)
+    }
+
+    // Both Kestrel and Muse keep newline-delimited RPC messages, separate from native session state.
+    static func preview(transcript: URL?, sessionID: String, model: String?, thinking: String?,
+                        originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
+        guard let url = transcript, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return nil }
         var window = min(Int(size), window)
@@ -126,9 +132,13 @@ public enum KestrelSessionFile {
     /// A page of the transcript for a client's Copy Transcript (`NativeThreadRequest.transcriptSnapshot`), as
     /// `PiSessionFile.transcriptSnapshot` pages a pi thread's.
     static func transcriptSnapshot(sessionID: String, cwd: String, home: URL, beforeEntryID: String?) -> NativeThreadResult {
+        transcriptSnapshot(transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), sessionID: sessionID, beforeEntryID: beforeEntryID)
+    }
+
+    static func transcriptSnapshot(transcript: URL?, sessionID: String, beforeEntryID: String?) -> NativeThreadResult {
         var snapshot = PiSessionPreview.empty(sessionID: sessionID, model: nil, thinking: nil)
         snapshot.supportedActions = []
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home) else {
+        guard let url = transcript else {
             return beforeEntryID == nil ? .snapshot(value: snapshot)
                 : .failure(code: "stale_cursor", message: "The saved transcript changed. Try copying it again.")
         }
