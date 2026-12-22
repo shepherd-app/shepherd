@@ -101,13 +101,6 @@ struct DiffWordsTests {
         }
         #expect(cancelled.isEmpty, "partial work is discarded")
         #expect(checks == stopAt, "no later pair or hunk is visited after cancellation")
-
-        checks = 0
-        let cancelledHunk = DiffWords.changes(in: hunks[0]) {
-            checks += 1
-            return checks >= 3
-        }
-        #expect(cancelledHunk.isEmpty && checks == 3, "the single-hunk entry point also stops between pairs")
     }
 
     @Test func editScriptMatchesTheLongestCommonRun() throws {

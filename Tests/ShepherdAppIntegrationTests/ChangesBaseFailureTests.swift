@@ -13,17 +13,8 @@ import Testing
 @MainActor
 struct ChangesBaseFailureTests {
     @Test func aFailedBranchListShowsTheHostsMessageAndAskingAgainReplacesIt() async throws {
-        let app = try AppHarness()
+        let (app, vm, _, session, replies) = try await openedReview()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        let replies = BranchReplies()
-        var engine = ChangesEngine.fixed([])
-        engine.branches = { try await replies.next() }
-        vm.changesEngineOverride = { _, _ in engine }
-        vm.openReview(agentID: agent.agent.id, path: nil)
-        let session = try #require(vm.reviewSessions.values.first)
 
         vm.loadChangesBranches(session)
         try await replies.waitForRequests(1)
@@ -45,17 +36,8 @@ struct ChangesBaseFailureTests {
     /// Closing and reopening the menu while it loads asks again; only the newest request's reply counts.
     @Test(arguments: [Overlap.oldFailsAfterNewSucceeds, .oldFailsBeforeNewSucceeds, .oldSucceedsAfterNewFails])
     func onlyTheNewestBranchRequestsReplyCounts(_ overlap: Overlap) async throws {
-        let app = try AppHarness()
+        let (app, vm, _, session, replies) = try await openedReview()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        let replies = BranchReplies()
-        var engine = ChangesEngine.fixed([])
-        engine.branches = { try await replies.next() }
-        vm.changesEngineOverride = { _, _ in engine }
-        vm.openReview(agentID: agent.agent.id, path: nil)
-        let session = try #require(vm.reviewSessions.values.first)
         let refusal = RemoteHostClientError.rejected(code: ChangesError.unavailable, message: "Couldn’t read the branches.")
         let list = ChangesBranches(defaultBase: "main", branches: [])
 
@@ -88,22 +70,13 @@ struct ChangesBaseFailureTests {
     /// from before it changes neither the old state nor the new one.
     @Test(arguments: [false, true])
     func aReplyAfterTheReviewIsRetargetedChangesNothing(succeeds: Bool) async throws {
-        let app = try AppHarness()
+        let (app, vm, agentID, session, replies) = try await openedReview()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        let replies = BranchReplies()
-        var engine = ChangesEngine.fixed([])
-        engine.branches = { try await replies.next() }
-        vm.changesEngineOverride = { _, _ in engine }
-        vm.openReview(agentID: agent.agent.id, path: nil)
-        let session = try #require(vm.reviewSessions.values.first)
         let oldCwd = session.cwd
 
         vm.loadChangesBranches(session)
         try await replies.waitForRequests(1)
-        vm.beginReview(agentID: agent.agent.id, cwd: app.dir.appendingPathComponent("other").path, reference: nil)
+        vm.beginReview(agentID: agentID, cwd: app.dir.appendingPathComponent("other").path, reference: nil)
         #expect(vm.reviewSessions.values.first === session && session.cwd != oldCwd, "the review moved")
         #expect(session.branches == nil && session.branchesError == nil)
 
@@ -113,6 +86,26 @@ struct ChangesBaseFailureTests {
             try await replies.fail(request: 0, RemoteHostClientError.rejected(code: ChangesError.unavailable, message: "Couldn’t read the branches."))
         }
         #expect(session.branches == nil && session.branchesError == nil && vm.actionError == nil)
+    }
+
+    /// A harness with a review open whose branch list requests the test answers; the caller stops it.
+    private func openedReview() async throws -> (AppHarness, ShepherdViewModel, AgentID, ReviewSession, BranchReplies) {
+        let app = try AppHarness()
+        do {
+            let space = Fixture.space(path: app.dir.path)
+            let agent = Fixture.agent(in: space)
+            let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+            let replies = BranchReplies()
+            var engine = ChangesEngine.fixed([])
+            engine.branches = { try await replies.next() }
+            vm.changesEngineOverride = { _, _ in engine }
+            vm.openReview(agentID: agent.agent.id, path: nil)
+            let session = try #require(vm.reviewSessions.values.first)
+            return (app, vm, agent.agent.id, session, replies)
+        } catch {
+            app.stop()
+            throw error
+        }
     }
 
     enum Overlap: CaseIterable, CustomTestStringConvertible {
