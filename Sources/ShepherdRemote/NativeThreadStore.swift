@@ -703,6 +703,7 @@ public final class NativeThreadStore {
     private struct PresentationKey: Equatable {
         var messages: [NativeThreadMessage]
         var live: Bool
+        var continuesGoal: Bool
         var cards: NativeCardLayout
         var errors: NativeTurnErrorContext
     }
@@ -944,10 +945,13 @@ public final class NativeThreadStore {
                 total + 256 + turn.files.reduce(0) { $0 + 128 + $1.path.utf8.count }
             }
         }
-        if derivedRunning != running || derivedRetry != snapshot?.retry {
+        let goal = snapshot?.goal.flatMap { $0.isValid ? $0 : nil }
+        let activeGoal = goal?.isActive == true
+        if derivedRunning != running || activeGoal != (self.goal?.isActive == true) || derivedRetry != snapshot?.retry {
             changed = min(changed, projection.lastTurnStart)
         }
         derivedRunning = running
+        if goal != self.goal { self.goal = goal }
         derivedRetry = snapshot?.retry
         derivedChanges = snapshot?.turnChanges
         derivedHost = hostName
@@ -972,11 +976,12 @@ public final class NativeThreadStore {
         let tray = trayRuns.map(NativeSubagentTray.init)
         if tray != self.tray { self.tray = tray }
 
-        // The streaming reply is the last one, with only queued follow-ups below it.
-        let lastReply = turns.lastIndex { !$0.isUser }
-        let liveReply = running ? lastReply.flatMap { index in
+        // A rest ends the run, not the goal. Keep the same reply open through the gap
+        // between clearing the wake time and starting the next run. Queued sends can trail it.
+        let currentReply = turns.lastIndex(where: { !$0.isUser }).flatMap { index in
             turns[(index + 1)...].allSatisfy { $0.messages.allSatisfy { $0.status == "queued" || $0.status == NativeThreadMessage.sendingStatus } } ? index : nil
-        } : nil
+        }
+        let liveReply = running ? currentReply : nil
         var rows: [NativeThreadRow] = []
         rows.reserveCapacity(turns.count - rowStart)
         var costs: [Int] = []
@@ -1008,8 +1013,9 @@ public final class NativeThreadStore {
             let isLive = index == liveReply
             let opener = index > 0 && turns[index - 1].isUser ? turns[index - 1] : nil
             let errors = NativeTurnErrorContext(host: hostName, retry: isLive ? snapshot?.retry : nil)
-            let key = PresentationKey(messages: turn.messages, live: isLive, cards: NativeCardLayout(placements[turn.id]), errors: errors)
-            let presentation: NativeTurnPresentation
+            let key = PresentationKey(messages: turn.messages, live: isLive, continuesGoal: activeGoal && index == currentReply,
+                                      cards: NativeCardLayout(placements[turn.id]), errors: errors)
+            var presentation: NativeTurnPresentation
             let presentationCost: Int
             let presentationHeight: Int
             if let cached = presentationCache[turn.id], cached.key == key {
@@ -1030,6 +1036,7 @@ public final class NativeThreadStore {
                 })
                 for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { invalidateParse(key) }
                 proseKeysByTurn[turn.id] = used
+                presentation.continuesGoal = key.continuesGoal
                 presentationCost = NativeMountedCost.presentation(presentation)
                 presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
                 rowCostComputations += 1
@@ -1312,8 +1319,6 @@ public final class NativeThreadStore {
         if dialogsSupported != self.dialogsSupported { self.dialogsSupported = dialogsSupported }
         let originsProblem = value?.originsProblem
         if originsProblem != self.originsProblem { self.originsProblem = originsProblem }
-        let goal = value?.goal.flatMap { $0.isValid ? $0 : nil }
-        if goal != self.goal { self.goal = goal }
         let widgets = (value?.widgets ?? []).filter { $0.kind != .unknown }
         if widgets != self.widgets { self.widgets = widgets }
         let commands = value?.commands ?? []
