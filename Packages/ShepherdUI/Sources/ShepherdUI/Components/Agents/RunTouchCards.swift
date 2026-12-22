@@ -86,7 +86,7 @@ public struct SHRunCardValue: Identifiable, Equatable, Sendable {
     }
 }
 
-/// One run as a card (MobileSubagents board): the branch glyph, name, tags and state;
+/// One run as a card (MobileSubagents board): the name, tags and state;
 /// then per state its step, context bar, tokens and last call; the question it put to its parent;
 /// what it did and its diff; or why it failed, with Re-run. Tapping the card opens the run.
 public struct SHRunCard: View, Equatable {

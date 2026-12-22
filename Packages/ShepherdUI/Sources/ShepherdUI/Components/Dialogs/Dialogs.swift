@@ -135,8 +135,8 @@ public struct SHSheetRow<Control: View>: View {
 /// the label, and a trailing detail. A row can carry its remedy underneath.
 ///
 /// The glyph, the label's color and the detail fade as the state moves on, and the glyph pops
-/// once when a step passes. A remedy that comes and goes discloses; animate the
-/// list around it (`shAnimation(.disclosure, value:)`) so the rows below make room in step.
+/// once when a step passes. When rows come and go, animate the
+/// list around them (`shAnimation(.disclosure, value:)`) so the rows below make room in step.
 public struct SHChecklistRow<Remedy: View>: View {
     let title: String
     let state: AgentState
