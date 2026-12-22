@@ -288,34 +288,6 @@ struct FleetLimitStripView: View {
     }
 }
 
-/// A 20pt pill: a dot and a word on a tint.
-struct FleetPill: View {
-    let label: String
-    let dot: Color
-    let foreground: Color
-    let fill: Color
-
-    init(text label: String, dot: Color, text foreground: Color, fill: Color) {
-        self.label = label
-        self.dot = dot
-        self.foreground = foreground
-        self.fill = fill
-    }
-
-    var body: some View {
-        HStack(spacing: SH.Space.s) {
-            Circle().fill(dot).frame(width: AppLayout.fleetDotSize, height: AppLayout.fleetDotSize)
-            Text(label).font(.sh(.caption, weight: .medium)).foregroundStyle(foreground).lineLimit(1)
-        }
-        .padding(.horizontal, SH.Space.s)
-        .frame(height: AppLayout.fleetPillHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-    }
-}
-
 extension View {
     /// Fleet's card (FleetPage, the dispatch, move, check and invite views): raised, a strong hairline, radius 14, on the lift.
     /// One style, so every Fleet card is drawn alike.

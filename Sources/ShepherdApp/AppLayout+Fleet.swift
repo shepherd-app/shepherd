@@ -57,8 +57,6 @@ extension AppLayout {
     /// Room's gauge is 6pt tall, the CPU and memory gauges 4pt.
     static let fleetRoomBarHeight: CGFloat = 6
     static let fleetMetricBarHeight: CGFloat = 4
-    /// The card's status pill.
-    static let fleetPillHeight: CGFloat = 20
     /// The sending card's progress bar.
     static let fleetSendBarHeight: CGFloat = 6
     /// Ignored files · Per space…: the list of paths a space keeps home or sends.
