@@ -245,14 +245,9 @@ public enum DesignReferenceReading {
     public static func pieceSource(_ source: String, element: DesignElementID?) -> String {
         guard let element, let template = DesignTemplate(board: source), let found = template.element(for: element) else { return source }
         let bytes = Array(source.utf8)
-        var inside: Set<Int> = [found.tid]
-        var tags: [String] = []
-        for candidate in template.elements where candidate.tid >= found.tid {
-            guard candidate.tid == found.tid || candidate.parent.map(inside.contains) == true else { continue }
-            inside.insert(candidate.tid)
-            if let range = candidate.tagRange, range.upperBound <= bytes.count {
-                tags.append(String(decoding: bytes[range], as: UTF8.self))
-            }
+        let tags = template.subtree(of: found.tid).compactMap { candidate -> String? in
+            guard let range = candidate.tagRange, range.upperBound <= bytes.count else { return nil }
+            return String(decoding: bytes[range], as: UTF8.self)
         }
         return tags.joined(separator: "\n")
     }

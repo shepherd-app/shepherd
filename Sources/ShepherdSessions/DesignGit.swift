@@ -661,14 +661,7 @@ enum DesignGit {
         // The design must still be what the merge started from: anything written since (a
         // Tweak, a comment, a turn) would be lost when the design takes the merge.
         guard try changes(git).isEmpty else { throw DesignGitError.changedDuringMerge }
-        let index = folder.appendingPathComponent(".git-merge.index")
-        defer { try? FileManager.default.removeItem(at: index) }
-        let environment = ["GIT_INDEX_FILE": index.path]
-        let copyGit = ["--git-dir=" + git.gitDirectory.path, "--work-tree=" + copy.path, "-c", "core.excludesFile=/dev/null"]
-        try DesignGitRunner.run(copyGit + ["read-tree", "--empty"], in: folder, environment: environment)
-        try DesignGitRunner.run(copyGit + ["add", "-A", "--", "."], in: folder, environment: environment)
-        let tree = try String(decoding: DesignGitRunner.run(copyGit + ["write-tree"], in: folder, environment: environment), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tree = try mergeCopyTree(folder)
         // What was reviewed is what is committed: the copy's tree when the merge became ready.
         if let reviewed = merge.reviewedTree, reviewed != tree {
             throw DesignGitError.git("The merge changed after you reviewed it. Review it again.")

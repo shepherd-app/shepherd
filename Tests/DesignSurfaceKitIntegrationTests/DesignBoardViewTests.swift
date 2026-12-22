@@ -251,8 +251,8 @@ struct DesignBoardViewTests {
         #expect(scale >= 1)
         #expect(image.width == 400 * scale && image.height == 300 * scale)
         // The board's own background, near its bottom right corner.
-        let pixel = try #require(Self.pixel(of: image, x: 395 * scale, y: 295 * scale))
-        #expect(abs(pixel.red - 10) <= 3 && abs(pixel.green - 20) <= 3 && abs(pixel.blue - 30) <= 3, "\(pixel)")
+        let color = pixel(image, 395 * scale, 295 * scale)
+        #expect(near(color, (10, 20, 30), tolerance: 3), "\(color)")
     }
 
     /// At the canvas's zoom the view is smaller, but the page lays out at the board's size and a
@@ -268,8 +268,8 @@ struct DesignBoardViewTests {
         let scale = image.width / 400
         #expect(scale >= 1)
         #expect(image.width == 400 * scale && image.height == 300 * scale)
-        let pixel = try #require(Self.pixel(of: image, x: 395 * scale, y: 295 * scale))
-        #expect(abs(pixel.red - 10) <= 3 && abs(pixel.green - 20) <= 3 && abs(pixel.blue - 30) <= 3, "\(pixel)")
+        let color = pixel(image, 395 * scale, 295 * scale)
+        #expect(near(color, (10, 20, 30), tolerance: 3), "\(color)")
         let small = try await view.snapshot(width: 100)
         #expect(small.width == 100 * scale && small.height == 75 * scale)
     }
@@ -350,21 +350,5 @@ struct DesignBoardViewTests {
         let view = try harness.view("Throws.dc.html", size: CGSize(width: 200, height: 100))
         try await view.load()
         #expect(harness.problems.contains { $0.phase == "render" && $0.message.contains("no values today") })
-    }
-
-    // MARK: Helpers
-
-    struct Pixel: CustomStringConvertible {
-        var red: Int, green: Int, blue: Int
-        var description: String { "rgb(\(red), \(green), \(blue))" }
-    }
-
-    static func pixel(of image: CGImage, x: Int, y: Int) -> Pixel? {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
-        return Pixel(red: Int(bytes[0]), green: Int(bytes[1]), blue: Int(bytes[2]))
     }
 }

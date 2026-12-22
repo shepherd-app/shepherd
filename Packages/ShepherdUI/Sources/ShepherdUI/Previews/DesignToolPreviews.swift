@@ -146,7 +146,6 @@ private let previewBoards = [
             }
             HStack(spacing: SH.Space.xl) {
                 SHDesignSystemCard(name: "acme-web", source: "dashboard-web · tokens.css", count: "3 designs", colors: [accent, surface])
-                SHDesignSystemBuildTile()
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: 600)
@@ -264,8 +263,7 @@ private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, vari
     @Previewable @State var tool = SHCanvasTool.select
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
-            SHBoardActions(actions: previewActions)
-            SHBoardActions(size: .compact, actions: SHBoardActions.Actions(comment: {}, tweak: {}, variations: {}, duplicate: {}))
+            SHBoardActions(actions: SHBoardActions.Actions(comment: {}, tweak: {}, variations: {}, duplicate: {}))
             SHDesignCanvas(boards: previewBoards, viewport: $viewport, tool: $tool,
                            notes: [SHCanvasNote(id: "t1", kind: .title, origin: CGPoint(x: 0, y: -300), width: 2600, text: "Checkout"),
                                    SHCanvasNote(id: "s1", kind: .sticky, origin: CGPoint(x: 1360, y: 1000), text: "Keep the phone's total above the fold.")],
@@ -358,12 +356,6 @@ private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, vari
                 Text("A · phone").font(.shSans(SHPhoneDesignMetrics.boardTitleSize, .semibold))
                 SHBoardDots(count: 4, current: 3)
             }
-            SHPhoneCommentCard(number: 2, target: "Steps list", meta: "You · now",
-                               text: "Make the bars thicker on phones. Hard to read at a glance.",
-                               status: "Design agent is updating A · phone")
-            SHPhoneCommentCard(number: 1, target: "Cart viewed", meta: "You · 5m", text: "Round the bar ends.",
-                               answer: SHCommentEntry(id: "r1", author: "Design agent", age: "1m",
-                                                      text: "Done on A and A · phone."))
             SHBoardToolbar(tools: [
                 .init(id: "comment", title: "Comment", symbol: "text.bubble"),
                 .init(id: "ask", title: "Ask the agent", symbol: "sparkle"),

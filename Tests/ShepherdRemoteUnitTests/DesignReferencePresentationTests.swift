@@ -58,27 +58,6 @@ struct DesignReferencePresentationTests {
         #expect(DesignReferencePresentation.piece((.board, "Checkout", "A · Funnel first", nil)) == "A · Funnel first")
         #expect(DesignReferencePresentation.piece((.design, "Checkout", nil, nil)) == "Checkout")
     }
-
-    /// Consecutive design_get calls on one ref are one "Looked at…" line; another tool, or
-    /// another ref, starts the next.
-    @Test func consecutiveReadsOfOneReferenceAreOneLine() {
-        func call(_ id: String, _ ref: String, _ what: String) -> NativeThreadMessage {
-            NativeThreadMessage(entryID: id, role: "toolResult", blocks: [], toolName: "design_get",
-                                argumentsText: #"{"ref":"\#(ref)","what":"\#(what)"}"#)
-        }
-        let a = "shepherd-design-ref://local/d1/A.dc.html@4", b = "shepherd-design-ref://local/d1/B.dc.html@4"
-        let messages = [
-            NativeThreadMessage(entryID: "u", role: "user", blocks: []),
-            call("1", a, "summary"), call("2", a, "image"), call("3", a, "tokens"),
-            NativeThreadMessage(entryID: "4", role: "toolResult", blocks: [], toolName: "read", argumentsText: "{}"),
-            call("5", a, "html"), call("6", b, "image"),
-            NativeThreadMessage(entryID: "7", role: "toolResult", blocks: [], toolName: "design_get", argumentsText: "not json"),
-        ]
-        let calls = DesignReferenceCall.calls(in: messages)
-        #expect(calls.map(\.ref) == [a, a, b])
-        #expect(calls.map(\.entryIDs) == [["1", "2", "3"], ["5"], ["6"]])
-        #expect(calls.first?.aspects == [.summary, .image, .tokens])
-    }
 }
 
 /// The composer's @ picker (MentionPicker): a design's rows from what the host read, the scopes

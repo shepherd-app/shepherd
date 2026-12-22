@@ -13,18 +13,11 @@ struct DesignToolsSocketTests {
     typealias T = DesignToolsStoreTests
 
     private func workspace(_ h: ScratchServer) async throws -> (design: DesignID, drawer: AgentID, stranger: AgentID) {
-        let space = Fixture.space()
-        let designID = DesignID()
-        var drawer = Fixture.agent(in: space, name: "Checkout funnel")
-        drawer.agent.designID = designID
-        var stranger = Fixture.agent(in: space, name: "another design agent")
-        stranger.agent.designID = DesignID()
-        try await h.seed(Fixture.workspace([drawer, stranger], space: space))
-        _ = try await h.server.createDesign(Design(id: designID, name: "Checkout funnel", agentID: drawer.agent.id, createdAt: 1_000))
-        _ = try await h.server.writeDesignBoards(designID, sources: [T.a: T.chips(), T.b: T.chips()])
+        let made = try await h.drawnDesign()
+        _ = try await h.server.writeDesignBoards(made.design, sources: [T.a: T.chips(), T.b: T.chips()])
         await drainMainQueue()
         h.broadcasts.withValue { $0.removeAll() }
-        return (designID, drawer.agent.id, stranger.agent.id)
+        return made
     }
 
     @Test func anAgentEditsManyBoardsAndSearchesAndSavesACheckpointOverTheSocket() async throws {

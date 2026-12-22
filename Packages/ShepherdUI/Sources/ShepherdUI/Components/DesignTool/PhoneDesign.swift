@@ -45,16 +45,9 @@ public enum SHPhoneDesignMetrics {
     public static let dotSize: CGFloat = 5
     public static let dotSpacing: CGFloat = SH.Space.xs
     public static let boardTitleSize: CGFloat = 16
-    /// The comment card over the board: 12×14 padding, 8pt between its parts, radius 14, a
-    /// header in 12, the comment in 14/1.45, the agent's progress in 12.5, shimmering.
-    public static let cardPaddingVertical: CGFloat = SH.Space.l
-    public static let cardPaddingHorizontal: CGFloat = 14
-    public static let cardSpacing: CGFloat = SH.Space.m
+    /// The comment card over the board: radius 14, a header in 12.
     public static let cardRadius: CGFloat = 14
     public static let cardMetaSize: CGFloat = 12
-    public static let cardTextSize: CGFloat = 14
-    public static let cardLineHeight: CGFloat = 1.45
-    public static let cardStatusSize: CGFloat = 12.5
     /// The toolbar floats as a 60pt glass capsule 16pt in from the sides: each tool a 52pt capsule
     /// with a 22pt glyph over a 12pt medium label, 2pt apart, the chosen one on `bgSelected`.
     public static let toolGlyph: CGFloat = 22
@@ -65,11 +58,10 @@ public enum SHPhoneDesignMetrics {
     public static let toolHeight: CGFloat = 52
     public static let toolbarHeight: CGFloat = 60
     public static let toolbarInset: CGFloat = SH.Space.xs
-    /// The comment card's radius and padding (12×16), and the pin in its head.
+    /// The comment card's radius and padding (12×16).
     public static let threadRadius: CGFloat = 20
     public static let threadPaddingVertical: CGFloat = SH.Space.l
     public static let threadPaddingHorizontal: CGFloat = SH.Space.xl
-    public static let threadPin: CGFloat = 22
     public static let replyHeight: CGFloat = 36
     /// Its author and Resolve in 14, its comment and reply in 15 at 1.4.
     public static let threadAuthor: CGFloat = 14
@@ -215,75 +207,6 @@ public struct SHBoardDots: View, Equatable {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Board \(current + 1) of \(count)")
-    }
-}
-
-/// A comment as it rises over a board on the phone (MobileDesignBoard): the small pin, "on" and
-/// the element in `textPrimary` semibold, the author and age trailing, the comment in 14/1.45;
-/// while the design agent works on it, a shimmering status and "Design agent is updating A ·
-/// phone"; once it answered, its answer under a hairline.
-public struct SHPhoneCommentCard: View, Equatable {
-    let number: Int
-    let target: String
-    let meta: String
-    let text: String
-    let status: String?
-    let answer: SHCommentEntry?
-
-    public init(number: Int, target: String, meta: String, text: String, status: String? = nil, answer: SHCommentEntry? = nil) {
-        self.number = number
-        self.target = target
-        self.meta = meta
-        self.text = text
-        self.status = status
-        self.answer = answer
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        VStack(alignment: .leading, spacing: SHPhoneDesignMetrics.cardSpacing) {
-            HStack(spacing: SH.Space.m) {
-                SHCommentPin(number, size: .card)
-                (Text("on ") + Text(target).fontWeight(.semibold).foregroundStyle(sh.textPrimary))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: SH.Space.m)
-                Text(meta).lineLimit(1)
-            }
-            .font(.shSans(SHPhoneDesignMetrics.cardMetaSize))
-            .foregroundStyle(sh.textTertiary)
-            phoneText(text)
-            if let status {
-                Text(status).lineLimit(2)
-                    .shShimmer(active: true)
-                    .font(.shSans(SHPhoneDesignMetrics.cardStatusSize))
-                    .foregroundStyle(sh.textSecondary)
-            }
-            if let answer {
-                VStack(alignment: .leading, spacing: SHDesignMetrics.entrySpacing) {
-                    (Text(answer.author).fontWeight(.semibold).foregroundStyle(sh.textPrimary)
-                        + Text(" · \(answer.age)").foregroundStyle(sh.textTertiary))
-                        .font(.shSans(SHPhoneDesignMetrics.cardMetaSize))
-                    phoneText(answer.text)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, SHDesignMetrics.entryGap)
-                .overlay(alignment: .top) { SHHairline() }
-            }
-        }
-        .padding(.vertical, SHPhoneDesignMetrics.cardPaddingVertical)
-        .padding(.horizontal, SHPhoneDesignMetrics.cardPaddingHorizontal)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shPopover(radius: SHPhoneDesignMetrics.cardRadius)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func phoneText(_ text: String) -> some View {
-        Text(text)
-            .shText(size: SHPhoneDesignMetrics.cardTextSize, lineHeight: SHPhoneDesignMetrics.cardLineHeight)
-            .foregroundStyle(Color.sh.textPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
