@@ -52,7 +52,7 @@ struct SidebarPairedTests {
             agent("idle", at: 1), asking, agent("running", .working, at: 4), agent("finished", .done, at: 3),
         ]))
         let result = lists([host])
-        #expect(result.sections.map(\.section) == [.designs, .automations, .needsYou, .working, .done, .pinned, .recents])
+        #expect(result.sections.map(\.section) == [.designs, .orchestrators, .automations, .needsYou, .working, .done, .pinned, .recents])
         #expect(result.needsYou.map(\.title) == ["asks"])
         #expect(result.working.map(\.title) == ["running"])
         #expect(result.done.map(\.title) == ["finished"])

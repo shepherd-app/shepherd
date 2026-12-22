@@ -137,10 +137,13 @@ struct AgentLayoutModel: Equatable {
         var branch: String? = nil
         /// What it draws of dispatches: where it came from, and the cards of what it sent (`ShepherdViewModel.fleetSurface`).
         var fleet: FleetThreadSurface? = nil
+        /// An Orchestrator the person stopped: its composer says so.
+        var workStopped = false
 
         static func == (a: Thread, b: Thread) -> Bool {
             a.agentID == b.agentID && a.paneID == b.paneID && a.agentName == b.agentName && a.piSessionID == b.piSessionID
                 && a.live === b.live && a.authNotice == b.authNotice && a.branch == b.branch && a.fleet == b.fleet
+                && a.workStopped == b.workStopped
         }
     }
 
@@ -224,7 +227,7 @@ struct AgentLayoutModel: Equatable {
                     .map { Thread(agentID: agent.id, paneID: $0.id, agentName: agent.name, piSessionID: agent.effectivePiSessionID,
                                   live: vm.agentLive(agent.id), authNotice: notice(agent), engine: agent.engine,
                                   branch: agent.designID == nil ? AgentBranchLabel(agent: agent)?.branch : nil,
-                                  fleet: agent.designID == nil ? fleet(agent) : nil) }
+                                  fleet: agent.designID == nil ? fleet(agent) : nil, workStopped: agent.orchestrator?.stopped == true) }
             }
             let owner = thread.map { SidePaneOwner.local($0.agentID) }
             let terminal = terminals.panel(TerminalPanelKey(host: nil, tab: tab.id))
@@ -529,7 +532,7 @@ struct PaneTreeView: View {
             agentName: thread?.agentName ?? "",
             piSessionID: thread?.piSessionID,
             authNotice: thread?.authNotice,
-            branch: thread?.branch, fleet: thread?.fleet,
+            branch: thread?.branch, fleet: thread?.fleet, workStopped: thread?.workStopped == true,
             inspectingRunID: thread == nil ? nil : model.inspectingRunID,
             engine: thread?.engine,
             threadAgentID: thread == nil ? model.thread?.agentID : nil
@@ -555,6 +558,8 @@ struct PaneLeafModel: Equatable {
     var branch: String? = nil
     /// Dispatches the thread draws (`AgentLayoutModel.Thread.fleet`).
     var fleet: FleetThreadSurface? = nil
+    /// `AgentLayoutModel.Thread.workStopped`.
+    var workStopped = false
     /// The subagent the right pane inspects (`AgentLayoutView`): the thread yields keyboard focus.
     let inspectingRunID: String?
     /// The harness its thread runs on.
@@ -624,7 +629,7 @@ struct PaneLeafView: View, Equatable {
                 .environment(\.threadHarness, model.engine ?? .pi)
                 // Dispatches: what this thread sent, or where it came from (nil outside Fleet).
                 .environment(\.fleetThread, model.fleet)
-                .environment(\.orchestratorPage, OrchestratorPage(vm: vm, row: .local(agentID)))
+                .environment(\.stoppedOrchestrator, model.workStopped ? OrchestratorPage(vm: vm, row: .local(agentID)) : nil)
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
                 .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard, agentID: agentID) })
                 // The branch card's column at the thread's right; the transcript keeps its identity.
@@ -697,6 +702,8 @@ struct RemoteLayoutModel: Equatable {
         let cwd: String
         /// What it draws of where it came from, when another Mac's thread or the person sent it (`ShepherdViewModel.fleetSurface`).
         var fleet: FleetThreadSurface? = nil
+        /// An Orchestrator the person stopped: its composer says so.
+        var workStopped = false
         /// The branch its card names and the checkout's changed-file count, which moves the card's read.
         var branch: AgentBranchLabel? = nil
         /// The harness it runs on: its picker offers that harness's models.
@@ -845,6 +852,7 @@ extension RemoteLayoutModel {
             primaryAgent(in: tab, pane: leaf, agents: own).map {
                 Thread(paneID: leaf.id, agentName: $0.name, cwd: leaf.cwd,
                        fleet: screen.fleet.map { var fleet = $0; fleet.offline = dispatchedAway; return fleet },
+                       workStopped: $0.orchestrator?.stopped == true,
                        branch: AgentBranchLabel(agent: $0), engine: $0.engine)
             }
         }.first
@@ -1185,7 +1193,7 @@ private struct RemotePaneLeafView: View {
                                       isFocused: shown && model.focusedPaneID == leaf.id,
                                       active: model.isVisible && shown, cwd: thread.cwd,
                                       inspectingRunID: model.inspectingRunID, supportsChanges: model.supportsChanges,
-                                      designReferences: model.designReferences, fleet: thread.fleet,
+                                      designReferences: model.designReferences, fleet: thread.fleet, workStopped: thread.workStopped,
                                       branch: thread.branch, hostName: model.hostName,
                                       slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) }, engine: thread.engine)
             } else if let target = reviewTarget {
@@ -1248,6 +1256,8 @@ struct RemoteAgentThreadPane: View {
     var designReferences: DesignReferenceChips? = nil
     /// Where the thread came from, when it was sent (`FleetThreadSurface`).
     var fleet: FleetThreadSurface? = nil
+    /// `RemoteLayoutModel.Thread.workStopped`.
+    var workStopped = false
     /// The branch the thread works on and the Mac it runs on: the card at its right (GXRemote).
     var branch: AgentBranchLabel? = nil
     var hostName: String? = nil
@@ -1293,7 +1303,7 @@ struct RemoteAgentThreadPane: View {
         // References to the host's own designs, where it takes them.
         .environment(\.designReferences, designReferences)
         .environment(\.fleetThread, fleet)
-        .environment(\.orchestratorPage, OrchestratorPage(vm: vm, row: .remote(ref)))
+        .environment(\.stoppedOrchestrator, workStopped ? OrchestratorPage(vm: vm, row: .remote(ref)) : nil)
         .environment(\.threadHarness, engine ?? .pi)
         // The host's every harness, which its thread may switch to.
         .environment(\.threadModelHostID, ref.hostID)

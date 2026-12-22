@@ -19,8 +19,8 @@ struct OrchestratorMenuItems: View {
     }
 }
 
-/// Which thread the composer is in, for the one thing it says of an Orchestrator. Equal while the thread is the same, so passing it
-/// down redraws nothing: the banner alone reads the state.
+/// The stopped Orchestrator whose page this is. It comes down as a value, so no composer reads the workspace's state for it: a hidden
+/// one that did would redraw for every other thread's turn.
 struct OrchestratorPage: Equatable {
     let vm: ShepherdViewModel
     let row: SidebarRowID
@@ -29,15 +29,16 @@ struct OrchestratorPage: Equatable {
 }
 
 extension EnvironmentValues {
-    @Entry var orchestratorPage: OrchestratorPage? = nil
+    /// Nil unless the thread is an Orchestrator the person stopped.
+    @Entry var stoppedOrchestrator: OrchestratorPage? = nil
 }
 
-/// Above an Orchestrator's composer while the person has it stopped: without it only its sidebar row says so.
+/// Above a stopped Orchestrator's composer: without it only its sidebar row says so.
 struct OrchestratorStoppedBanner: View {
-    @Environment(\.orchestratorPage) private var page
+    @Environment(\.stoppedOrchestrator) private var page
 
     var body: some View {
-        if let page, page.vm.orchestrator(page.row)?.stopped == true {
+        if let page {
             SHBanner(.idle, title: "Work stopped", message: "Resume to pick it back up, or send a new request.", systemImage: "stop.circle") {
                 Button("Resume work") { page.vm.setOrchestratorStopped(page.row, false) }
                     .buttonStyle(.sh(.secondary, size: .s))
