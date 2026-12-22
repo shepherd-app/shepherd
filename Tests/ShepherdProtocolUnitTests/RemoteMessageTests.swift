@@ -1052,7 +1052,7 @@ struct RemoteReplyTests {
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 72
+    static let caseCount = 70
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
