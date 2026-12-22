@@ -6,7 +6,7 @@ import ShepherdProtocol
 import ShepherdTestSupport
 
 /// A connection on the extension socket speaks only for the agent whose pi process opened it
-/// (ARCHITECTURE.md › Extensions and the extension socket): a message that names an agent as its
+/// (docs/rules.md › A tool connection speaks only for its own live agent): a message that names an agent as its
 /// actor is served only when the connection's process is the pi this server started for that
 /// agent. These tests run the real check (`ScratchServer.useRealPeerCheck`) against stub pis, one
 /// per agent, the processes they start (standing in for an agent's bash tool) and this process.

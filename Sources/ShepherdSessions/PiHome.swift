@@ -354,7 +354,7 @@ public struct PiHome: Equatable, Sendable {
     /// project, start those servers beside Settings ▸ MCP servers' and add `/mcp`, `codemode` and
     /// an `mcp_servers` section to every prompt), and the codemode and tool-search extensions
     /// that MCP switches on. Shepherd's own MCP extension manages the servers (docs/pi-engine.md ›
-    /// pi 1.0). pi's switch is `-builtin:<name>` in the `extensions` setting
+    /// MCP, tool search and codemode). pi's switch is `-builtin:<name>` in the `extensions` setting
     /// (docs/settings.md › Resources). `llama.cpp`, the fourth built-in, is a provider pi has
     /// always shipped, and stays.
     public static let disabledBuiltIns = ["mcp", "codemode", "tool-search"]
