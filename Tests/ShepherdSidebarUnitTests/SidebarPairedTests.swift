@@ -216,8 +216,10 @@ struct SidebarPairedTests {
         #expect(SidebarDerivation.summary(record) == ["1 needs you", "1 working", "1 in review"])
         #expect(SidebarDerivation.outcome(try #require(record[1]))?.text == "Needs you")
         #expect(SidebarDerivation.outcome(try #require(record[1]))?.tone == .attention)
-        #expect(SidebarDerivation.outcome(try #require(record[2]))?.text == "No pull request")
+        #expect(SidebarDerivation.outcome(try #require(record[2]))?.text == "No PR")
         #expect(SidebarDerivation.outcome(try #require(record[3])) == nil)
+        _ = record.stop(at: now)
+        #expect(SidebarDerivation.summary(record) == ["Stopped", "1 needs you"], "a stop hides nothing that is yours")
     }
 
     @Test func completionsAreTheOnesFleetStateObserved() {

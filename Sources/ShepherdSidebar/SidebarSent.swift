@@ -24,6 +24,8 @@ public struct SidebarSentInfo: Equatable {
     var spoken = false
     /// The work's tone, in place of `tone`'s.
     var workTone: SHSidebarRow.Subtitle.Tone?
+    /// When it was stopped says nothing about it, so the row has no time.
+    var untimed = false
     /// Why, for help and VoiceOver: a row has no room for it.
     var reason = ""
     var hostName: String?
@@ -58,11 +60,16 @@ extension SidebarDerivation {
             var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
             let threads = host.flatMap { id in source.hosts.first { $0.id == id }?.state.agents } ?? source.local.agents
             // An Orchestrator's work says how far it is, not only whether its thread runs.
-            if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id), let words = outcome(work) {
-                info.line = words.text
-                info.workTone = words.tone
-                info.spoken = true
-                info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
+            if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id) {
+                // Dispatched, and its turn hasn't begun: without a word it reads as idle.
+                let starting = work.state == .working && agent.status == .idle
+                if let words = starting ? ("Starting", .quiet) : outcome(work) {
+                    info.line = words.text
+                    info.workTone = words.tone
+                    info.spoken = true
+                    info.untimed = starting || work.state == .stopped
+                    info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
+                }
             }
             return info
         }
@@ -88,7 +95,7 @@ extension SidebarDerivation {
     static func outcome(_ work: OrchestratorWork) -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
         let pull = work.pullRequest.map { " · #\($0.number)" }
         switch work.state {
-        case .inReview: return (pull.map { "In review" + $0 } ?? "No pull request", .quiet)
+        case .inReview: return (pull.map { "In review" + $0 } ?? "No PR", .quiet)
         case .merged: return ("Merged" + (pull ?? ""), .quiet)
         case .needsYou: return ("Needs you", .attention)
         case .failed: return ("Failed", .failed)
@@ -112,11 +119,11 @@ extension SidebarDerivation {
     /// The Orchestrator's own line, most pressing first: what is yours, running, ready and waiting. With nothing open, what was merged,
     /// since merged threads are closed.
     static func summary(_ lead: OrchestratorLead) -> [String] {
-        if lead.stopped { return ["Stopped"] }
         func part(_ state: OrchestratorWork.State, _ word: String) -> String? {
             let count = lead.work.count { $0.state == state }
             return count > 0 ? "\(count) \(word)" : nil
         }
+        if lead.stopped { return ["Stopped"] + [part(.needsYou, "needs you")].compactMap { $0 } }
         let open = [part(.needsYou, "needs you"), part(.failed, "failed"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting")]
         return open.compactMap { $0 } + [part(.merged, "merged")].compactMap { $0 }
     }
@@ -224,6 +231,7 @@ public enum SidebarSent {
             }
             // The work says how it stands; its last turn's own "failed" beside "Needs you" would contradict it.
             if info.spoken, case .text = row.accessory { row.accessory = .none }
+            if info.untimed, case .age = row.accessory { row.accessory = .none }
             if info.workTone == .attention { row.leading = .dot(.attention) }
             if case .tag = row.accessory { row.accessory = .none }
             return row

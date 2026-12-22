@@ -786,9 +786,10 @@ struct ContinueCard: Equatable {
 
 extension ShepherdViewModel {
     /// The most recent running thread (automation runs and offline hosts' threads aside, pinned or
-    /// not), for the New thread page.
+    /// not), for the New thread page. Not one an Orchestrator runs: that is the Orchestrator's to continue.
     var continueCard: ContinueCard? {
-        for row in sidebarLists.activity where row.leading == .dot(.running) && !row.offline {
+        let lists = sidebarLists, leads = Set(lists.orchestrators.filter(\.orchestrator).map(\.id))
+        for row in lists.activity where row.leading == .dot(.running) && !row.offline && !(row.sentRoot.map(leads.contains) ?? false) {
             switch row.id {
             case .local(let id):
                 return ContinueCard(id: row.id, title: row.title, since: statusSince[id])

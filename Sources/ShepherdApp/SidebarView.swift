@@ -62,7 +62,7 @@ private struct SidebarDestinations: View {
     var vm: ShepherdViewModel
 
     var body: some View {
-        let rows = SidebarDerivation.destinations(shown: vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
+        let rows = SidebarDerivation.destinations(shown: vm.shownDestination == .newThread && vm.newThread.orchestrator ? nil : vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
                                                   designs: vm.designToolEnabled,
                                                   automations: SidebarDerivation.automationsTrailing(
                                                     runs: vm.localAutomationRuns, statuses: vm.automationTriggerStatuses,
