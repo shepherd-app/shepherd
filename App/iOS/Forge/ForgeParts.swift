@@ -205,7 +205,7 @@ struct ForgeActivityList: View {
     let items: [ForgeActivityItem]
 
     var body: some View {
-        ReviewLazyCard(items) { item in
+        SHLazyListCard(items) { item in
             VStack(spacing: 0) {
                 switch item.kind {
                 case .line(let actor, let text): ForgeActivityLine(actor: actor, text: text, age: item.age)

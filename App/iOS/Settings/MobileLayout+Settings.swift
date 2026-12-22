@@ -35,22 +35,6 @@ extension MobileLayout {
     static let settingsChevronSize: CGFloat = 14
     /// A caption, a note, a value, a lead: the boards' 13pt.
     static let settingsCaptionSize: CGFloat = 13
-    /// The switch: 52×32 with a 28pt knob.
-    static let settingsSwitchWidth: CGFloat = 52
-    static let settingsSwitchHeight: CGFloat = 32
-    static let settingsSwitchInset: CGFloat = SH.Space.xxs
-    /// A pill button: 36pt, its text 14pt, 14pt in.
-    static let settingsPillHeight: CGFloat = 36
-    static let settingsPillTextSize: CGFloat = 14
-    static let settingsPillInset: CGFloat = 14
-    /// The page's primary action: 50pt.
-    static let settingsPrimaryHeight: CGFloat = 50
-    /// The search capsule: 40pt, 14pt in.
-    static let settingsSearchHeight: CGFloat = 40
-    static let settingsSearchInset: CGFloat = 14
-    /// The segmented pill: 36pt with 3pt around its segments.
-    static let settingsSegmentHeight: CGFloat = 36
-    static let settingsSegmentInset: CGFloat = 3
     /// The page title's tracking (-.02em), and the iPad bar: 52pt, its title 18pt, 24pt in on the list and 32 on a page.
     static let settingsHeadingTracking: CGFloat = 0.02
     /// The lead sits 10pt under the title (the boards' -10pt margin over the section gap).

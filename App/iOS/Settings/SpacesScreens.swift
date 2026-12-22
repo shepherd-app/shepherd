@@ -32,7 +32,7 @@ struct SpacesScreen: View {
                         SettingsFootnote("Update Shepherd on \(host.name) to see its spaces.")
                     } else {
                         if host.serves(RemoteProtocol.spaceLifecycleCapability) {
-                            SettingsCard {
+                            SHListCard {
                                 Button { navigator.open(.settings(.organizeSpaces)) } label: {
                                     SettingsRow("Organize spaces", subtitle: "Rename, hide, reorder or remove", subtitleMono: false,
                                               leading: .symbol("arrow.up.arrow.down"))
@@ -47,7 +47,7 @@ struct SpacesScreen: View {
                             if spaces.isEmpty {
                                 SettingsFootnote("No spaces on \(host.name) yet.")
                             } else {
-                                SettingsCard {
+                                SHListCard {
                                     ForEach(spaces) { space in
                                         Button { navigator.open(.settings(.spaceConfiguration(host: host.id, directory: space.directory, name: space.name))) } label: {
                                             SettingsRow(space.name, subtitle: HostInventoryPresentation.spaceLine(space), subtitleMono: false,
@@ -198,7 +198,7 @@ private struct SpaceOverview: View {
                 }
                 // SplitSpace: what every harness's threads in the space use, then what only pi's read.
                 SettingsSection("Skills and tools") {
-                    SettingsCard {
+                    SHListCard {
                         sectionLink(.skills, count: files[.skills]?.count ?? 0)
                         if model.canManageResources { sectionLink(.prompts) }
                         sectionLink(.mcp, count: model.context?.mcpServers)
@@ -206,7 +206,7 @@ private struct SpaceOverview: View {
                     }
                 }
                 SettingsSection("Harness settings") {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(files[.pi] ?? [], id: \.path) { file in
                             NavigationLink {
                                 SpaceFileScreen(file: file.path, model: model)
@@ -281,7 +281,7 @@ private struct SpaceFileLinks: View {
     @Environment(\.spaceSettingsConnection) private var connection
 
     var body: some View {
-        SettingsLazyCard(files) { file in
+        SHLazyListCard(files) { file in
             NavigationLink {
                 SpaceFileScreen(file: file.path, model: model)
                     .environment(\.spaceSettingsConnection, connection)
@@ -308,18 +308,18 @@ private struct SpaceDraftCard: View {
     var body: some View {
         if let draft = model.drafts[file] {
             let text = Binding(get: { model.drafts[file]?.text ?? "" }, set: { model.setText($0, file: file) })
-            SettingsCard {
+            SHListCard {
                 HStack(spacing: SH.Space.m) {
                     Text((file as NSString).lastPathComponent)
                         .shText(.code)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if draft.conflict {
                         Button("Reload…") { reload = true }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                             .disabled(host?.isConnected != true || !model.canEdit || model.busy)
                     } else {
                         Button("Save") { Task { await model.save(file) } }
-                            .buttonStyle(.settingsPrimary)
+                            .buttonStyle(.shTouchPrimary)
                             .disabled(host?.isConnected != true || !model.canEdit || !draft.isEdited || model.busy)
                     }
                 }
@@ -356,7 +356,7 @@ private struct SpaceFileScreen: View {
             SpaceDraftCard(file: file, model: model, isAgent: resource?.kind == .agent)
             if let resource, model.canManageResources, let draft = model.drafts[file], draft.saved.text != nil {
                 Button("Delete file…", role: .destructive) { deleting = true }
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.shTouchPill)
                     .disabled(host?.isConnected != true || model.busy || draft.isEdited || draft.conflict)
                     .confirmationDialog("Delete \(resource.name)?", isPresented: $deleting, titleVisibility: .visible) {
                         Button("Delete file", role: .destructive) {
@@ -427,7 +427,7 @@ private struct SpaceResources: View {
     var body: some View {
         if model.canManageResources {
             if let resources = model.resources[kind], !resources.isEmpty {
-                SettingsLazyCard(resources) { resource in
+                SHLazyListCard(resources) { resource in
                     if resource.global {
                         SettingsRow(resource.name, subtitle: resource.description, subtitleMono: false, trailing: .value("Global"))
                     } else {
@@ -446,7 +446,7 @@ private struct SpaceResources: View {
             }
             if let inherited = model.inheritedResources[kind], !inherited.isEmpty {
                 SettingsSection(inheritanceTitle(model)) {
-                    SettingsLazyCard(inherited) { resource in
+                    SHLazyListCard(inherited) { resource in
                         SpaceInheritedRow(model: model, kind: inheritanceKind, name: resource.name, note: resource.description)
                     }
                 }
@@ -485,7 +485,7 @@ private struct SpaceInheritedRow: View {
             if model.canSetInheritance(kind) {
                 Toggle(name, isOn: Binding(get: { on }, set: { value in Task { await model.setInherited(kind, name, on: value) } }))
                     .labelsHidden()
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .disabled(host?.isConnected != true || model.busy)
                     .padding(.trailing, SH.Space.l)
             } else {
@@ -510,13 +510,13 @@ private struct SpaceMCP: View {
     var body: some View {
         if !model.inheritedServers.isEmpty {
             SettingsSection(inheritanceTitle(model)) {
-                SettingsLazyCard(model.inheritedServers) { server in
+                SHLazyListCard(model.inheritedServers) { server in
                     SpaceInheritedRow(model: model, kind: .mcp, name: server.name, note: server.endpoint)
                 }
             }
         }
         SettingsSection("Defined here") {
-            SettingsLazyCard(model.servers) { server in
+            SHLazyListCard(model.servers) { server in
                 let signedIn = model.signedIn[server.file]?.contains(server.name) == true
                 let signingIn = active == server.id
                 let status = host?.isConnected == true ? "Signing in…" : "Waiting for host…"
@@ -524,14 +524,14 @@ private struct SpaceMCP: View {
                     SettingsRow(server.name, subtitle: signingIn ? status : server.endpoint, subtitleMono: !signingIn, chevron: false)
                     if signingIn {
                         Button("Cancel") { authTask?.cancel() }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                             .padding(.trailing, SH.Space.l)
                     } else if model.canUseMCP, server.usesOAuth {
                         Button(signedIn ? "Sign out" : "Sign in") {
                             if signedIn { Task { await model.signOut(server) } }
                             else { signIn(server) }
                         }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(host?.isConnected != true || model.busy || model.drafts[server.file]?.isEdited == true || (!signedIn && active != nil))
                         .padding(.trailing, SH.Space.l)
                     }
@@ -582,13 +582,13 @@ private struct SpaceSkillInstall: View {
                 SpaceInput(label: "Revision", placeholder: "Branch or commit", text: $revision)
                 if revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, host?.supports(.skills) == true {
                     Button("Preview skills") { Task { await preview() } }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(host?.isConnected != true || repo.isEmpty || lookingUp || model.busy)
                     if lookingUp { SHBusyLabel("Looking up…") }
                     if let found {
-                        SettingsLazyCard(found.skills) { skill in
+                        SHLazyListCard(found.skills) { skill in
                             Toggle(skill.name, isOn: Binding(get: { picked.contains(skill.path) }, set: { _ in picked.formSymmetricDifference([skill.path]) }))
-                                .toggleStyle(.settingsSwitch)
+                                .toggleStyle(.shTouchSwitch)
                                 .padding(SH.Space.l)
                         }
                     }
@@ -601,7 +601,7 @@ private struct SpaceSkillInstall: View {
                 SettingsFootnote("Destination · \(model.directory)/.shepherd/skills")
                 SettingsFootnote("Global skills won’t change.")
                 Button(selectedPaths.count == 1 ? "Add 1 skill" : "Add \(selectedPaths.count) skills") { Task { await install() } }
-                    .buttonStyle(.settingsPrimary)
+                    .buttonStyle(.shTouchPrimary)
                     .disabled(host?.isConnected != true || !model.canManageResources || repo.isEmpty || selectedPaths.isEmpty || lookingUp || model.busy)
             }
             .toolbar {

@@ -89,13 +89,13 @@ struct ForgeReviewSheet: View {
         let ready = !sending && (verdict == .approve || !body.isEmpty)
         ForgeSheetFrame(title: "Review #\(key.ref.number)", action: "Submit review", ready: ready, problem: problem, submit: submit) {
             ForgeTextBox(text: $text, prompt: "Leave a comment", focused: $focused)
-            ReviewCard {
+            SHListCard {
                 ForEach(ForgeReviewVerdict.allCases, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option), subtitle: option == .comment ? "Feedback without a verdict" : nil,
                                    selected: verdict == option) { verdict = option }
                 }
             }
-            ReviewCard {
+            SHListCard {
                 ForgeSwitchRow(title: "Also send to the agent",
                                subtitle: model.thread.map { "The thread fixes it on \($0.branch ?? model.detail.summary.headRef)" }
                                    ?? "Starts a thread on \(model.detail.summary.headRef)",
@@ -171,14 +171,14 @@ struct ForgeMergeSheet: View {
             if let blocked = model.blocked {
                 ReviewNoticeCard(title: ForgePresentation.blockedTitle.trimmingCharacters(in: CharacterSet(charactersIn: ".")), message: blocked)
             }
-            ReviewCard {
+            SHListCard {
                 ForEach(detail.mergeMethods, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option),
                                    subtitle: option == .squash ? "One commit on \(detail.summary.baseRef)" : nil,
                                    selected: method == option) { method = option }
                 }
             }
-            ReviewCard {
+            SHListCard {
                 ForgeSwitchRow(title: "Merge when ready", subtitle: "After review and checks pass", isOn: $whenReady)
                 if !detail.deletesBranchOnMerge {
                     ForgeSwitchRow(title: "Delete the branch", subtitle: nil, isOn: $deleteBranch)
@@ -310,7 +310,7 @@ struct ForgeSheetFrame<Content: View>: View {
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button(action, action: submit)
-                .buttonStyle(.reviewPrimaryPill)
+                .buttonStyle(.shTouchPrimary)
                 .disabled(!ready)
                 .padding(.horizontal, MobileLayout.gutter)
                 .padding(.top, SH.Space.m)
@@ -376,7 +376,7 @@ struct ForgeSwitchRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        Toggle(isOn: $isOn) {
+        HStack(spacing: SH.Space.l) {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(title).font(.shSans(MobileLayout.touchBodyFont, .medium)).foregroundStyle(Color.sh.textPrimary)
                 if let subtitle {
@@ -384,8 +384,12 @@ struct ForgeSwitchRow: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
+            Toggle([title, subtitle].compactMap { $0 }.joined(separator: ", "), isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.shTouchSwitch)
         }
-        .tint(Color.sh.primary)
         .padding(.horizontal, MobileLayout.gutter)
         .padding(.vertical, SH.Space.m + SH.Space.xxs)
         .frame(maxWidth: .infinity, minHeight: MobileLayout.touchRowHeight, alignment: .leading)

@@ -146,7 +146,7 @@ struct NewThreadFolderScreen: View {
                     Toggle("Show hidden folders", isOn: Binding(get: { browser.showHidden }, set: { browser.setShowHidden($0) }))
                         .font(.sh(.caption))
                         .foregroundStyle(Color.sh.textSecondary)
-                        .tint(Color.sh.lantern)
+                        .tint(Color.sh.primary)
                 }
             }
             .listRowBackground(Color.sh.bgRaised)

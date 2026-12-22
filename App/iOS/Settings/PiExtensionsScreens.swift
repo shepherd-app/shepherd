@@ -23,14 +23,14 @@ struct PiExtensionSections: View {
             SettingsSection("Extensions") {
                 if let problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { self.problem = nil }.buttonStyle(.settingsPill)
+                        Button("OK") { self.problem = nil }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let items = config.extensions[host.id] {
                     if items.isEmpty {
                         SettingsFootnote("None yet. Add a Git repository that registers a provider or other tools.")
                     } else {
-                        SettingsCard {
+                        SHListCard {
                             ForEach(items) { item in
                                 HStack(spacing: SH.Space.s) {
                                     SettingsRow(item.name, subtitle: HostInventoryPresentation.extensionLine(item), subtitleMono: false,
@@ -45,7 +45,7 @@ struct PiExtensionSections: View {
                                         Toggle("\(item.name) on", isOn: Binding(get: { item.on }, set: { on in
                                             run(.extensionSetEnabled(destination: item.id, on: on), on: host)
                                         }))
-                                        .toggleStyle(.settingsSwitch)
+                                        .toggleStyle(.shTouchSwitch)
                                         .labelsHidden()
                                         Menu {
                                             Button("Remove…", role: .destructive) { store.removingExtension = item }
@@ -66,7 +66,7 @@ struct PiExtensionSections: View {
                 }
                 HStack(spacing: SH.Space.l) {
                     Button("Add from Git…") { gitURL = ""; store.addingExtension = true }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(busy)
                     if busy { SHBusyLabel("Adding…") }
                 }
