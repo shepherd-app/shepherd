@@ -557,6 +557,7 @@ struct ThreadTranscript: View {
                     tailPin.asked(lander(proxy))
                 } : nil)
             }
+            .shThreadPeekOverlay()
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 tailHold.resume()

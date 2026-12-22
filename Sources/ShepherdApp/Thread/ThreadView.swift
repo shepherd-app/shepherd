@@ -493,6 +493,7 @@ struct ThreadView: View {
         }
         // The composer's menus float over the thread and fit the room above the card in it.
         .coordinateSpace(.named(Composer.threadSpace))
+        .shThreadPeekOverlay { composerHidden ? 0 : composerInset.height }
         .modifier(ThreadInputDrop(input: input, store: store, localFiles: allowsLocalFiles, imagesSupported: projectSend?.carriesImages))
         // Switching back to an agent is a visibility flip: the pull that catches its thread up
         // runs none of the thread's view-attached motion (the composer gates its own).
