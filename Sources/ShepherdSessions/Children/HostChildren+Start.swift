@@ -268,6 +268,8 @@ extension HostChildren {
                 if run.engine == .claude {
                     let file = dir.appendingPathComponent("fork.json")
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept.map(HarnessHistory.readable)]), to: file, mode: 0o600)
+                    // The helper reads it with --seed-history; without this a forked helper started blank.
+                    seed = file
                 } else if run.engine == .muse {
                     let file = dir.appendingPathComponent("fork.json")
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept]), to: file, mode: 0o600)
