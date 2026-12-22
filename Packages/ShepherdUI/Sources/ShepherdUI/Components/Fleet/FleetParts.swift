@@ -29,15 +29,11 @@ public enum SHListMetrics {
     public static let leadingWidth: CGFloat = 20
     /// The status dot in a row.
     public static let dot: CGFloat = 7
-    /// A Needs you card's glowing dot for a thread (MobileInbox).
-    public static let attentionDot: CGFloat = 8
     /// A list head's title (the phone boards' 15/600) and the iPad sidebar's (13/600).
     public static let headSize: CGFloat = 15
     public static let sidebarHeadSize: CGFloat = 13
     /// A symbol in a row's leading column.
     public static let symbol: CGFloat = 15
-    /// How far a host's address may shrink to stay on one line before it truncates.
-    public static let addressMinimumScale: CGFloat = 0.6
     /// The lines a status line may wrap to at accessibility sizes, its time included.
     public static let accessibilityStatusLines = 3
     /// A row whose host is offline, or an automation switched off.
@@ -364,24 +360,6 @@ struct SHListLeading: View {
     }
 }
 
-/// A card's caption band (iPadOverview: "THREADS · 3", "TODAY"): the section label on `bgSunken`,
-/// 8×12 inside, over the card's rows.
-public struct SHCaptionBand: View {
-    let text: String
-
-    public init(_ text: String) { self.text = text }
-
-    public var body: some View {
-        Text(text)
-            .shSectionLabel()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, SH.Space.l)
-            .padding(.vertical, SH.Space.m)
-            .background(Color.sh.bgSunken)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// A row of the iPad overview's Running now and Finished lists (iPadOverview): the title (15/500)
 /// with its time trailing (13, tertiary), and a line under it in secondary: what it does now
 /// (code in mono) or how it ended, in a state's color when it failed. A rule above each.
@@ -398,18 +376,15 @@ public struct SHOverviewRow: View, Equatable {
     let detail: String
     let detailMono: Bool
     let detailTone: AgentState?
-    let leading: SHListRow.Leading
     let time: Time
     let dimmed: Bool
 
-    /// `leading` is kept for callers that name it; the boards draw none.
     public init(_ title: String, detail: String, detailMono: Bool = true, detailTone: AgentState? = nil,
-                leading: SHListRow.Leading = .none, time: Time = .none, dimmed: Bool = false) {
+                time: Time = .none, dimmed: Bool = false) {
         self.title = title
         self.detail = detail
         self.detailMono = detailMono
         self.detailTone = detailTone
-        self.leading = leading
         self.time = time
         self.dimmed = dimmed
     }
@@ -443,14 +418,6 @@ public struct SHOverviewRow: View, Equatable {
             }
         }
     }
-}
-
-/// The overview rows' measures (iPadOverview).
-public enum SHOverviewMetrics {
-    /// The state column.
-    public static let leadingWidth: CGFloat = 16
-    /// Lifts a dot or glyph from the title's baseline to its middle.
-    public static let leadingBaselineOffset: CGFloat = SH.Space.xs
 }
 
 /// A card of rows with a 1px rule between them (the boards' 12pt list cards).
@@ -546,30 +513,26 @@ public struct SHAttentionCard<Actions: View>: View {
         case card, overview, item
     }
 
-    let symbol: String?
     let origin: String
     let title: String
     let question: String
     let message: String?
     let since: Date?
-    let host: String?
     let selected: Bool
     let style: Style
     let link: (title: String, action: () -> Void)?
     @ViewBuilder let actions: () -> Actions
 
-    /// `link` is the phone card's own line under its answers ("Open thread"). `symbol` and `host` are kept for callers that name them; the boards draw neither: the host
-    /// is part of `origin` ("A thread on Studio"), and the kind is its words.
-    public init(symbol: String?, origin: String, title: String, question: String, message: String? = nil, since: Date? = nil,
-                host: String? = nil, selected: Bool = false, style: Style = .card, link: (title: String, action: () -> Void)? = nil,
+    /// `link` is the phone card's own line under its answers ("Open thread"). The host is part of
+    /// `origin` ("A thread on Studio"), and the kind is its words.
+    public init(origin: String, title: String, question: String, message: String? = nil, since: Date? = nil,
+                selected: Bool = false, style: Style = .card, link: (title: String, action: () -> Void)? = nil,
                 @ViewBuilder actions: @escaping () -> Actions) {
-        self.symbol = symbol
         self.origin = origin
         self.title = title
         self.question = question
         self.message = message
         self.since = since
-        self.host = host
         self.selected = selected
         self.style = style
         self.link = link
@@ -670,150 +633,6 @@ private struct AttentionSurface: ViewModifier {
         content
             .background { if card { Color.clear.shLift(shape) } }
             .overlay { if card { Color.clear.shBorder(.sh.lineSubtle, radius: SHListMetrics.cardRadius) } }
-    }
-}
-
-/// A host in the iPad Hosts list (iPadHosts): a 16pt `textSecondary` glyph, the name in mono
-/// semibold over what it carries (12 `textTertiary`), and an 8pt status dot trailing; at least
-/// 64pt, the chosen one on `bgSelected`.
-public struct SHHostRow: View, Equatable {
-    let name: String
-    let detail: String
-    let state: AgentState
-    let selected: Bool
-
-    public init(name: String, detail: String, state: AgentState, selected: Bool = false) {
-        self.name = name
-        self.detail = detail
-        self.state = state
-        self.selected = selected
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.l) {
-            Image(systemName: "desktopcomputer")
-                .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(sh.textSecondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(name).font(.sh(.code, weight: .semibold)).foregroundStyle(sh.textPrimary).lineLimit(1)
-                Text(detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            SHStatusDot(state, size: SHListMetrics.attentionDot)
-        }
-        .padding(.horizontal, SH.Space.l)
-        .padding(.vertical, SH.Space.m)
-        .frame(maxWidth: .infinity, minHeight: SHHostRow.minHeight, alignment: .leading)
-        .background(selected ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// The board's 64pt rows.
-    public static let minHeight: CGFloat = 64
-}
-
-/// A host's card (MobileMore, iPadHosts): the name, its address, the connection, what runs there,
-/// and actions (Retry) while it is offline.
-public struct SHHostCard<Actions: View>: View {
-    let name: String
-    let address: String
-    let state: AgentState
-    let status: String
-    let summary: String
-    let summaryTone: AgentState?
-    let detail: String?
-    let openLabel: String?
-    let open: (() -> Void)?
-    @ViewBuilder let actions: () -> Actions
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    /// `state` colors the connection: done while connected, running while connecting, failed
-    /// while offline. `detail` is a line under the summary ("Last seen today 07:12"). With `open`,
-    /// the card opens on a tap and shows a chevron (a button labeled `openLabel` for VoiceOver).
-    public init(name: String, address: String, state: AgentState, status: String, summary: String,
-                summaryTone: AgentState? = nil, detail: String? = nil, openLabel: String? = nil, open: (() -> Void)? = nil,
-                @ViewBuilder actions: @escaping () -> Actions) {
-        self.name = name
-        self.address = address
-        self.state = state
-        self.status = status
-        self.summary = summary
-        self.summaryTone = summaryTone
-        self.detail = detail
-        self.openLabel = openLabel
-        self.open = open
-        self.actions = actions
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        VStack(alignment: .leading, spacing: SH.Space.s) {
-            HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
-                Image(systemName: "desktopcomputer")
-                    .font(.sh(.caption, weight: .medium))
-                    .foregroundStyle(sh.textSecondary)
-                    .accessibilityHidden(true)
-                // Name, address and status share a line when they fit; at large text each takes its own.
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: SH.Space.xxs) { nameText; addressText; statusView }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) { nameText; addressText }
-                        VStack(alignment: .leading, spacing: SH.Space.xxs) { nameText; addressText }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    statusView
-                }
-                if let open {
-                    Button(action: open) {
-                        Image(systemName: "chevron.right")
-                            .font(.sh(.caption, weight: .semibold))
-                            .foregroundStyle(sh.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
-                    .accessibilityLabel(openLabel ?? name)
-                }
-            }
-            Text(summary)
-                .shText(.caption)
-                .foregroundStyle(summaryTone?.textColor ?? sh.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let detail {
-                Text(detail).shText(.caption).foregroundStyle(sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            SHWrapStack(spacing: SH.Space.m, lineSpacing: SH.Space.xs) { actions() }
-        }
-        .padding(SH.Space.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SHListMetrics.cardRadius)
-        .contentShape(RoundedRectangle(cornerRadius: SHListMetrics.cardRadius))
-        .onTapGesture { open?() }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var statusView: some View {
-        HStack(spacing: SH.Space.xs) {
-            SHStatusDot(state, size: SHListMetrics.dot - 1)
-            Text(status).font(.sh(.caption, weight: .medium)).foregroundStyle(state.textColor)
-        }
-        .fixedSize()
-    }
-
-    private var nameText: some View {
-        Text(name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-    }
-
-    private var addressText: some View {
-        // One line at any size: an address broken mid-number reads as two.
-        Text(address).font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary)
-            .lineLimit(1).minimumScaleFactor(SHListMetrics.addressMinimumScale).truncationMode(.middle)
     }
 }
 

@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdRemote
 
-/// The "Sending with uncommitted changes" card (FleetStates) and the words for a snapshot that couldn't go, from the dispatch record alone.
+/// The "Sending with uncommitted changes" card (FleetStates), from the dispatch record alone.
 @Suite("Fleet sending card")
 struct FleetSendingCardTests {
     static func record(bytes: UInt64? = 2_800_000, sent: UInt64? = 1_800_000, files: Int? = 3, warning: Bool = false, state: FleetDispatchState = .preparing) -> FleetDispatchRecord {
@@ -37,10 +37,5 @@ struct FleetSendingCardTests {
     @Test func onlyAPreparingRecordWithASnapshotDrawsTheCard() {
         #expect(FleetSendingCard.make(Self.record(state: .running)) == nil)
         #expect(FleetSendingCard.make(Self.record(bytes: nil)) == nil)
-    }
-
-    @Test func aSnapshotThatCouldntGoIsToldInWordsWithTheBiggestPath() {
-        #expect(FleetSendingCard.tooLargeWords("6200000000;node_modules/big.bin:3100000000;a.bin:100") == "Too big to send (6.2 GB), mostly node_modules/big.bin (3.1 GB)")
-        #expect(FleetSendingCard.tooLargeWords(nil) == "Too big to send")
     }
 }

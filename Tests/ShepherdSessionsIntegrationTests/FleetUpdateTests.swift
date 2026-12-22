@@ -197,13 +197,18 @@ struct FleetUpdateTests {
         _ = try await asker.local.fleetAction(.update(hostID: target, .start(when: when)))
     }
 
+    /// A quickened update of `target` asked from `asker`, taken as far as `updater` answering its check.
+    static func checkedUpdate(_ asker: Mac, _ target: UUID, _ updater: FakeUpdater, _ when: FleetUpdateWhen = .idle) async throws {
+        quicken(asker)
+        try await start(asker, target, when)
+        try await waitForStage(.checking, on: asker, of: target)
+        try await updater.answerTheCheck()
+    }
+
     /// An update run end to end from `asker` to the Mac `target` runs, whose updater is `updater`: its own words, in order, and the job's stages.
     static func runUpdate(from asker: Mac, to target: Mac, updater: FakeUpdater) async throws {
-        quicken(asker)
         let id = try await target.hostID()
-        try await start(asker, id)
-        try await waitForStage(.checking, on: asker, of: id)
-        try await updater.answerTheCheck()   // its feed offers a build
+        try await checkedUpdate(asker, id, updater)   // its feed offers a build
         try await waitForStage(.downloading, on: asker, of: id)
         updater.advance()   // downloaded: it installs
         try await waitForStage(.installing, on: asker, of: id)
@@ -289,10 +294,7 @@ struct FleetUpdateTests {
         let pi = try await Self.busy(b)
         #expect(await b.server.hostUpdateBusyThreads() == 1)
 
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         #expect(try await Self.job(a, id)?.threads == 1)
         #expect(updater.sawInstallWhenIdle && !updater.sawInstallNow)
@@ -313,10 +315,7 @@ struct FleetUpdateTests {
         let id = try await b.hostID()
         _ = try await Self.busy(b)
 
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await updater.waitFor("install now") { if case .install = $0 { true } else { false } }
         #expect(!updater.sawInstallWhenIdle)
         #expect(await b.server.hostUpdateBusyThreads() == 1, "it did not wait for the thread")
@@ -330,10 +329,7 @@ struct FleetUpdateTests {
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
         let pi = try await Self.busy(b)
-        Self.quicken(a)
-        try await Self.start(a, id)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         let waiting = b.server.queue.sync { b.server.isWaitingForIdleInstall }
         #expect(waiting)
@@ -450,10 +446,7 @@ struct FleetUpdateTests {
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
         _ = try await Self.busy(b)
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
 
         updater.quitApp()
@@ -470,10 +463,7 @@ struct FleetUpdateTests {
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
         let pi = try await Self.busy(b)
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         try await Self.settle(pi)
         try await updater.waitFor("install the held offer") { if case .install = $0 { true } else { false } }
@@ -497,10 +487,7 @@ struct FleetUpdateTests {
         let pi = try await Self.busy(b)
         b.server.queue.sync { b.server.omitsInstallHandoff = true }
         updater.quitOnInstall()
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         try await Self.settle(pi)
         try await Self.waitForStage(.relaunching, on: a, of: id)
@@ -516,10 +503,7 @@ struct FleetUpdateTests {
         let id = try await b.hostID()
         let pi = try await Self.busy(b)
         updater.quitOnInstall()
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         try await Self.settle(pi)
         try await Self.waitForStage(.relaunching, on: a, of: id)
@@ -546,10 +530,7 @@ struct FleetUpdateTests {
         let pi = try await Self.busy(b)
         b.server.queue.sync { b.server.idleInstallInterval = 0.02 }
         updater.quitOnInstall()
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         // The job's next look is seconds away: the handoff and the restart both come first.
         a.server.queue.sync { a.server.fleet?.updates.interval = .seconds(3) }
@@ -577,10 +558,7 @@ struct FleetUpdateTests {
         let id = try await b.hostID()
         let pi = try await Self.busy(b)
         b.server.queue.sync { b.server.idleInstallInterval = 3600 }   // the host doesn't send the install itself in this test
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
         try await Self.settle(pi)
         try await FleetDispatchTests.wait("the job to know the threads settled") { try await Self.job(a, id)?.threads == 0 }
@@ -600,10 +578,7 @@ struct FleetUpdateTests {
         let id = try await b.hostID()
         _ = try await Self.busy(b)
         b.server.queue.sync { b.server.idleInstallInterval = 3600 }
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
 
         updater.swallowAnswer { $0 == .status }   // a look the link drops under
@@ -625,10 +600,7 @@ struct FleetUpdateTests {
         let id = try await b.hostID()
         _ = try await Self.busy(b)
         b.server.queue.sync { b.server.idleInstallInterval = 3600 }   // the old host's last look at its threads must not send the install as it stops
-        Self.quicken(a)
-        try await Self.start(a, id, .idle)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .idle)
         try await Self.waitForStage(.waitingForThreads, on: a, of: id)
 
         let (dir, port) = (b.host.dir, b.port)
@@ -673,10 +645,7 @@ struct FleetUpdateTests {
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.downloading, on: a, of: id)
         updater.advance()   // installing, and it stays so
         try await Self.waitForStage(.installing, on: a, of: id)
@@ -696,10 +665,7 @@ struct FleetUpdateTests {
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.downloading, on: a, of: id)
         updater.advance()
         try await Self.waitForStage(.installing, on: a, of: id)
@@ -716,10 +682,7 @@ struct FleetUpdateTests {
         let (a, b, origin) = try await Self.fleet(updaterB: updater)
         defer { a.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.downloading, on: a, of: id)
         updater.advance()
         try await Self.waitForStage(.installing, on: a, of: id)
@@ -741,10 +704,7 @@ struct FleetUpdateTests {
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.downloading, on: a, of: id)
         updater.advance()
         try await Self.waitForStage(.installing, on: a, of: id)
@@ -765,10 +725,7 @@ struct FleetUpdateTests {
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.failed, on: a, of: id)
         #expect(try await Self.job(a, id)?.message?.contains("Mac mini") == true)
         #expect(updater.asked.filter { if case .install = $0 { true } else { false } }.count == FleetUpdates.installAttempts)
@@ -782,10 +739,7 @@ struct FleetUpdateTests {
         let (a, b, _) = try await Self.fleet(updaterB: updater)
         defer { a.stop(); b.stop() }
         let id = try await b.hostID()
-        Self.quicken(a)
-        try await Self.start(a, id, .now)
-        try await Self.waitForStage(.checking, on: a, of: id)
-        try await updater.answerTheCheck()
+        try await Self.checkedUpdate(a, id, updater, .now)
         try await Self.waitForStage(.downloading, on: a, of: id)
         let asked = updater.asked
         let installs = asked.indices.filter { if case .install = asked[$0] { true } else { false } }
