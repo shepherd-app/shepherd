@@ -868,6 +868,34 @@ struct PushNotificationsTests {
         #expect(PushNotifications.presentation(.error) == ("active", 0.6))
     }
 
+    /// The deployed relay stacks threads and missions only. Refusing a loop's stack says nothing about what it takes for a question.
+    @Test func aRefusedLoopStackDoesNotCostLaterQuestionsTheirOptions() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "push.loop-stack")
+        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let bodies = Locked<[[String: Any]]>([])
+        try queue.sync {
+            try pushes.register(registration())
+            pushes.transport = { request, finished in
+                let json = (try? JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]) ?? [:]
+                bodies.withValue { $0.append(json) }
+                let group = json["group"] as? String
+                finished(group.map { $0.hasPrefix("thread:") } ?? true ? 202 : 400)
+                return {}
+            }
+            pushes.sendLoop(AutomationID(rawValue: UUID().uuidString), kind: .goalMet, title: "Dependency updates", preview: "Done")
+        }
+        try queue.sync {}
+        #expect(bodies.current.count == 2 && bodies.current[1]["group"] == nil, "the loop's alert still goes, without its stack")
+        try queue.sync {
+            pushes.send(agentID: AgentID(), kind: .needsAnswer, title: "Refunds", subtitle: "Question", detail: PushDetail(options: ["Yes", "No"]))
+        }
+        try queue.sync {}
+        let question = try #require(bodies.current.last)
+        #expect(bodies.current.count == 3 && (question["detail"] as? [String: Any])?["options"] as? [String] == ["Yes", "No"])
+    }
+
     @Test func aRelayWithoutDetailGetsTheRest() throws {
         let dir = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
