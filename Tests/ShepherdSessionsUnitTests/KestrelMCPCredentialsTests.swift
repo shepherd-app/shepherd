@@ -147,7 +147,10 @@ struct KestrelMCPCredentialsTests {
     }
 
     @Test func endpointsAndConfiguredCallbackAreRestrictedBeforeUse() throws {
-        for address in ["http://example.com", "file:///etc/hosts", "https://user:secret@example.com", "javascript:alert(1)"] {
+        #expect(throws: MCPOAuth.Failure.insecure(URL(string: "http://example.com")!)) {
+            try MCPOAuth.HTTP.endpoint("http://example.com/private?key=secret")
+        }
+        for address in ["file:///etc/hosts", "https://user:secret@example.com", "javascript:alert(1)"] {
             #expect(throws: MCPOAuth.Failure.endpoint) { try MCPOAuth.HTTP.endpoint(address) }
         }
         let signIn = KestrelMCP.SignIn(name: "fixture", url: "https://example.com",

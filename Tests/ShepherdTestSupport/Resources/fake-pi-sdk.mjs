@@ -157,6 +157,11 @@ export class ModelRuntime {
     return new ModelRuntime(options);
   }
 
+  // Explicit fixture service: no production path falls back to raw SDK storage.
+  static createShepherdRuntime(options) {
+    return this.create(options);
+  }
+
   async refresh() {}
 
   registerNativeProvider() {}

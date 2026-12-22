@@ -176,6 +176,7 @@ final class AppUpdater {
     private var gate: HostUpdateGate?
     private var handlingRemoteRequest = false
     private var started = false
+    private var pendingLocalCheck = false
     private var terminationCheckID: UUID?
     private var terminationDeadline: Timer?
     private let store: UpdateChannelStore
@@ -224,10 +225,43 @@ final class AppUpdater {
             guard let self, version == nil || !self.remoteDriver.remote else { return }
             self.availableVersion = version
         }
-        if available {
-            do { try updater.start(); started = true }
-            catch { remoteDriver.status.phase = .unsupported; remoteDriver.status.error = error.localizedDescription }
+        guard available else { return }
+        prepareForUpdates()
+    }
+
+    private func prepareForUpdates(retry: Bool = false) {
+        guard let attempt = BundledPiBridge.start(retry: retry) else {
+            startUpdater()
+            return
         }
+        remoteDriver.status.phase = .idle
+        remoteDriver.status.error = nil
+        Task { @MainActor in
+            guard await attempt.value else {
+                let reason = "Shepherd couldn't save a copy of Pi for offline use. Check available disk space and try Check for Updates again."
+                remoteDriver.status.phase = .failed
+                remoteDriver.status.error = reason
+                if pendingLocalCheck {
+                    pendingLocalCheck = false
+                    NSApp.presentError(NSError(domain: "Shepherd.Update", code: 1,
+                                               userInfo: [NSLocalizedDescriptionKey: reason]))
+                }
+                return
+            }
+            startUpdater()
+        }
+    }
+
+    private func startUpdater() {
+        do {
+            try updater.start()
+            started = true
+            if pendingLocalCheck { checkForUpdates() }
+        } catch {
+            remoteDriver.status.phase = .unsupported
+            remoteDriver.status.error = error.localizedDescription
+        }
+        pendingLocalCheck = false
     }
 
     /// Switches channel; a channel this app doesn't offer is ignored.
@@ -249,6 +283,11 @@ final class AppUpdater {
     var canCheck: Bool { available && started && !remoteDriver.installationHandedOff && updater.canCheckForUpdates }
 
     func checkForUpdates() {
+        if available, !started, remoteDriver.status.phase != .unsupported {
+            pendingLocalCheck = true
+            if remoteDriver.status.phase == .failed { prepareForUpdates(retry: true) }
+            return
+        }
         guard canCheck else { return }
         updater.checkForUpdates()
     }
@@ -257,7 +296,8 @@ final class AppUpdater {
     /// which relays them (`ShepherdViewModel.installReviewHandler`).
     func connectRemoteUpdates(gate: HostUpdateGate) {
         self.gate = gate
-        guard available, started else { return }
+        // The bridge may still be copying. Wire these once, before accepting remote requests.
+        guard available else { return }
         remoteDriver.onEnd = { gate.release() }
         ChannelDelegate.shared.didDownload = { [weak remoteDriver] in remoteDriver?.preflightBeforeExtraction() }
         ChannelDelegate.shared.didFinish = { [weak remoteDriver] in remoteDriver?.updateCycleFinished() }
@@ -265,7 +305,16 @@ final class AppUpdater {
     }
 
     func remoteUpdate(_ request: RemoteHostUpdateRequest, authorized: @escaping () async -> Bool) async -> HostUpdateStatus {
-        guard available, started, await authorized(), let server = gate else { return remoteDriver.status }
+        guard available, await authorized(), let server = gate else { return remoteDriver.status }
+        guard started else {
+            if request == .check, remoteDriver.status.phase == .failed { prepareForUpdates(retry: true) }
+            var status = remoteDriver.status
+            if status.phase == .idle {
+                status.phase = .failed
+                status.error = "Shepherd is saving Pi for offline use. Try checking for updates again shortly."
+            }
+            return status
+        }
         if request == .cancel {
             remoteDriver.cancelRemote()
             return remoteDriver.status

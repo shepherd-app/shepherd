@@ -1,11 +1,11 @@
 // A provider request that fails before any response names where it never reached, how long it
-// took, and what the connection said — the wrap in scripts/pi-engine-patches/stream-idle.js, over a
+// took, and what the connection said — the Shepherd provider adapter over a
 // fake provider stream and stub servers that reset or hang, with no pi launch.
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as net from "node:net";
-import { withStreamIdleTimeout } from "../../scripts/pi-engine-patches/stream-idle.js";
+import { withStreamIdleTimeout } from "../../Extensions/shepherd-pi/provider.mjs";
 
 const model = { id: "fixture", provider: "anthropic", api: "anthropic-messages" };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

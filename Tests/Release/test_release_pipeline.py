@@ -131,7 +131,66 @@ class JobGraphTests(unittest.TestCase):
 
 
 
+class BuildPreparationTests(unittest.TestCase):
+    name = "Resolve pinned Swift packages and stage the pi engine"
+
+    def test_nightly_overlaps_independent_inputs_and_joins_even_on_error(self):
+        # A FIFO rendezvous proves both are running together without timing the scheduler.
+        tools = r'''
+        xcodebuild() {
+          read -r message < stage-started
+          echo resolved > resolver-started
+          [[ "$*" == *"-onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies"* ]] || return 91
+          return "$RESOLVE_STATUS"
+        }
+        python3() {
+          echo staging > stage-started
+          read -r message < resolver-started
+          [[ "$*" == 'scripts/pi_engine.py stage' ]] || return 92
+          return "$STAGE_STATUS"
+        }
+        '''
+        for resolve, stage in [(0, 0), (9, 0), (0, 8), (9, 8)]:
+            with self.subTest(resolve=resolve, stage=stage), tempfile.TemporaryDirectory() as directory:
+                for pipe in ('stage-started', 'resolver-started'):
+                    os.mkfifo(Path(directory) / pipe)
+                result = bash(tools + script(BUILD, self.name), directory,
+                              dict(CHANNEL='nightly', RESOLVE_STATUS=str(resolve), STAGE_STATUS=str(stage)), timeout=5)
+                self.assertEqual(result.returncode, resolve or stage, result.stdout + result.stderr)
+                self.assertIn(f'(status {stage})', result.stdout)
+        self.assertLess(BUILD.index(self.name), BUILD.index('Import Developer ID certificate'))
+
+    def test_hosted_hit_still_stages_and_tagged_resolution_stays_serial(self):
+        tools = '''
+        xcodebuild() { echo resolved; }
+        python3() { echo staged; }
+        '''
+        for channel, hit in [('nightly', 'true'), ('stable', 'false'), ('beta', 'true')]:
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as directory:
+                result = bash(tools + script(BUILD, self.name), directory, dict(CHANNEL=channel, SPM_CACHE_HIT=hit))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = [line for line in result.stdout.splitlines() if line in ('resolved', 'staged')]
+                self.assertEqual(calls, ['staged'] if hit == 'true' else ['resolved', 'staged'])
+
+
 class PackageStagingTests(unittest.TestCase):
+    def test_only_signed_nightly_checks_the_final_copy_before_creating_the_dmg(self):
+        body = script(BUILD, "Package DMG").split("hdiutil create")[0]
+        fake = '''
+        mktemp() { echo stage; }
+        cp() { echo copied; }
+        ln() { :; }
+        python3() { echo "$*"; return 43; }
+        '''
+        for channel, identity, checked in (("nightly", "Developer ID", True), ("nightly", "-", False),
+                                           ("stable", "Developer ID", False)):
+            with self.subTest(channel=channel, identity=identity), tempfile.TemporaryDirectory() as directory:
+                code = fake + body.replace("${{ steps.cert.outputs.identity }}", identity)
+                result = bash(code, directory, dict(CHANNEL=channel, PRODUCT="Shepherd Nightly.app"))
+                self.assertEqual(result.returncode, 43 if checked else 0, result.stderr)
+                self.assertEqual(result.stdout, "copied\n" + (
+                    "scripts/release.py verify-signed-nightly stage/Shepherd Nightly.app\n" if checked else ""))
+
     def run_staging(self, files):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -342,6 +401,46 @@ class ArchiveCacheTests(unittest.TestCase):
     def lookup(self, dest="out.dmg"):
         dest = str(self.root / dest)
         return release.cached_archive(self.cache, self.snapshot, self.row["tag"], dest), Path(dest)
+
+    def test_published_nightly_seeds_the_cache_only_with_a_matching_github_digest(self):
+        tools = r'''
+        git() { :; }
+        gh() {
+          case "$2" in
+            create) return 0 ;;
+            edit) touch public ;;
+            view) test -f public && echo "$METADATA" ;;
+            *) return 1 ;;
+          esac
+        }
+        '''
+        (self.root / 'scripts').symlink_to(ROOT / 'scripts')
+        (self.root / 'shepherd-appcast.json').write_text('{}')
+        dmg = self.root / self.row['asset']
+        dmg.write_bytes(self.content)
+        tag = self.row['tag']
+        self.cache = str(self.root / '.build/appcast-archives')
+        metadata = dict(tagName=tag, isDraft=False, assets=[dict(self.row, name=dmg.name)])
+        for host, response, expected in [
+            ('github-hosted', metadata, False),
+            ('self-hosted', dict(metadata, isDraft=True), False),
+            ('self-hosted', dict(metadata, tagName='nightly-202610010002'), False),
+            ('self-hosted', dict(metadata, assets=[dict(self.row, name=dmg.name, digest=None)]), False),
+            ('self-hosted', dict(metadata, assets=[dict(self.row, name=dmg.name, digest='sha256:' + '0'*64)]), False),
+            ('self-hosted', metadata, True),
+        ]:
+            with self.subTest(host=host, response=response):
+                (self.root / 'public').unlink(missing_ok=True)
+                env = dict(PATH=os.environ['PATH'], CHANNEL='nightly', SEED_ARCHIVE=str(host == 'self-hosted').lower(),
+                           PACKAGE_DIR='.', TAG=tag, DMG=dmg.name, METADATA=json.dumps(response))
+                result = bash(tools + script(RELEASE, 'Publish release'), self.root, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                hit, dest = self.lookup()
+                self.assertEqual(hit, expected, result.stdout + result.stderr)
+                if hit:
+                    self.assertEqual(dest.read_bytes(), self.content)
+        self.snapshot = self.write_snapshot([dict(self.row, id='RA_replaced')])
+        self.assertFalse(self.lookup()[0])
 
     def test_a_stored_archive_comes_back_byte_for_byte_and_a_cold_cache_misses(self):
         hit, _ = self.lookup()

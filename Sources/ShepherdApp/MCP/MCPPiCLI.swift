@@ -32,14 +32,15 @@ extension MCPCLI {
 /// remote client started doesn't open this Mac's browser.
 struct PiMCPCLI: MCPCLI {
     var home: PiHome
-    var openURL: @MainActor (URL) -> Void = { _ in }
+    var openURL: @MainActor @Sendable (URL) -> Void = { _ in }
     var login: @Sendable (KestrelMCP.SignIn, URL, TimeInterval, @escaping @Sendable (URL) -> Void) async throws -> Void = {
         try await MCPOAuth.login($0, piHome: $1, timeout: $2, onURL: $3)
     }
 
     private var needsNativeMCP: Bool {
-        let engine = home.engine
-        return engine.version == nil && engine.packageDirectory != nil
+        // Only an explicit external CLI override owns its MCP operations. Installed
+        // and missing engines use the same host transport and credential store.
+        home.engine.packageDirectory != nil
     }
 
     func logoutRemoved(_ name: String, url: String?, environment: [String: String]) async -> MCPCLIResult {

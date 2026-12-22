@@ -70,6 +70,7 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var title: String
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
+    public var context: SHSidebarRow.ThreadContext?
     public var hasGoal = false
     public var selected = false
     /// One extra project level in the project sidebar, never in Activity.
@@ -104,6 +105,28 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var pullRequest: SHSidebarRow.Badge? = nil
     /// A thread the thread above it in this list started, here or on another Mac (`SidebarSent.arrange`): drawn a level in, with an elbow.
     public var fleetNested = false
+    /// The vertical branch continues through this row to a sibling below it.
+    public var continuesBranch = false
+    public var hasBranch = false
+    public var showsBranch: Bool { hasBranch && fold?.open != false }
+    var sentSummary: String?
+    /// Presentation only: retain the full sent summary for help and assistive technology.
+    public var childHost: String?
+    public var childStatus: SHSidebarRow.Subtitle?
+
+    public var contextDescription: String {
+        [childHost, context?.accessibilityValue].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    public var displayedSubtitle: SHSidebarRow.Subtitle? {
+        if section == .needsYou, subtitle?.text.hasPrefix("From ") == true { return nil }
+        if let sentSummary {
+            return showsBranch ? nil : .init(sentSummary)
+        }
+        if let childStatus { return childStatus }
+        if !groupMember, let group, subtitle?.text == "In \(group.name)" { return nil }
+        return subtitle
+    }
     /// The thread that sent a nested row, at the top of its tree; nil for a row that isn't nested.
     public var sentRoot: SidebarRowID? = nil
     /// The second line: "3 sent · 1 back" on a sender, "mini · delivering" on a thread it sent, "sent by <thread>" on one that is back.
@@ -575,8 +598,11 @@ public enum SidebarDerivation {
             }
             tallies[key] = tally
         }
-        /// A grouped thread's space: its group's rows name it when the group spans more than one.
-        var groupSpaces: [SidebarRowID: String] = [:]
+        // Space IDs belong to a host. Never display reserved backing folders as user spaces.
+        func names(_ spaces: [Space]) -> [SpaceID: String] {
+            Dictionary(spaces.lazy.filter { !$0.hidden }.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        }
+        let localNames = names(source.local.spaces)
         let workers = source.local.projectWorkerIDs
         for (index, agent) in source.local.agents.enumerated() {
             // A Project's coordinator is its conversation, never an ordinary thread row.
@@ -594,7 +620,7 @@ public enum SidebarDerivation {
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
-            if agent.group != nil { groupSpaces[row.id] = source.local.spaces.first { $0.id == agent.spaceID }?.name }
+            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -633,6 +659,7 @@ public enum SidebarDerivation {
             let watchers = Dictionary(host.state.automations.compactMap { automation in automation.agentID.map { ($0, automation) } },
                                       uniquingKeysWith: { first, _ in first })
             let automations = Dictionary(host.state.automations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let hostNames = names(host.state.spaces)
             let hostWorkers = host.state.projectWorkerIDs
             // A host sends no design's agent (`withoutDesigns`); one from before that is no thread either.
             for (index, agent) in host.state.agents.enumerated() where host.state.isSidebarThread(agent, workers: hostWorkers) {
@@ -652,7 +679,7 @@ public enum SidebarDerivation {
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
                 row.group = agent.group
-                if agent.group != nil { groupSpaces[row.id] = host.state.spaces.first { $0.id == agent.spaceID }?.name }
+                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
@@ -713,6 +740,14 @@ public enum SidebarDerivation {
                 member.groupMember = true
                 // Done until it is opened, as in Done; then it reads as Recents' threads do.
                 if member.section == .done, seen[member.id] == member.completion { member.section = .recents }
+                // Groups mix states, so their heading can't say which thread is working.
+                if member.accessory == .none && !member.offline {
+                    switch member.section {
+                    case .working: member.accessory = .text("Working")
+                    case .done: member.accessory = .text("Done")
+                    default: break
+                    }
+                }
                 if let index = groups.firstIndex(where: { $0.id == group.id }) {
                     groups[index].rows.append(member)
                 } else {
@@ -722,6 +757,8 @@ public enum SidebarDerivation {
                 if entry.needsYou {
                     var row = entry.row
                     row.subtitle = row.subtitle ?? SHSidebarRow.Subtitle("In \(group.name)")
+                    row.accessibilityLabel += ", in \(group.name)"
+                    row.help += " · In \(group.name)"
                     lists.needsYou.append(row)
                 }
                 continue
@@ -747,9 +784,9 @@ public enum SidebarDerivation {
             // Asking you first, then as derived: most recently active first.
             group.rows = group.rows.filter { $0.section == .needsYou } + group.rows.filter { $0.section != .needsYou }
             // Only what tells its threads apart: their space, when they are in more than one (a host's thread already ends with its Mac).
-            if Set(group.rows.map { groupSpaces[$0.id] }).count > 1 {
+            if Set(group.rows.map { $0.context?.space }).count > 1 {
                 for index in group.rows.indices where group.rows[index].subtitle == nil {
-                    group.rows[index].subtitle = groupSpaces[group.rows[index].id].map { SHSidebarRow.Subtitle($0) }
+                    group.rows[index].subtitle = group.rows[index].context?.space.map { SHSidebarRow.Subtitle($0) }
                 }
             }
             if pinnedGroups.contains(group.id) { lists.pinnedGroups.append(group) } else { lists.groups.append(group) }

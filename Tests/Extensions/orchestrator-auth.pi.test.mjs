@@ -10,8 +10,9 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const broker = fileURLToPath(new URL("../../Extensions/shepherd-orchestrator-auth.mjs", import.meta.url));
+const provider = new URL("../../Extensions/shepherd-pi/provider.mjs", import.meta.url);
 const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified patched engine");
+if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified stock engine");
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "orch-auth-"));
@@ -53,9 +54,11 @@ async function worker(t, sdk, host, check, extraEnv = {}) {
   const home = fixture(t);
   const code = `
     import assert from "node:assert/strict";
-    import { createAgentSessionServices } from ${JSON.stringify(pathToFileURL(path.join(pkg, sdk)).href)};
-    const load = async () => (await createAgentSessionServices({
-      cwd: process.cwd(), agentDir: process.cwd(), resourceLoaderOptions: { noExtensions: true }
+    import * as sdk from ${JSON.stringify(pathToFileURL(path.join(pkg, sdk)).href)};
+    import { createModelRuntime } from ${JSON.stringify(provider.href)};
+    const load = async () => (await sdk.createAgentSessionServices({
+      cwd: process.cwd(), agentDir: process.cwd(), resourceLoaderOptions: { noExtensions: true },
+      modelRuntime: await createModelRuntime(sdk),
     })).modelRuntime;
     await (${check})(load, assert);
     process.exit(0);`;

@@ -2,6 +2,7 @@
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
 
 const send = (message) => console.log(JSON.stringify(message));
 const input = readline.createInterface({ input: process.stdin });
@@ -69,8 +70,8 @@ try {
   if (Object.keys(config.headers ?? {}).some((key) => key.toLowerCase() === "authorization")) throw new Error("Not OAuth");
   send({ type: "event", event: { type: "info", message: JSON.stringify({ server, rawURL: original.url, resolvedURL: endpoint.href }) } });
   const home = process.argv[3];
-  const { createAgentSession, createMcpExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
-    await import(pathToFileURL(process.argv[2]).href);
+  const sdk = await import(pathToFileURL(process.argv[2]).href);
+  const { createAgentSession, createMcpExtension, DefaultResourceLoader, SessionManager, SettingsManager } = sdk;
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = new DefaultResourceLoader({
     cwd: home, agentDir: home, settingsManager,
@@ -81,7 +82,7 @@ try {
     })],
   });
   await resourceLoader.reload();
-  const modelRuntime = await ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath: path.join(home, "models.json"), refreshOnCreate: false });
+  const modelRuntime = await createHelperRuntime(sdk, { agentDir: home, sdkPath: process.argv[2] });
   ({ session } = await createAgentSession({ cwd: directory, agentDir: home, settingsManager, resourceLoader, modelRuntime, sessionManager: SessionManager.inMemory(home), noTools: "all" }));
   let failed = false, insecure;
   await session.bindExtensions({

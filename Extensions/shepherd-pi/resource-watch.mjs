@@ -1,12 +1,31 @@
 // Shepherd: event-driven observation of skill sources, never a recursive repo/home watch.
-import { watch, statSync, lstatSync, readlinkSync, realpathSync, readdirSync } from "node:fs";
+import { watch, statSync, lstatSync, readlinkSync, realpathSync, readdirSync, readFileSync } from "node:fs";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
-import ignore from "ignore";
-import { addSkillWatchIgnoreRules } from "./package-manager.js";
 
 const ignoreFiles = new Set([".gitignore", ".ignore", ".fdignore"]);
 
-export function watchSkillPaths(paths, changed, failed) {
+// Keep rules anchored at their declaring directory. Only the ignore matcher is
+// provided by the engine; watching never needs access to Pi's package internals.
+function addWatchRules(matcher, directory, root) {
+    const prefix = relative(root, directory);
+    for (const name of ignoreFiles) {
+        let text;
+        try { text = readFileSync(join(directory, name), "utf8"); }
+        catch (error) {
+            if (error.code === "ENOENT") continue;
+            throw error;
+        }
+        for (const line of text.split(/\r?\n/)) {
+            if (!line.trim() || line.trimStart().startsWith("#")) continue;
+            const negate = line.startsWith("!") ? "!" : "";
+            const rule = line.slice(negate.length).replace(/^\//, "");
+            matcher.add(negate + (prefix ? prefix + "/" : "") + rule);
+        }
+    }
+}
+
+export function watchSkillPaths(paths, changed, failed, ignore) {
+    if (typeof ignore !== "function") throw new TypeError("Skill observation requires an ignore matcher");
     const watchers = new Map();
     let stopped = false;
     let pending;
@@ -33,11 +52,12 @@ export function watchSkillPaths(paths, changed, failed) {
             if (!wanted.has(key)) wanted.set(key, { path, recursive: false, names: new Set() });
             wanted.get(key).names.add(name);
         }
-        function source(path) {
+        function source(path, hops = 0) {
+            if (hops > 40) return;
             path = resolve(path);
             if (visitedSources.has(path)) return;
             visitedSources.add(path);
-            // A symlink in an ancestor (for example .pi -> another folder) can be
+            // A symlink in an ancestor (for example .shepherd -> another folder) can be
             // retargeted without changing the watched directory's old inode.
             const ancestors = [];
             for (let parent = dirname(path); dirname(parent) !== parent; parent = dirname(parent)) ancestors.unshift(parent);
@@ -45,7 +65,7 @@ export function watchSkillPaths(paths, changed, failed) {
                 try {
                     if (!lstatSync(ancestor).isSymbolicLink()) continue;
                     shallow(dirname(ancestor), basename(ancestor));
-                    source(resolve(dirname(ancestor), readlinkSync(ancestor), relative(ancestor, path)));
+                    source(resolve(dirname(ancestor), readlinkSync(ancestor), relative(ancestor, path)), hops + 1);
                     return;
                 } catch {}
             }
@@ -55,13 +75,21 @@ export function watchSkillPaths(paths, changed, failed) {
             if (stat(parent)?.isDirectory()) shallow(parent, relative(parent, path).split(sep)[0]);
             try {
                 if (lstatSync(path).isSymbolicLink()) {
-                    source(resolve(dirname(path), readlinkSync(path)));
+                    source(resolve(dirname(path), readlinkSync(path)), hops + 1);
                     return;
                 }
             } catch {}
             const info = stat(path);
             if (!info) return;
-            if (!info.isDirectory()) return; // its parent catches writes and atomic replacement
+            // Directory event streams can start asynchronously on macOS. A
+            // separately supplied file (or skill directory) needs its own inode
+            // watch: its ancestors may intentionally stop at another SKILL.md.
+            // Keep the parent watch too for deletion and atomic replacement.
+            function direct(file) {
+                wanted.set(`file:${file}`, { path: file, recursive: false, names: new Set([basename(file)]) });
+            }
+            if (info.isFile()) return direct(path);
+            if (!info.isDirectory()) return;
             let canonical;
             try { canonical = realpathSync(path); } catch { return; }
             if (seen.has(canonical)) return;
@@ -76,11 +104,17 @@ export function watchSkillPaths(paths, changed, failed) {
             // Native recursive watching does not follow directory symlinks. Add their targets,
             // with canonical cycle detection, but traverse only a skill source's directories.
             function links(directory) {
-                addSkillWatchIgnoreRules(ignores, directory, canonical);
+                try { addWatchRules(ignores, directory, canonical); }
+                catch (error) { failed(error); return; }
                 // Pi stops discovery at an included SKILL.md. Reference links in its
                 // contents are not additional skill sources and must not be followed.
                 const skill = join(directory, "SKILL.md");
-                if (stat(skill)?.isFile() && !ignores.ignores(relative(canonical, skill))) return;
+                if (stat(skill)?.isFile() && !ignores.ignores(relative(canonical, skill))) {
+                    // A newly included symlink target may contain nested skills.
+                    // Its recursive event stream may not be ready for the first edit.
+                    if (directory === canonical || hops > 0) direct(skill);
+                    return;
+                }
                 let entries;
                 try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return; }
                 for (const entry of entries) {
@@ -122,18 +156,24 @@ export function watchSkillPaths(paths, changed, failed) {
             if (existing) { existing.watcher.close(); watchers.delete(key); }
             try {
                 const entry = { spec, watcher: undefined };
-                entry.watcher = watch(spec.path, { recursive: spec.recursive, persistent: false }, (event, filename) => {
-                    if (entry.spec.recursive ? discovers(entry.spec, filename) : !filename || entry.spec.names.has(String(filename))) {
-                        if (event === "rename") { entry.watcher.close(); watchers.delete(key); }
+                entry.watcher = watch(spec.path, { recursive: spec.recursive, persistent: false }, (_event, filename) => {
+                    if (stopped || watchers.get(key) !== entry) return;
+                    if (entry.spec.recursive ? discovers(entry.spec, filename) : !filename || entry.spec.names.has(String(filename).split(sep)[0])) {
+                        // A rename may be a file save, not replacement of the
+                        // watched root. Reconcile reopens changed inodes only.
                         invalidate();
                     }
                 });
                 entry.watcher.on("error", error => {
+                    if (stopped || watchers.get(key) !== entry) return;
                     entry.watcher.close(); watchers.delete(key);
                     failed(error); // no polling fallback; another source event can re-establish it
                 });
                 watchers.set(key, entry);
-            } catch (error) { failed(error); }
+            } catch (error) {
+                // A concurrent rename already invalidated this source via its parent.
+                if (error.code !== "ENOENT" || !key.startsWith("file:")) failed(error);
+            }
         }
     }
     reconcile();

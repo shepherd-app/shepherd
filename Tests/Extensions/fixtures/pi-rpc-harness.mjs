@@ -16,10 +16,22 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { startProvider } from "../fake-provider.mjs";
+import { piCLI } from "./pi-cli.mjs";
 
 export const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Never forward a running agent's SHEPHERD_MCP_EXECUTABLE or consult the installed app.
+// The fixture binary is built in this checkout, or explicitly named by the test runner.
+export function mcpEnvironment() {
+  const executable = process.env.SHEPHERD_TEST_MCP_EXECUTABLE ??
+    path.resolve(import.meta.dirname, '../../../.build/debug/shepherd-kestrel-engine');
+  if (!path.isAbsolute(executable) || path.basename(executable) !== 'shepherd-kestrel-engine' || !fs.existsSync(executable)) {
+    throw Error('Build the debug shepherd-kestrel-engine test helper or set SHEPHERD_TEST_MCP_EXECUTABLE');
+  }
+  return { SHEPHERD_MCP_EXECUTABLE: executable };
+}
 
 export async function until(what, fn, timeout = 30000) {
   const end = Date.now() + timeout;
@@ -45,9 +57,10 @@ export function script(steps) {
  */
 export function runPiCli(home, args, { env = {}, cwd = home, timeout = 60000 } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(pkg, "dist/cli.js"), ...args], {
+    const child = spawn(process.execPath, [...piCLI(pkg, "dist/index.js"), ...args], {
       cwd, stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH, HOME: path.dirname(home), PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...env },
+      env: { PATH: process.env.PATH, HOME: path.dirname(home), TMPDIR: path.dirname(home),
+        ...(args[0] === 'mcp' ? mcpEnvironment() : {}), PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...env },
     });
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
@@ -139,11 +152,11 @@ export async function withPi(t, options, body) {
   }
   project?.(dir, work);
   const extra = typeof extraEnv === "function" ? extraEnv(dir, work) : extraEnv;
-  const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...extra };
+  const mcp = !options.launcher && (args.includes('builtin:mcp') || settings.extensions?.includes('+builtin:mcp'));
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, ...(mcp ? mcpEnvironment() : {}), PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...extra };
   const launch = (resumeArgs = []) => {
-    // The entry the app launches (BundledPiEngine.entryPath); a test names `dist/cli.js` to check the modular CLI too.
-    const entrypoint = options.entrypoint ?? "dist/bundle/cli.js";
-    child = spawn(options.launcher ?? process.execPath, [...(options.launcher ? [] : [path.join(pkg, entrypoint)]), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+    // Keep real launcher smoke tests on the installed launcher, including after a reopen.
+    child = spawn(options.launcher ?? process.execPath, [...(options.launcher ? [] : piCLI(pkg, options.entrypoint)), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
       "--model", "fixture/fixture", ...args, ...resumeArgs], { cwd: cwd?.(dir, work) ?? work, env, stdio: ["pipe", "pipe", "pipe"] });
     bind();
   };

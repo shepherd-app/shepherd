@@ -15,19 +15,49 @@ import Testing
 /// process an assistive client is attached to, which is process-wide, so each scenario runs in
 /// its own process.
 ///
-/// The Speed control once could not be clicked: its segments were `Button`s with a clear
-/// background, so the only part of the Fast segment that answered a click was its label, 39×16pt
-/// of the 147×24pt segment. `everySegmentIsAsBigAsItsDrawnSegment` measures that, and
-/// `fastAndStandardSwitchTheThread` presses the segment through to the host.
+/// Verify full hit areas, not only the drawn bars or label.
 @Suite("Model settings popover", .integrationTimeLimit)
 struct ModelSettingsPopoverTests {
+    @Test func logoRailKeepsSignInAndResetWithTheirOwner() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.pressLogoRail() }
+        }
+    }
+
+    @MainActor
+    static func pressLogoRail() async throws {
+        AccessibilityNode.enable()
+        let claude = AgentEngine(rawValue: "claude")
+        let catalog = HarnessModelPicker(entries: [.init(id: "anthropic/opus"), .init(id: "kestrel:anthropic/opus")],
+                                         on: [.init(.pi), .init(claude), .init(.kestrel)])
+        let state = HarnessPickerState(catalog, recent: ["kestrel:anthropic/opus"], current: "anthropic/opus")
+        var settings: AgentEngine?
+        var chosen: [String] = []
+        let window = OffscreenWindow(HarnessPicker(
+            state: state, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "", resetTitle: "Inherit from the thread",
+            choose: { chosen.append($0) }, chooseThinking: { _ in }, chooseSpeed: { _ in },
+            openSettings: { settings = $0 }, close: {}))
+        defer { window.close() }
+        try await eventuallyOnMain("the named Claude Code logo") { window.element("Claude Code") != nil }
+        try window.press("Claude Code")
+        try await eventuallyOnMain("the harness sign-in action") { window.element("Open Settings ▸ Claude Code") != nil }
+        try window.press("Open Settings ▸ Claude Code")
+        #expect(settings == claude && chosen.isEmpty)
+        try window.press("Recent")
+        try await eventuallyOnMain("the recent model with its source") { window.element("anthropic/opus, Kestrel · Anthropic") != nil }
+        try window.press("anthropic/opus, Kestrel · Anthropic")
+        try window.press("Inherit from the thread")
+        #expect(chosen == ["kestrel:anthropic/opus", ""])
+        #expect(!window.window.isKeyWindow)
+    }
+
     @Test func fastAndStandardSwitchTheThread() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.switchingSpeed() }
         }
     }
 
-    @Test func everySegmentIsAsBigAsItsDrawnSegment() async {
+    @Test func oneRowOfLevelsAndOneSwitchHaveFullHitAreas() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.measuringSegments() }
         }
@@ -209,9 +239,9 @@ struct ModelSettingsPopoverTests {
         let button = { thread.window.element(Self.chip) }
         #expect(button()?.value == "Medium", "Standard draws no Fast mark on the button")
         try await openPopover(thread)
-        var segments = thread.window.buttons(in: "Speed")
-        try #require(segments.map(\.label) == ["Standard", "Fast"], "a model with a Fast tier has a Speed control")
-        #expect(segments.map(\.isSelected) == [true, false])
+        let speed = { ControlPress.controls(in: "Speed", under: thread.window.host) }
+        #expect(speed().map(\.label) == ["Fast"])
+        #expect(speed().first?.value == "Standard")
 
         #expect(thread.window.element("openai/gpt-6-luna, current, offers Fast") != nil, "the model row with a Fast tier wears the bolt")
         thread.type("no-such-model")
@@ -230,18 +260,15 @@ struct ModelSettingsPopoverTests {
         #expect(tier("fast", in: thread.requests), "the host was asked for Fast")
         try await eventuallyOnMain("the button to carry the Fast mark") { button()?.value == "High, Fast" }
         try await eventuallyOnMain("the bolt to widen the button") { (button()?.frame.width ?? 0) > plainWidth }
-        segments = thread.window.buttons(in: "Speed")
-        #expect(segments.map(\.isSelected) == [false, true], "the popover stayed open and shows Fast chosen")
+        #expect(speed().first?.value == "Fast", "the open picker reflects the new tier")
 
-        try thread.window.press("Standard", in: "Speed")
+        try thread.window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the thread to say Standard") { thread.store.serviceTier == .standard }
         #expect(tier("standard", in: thread.requests))
         try await eventuallyOnMain("the button to lose the Fast mark") { button()?.value == "High" }
         try await eventuallyOnMain("the button to narrow again") { button()?.frame.width == plainWidth }
     }
 
-    /// Every segment, chosen or not, answers a click over the whole of what is drawn: its frame in
-    /// the accessibility tree (what the pointer hits) is the segment, not just its label.
     @MainActor
     static func measuringSegments() async throws {
         AccessibilityNode.enable()
@@ -250,27 +277,20 @@ struct ModelSettingsPopoverTests {
         try await thread.waitUntilReady()
         try await openPopover(thread)
 
-        func check(_ group: String, perRow: [Int]) throws {
-            let track = try #require(thread.window.elements().first { $0.role == "AXGroup" && $0.label == group }).frame
-            let segments = thread.window.buttons(in: group)
-            try #require(segments.count == perRow.reduce(0, +), "\(group) has a segment for each choice")
-            var index = 0
-            for count in perRow {
-                // Segments touch: the chosen one's card is the only edge (`hp-segs`).
-                let share = (track.width - 2 * SHHarnessPickerMetrics.segmentTrackPadding) / CGFloat(count)
-                for segment in segments[index..<index + count] {
-                    #expect(abs(segment.frame.width - share) <= 1, "\(segment.label ?? "?") fills its share of the row: \(segment.frame.width) of \(share)")
-                    #expect(segment.frame.height >= SH.Height.controlS, "\(segment.label ?? "?") is the whole segment tall: \(segment.frame.height)")
-                }
-                index += count
-            }
+        let track = try #require(thread.window.elements().first { $0.role == "AXGroup" && $0.label == "Thinking" }).frame
+        let levels = thread.window.buttons(in: "Thinking")
+        try #require(levels.map(\.label) == ["Off", "Minimal", "Low", "Medium", "High", "Extra high", "Max"])
+        for (index, level) in levels.enumerated() {
+            let share = track.width / CGFloat(levels.count)
+            #expect(abs(level.frame.minX - track.minX - CGFloat(index) * share) <= 1)
+            #expect(abs(level.frame.width - share) <= 1)
+            #expect(abs(level.frame.midY - track.midY) <= 1)
+            #expect(level.frame.height >= SH.Height.controlS)
         }
-        try check("Speed", perRow: [2])
-        try check("Thinking", perRow: [4, 3])
         let controls = ["Speed", "Thinking"].flatMap { ControlPress.controls(in: $0, under: thread.window.host) }
-        try #require(controls.count == 9, "the Speed and Thinking rows list their nine segments")
+        try #require(controls.count == 8, "seven levels and one switch")
         #expect(ControlPress.undersized(controls, minimum: .desktop).isEmpty,
-                "every segment has a desktop hit area: \(ControlPress.undersized(controls, minimum: .desktop))")
+                "full desktop hit areas: \(ControlPress.undersized(controls, minimum: .desktop))")
     }
 
     /// A model that offers no raised tier has no Speed row (and no bolt), a level changes while the
@@ -321,11 +341,11 @@ struct ModelSettingsPopoverTests {
             let label = "Model settings: openai/gpt-5-1"
             try await eventuallyOnMain("the page's model-settings button") { window.element(label) != nil }
             try window.press(label)
-            try await eventuallyOnMain("the popover at \(Int(height))pt") { window.buttons(in: "Speed").count == 2 }
+            try await eventuallyOnMain("the popover at \(Int(height))pt") { ControlPress.controls(in: "Speed", under: window.host).count == 1 }
             let bounds = window.window.frame
             func inside(_ frame: CGRect) -> Bool { frame.minY >= bounds.minY - 0.5 && frame.maxY <= bounds.maxY + 0.5 }
-            let segments = window.buttons(in: "Thinking") + window.buttons(in: "Speed")
-            #expect(segments.count == 7, "five levels and two tiers: \(segments.map(\.label))")
+            let segments = window.buttons(in: "Thinking") + ControlPress.controls(in: "Speed", under: window.host).map(\.node)
+            #expect(segments.count == 6, "five levels and one switch: \(segments.map(\.label))")
             let outside = segments.filter { !inside($0.frame) }.map { "\($0.label ?? "?") \($0.frame)" }
             #expect(outside.isEmpty, "Thinking and Speed are inside the \(Int(height))pt window \(bounds): \(outside)")
             let search = try #require(window.elements().first { $0.role == "AXTextField" }, "the picker's search")
@@ -334,7 +354,7 @@ struct ModelSettingsPopoverTests {
             try await eventuallyOnMain("the draft to think High at \(Int(height))pt") { draft.thinkingLevel(vm) == .high }
             try window.press("Fast", in: "Speed")
             try await eventuallyOnMain("the draft to say Fast at \(Int(height))pt") { draft.serviceTier == .fast }
-            try window.press("Standard", in: "Speed")
+            try window.press("Fast", in: "Speed")
             try await eventuallyOnMain("the draft to say Standard at \(Int(height))pt") { draft.serviceTier == .standard }
             try window.press("Medium", in: "Thinking")
             try await eventuallyOnMain("the draft to think Medium at \(Int(height))pt") { draft.thinkingLevel(vm) == .medium }
@@ -364,12 +384,12 @@ struct ModelSettingsPopoverTests {
         try await eventuallyOnMain("the page's model-settings button") { button() != nil }
 
         try window.press(label)
-        try await eventuallyOnMain("the popover") { window.buttons(in: "Speed").count == 2 }
+        try await eventuallyOnMain("the popover") { ControlPress.controls(in: "Speed", under: window.host).count == 1 }
         try window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the draft to say Fast") { draft.serviceTier == .fast }
         try await eventuallyOnMain("the button to carry the Fast mark") { button()?.value?.hasSuffix("Fast") == true }
-        #expect(window.buttons(in: "Speed").map(\.isSelected) == [false, true])
-        try window.press("Standard", in: "Speed")
+        #expect(ControlPress.controls(in: "Speed", under: window.host).first?.value == "Fast")
+        try window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the draft to say Standard") { draft.serviceTier == .standard }
         try await eventuallyOnMain("the button to lose the Fast mark") { button()?.value?.hasSuffix("Fast") == false }
     }

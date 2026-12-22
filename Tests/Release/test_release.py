@@ -567,9 +567,9 @@ def make_engine(contents):
     for folder, (name, version) in packages.items():
         manifest = {"name": name, "version": version}
         if not folder:
-            manifest["piConfig"] = {"name": "pi", "configDir": ".shepherd"}
+            manifest["piConfig"] = {"configDir": ".pi"}
         files[f"{engine}/{folder}package.json"] = json.dumps(manifest).encode()
-    for name in (release.pi_engine.ENTRY, "dist/index.js") + release.pi_engine.LICENSES:
+    for name in (release.pi_engine.ENTRY, "dist/index.js", "dist/bundle/cli.js") + release.pi_engine.LICENSES:
         files[f"{engine}/{name}"] = b"x"
     for module, required in release.pi_engine.MODULE_REQUIRED.items():
         for name in required:
@@ -583,12 +583,98 @@ def make_engine(contents):
     os.chmod(os.path.join(contents, release.pi_engine.COMPUTER_USE), 0o755)
 
 
+class SignedNightlyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.app = Path(temp.name) / "Shepherd Nightly.app"
+        contents = self.app / "Contents"
+        self.node = contents / "Helpers/node"
+        self.node.parent.mkdir(parents=True)
+        self.node.write_bytes(b"fixture")
+        self.seal = contents / "_CodeSignature/CodeResources"
+        self.seal.parent.mkdir()
+        self.sdk = contents / "Resources/pi-engine/dist/index.js"
+        self.sdk.parent.mkdir(parents=True)
+        self.sdk.write_bytes(b"stock")
+        self.license = contents / "Resources/pi-engine/NODE-LICENSE"
+        self.license.write_bytes(b"license")
+        self.stock = contents / "Resources/pi-stock.json"
+        pin = release.pi_engine.load_pin()
+        pin["sdkSha256"] = release.pi_engine.sdk_digest({"dist/index.js": hashlib.sha256(b"stock").hexdigest()})
+        self.stock.write_text(json.dumps(pin))
+        source = Path(temp.name) / "pin.json"
+        source.write_bytes(self.stock.read_bytes())
+        patched = patch.object(release.pi_engine, "PIN", str(source))
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.entries = {"Helpers/node": {"cdhash": b"\xab" * 20}}
+        for file in (self.sdk, self.license, self.stock):
+            self.entries[file.relative_to(contents).as_posix()] = {"hash2": hashlib.sha256(file.read_bytes()).digest()}
+
+    def verify(self, reject=None):
+        self.seal.write_bytes(plistlib.dumps({"files2": self.entries}))
+        calls = []
+
+        def codesign(command, *, check, timeout):
+            self.assertTrue(check)
+            self.assertEqual(command[:3], ["/usr/bin/codesign", "--verify", "--strict"])
+            self.assertEqual(command[-3], "-R")
+            calls.append(command)
+            if command[-1] == str(reject):
+                raise subprocess.CalledProcessError(3, command)
+
+        release.verify_signed_nightly(str(self.app), run=codesign)
+        return calls
+
+    def test_only_verifies_and_binds_both_signatures_to_the_bridge_requirements(self):
+        app, node = self.verify()
+        self.assertIn("--deep", app)
+        for command, path, identifier in ((app, self.app, "com.bailycase.shepherd.nightly"), (node, self.node, "node")):
+            self.assertEqual(command[-1], str(path))
+            self.assertIn(f'=identifier "{identifier}" and anchor apple generic', command[-2])
+            self.assertIn('certificate leaf[subject.OU] = "4J6D7M7D79"', command[-2])
+            self.assertIn('certificate leaf[field.1.2.840.113635.100.6.1.13] exists', command[-2])
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.verify(reject=path)
+        self.assertIn('and cdhash H"' + 'ab' * 20 + '"', node[-2])
+
+    def test_unsealed_files_bad_hashes_and_missing_node_cdhash_are_refused(self):
+        for key in list(self.entries):
+            with self.subTest(key=key), patch.dict(self.entries, {key: {}}), self.assertRaises(ValueError):
+                self.verify()
+        self.entries["Resources/pi-engine/absent"] = {"hash2": bytes(32)}
+        with self.assertRaisesRegex(ValueError, "paths"):
+            self.verify()
+        del self.entries["Resources/pi-engine/absent"]
+        self.license.write_bytes(b"changed")  # Not in sdkSha256, but still sealed.
+        with self.assertRaisesRegex(ValueError, "hash2"):
+            self.verify()
+
+    def test_linked_node_cannot_supply_the_nested_executable(self):
+        other = self.node.with_name("other")
+        self.node.rename(other)
+        self.node.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "Helpers/node"):
+            self.verify()
+
+    def test_even_a_resealed_sdk_or_replaced_pin_must_match_the_release_pin(self):
+        self.sdk.write_bytes(b"modified")
+        self.entries["Resources/pi-engine/dist/index.js"]["hash2"] = hashlib.sha256(b"modified").digest()
+        with self.assertRaisesRegex(ValueError, "pinned stock"):
+            self.verify()
+        self.stock.write_bytes(b"{}")
+        self.entries["Resources/pi-stock.json"]["hash2"] = hashlib.sha256(b"{}").digest()
+        with self.assertRaisesRegex(ValueError, "release pin"):
+            self.verify()
+
+
 class VerifyAppTests(unittest.TestCase):
     def setUp(self):
-        # These are synthetic engine files, not pi's bytes. Patch integrity is exercised by
-        # test_pi_engine; keep the app identity/architecture fixture's pin unpatched.
+        # These are synthetic engine files, not pi's bytes. Stock SDK integrity is
+        # exercised by test_pi_engine, separately from app identity/architecture.
         pin = release.pi_engine.load_pin()
-        pin.pop("patch", None)
+        pin.pop("sdkSha256")
         patched = patch.object(release.pi_engine, "load_pin", return_value=pin)
         patched.start()
         self.addCleanup(patched.stop)
@@ -695,6 +781,7 @@ class VerifyAppTests(unittest.TestCase):
             "panes": "Panes", "review": "Review", "instructions": "Instructions", "namer": "Namer",
             "project-context": "ProjectContext", "status": "Status", "children": "Children",
             "cli": "Children", "cli-client": "Children", "computer-use": "ComputerUse",
+            "orchestrator": "Orchestrator",
         }
         consumers = [file for file in Path(ROOT, "Extensions").iterdir()
                      if file.is_file() and '"./shepherd-lines.mjs"' in file.read_text()]
@@ -702,7 +789,10 @@ class VerifyAppTests(unittest.TestCase):
         for consumer in consumers:
             installer = installers[consumer.stem.removeprefix("shepherd-")]
             source = Path(ROOT, "Sources", "ShepherdSessions", installer + "Extension.swift").read_text()
-            if installer == "Children":
+            if installer == "Orchestrator":
+                self.assertIn('helpers = ["shepherd-lines.mjs"]', source)
+                self.assertIn('for name in helpers {\n            try snapshot.install(name, at: directory.appendingPathComponent(name))', source)
+            elif installer == "Children":
                 self.assertIn('"shepherd-lines.mjs",', source)
             else:
                 self.assertRegex(source, r'EmbeddedExtensions\.install\("shepherd-lines\.mjs", at: \w+\.appendingPathComponent\("shepherd-lines\.mjs"\)\)')

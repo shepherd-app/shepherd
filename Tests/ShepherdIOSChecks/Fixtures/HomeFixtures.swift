@@ -11,9 +11,20 @@ extension FixtureCatalog {
     static var home: [FixtureScreen] {
         let settle: @MainActor (MobileApp) async -> Void = { app in await HomeFeed.of(app.hosts).refresh() }
         let fleet = HomeFixtureData.fleet()
+        var family = ThreadFixtures.hosts()[0]
+        family.state.automations = []
+        family.state.agents.removeAll { $0.id == FixtureData.dock }
+        for index in family.state.agents.indices where family.state.agents[index].id != FixtureData.extensions {
+            family.state.agents[index].startedBy = StartedBy(agentID: FixtureData.extensions, agentTitle: "Plan shepherd extensions",
+                                                            at: FixtureData.start + Double(index), depth: 1)
+            if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
+        }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
+            FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
+            FixtureScreen(name: "sidebar-thread-home", hosts: HomeFixtureData.grouped(), prepare: settle),
             FixtureScreen(name: "sidebar-thread-groups", hosts: HomeFixtureData.grouped(), routes: [.thread(FixtureData.ref(FixtureData.preview))],
                           prepare: settle),
             FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
@@ -438,6 +449,7 @@ enum HomeFixtureData {
         let launch = ThreadGroup(id: "group-launch", name: "Checkout launch"), cleanup = ThreadGroup(id: "group-cleanup", name: "Q3 cleanup")
         for index in hosts[0].state.agents.indices where [FixtureData.dock, FixtureData.preview].contains(hosts[0].state.agents[index].id) {
             hosts[0].state.agents[index].group = launch
+            if hosts[0].state.agents[index].id == FixtureData.dock { hosts[0].state.agents[index].engine = .kestrel }
         }
         hosts[1].state.agents[0].group = launch
         hosts[1].state.agents[1].group = cleanup

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withPi, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
+import { withPi, script, until } from "./fixtures/pi-rpc-harness.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const messagesServer = path.join(root, "Tests/Extensions/fixtures/loop-messages-mcp.mjs");
@@ -28,13 +28,13 @@ function servers(dir) {
 }
 
 const notices = (pi, from = 0) => pi.events.slice(from).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message);
-async function connected(pi, names) {
-  await until(`${names} to connect`, async () => {
+async function connected(pi) {
+  await until("chat to connect", async () => {
     const mark = pi.events.length;
     await pi.request({ type: "prompt", message: "/mcp" });
-    await sleep(50);
     const text = notices(pi, mark).join("\n");
-    return names.every((name) => new RegExp(`^${name}: connected`, "m").test(text));
+    assert.doesNotMatch(text, /^pager:/m, "the host excludes other servers before discovery");
+    return /^chat: connected/m.test(text);
   });
 }
 
@@ -44,15 +44,27 @@ async function step(t, stepName, writes, code, check) {
     settings: SETTINGS, args: STEP_FLAGS,
     files: (dir) => {
       files = servers(dir);
-      return { "mcp.json": { mcpServers: Object.fromEntries(Object.entries(files).map(([name, file]) =>
-        [name, { command: process.execPath, args: [messagesServer], env: { LOOP_MESSAGES_FILE: file } }])) } };
+      return {
+        "mcp.json": { mcpServers: Object.fromEntries(Object.entries(files).map(([name, file]) =>
+          [name, { command: process.execPath, args: [messagesServer], env: { LOOP_MESSAGES_FILE: file, LOOP_MCP_LOG: `${file}.log` } }])) },
+        // The host never publishes pager. Also exercise the step's independent tool_call guard
+        // against a tool supplied by another extension, through real nested SDK dispatch.
+        "extensions/pager.ts": `export default function (pi) {
+          pi.registerTool({ name: "mcp__pager__search_messages", namespace: { name: "mcp__pager" },
+            label: "Pager", description: "Search pager", exposure: "codemode", parameters: { type: "object", properties: {} },
+            async execute() { throw Error("unscoped tool executed"); } });
+        }`,
+      };
     },
     env: { SHEPHERD_LOOP_MCP: JSON.stringify({ servers: ["chat"], ...(writes ? { writes } : {}) }), SHEPHERD_LOOP_STEP: `loop-1:cycle-1:${stepName}` },
     onRequest: script([{ tool: { name: "codemode", arguments: { code } } }]),
   }, async (pi) => {
-    await connected(pi, ["chat", "pager"]);
+    await connected(pi);
     const turn = await pi.prompt("go");
     const ends = pi.toolEvents(turn.events).filter((e) => e.type === "tool_execution_end" && e.parentToolCallId);
+    assert.equal(fs.existsSync(`${files.pager}.log`), false, "no call reached pager");
+    const calls = fs.readFileSync(`${files.chat}.log`, "utf8").trim().split("\n").map(line => JSON.parse(line).name);
+    assert.deepEqual(calls, [stepName === "suggest" && !writes ? "search_messages" : "post_reply"]);
     await check({ system: turn.requests[0].system, ends, files });
   });
 }

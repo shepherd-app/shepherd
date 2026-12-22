@@ -3,8 +3,8 @@ import ShepherdCore
 extension ExtensionMessage {
     /// The agent this message speaks for: the one whose pi wrote it (its actor, never a target such
     /// as `sendToAgent`'s `targetAgentID`). The server serves it only on a connection opened by
-    /// that agent's own pi process (`SessionServer.extensionPeerCheck`; ARCHITECTURE.md ›
-    /// Extensions and the extension socket).
+    /// that agent's own pi process (`SessionServer.extensionPeerCheck`; docs/rules.md ›
+    /// A tool connection speaks only for its own live agent).
     ///
     /// `nil` for the messages that name no agent at all: the automation requests, which any pi
     /// session may send, and the answer to a child command, which is bound to the connection the

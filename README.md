@@ -1,215 +1,179 @@
 # Shepherd
 
-Run coding agents on your Mac and supervise them from Mac, iPhone or iPad. Choose
-[Pi](https://github.com/earendil-works/pi-coding-agent) or [Kestrel](https://github.com/bailycase/kestrel)
-for each thread. The harness runs the agent loop; Shepherd manages the workspace and the tools.
+Run coding agents on your Mac and supervise them from Mac, iPhone or iPad. Each thread runs on
+[Pi](https://github.com/earendil-works/pi-coding-agent),
+[Kestrel](https://github.com/bailycase/kestrel) or Meta's Muse Code. The harness runs the agent
+loop; Shepherd manages the workspace and the tools.
 
-Each agent has a status, a name it gives itself, and a space it works in. Its thread shows its transcript, tool calls, questions, and subagents, with a composer for
-follow-ups. The sidebar is where you supervise. It groups threads by who needs you, who is
-working, and who is done.
+Each agent has a status, a name it gives itself and a space it works in. Its thread shows the
+transcript, tool calls, questions and subagents, with a composer for follow-ups. The sidebar is
+where you supervise: it groups threads by who needs you, who is working and who is done.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-dark.webp">
   <img alt="Shepherd on the Mac: the sidebar groups agents by who needs you, who is working and who is done; the open thread shows an agent's reply, its edited files and its branch." src="docs/images/readme-light.webp">
 </picture>
 
-## Philosophy
-
 Shepherd is opinionated software. It is built around one workflow and favors staying small and
 coherent over covering every use case.
 
 ## What it does
 
-- **Spaces and threads.** A space is a project folder; its threads nest beneath it in the
-  sidebar. Start one with ⌘N and describe the task. It names itself from your prompt and reports
-  whether it is working, waiting on you, or done. ⇧⌘↓ jumps to the next thread that needs you.
-- **Native threads.** Both harnesses use the same SwiftUI thread:
-  - activity lines: one line per stretch of tool work, live while it runs and a recap when it
-    ends ("Explored 7 files, edited 2 files and ran tests"), that expands to its calls and their output
-  - a changes card at the end of every turn that edited files, one click from the review pane
-  - timed thinking, questions answered in place, slash commands, model and thinking
-    pickers, and image attachments
-  - messages sent while a turn runs wait in a queue above the composer, where each can be
-    edited, reordered, or deleted; Steer now (⌘↩) stops the agent and sends at once
-- **Terminals under a thread.** Open a real terminal under a thread with ⌘D, show or hide them
-  with ⌘J, or let the agent open, run, read, and close its own. Terminals are tabs, rendered with
-  [libghostty](https://ghostty.org).
-- **Subagents.** An agent can start child agents and script workflows. Runs appear as live cards
-  in the thread and open in an inspector beside it. A subagent never asks you: it asks its
-  parent, which answers or asks you in its own thread.
-- **Agents working together.** An agent can list, message, and start other agents, read another
-  thread, steer or interrupt it, and wait for it to settle. Deleting another agent always asks
-  you first.
-- **Review.** A review pane docks beside the thread with the working-tree or PR diff and inline
-  comments, and sends "request changes" (or "commit") back to the agent as its next turn.
+- **Spaces and threads.** A space is a project folder, with its threads beneath it. Press ⌘N and
+  describe the task. The thread names itself and reports whether it is working, waiting on you or
+  done. ⇧⌘↓ jumps to the next thread that needs you.
+- **Native threads.** Every harness uses the same SwiftUI thread:
+  - each stretch of tool work is one line that expands to its calls and output
+  - a turn that edited files ends with a changes card, one click from review
+  - timed thinking, questions answered in place, slash commands, model and thinking pickers, and
+    image attachments
+  - messages sent during a turn wait in a queue you can edit, reorder or delete; Steer now (⌘↩)
+    stops the agent and sends at once
+- **Terminals.** Open terminals as tabs under a thread with ⌘D and show or hide them with ⌘J.
+  Agents can open and drive their own. Rendered with [libghostty](https://ghostty.org).
+- **Subagents.** An agent can start child agents and script workflows, shown as live cards you
+  can inspect. A subagent asks its parent, not you.
+- **Agents working together.** Agents can list, message, start, steer and wait for each other.
+  When you ask an agent to delete another, it does so without a second confirmation. Worktrees and
+  branches stay.
+- **Review.** Read the working-tree or PR diff beside the thread, comment inline, and send
+  "request changes" or "commit" back to the agent.
 - **Worktrees.** Give a thread its own git worktree, branched from a fresh `origin/<default>`.
-  When the work is done, commit, push and open a PR from its branch card, then delete it.
-- **Issues & PRs.** Browse a repository's issues and pull requests, with each PR's summary,
-  changes and checks. Start a thread from an issue, or hand a PR to an agent with Review with
-  agent.
-- **Browser.** Each thread has a Browser pane. The agent can open pages, read them, click, type,
-  take screenshots and read the console, on a page you can watch and take over.
-- **Loops.** A Run loop is a saved prompt that runs as its own thread when Shepherd starts, on
-  a schedule, or on GitHub activity, and notifies you when something needs you (what Automations
-  were). A Goal loop works toward a goal you can measure: each cycle suggests changes, drafts
-  options for you to pick from, builds the pick and learns from the result. Its steps run on
-  this Mac, a Mac you name, or wherever your Fleet has room. `shepherd-cli loop list`, `context`
-  and `signal` read a loop and feed it from a script.
-- **Apps.** Add your dev servers, Storybook or the Simulator to a space in Settings ▸ Apps and
-  run them from the thread header. Output goes to the terminal panel, web apps open in the
-  Browser pane, and agents you allow can start them and read their output.
-- **Instructions, skills, tools and hooks.** Settings ▸ Instructions edits the `AGENTS.md` every
-  agent reads, with history. Install skills from skills.sh or a repository, add MCP servers in
-  Settings ▸ Tools (or opt into a repository's `.mcp.json`), and add hooks, including ones you
-  already wrote for Claude Code or Codex.
-- **Fleet.** Pair several Macs and their threads appear together in one sidebar. New threads can
-  go to the Mac with the most room, and agents can send work to another Mac. See
+  Commit, push, open a PR and delete it from the branch card.
+- **Issues & PRs.** Browse a repository's issues and pull requests, start a thread from an issue,
+  or hand a PR to an agent for review.
+- **Browser.** Each thread has a Browser pane where the agent can browse, click, type, take
+  screenshots and read the console, while you watch or take over.
+- **Loops.** A Run loop is a saved prompt that runs as its own thread at launch, on a schedule or
+  on GitHub activity, and notifies you when it needs you. A Goal loop works toward a measurable
+  goal in cycles: it suggests changes, drafts options for you to pick from, builds the pick and
+  learns from the result. `shepherd-cli loop list`, `context` and `signal` read a loop and feed
+  it from a script.
+- **Apps.** Add dev servers, Storybook or the Simulator to a space in Settings ▸ Apps and run them
+  from the thread header. Agents you allow can start them and read their output.
+- **Instructions, skills, tools and hooks.** Edit the `AGENTS.md` every agent reads, install
+  skills from skills.sh or a repository, add MCP servers (or opt into a repository's
+  `.mcp.json`), and add hooks, including ones written for Claude Code or Codex.
+- **Fleet.** Pair several Macs and see their threads in one sidebar. See
   [Fleet and remote access](#fleet-and-remote-access).
-- **iPhone and iPad.** The client pairs with your Macs and covers threads, the queue, questions,
-  reviews, Issues & PRs, automations, apps and settings, with notifications when an agent needs
-  you.
-- **Keyboard-first.** A command palette (⌘K) with transcript search across every thread, and
-  rebindable shortcuts in Settings ▸ Keyboard.
-- **Shepherd Design.** Shepherd's design system, in light and dark, set in Geist and Geist Mono,
-  and also applied to terminals. Pi run by hand keeps its own theme.
+- **iPhone and iPad.** Follow and answer threads, review changes, manage Issues & PRs,
+  automations, apps and settings, and get notified when an agent needs you.
+- **Keyboard-first.** A command palette (⌘K) with transcript search, and rebindable shortcuts.
 
-Settings ▸ Experiments holds features that are off until you turn them on:
+Settings ▸ Experiments holds features that are off until you turn them on. They include:
 
-- **Design tool.** Draw HTML design boards with an agent, comment on them, tweak and present
-  them, export them, and share a design through Git.
-- **Projects.** A coordinator thread that plans and tracks work across your spaces, with its own
-  goal, instructions and memory.
-- **Goals.** `/goal <condition>` keeps a thread working until the condition holds, with a card
-  to pause, edit, or clear it.
-- **Computer use.** Agents can see and operate the apps on their Mac. It needs Accessibility and
-  Screen Recording permission.
+- **Design tool.** Draw HTML design boards with an agent, comment on, tweak, present and export
+  them, and share a design through Git.
+- **Orchestrators.** Talk to a long-lived lead that creates engineers and directs their work.
+- **Goals.** `/goal <condition>` keeps a thread working until the condition holds.
+- **Computer use.** Agents can see and operate apps on their Mac, with Accessibility and Screen
+  Recording permission.
+- **Screen capture and dictation.** Record an app while you talk and draw and send it to a
+  thread, or dictate into the composer.
 
 ### When you quit
 
-Shepherd and Shepherd Nightly run their agents in a background service, so quitting the app
-leaves them working. Turn Shepherd off in System Settings ▸ General ▸ Login Items & Extensions to stop that;
-agents then run inside the app and stop when you quit it. Either way, relaunching brings the
-workspace back with each thread on its saved harness.
+Shepherd and Shepherd Nightly run agents in a background service, so they keep working after you
+quit. If you turn Shepherd off in System Settings ▸ General ▸ Login Items & Extensions, agents run
+inside the app and stop when you quit. Either way, relaunching restores the workspace.
 
 ## Requirements
 
-- A Mac with Apple silicon, on macOS 26 or later. Intel Macs are not supported.
-- The standard Mac build includes both harnesses. You don't need to install either CLI.
-- To build from source: Xcode with the macOS 26 SDK.
-
-## Choose a harness
-
-Pi is on by default. To try Kestrel, enable it in **Settings ▸ Kestrel** and sign in there.
-**Settings ▸ Pi** manages Pi accounts separately. Picking the same model on another harness
-doesn't transfer your sign-in.
-
-Open the model picker in a new or existing thread. Choose a harness on the left, then a
-model. If you switch mid-turn, Shepherd waits for a safe handoff point and continues the
-conversation on the new harness. Your thread, transcript and working folder stay together.
-A subagent can use a different harness from its parent.
-
-Use **Settings ▸ Models** for defaults, titles and commit messages, and image descriptions.
-**Settings ▸ Instructions** edits the shared `AGENTS.md`. Kestrel reads it before the repo
-root's `AGENTS.md`. The `APPEND_SYSTEM.md` editor lives in **Settings ▸ Pi** and affects Pi only.
+- A Mac with Apple silicon on macOS 26 or later. Intel Macs are not supported.
+- Pi and Kestrel are included; you don't need to install either CLI. Muse Code is downloaded from
+  Meta if you install it.
 
 ## Install
 
-Download `Shepherd.dmg` from the [latest release](../../releases/latest), open it, and drag
-Shepherd to Applications. Updates arrive through Sparkle on the channel you choose in
-Settings ▸ General ▸ Updates:
+Download `Shepherd.dmg` from the [latest release](../../releases/latest), open it and drag
+Shepherd to Applications. Choose an update channel in Settings ▸ General ▸ Updates:
 
 - **Stable:** tagged releases.
-- **Beta:** pre-releases. Beta also receives newer stable builds, so you are never stranded
-  behind a hotfix.
+- **Beta:** pre-releases, plus newer stable builds so you are never stranded behind a hotfix.
 
-**Shepherd Nightly** is a separate app built from every push to the `nightly` branch, and the
-least tested. Download `Shepherd-Nightly.dmg` from the newest
-[nightly release](../../releases?q=nightly&expanded=true). It installs beside Shepherd and keeps
-its own agents, settings and support folder (`~/Library/Application Support/Shepherd Nightly`),
-so the two run at once. It updates only to newer Shepherd Nightly builds.
+**Shepherd Nightly** is a separate, least-tested app built from every push to the `nightly`
+branch. Download `Shepherd-Nightly.dmg` from the newest
+[nightly release](../../releases?q=nightly&expanded=true). It runs beside Shepherd with its own
+agents, settings and support folder (`~/Library/Application Support/Shepherd Nightly`), and
+updates only to newer Nightly builds.
 
 The iPhone and iPad client is distributed through internal TestFlight builds.
 
-## Build from source
+## Choose a harness
 
-Xcode resolves Kestrel through Swift Package Manager. For the standard build, run
-`python3 scripts/pi_engine.py stage` to stage Pi, and repeat after
-its pin changes. See [docs/pi-engine.md](docs/pi-engine.md). Then open `Shepherd.xcodeproj`,
-pick a scheme, choose My Mac, and Run. There are three Mac schemes, so that a development build
-never shares state with your everyday copy. The Dev build also has its own bundle id
-(`com.bailycase.shepherd.dev`), so its preferences and notifications stay apart from an
-installed Shepherd's, and it never updates itself:
+Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code in
+**Settings ▸ Muse Code**, and sign in there. Each harness has its own accounts: choosing the same
+model on another one doesn't carry your sign-in.
 
-| Scheme | Config | Builds | State directory |
-| --- | --- | --- | --- |
-| `Shepherd (Dev)` | Debug | Shepherd | `~/Library/Application Support/Shepherd-dev` |
-| `Shepherd (Prod)` | Release | Shepherd | `~/Library/Application Support/Shepherd` |
-| `Shepherd (Nightly)` | Nightly | Shepherd Nightly | `~/Library/Application Support/Shepherd Nightly` |
+In the model picker, choose a harness on the left, then a model. If you switch mid-turn, Shepherd
+waits for a safe point and continues the conversation on the new harness, in the same thread and
+folder. A subagent can use a different harness from its parent.
 
-`Shepherd iOS` builds the iPhone and iPad client from `App/iOS`.
-
-To build from the command line, and to test the libraries:
-
-```sh
-python3 scripts/pi_engine.py stage
-xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
-  -onlyUsePackageVersionsFromResolvedFile build
-scripts/check.py ShepherdCoreUnitTests PaneNodeTests   # one test target, filtered
-swift test --filter '<suite>'                          # builds every test target first
-```
-
-The GUI runs only through the Xcode project; `ShepherdApp` is a library product. An unfiltered
-`swift test` takes about an hour. [docs/build-and-run.md](docs/build-and-run.md) and
-[docs/testing.md](docs/testing.md) have the detail, and [CONTRIBUTING.md](CONTRIBUTING.md)
-explains the test tiers.
-
-Coming from herdr? With Shepherd quit, run `swift run shepherd-cli --import herdr` to import your
-herdr workspaces and pi sessions.
+**Settings ▸ Models** sets defaults. **Settings ▸ Instructions** edits the shared `AGENTS.md`.
 
 ## Fleet and remote access
 
 Every Mac runs its own agents. Settings ▸ Fleet joins Macs into a fleet and pairs phones and
-tablets with them.
+tablets.
 
-1. **Another Mac:** on the new Mac, Settings ▸ Fleet ▸ Join a fleet shows a 6 digit code. On a
-   Mac already in the fleet, Add a Mac finds it on the local network and takes the code. A Mac
-   that isn't nearby can be reached with the pairing link Join a fleet offers, or over SSH. Its
-   threads then appear as their own section in the sidebar, with the same rows and threads.
-2. **An iPhone or iPad:** on a Mac, Settings ▸ Fleet ▸ Add a device shows a code and a QR. On
-   the phone or tablet, Add a Mac takes it.
+- **Another Mac:** on the new Mac, Settings ▸ Fleet ▸ Join a fleet shows a 6 digit code. On a Mac
+  already in the fleet, Add a Mac finds it on the local network and takes the code. For a Mac that
+  isn't nearby, use the pairing link or SSH.
+- **An iPhone or iPad:** on a Mac, Settings ▸ Fleet ▸ Add a device shows a code and a QR. On the
+  device, Add a Mac takes it.
 
-There is no address or token to type: each device gets a token of its own, which any Mac
-revokes from Settings ▸ Fleet ▸ Phones and tablets. Nothing listens on a fresh Mac. The listener opens once a Mac or device is paired or
-a code is showing, and Settings ▸ Fleet ▸ Serve this Mac keeps it open. It listens on TCP port
-7433 on all interfaces (Shepherd Nightly: 7434).
+There is no address or token to type. Each device gets its own token, which you can revoke in
+Settings ▸ Fleet. A fresh Mac listens to nothing; the listener opens once something is paired or
+a code is showing, and Serve this Mac keeps it open. It uses TCP port 7433 on all interfaces
+(Shepherd Nightly: 7434).
 
-A connected Mac or device can create, rename, reorder, and delete threads on another Mac, open
-terminals, inspect subagents, search transcripts, review diffs, and create and delete worktrees.
-Dropped files upload to the Mac that runs the thread, up to 32 MiB each. Disconnecting a client
-never stops an agent.
+From a connected device you can manage threads, open terminals, inspect subagents, search,
+review diffs and manage worktrees on another Mac. Dropped files upload to the Mac running the
+thread, up to 32 MiB each. New threads can go to the Mac with the most room, and agents can send
+work to another Mac if you allow it. Disconnecting never stops an agent.
 
-**There is no TLS.** The token keeps other devices on a trusted network out, but the traffic
-itself is unencrypted. Use a VPN or trusted network, and never expose the listener to the
-internet. See [SECURITY.md](SECURITY.md).
+**There is no TLS.** The token keeps out other devices on a trusted network, but traffic is not
+encrypted. Use a VPN or trusted network, and never expose the listener to the internet. See
+[SECURITY.md](SECURITY.md).
 
 ## pi in terminals
 
-Terminals run your configured login shell without wrapping `pi` or injecting a theme.
-pi uses its own theme and settings. Shepherd never edits your shell rc files or pi settings.
+Terminals run your login shell. Shepherd doesn't wrap `pi`, inject a theme, or edit your shell rc
+files or pi settings. A pi you start by hand there has no Shepherd agent identity, so it has no
+agent tools, status, naming or subagent reporting. Use a Shepherd thread for those.
 
-pi started by hand in a terminal has no Shepherd agent identity, so the agent tools (terminals,
-review, browser, automations, peers) and status, naming, and subagent reporting are unavailable
-there. Use a Shepherd thread when you want those.
+## Build from source
+
+You need Xcode 27 or later. Stage Pi, and repeat after its pin changes
+([docs/pi-engine.md](docs/pi-engine.md)):
+
+```sh
+python3 scripts/pi_engine.py stage
+```
+
+Then open `Shepherd.xcodeproj`, pick `Shepherd (Dev)`, choose My Mac and Run. The Dev build has its own
+bundle id and state directory and never updates itself, so it leaves your everyday copy alone.
+[docs/build-and-run.md](docs/build-and-run.md) lists the other schemes.
+
+`Shepherd iOS` builds the iPhone and iPad client. From the command line:
+
+```sh
+xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
+  -onlyUsePackageVersionsFromResolvedFile build
+scripts/check.py ShepherdCoreUnitTests PaneNodeTests   # one test target, filtered
+```
+
+See [docs/testing.md](docs/testing.md) for the tests.
+
+Coming from herdr? With Shepherd quit, `swift run shepherd-cli --import herdr` imports your herdr
+workspaces and pi sessions.
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md): the short working guide for coding agents and contributors, with links
-  to build, test, release and the rules that are easy to break.
-- [ARCHITECTURE.md](ARCHITECTURE.md): modules, ownership, and where each feature lives in code.
+- [ARCHITECTURE.md](ARCHITECTURE.md): modules, ownership and where each feature lives.
 - [DESIGN.md](DESIGN.md): the rules for UI changes.
+- [AGENTS.md](AGENTS.md): the working guide for coding agents and contributors.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
-
-The code and its tests are the detail; there are no per-feature docs.
 
 ## License
 

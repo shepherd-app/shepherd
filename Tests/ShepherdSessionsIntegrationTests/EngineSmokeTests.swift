@@ -19,10 +19,12 @@ import ShepherdTestSupport
 struct EngineSmokeTests {
     @Test func skillsRefreshPreservesTrustHistoryAndExtensionsAndRefusesBusyPreflight() throws {
         let engine = try #require(EngineSmoke.engine)
+        let scratch = try makeScratchDirectory("engine-live-skills")
         let script = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/engine-live-skills.mjs")
         let result = try EngineSmoke.runTool(engine.node.path, ["--test", script.path], environment: [
+            "HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "PI_PACKAGE_DIR": engine.packageDirectory.path,
-        ])
+        ], directory: scratch)
         #expect(result.status == 0, "\(result.output)")
     }
 
@@ -34,7 +36,7 @@ struct EngineSmokeTests {
         let home = PiHome(directory: scratch.appendingPathComponent("pi"), engine: .bundled(engine), userHome: scratch.path)
         try home.install()
         var environment = [
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": scratch.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": scratch.path, "TMPDIR": scratch.path,
             "PI_PACKAGE_DIR": engine.packageDirectory.path,
             "SHEPHERD_TEST_PI_HOME": home.directory.path,
             "SHEPHERD_TEST_PI_LAUNCHER": home.launcher.path,
@@ -42,7 +44,7 @@ struct EngineSmokeTests {
         environment["SHEPHERD_TEST_SPECKIT_PYTHON"] = ProcessInfo.processInfo.environment["SHEPHERD_TEST_SPECKIT_PYTHON"]
         let script = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/engine-speckit.mjs")
         let subprocess = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/cli-subprocess.pi.test.mjs")
-        let result = try EngineSmoke.runTool(engine.node.path, ["--test", "--test-concurrency=1", script.path, subprocess.path], environment: environment)
+        let result = try EngineSmoke.runTool(engine.node.path, ["--test", "--test-concurrency=1", script.path, subprocess.path], environment: environment, directory: scratch)
         #expect(result.status == 0, "\(result.output)")
     }
 
@@ -58,47 +60,64 @@ struct EngineSmokeTests {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let entry = scratch.appendingPathComponent("shepherd-children.ts")
         try Data("import './new-helper.mjs'; export default function () {}".utf8).write(to: entry)
-        let pi = try RPCProcess(executable: engine.node.path,
-                                arguments: [engine.entry.path, "--mode", "rpc", "--no-session", "-e", entry.path],
-                                directory: scratch, environment: ["HOME": scratch.path, "TMPDIR": scratch.path,
-                                                                   "PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": scratch.appendingPathComponent("pi").path,
-                                                                   "PI_OFFLINE": "1"])
+        let home = PiHome(directory: scratch.appendingPathComponent("pi"), engine: .bundled(engine), userHome: scratch.path)
+        try home.install()
+        let pi = try RPCProcess(executable: home.launcher.path,
+                                arguments: ["--mode", "rpc", "--no-session", "-e", entry.path],
+                                directory: scratch, environment: ["HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin"])
         defer { pi.stop() }
         #expect(try await pi.finish() != 0, "\(pi.errors)")
         #expect(pi.errors.contains("Cannot find module './new-helper.mjs'"), "\(pi.errors)")
     }
 
-    /// Through Shepherd's real launcher in a scratch Shepherd home: pi never sees the
-    /// `NODE_OPTIONS` it was started with, and an RPC `bash` command finds `pi` at the launcher
-    /// and gets that `NODE_OPTIONS` back (`restore-env.sh`, through `shellCommandPrefix`).
+    /// Both project probes report the SDK constants they actually see. Only the adapter
+    /// changes the project namespace; a subsequent standalone Pi still discovers `.pi`.
     @Test func projectDiscoveryUsesShepherdAndPreservesTrustAndTheGlobalPiEnvironmentName() async throws {
         let engine = try #require(EngineSmoke.engine)
-        let scratch = try makeScratchDirectory("eng")
-        let home = scratch.appendingPathComponent("home"), project = scratch.appendingPathComponent("project")
+        let scratch = try makeScratchDirectory("engine-project")
+        let project = scratch.appendingPathComponent("project")
+        let stock = scratch.appendingPathComponent("stock")
+        let manifest = engine.packageDirectory.appendingPathComponent("package.json")
+        let original = try Data(contentsOf: manifest)
+        let home = PiHome(directory: scratch.appendingPathComponent("pi"), engine: .bundled(engine), userHome: scratch.path)
+        try home.install()
         let fm = FileManager.default
-        for folder in [home, project.appendingPathComponent(".pi/extensions"), project.appendingPathComponent(".shepherd/extensions")] {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stock, withIntermediateDirectories: true)
+        let legacy = scratch.appendingPathComponent("legacy"), shepherd = scratch.appendingPathComponent("shepherd")
+        for (folder, marker) in [(".pi", legacy), (".shepherd", shepherd)] {
+            let extensions = project.appendingPathComponent("\(folder)/extensions")
+            try fm.createDirectory(at: extensions, withIntermediateDirectories: true)
+            let source = """
+                import fs from 'node:fs';
+                import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
+                export default function(pi) {
+                  pi.on('session_start', () => fs.writeFileSync(\(String(reflecting: marker.path)), `${CONFIG_DIR_NAME}\\n${getAgentDir()}`));
+                }
+                """
+            try source.write(to: extensions.appendingPathComponent("probe.ts"), atomically: true, encoding: .utf8)
         }
-        for (folder, name) in [(".pi", "legacy"), (".shepherd", "shepherd")] {
-            let marker = scratch.appendingPathComponent(name).path
-            let source = "import fs from 'node:fs'; export default function(pi) { pi.on('session_start', () => fs.writeFileSync(\(String(reflecting: marker)), 'loaded')); }"
-            try source.write(to: project.appendingPathComponent("\(folder)/extensions/probe.ts"), atomically: true, encoding: .utf8)
-        }
-        let environment = ["HOME": home.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": home.path, "PI_OFFLINE": "1"]
-        for trust in ["--no-approve", "--approve"] {
-            let process = try RPCProcess(executable: engine.node.path, arguments: [engine.entry.path, "--mode", "rpc", "--no-session", trust], directory: project, environment: environment)
+        let environment = ["HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": stock.path, "PI_OFFLINE": "1"]
+        func launch(_ executable: URL, _ arguments: [String]) async throws {
+            let process = try RPCProcess(executable: executable.path, arguments: arguments, directory: project, environment: environment)
             defer { process.stop() }
             let response = try await process.request(["type": "get_state"])
             #expect(response["success"] as? Bool == true, "\(process.errors)")
-            #expect(!fm.fileExists(atPath: scratch.appendingPathComponent("legacy").path))
-            #expect(fm.fileExists(atPath: scratch.appendingPathComponent("shepherd").path) == (trust == "--approve"))
+            #expect(try await process.finish() == 0, "\(process.errors)")
         }
-        let script = "const p = await import(\(String(reflecting: engine.packageDirectory.appendingPathComponent("dist/index.js").path))); console.log(p.CONFIG_DIR_NAME); console.log(p.getAgentDir());"
-        let result = try EngineSmoke.runTool(engine.node.path, ["--input-type=module", "-e", script], environment: environment)
-        #expect(result.status == 0, "\(result.output)")
-        #expect(result.output.contains(".shepherd\n") && result.output.contains(home.path), "\(result.output)")
+        for trust in ["--no-approve", "--approve"] {
+            try await launch(home.launcher, ["--mode", "rpc", "--no-session", trust])
+            #expect(!fm.fileExists(atPath: legacy.path))
+            #expect(fm.fileExists(atPath: shepherd.path) == (trust == "--approve"))
+        }
+        #expect(try String(contentsOf: shepherd, encoding: .utf8) == ".shepherd\n\(home.directory.path)")
+        try fm.removeItem(at: shepherd)
+        #expect(try Data(contentsOf: manifest) == original)
+        try await launch(engine.node, [engine.entry.path, "--mode", "rpc", "--no-session", "--approve"])
+        #expect(try String(contentsOf: legacy, encoding: .utf8) == ".pi\n\(stock.path)")
+        #expect(!fm.fileExists(atPath: shepherd.path))
     }
 
+    /// Pi never sees the inherited NODE_OPTIONS, but the bash tool gets it back.
     @Test func throughTheLauncherBashFindsPiThereAndGetsTheStashedNodeOptionsBack() async throws {
         let engine = try #require(EngineSmoke.engine)
         try await EngineSmoke.runThroughLauncher(engine: engine)
@@ -151,7 +170,10 @@ struct EngineSmokeTests {
             const resolve = createRequire(process.argv[1]).resolve;
             for (const name of ["jiti", "@silvia-odwyer/photon-node", "quickjs-wasi/quickjs.wasm"]) console.log(resolve(name));
             """
-        let result = try EngineSmoke.runTool(engine.node.path, ["-e", script, engine.entry.path], environment: [:])
+        let scratch = try makeScratchDirectory("engine-modules")
+        let result = try EngineSmoke.runTool(engine.node.path, ["-e", script, engine.entry.path], environment: [
+            "HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin",
+        ], directory: scratch)
         #expect(result.status == 0, "\(result.output)")
         let resolved = result.output.split(separator: "\n").map(String.init)
         let modules = PiHome.canonical(engine.packageDirectory.appendingPathComponent("node_modules").path) + "/"
@@ -185,10 +207,9 @@ struct EngineSmokeTests {
         let home = scratch.appendingPathComponent("pi", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let script = try PiSignInScript.install(in: scratch)
-        let piHome = PiHome(directory: home, engine: PiEngine.bundled(engine))
+        let piHome = PiHome(directory: home, engine: PiEngine.bundled(engine), userHome: scratch.path)
         let sdk = engine.packageDirectory.appendingPathComponent(BundledPiEngine.libraryPath).path
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = scratch.path
+        let environment = ["HOME": scratch.path, "TMPDIR": scratch.path, "ZDOTDIR": scratch.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let bridge = PiSignInBridge(line: PiLaunch.signInBridge(node: .executable(engine.node.path), script: script.path, sdk: sdk, home: piHome),
                                    environment: environment)
         defer { bridge.close() }
@@ -251,7 +272,7 @@ struct EngineSmokeTests {
         let stub = try RPCProcess(executable: engine.node.path,
                                   arguments: [EngineSmoke.repository.appendingPathComponent("Tests/Extensions/fixtures/catalog-stub.mjs").path,
                                               scratch.path, published.path],
-                                  directory: scratch, environment: ["PATH": "/usr/bin:/bin"])
+                                  directory: scratch, environment: ["HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin"])
         defer { stub.stop() }
         try await eventually("the stand-in listens") { !stub.records.isEmpty || !stub.isRunning }
         let started = try #require(stub.records.first, "\(stub.errors)")
@@ -286,9 +307,9 @@ struct EngineSmokeTests {
         let signing = try EngineSmoke.runTool(scripts.appendingPathComponent("sign-engine.sh").path, [
             "--runtime", node.path, "-",
             app.appendingPathComponent("Engine.entitlements").path,
-        ], environment: ["TMPDIR": scratch.path, "PATH": "/usr/bin:/bin"])
+        ], environment: ["HOME": scratch.path, "TMPDIR": scratch.path, "PATH": "/usr/bin:/bin"], directory: scratch)
         #expect(signing.status == 0, "sign-engine.sh: \(signing.output)")
-        let display = try EngineSmoke.runTool("/usr/bin/codesign", ["-dv", node.path], environment: [:])
+        let display = try EngineSmoke.runTool("/usr/bin/codesign", ["-dv", node.path], environment: ["HOME": scratch.path, "TMPDIR": scratch.path], directory: scratch)
         #expect(display.output.contains("runtime"), "the copy is signed with the hardened runtime: \(display.output)")
 
         try await EngineSmoke.run(node: node, engine: engine)
@@ -340,16 +361,17 @@ enum EngineSmoke {
         let fixture = scratch.appendingPathComponent("fixture.ts")
         try fixtureExtension.write(to: fixture, atomically: true, encoding: .utf8)
 
-        let arguments = [engine.entry.path, "--mode", "rpc", "--no-session", "-e", fixture.path]
-        let pi = try RPCProcess(executable: node.path, arguments: arguments, directory: project, environment: [
+        // The hardened-runtime case must run the signed scratch copy, not the original Node.
+        var runtime = PiEngine.bundled(engine)
+        runtime.command[0] = node.path
+        runtime.node = .executable(node.path)
+        let piHome = PiHome(directory: agent, engine: runtime, userHome: home.path)
+        try piHome.install()
+        let arguments = ["--mode", "rpc", "--no-session", "-e", fixture.path]
+        let pi = try RPCProcess(executable: piHome.launcher.path, arguments: arguments, directory: project, environment: [
             "HOME": home.path,
             "TMPDIR": temporary.path + "/",
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "PI_CODING_AGENT_DIR": agent.path,
-            "PI_PACKAGE_DIR": engine.packageDirectory.path,
-            "PI_OFFLINE": "1",
-            "PI_SKIP_VERSION_CHECK": "1",
-            "PI_TELEMETRY": "0",
         ])
         defer { pi.stop() }
 
@@ -384,7 +406,7 @@ enum EngineSmoke {
         let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
         let project = scratch.appendingPathComponent("project", isDirectory: true)
         for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine))
+        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine), userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
         // Loaded by any node started with it: pi's must not be.
@@ -448,7 +470,7 @@ enum EngineSmoke {
         let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
         let project = scratch.appendingPathComponent("project", isDirectory: true)
         for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine))
+        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine), userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
         let fixture = scratch.appendingPathComponent("peer.ts")
@@ -504,7 +526,7 @@ enum EngineSmoke {
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: npm.path)
 
         // Shepherd's home, with a package someone added to its settings by hand.
-        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine))
+        let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine), userHome: userHome.path)
         try files.createDirectory(at: home.directory, withIntermediateDirectories: true)
         try #"{"packages":["npm:hand-added"]}"#.write(to: home.settings, atomically: true, encoding: .utf8)
         try home.install()
@@ -624,12 +646,12 @@ enum EngineSmoke {
 
         // `pi mcp list --json` through the launcher: a subcommand, with the secret in its environment.
         try? files.removeItem(at: started)
-        let list = try runTool(home.launcher.path, ["mcp", "list", "--json"], environment: environment)
+        let list = try runTool(home.launcher.path, ["mcp", "list", "--json"], environment: environment, directory: project)
         let report = try #require(try JSONSerialization.jsonObject(with: Data(list.output.utf8)) as? [String: Any], "\(list.output)")
         let server = try #require((report["servers"] as? [[String: Any]])?.first)
         #expect(server["name"] as? String == "fake" && server["state"] as? String == "connected", "\(server)")
         #expect((server["tools"] as? [String])?.contains("echo") == true)
-        let refused = try runTool(home.launcher.path, ["mcp", "add", "x", "--", "true"], environment: environment)
+        let refused = try runTool(home.launcher.path, ["mcp", "add", "x", "--", "true"], environment: environment, directory: project)
         #expect(refused.status == 2 && refused.output.contains("Settings ▸ MCP servers"), "\(refused.output)")
     }
 
@@ -770,8 +792,9 @@ enum EngineSmoke {
 
     struct ToolResult { let status: Int32; let output: String }
 
-    static func runTool(_ path: String, _ arguments: [String], environment: [String: String]) throws -> ToolResult {
+    static func runTool(_ path: String, _ arguments: [String], environment: [String: String], directory: URL? = nil) throws -> ToolResult {
         let process = Process()
+        if let directory { process.currentDirectoryURL = directory }
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         if !environment.isEmpty { process.environment = environment }

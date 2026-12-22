@@ -152,6 +152,7 @@ public struct SHModelSettings: View {
   let allModels: () -> Void
   let close: () -> Void
   @State private var selection = 0
+  @State private var scrub = SHMeterScrub()
   @State private var query = ""
   @State private var matches: [SHModelOption] = []
   @FocusState private var focused: Bool
@@ -219,6 +220,7 @@ public struct SHModelSettings: View {
               return .handled
             }
             .onKeyPress(.escape) {
+              if scrub.cancel() { return .handled }
               close()
               return .handled
             }
@@ -237,28 +239,17 @@ public struct SHModelSettings: View {
             modelRows(stops)
             if !thinking.isEmpty {
               SHHairline().padding(.vertical, SH.Space.xs)
-              SHMenuHeader("Thinking")
-              SHModelSettingsSegments(
-                label: "Thinking",
-                segments: thinking.map {
-                  SHModelSettingsSegment(id: $0.id, title: $0.title, note: $0.note)
-                },
-                current: currentThinking, highlighted: highlighted(.thinking(0), in: stops, count: thinking.count),
-                enabled: thinkingEnabled,
-                hover: { selection = stops.index(of: .thinking($0)) }, choose: chooseThinking)
+              SHThinkingMeter(options: thinking, current: currentThinking, enabled: thinkingEnabled,
+                              highlighted: highlighted(.thinking(0), in: stops, count: thinking.count),
+                              scrub: $scrub, choose: chooseThinking)
+                .padding(.horizontal, SH.Space.m)
             }
             if !speeds.isEmpty {
               SHHairline().padding(.vertical, SH.Space.xs)
-              SHMenuHeader("Speed")
-              SHModelSettingsSegments(
-                label: "Speed",
-                segments: speeds.map {
-                  SHModelSettingsSegment(
-                    id: $0.id, title: $0.title, note: $0.detail, bolt: $0.boosted)
-                },
-                current: currentSpeed, highlighted: highlighted(.speed(0), in: stops, count: speeds.count),
-                enabled: speedEnabled,
-                hover: { selection = stops.index(of: .speed($0)) }, choose: chooseSpeed)
+              SHSpeedControl(options: speeds, current: currentSpeed, enabled: speedEnabled,
+                             highlighted: highlighted(.speed(0), in: stops, count: speeds.count), choose: chooseSpeed)
+                .padding(.horizontal, SH.Space.m)
+                .id("Speed")
             }
           }
           .padding(SH.Space.s)
@@ -334,7 +325,7 @@ public struct SHModelSettings: View {
     case .model(let index): "model:\(visibleModels[index].id)"
     case .allModels: "all-models"
     case .thinking(let index): "Thinking:\(thinking[index].id)"
-    case .speed(let index): "Speed:\(speeds[index].id)"
+    case .speed: "Speed"
     case nil: nil
     }
   }
@@ -347,91 +338,5 @@ public struct SHModelSettings: View {
     case .speed(let index): if speedEnabled { chooseSpeed(speeds[index].id) }
     case nil: break
     }
-  }
-}
-
-/// One choice of a segmented row: a level or a speed.
-struct SHModelSettingsSegment: Equatable {
-  var id: String
-  var title: String
-  /// What it means, a tooltip ("quick", "Faster responses, billed at a higher rate").
-  var note: String?
-  /// It wears the Fast bolt.
-  var bolt = false
-}
-
-/// A segmented control in the popover: a `bgSunken` track of equal segments, the chosen one lifted
-/// on `bgSelected`. Up to four segments share one row; more (a model with all seven thinking
-/// levels) wrap onto balanced rows of the same track, so no title is cut.
-///
-/// A segment is not a `Button`, as no menu row is: the popover keeps the keyboard, and the whole
-/// segment answers a click (the content shape), not just its words. A `Button` with a clear
-/// background answered only over its label: 39×16pt of a 147×24pt Fast segment.
-struct SHModelSettingsSegments: View {
-  let label: String
-  let segments: [SHModelSettingsSegment]
-  let current: String?
-  /// The segment ↑↓ or the pointer is on.
-  let highlighted: Int?
-  let enabled: Bool
-  let hover: (Int) -> Void
-  let choose: (String) -> Void
-
-  /// Segments per row at most.
-  static let perRow = 4
-
-  /// The ranges of `count` segments that share a row: one row up to four, then balanced rows
-  /// (5 → 3 + 2, 6 → 3 + 3, 7 → 4 + 3).
-  static func rows(of count: Int, perRow: Int = Self.perRow) -> [Range<Int>] {
-    guard count > 0, perRow > 0 else { return [] }
-    let rows = (count + perRow - 1) / perRow
-    let size = (count + rows - 1) / rows
-    return stride(from: 0, to: count, by: size).map { $0..<min($0 + size, count) }
-  }
-
-  var body: some View {
-    VStack(spacing: SH.Space.xxs) {
-      ForEach(Self.rows(of: segments.count), id: \.lowerBound) { range in
-        HStack(spacing: SH.Space.xxs) {
-          ForEach(range, id: \.self) { index in segment(index) }
-        }
-      }
-    }
-    .padding(SH.Space.xxs)
-    .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-    .shBorder(Color.sh.lineSubtle, radius: SH.Radius.s)
-    .shEnabledOpacity(enabled)
-    .padding(.horizontal, SH.Space.m).padding(.bottom, SH.Space.s)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(label)
-  }
-
-  private func segment(_ index: Int) -> some View {
-    let option = segments[index]
-    let selected = option.id == current
-    let lit = highlighted == index
-    return HStack(spacing: SH.Space.xs) {
-      if option.bolt { SHFastBolt() }
-      Text(option.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-    }
-    .font(.shSans(12, selected ? .semibold : .medium))
-    .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
-    .frame(maxWidth: .infinity).frame(height: SH.Height.controlS)
-    .background(
-      selected ? Color.sh.bgSelected : lit ? Color.sh.runningTint : .clear,
-      in: RoundedRectangle(cornerRadius: SH.Radius.xs)
-    )
-    .shBorder(
-      lit && selected ? Color.sh.running : selected ? Color.sh.lineStrong : .clear,
-      radius: SH.Radius.xs
-    )
-    .contentShape(Rectangle())
-    .onTapGesture { if enabled { choose(option.id) } }
-    .onHover { if $0 { hover(index) } }
-    .id("\(label):\(option.id)")
-    .help(option.note ?? "")
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    .accessibilityAction { if enabled { choose(option.id) } }
   }
 }
