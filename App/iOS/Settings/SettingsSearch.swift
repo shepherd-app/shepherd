@@ -129,7 +129,7 @@ struct SettingsSearchResults: View {
         } else {
             ForEach(hits, id: \.page) { page, rows in
                 SettingsSection(page.title) {
-                    SettingsCard {
+                    SHListCard {
                         if rows.isEmpty {
                             Button { open(page, nil) } label: {
                                 SettingsRow(page.title, chevron: !pad, selected: pad && selection.isSelected(page))

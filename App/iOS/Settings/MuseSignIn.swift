@@ -28,7 +28,7 @@ struct MuseSignIn: View {
                         Button("Open Meta sign-in") {
                             problem = browser.open(url) ? nil : "Couldn’t open the sign-in page. Try again."
                         }
-                        .buttonStyle(.settingsPill(.dark))
+                        .buttonStyle(.shTouchPill(.primary))
                     } else {
                         SettingsFootnote("The host sent an invalid Meta sign-in address.", tone: .failed)
                     }

@@ -39,7 +39,7 @@ tails the user should see; use `bash` for one-off commands. Close the ones you o
 
 ## Deferred tools and codemode
 
-With Settings ▸ Agents ▸ Context ▸ Defer rarely used tools on (the default), these families are listed by name only:
+With Settings ▸ Pi ▸ Load rarely used tools on demand on (the default), these families are listed by name only:
 browser, other threads (`agent_*`), Fleet, loops, `review_diff`, spaces (`project_*`), apps (`app_*`), design,
 MCP servers on Search, and the rarer helper tools.
 
@@ -75,9 +75,9 @@ that edits tracked files also gets an "Edited N files" card with Review, Undo an
 
 ## Images, context and names
 
-- Vision: a model that can't see images gets a description from one that can (Settings ▸ Agents ▸ Image reading model).
+- Vision: a model that can't see images gets a description from one that can (Settings ▸ Models ▸ Describe images for).
   Nothing to call. Say so when a detail can't be read.
-- Trim old tool output (Settings ▸ Agents ▸ Context): one result over about 6,000 tokens is clipped to its head and tail,
+- Trim old tool output (Settings ▸ Pi): one result over about 6,000 tokens is clipped to its head and tail,
   and old results are cleared from later requests once the window fills. The session file keeps everything. Ask for less
   (`| head`, `--stat`, a range) and rerun narrowly if you need something cleared.
 - The thread names itself after its first run; the user renames it with `/name`.

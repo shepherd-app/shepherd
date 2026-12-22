@@ -38,7 +38,7 @@ struct MCPSections: View {
                     SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
                 } else {
                     SettingsSection("MCP servers", count: inventory.servers.count) {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(inventory.servers) { server in
                             HStack(spacing: SH.Space.s) {
                                 MCPServerLine(server: server)
@@ -124,9 +124,9 @@ private struct MCPServerEditor: View {
                     let name = secretName.trimmingCharacters(in: .whitespaces)
                     save(json, name.isEmpty || secretValue.isEmpty ? [:] : [name: secretValue])
                 }
-                .buttonStyle(.settingsPill(.dark))
+                .buttonStyle(.shTouchPill(.primary))
                 .disabled(busy || json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", action: cancel).buttonStyle(.settingsPill)
+                Button("Cancel", action: cancel).buttonStyle(.shTouchPill)
             }
         }
         .padding(SH.Space.l)
@@ -148,7 +148,7 @@ private struct MCPServerControls: View {
         let run: (RemoteHostConfigRequest) -> Void = { request in Task { await config.perform(request, on: host) } }
         HStack(spacing: SH.Space.s) {
             Toggle("\(server.name) on", isOn: Binding(get: { server.enabled }, set: { run(.mcpSetEnabled(name: server.name, on: $0)) }))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
             Menu {
                 Button("Edit…", action: edit)
@@ -227,7 +227,7 @@ struct SubagentProfilesScreen: View {
                 if profiles.isEmpty {
                     SettingsFootnote("No profiles yet.")
                 } else {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(profiles) { profile in
                             Button { navigator.open(.settings(.subagent(profile.file))) } label: {
                                 SettingsRow(profile.name, subtitle: HostInventoryPresentation.profileLine(profile), subtitleMono: false,
@@ -242,7 +242,7 @@ struct SubagentProfilesScreen: View {
                 if config.canEdit(host) {
                     HStack(spacing: SH.Space.l) {
                         Button("New profile") { navigator.open(.settings(.subagent(SubagentProfileScreen.newFile))) }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         if profiles.contains(where: \.isDefault) || profiles.isEmpty {
                             Button("Restore defaults…") { restoring = true }
                                 .buttonStyle(.settingsLink)
@@ -317,7 +317,7 @@ struct SubagentProfileScreen: View {
                     .textInputAutocapitalization(.never)
             }
             if editable {
-                SettingsCard {
+                SHListCard {
                     ProfileModelRow(host: store.mobileHost(host.id), text: $text, resetTitle: "Inherit from the thread")
                         .disabled(config.busy.contains(host.id) || (!isNew && loaded == nil))
                 }
@@ -340,11 +340,11 @@ struct SubagentProfileScreen: View {
                             }
                         }
                     }
-                    .buttonStyle(.settingsPill(.dark))
+                    .buttonStyle(.shTouchPill(.primary))
                     .disabled(config.busy.contains(host.id) || (!isNew && text == loaded?.text) || (isNew && name.isEmpty))
                     if !isNew, loaded != nil {
                         Button("Delete…", role: .destructive) { deleting = true }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                     }
                 }
                 .confirmationDialog("Delete \(file)?", isPresented: $deleting) {
@@ -417,9 +417,9 @@ struct ProviderSections: View {
                                     if await config.perform(request, on: host) != nil { keyFor = nil }
                                 }
                             }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                             .disabled(key.isEmpty || config.busy.contains(host.id))
-                            Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.settingsPill)
+                            Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.shTouchPill)
                         }
                         SettingsFootnote("The host checks the key with the provider before saving it.")
                     }
@@ -431,7 +431,7 @@ struct ProviderSections: View {
                 ForEach(["Subscription", "API key", "Custom"], id: \.self) { badge in
                     if let rows = page.groups[badge], !rows.isEmpty {
                         SettingsSection(badge == "Subscription" ? "Subscriptions" : badge == "API key" ? "API keys" : "Custom providers") {
-                            SettingsCard {
+                            SHListCard {
                                 ForEach(rows) { provider in
                                     HStack(spacing: SH.Space.s) {
                                         SettingsRow(provider.name, subtitle: provider.problem ?? HostInventoryPresentation.subscriptionUsage(provider) ?? HostInventoryPresentation.providerLine(provider),
@@ -472,7 +472,7 @@ struct ProviderSections: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         }
                         if config.servesExtensions(host) {
                             // Providers come from extensions: Pi's, or Tools' on a host that predates harnesses.
@@ -615,7 +615,7 @@ struct HostSignInPanel: View {
                     }
                     if let address = progress.authorizationURL.flatMap(URL.init(string:)) {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                     }
                     if let prompt = progress.prompt {
                         SettingsFootnote(prompt.message)
@@ -625,7 +625,7 @@ struct HostSignInPanel: View {
                                     Button(option.label) { send(option.id, progress: progress) }
                                 }
                             }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         } else {
                             if prompt.kind == .secret {
                                 SecureField(prompt.placeholder ?? "Answer", text: $code)
@@ -639,7 +639,7 @@ struct HostSignInPanel: View {
                                     .textInputAutocapitalization(.never)
                                     .accessibilityLabel(prompt.message)
                             }
-                            Button("Continue") { send(code, progress: progress) }.buttonStyle(.settingsPill)
+                            Button("Continue") { send(code, progress: progress) }.buttonStyle(.shTouchPill)
                         }
                     } else if progress.wantsCode {
                         SettingsFootnote(codePrompt)
@@ -648,17 +648,17 @@ struct HostSignInPanel: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                         Button("Send") { send(code, progress: progress) }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(code.isEmpty)
                     }
                     Button("Cancel") { Task { await config.cancelSignIn(on: host) } }
                         .buttonStyle(.settingsLink)
                 case .done:
                     SettingsFootnote("Signed in on \(host.name).")
-                    Button("Done") { config.clearSignIn(on: host) }.buttonStyle(.settingsPill)
+                    Button("Done") { config.clearSignIn(on: host) }.buttonStyle(.shTouchPill)
                 case .failed:
                     SettingsFootnote(progress.message ?? "The sign-in didn't finish.", tone: .failed)
-                    Button("OK") { config.clearSignIn(on: host) }.buttonStyle(.settingsPill)
+                    Button("OK") { config.clearSignIn(on: host) }.buttonStyle(.shTouchPill)
                 }
             }
             .padding(SH.Space.l)
@@ -714,7 +714,7 @@ struct HostConfigBody<Content: View>: View {
             if let host {
                 if let problem = config.problems[host.id] {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { config.dismissProblem(on: host) }.buttonStyle(.settingsPill)
+                        Button("OK") { config.dismissProblem(on: host) }.buttonStyle(.shTouchPill)
                     }
                 }
                 if !host.isConnected {

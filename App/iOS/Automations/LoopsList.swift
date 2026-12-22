@@ -25,14 +25,14 @@ struct LoopsList: View {
         LazyVStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
             if let failure = store.failure {
                 SHBanner(.failed, title: failure.message) {
-                    Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                    Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                 }
             }
             // The iPad's sidebar holds Needs you; its list starts at Goals (LoopsPad).
             if !pad, !picks.isEmpty {
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption("Needs you", tone: .attention, count: picks.count)
-                    SettingsCard {
+                    SHListCard {
                         ForEach(picks) { pick in
                             LoopPickRowView(pick: pick) { AutomationsHooks.openPick(pick.key, navigator: navigator) }
                         }
@@ -40,7 +40,7 @@ struct LoopsList: View {
                 }
             }
             if !pad, let digest = LoopDigestLine.make(Array(store.digests.values)) {
-                SettingsCard {
+                SHListCard {
                     SettingsRow("Today’s digest", subtitle: digest, chevron: false)
                 }
             }
@@ -52,7 +52,7 @@ struct LoopsList: View {
                             ForEach(goals) { row in goalRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l)) }
                         }
                     } else {
-                        SettingsLazyCard(goals) { row in goalRow(row, selected: false) }
+                        SHLazyListCard(goals) { row in goalRow(row, selected: false) }
                     }
                 }
             }
@@ -64,7 +64,7 @@ struct LoopsList: View {
                             ForEach(runs) { row in runRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l)) }
                         }
                     } else {
-                        SettingsLazyCard(runs) { row in runRow(row, selected: false) }
+                        SHLazyListCard(runs) { row in runRow(row, selected: false) }
                     }
                 }
             }
@@ -166,7 +166,7 @@ struct LoopGoalRow: View, Equatable {
             .accessibilityLabel([row.name, line.goal, line.last].filter { !$0.isEmpty }.joined(separator: ", "))
             if row.abilities.toggle {
                 Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .labelsHidden()
                     .disabled(busy)
             }

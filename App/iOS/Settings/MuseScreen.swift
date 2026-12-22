@@ -53,7 +53,7 @@ private struct MuseAccounts: View {
         if let rows = config.muse[host.id] {
             if let subscription = rows.first(where: { $0.badge == "Subscription" }) {
                 SettingsSection("Subscription") {
-                    SettingsCard {
+                    SHListCard {
                         row(subscription, detail: account.subscription(subscription)) {
                             if subscription.isSignedIn {
                                 Button("Sign out") { confirming = true }
@@ -81,7 +81,7 @@ private struct MuseAccounts: View {
             }
             if let provider = rows.first(where: { $0.badge == "API key" }) {
                 SettingsSection("API keys") {
-                    SettingsCard {
+                    SHListCard {
                         row(provider, detail: MuseAccount.key(provider)) {
                             if provider.auth == .apiKey {
                                 Button("Remove") { perform(.signOut, for: provider) }
@@ -96,7 +96,7 @@ private struct MuseAccounts: View {
             }
             if rows.isEmpty { SettingsFootnote("No Muse Code accounts available on \(host.name).") }
         } else if config.problems[host.id] != nil {
-            Button("Try again") { Task { await config.refresh(.muse, on: host) } }.buttonStyle(.settingsPill)
+            Button("Try again") { Task { await config.refresh(.muse, on: host) } }.buttonStyle(.shTouchPill)
         } else {
             SettingsFootnote("Reading Muse Code accounts on \(host.name)…")
         }
@@ -123,8 +123,8 @@ private struct MuseAccounts: View {
                     key = ""
                     perform(.saveKey(value), for: provider)
                 }
-                .buttonStyle(.settingsPill(.dark)).disabled(key.isEmpty || busy)
-                Button("Cancel") { key = ""; adding = false }.buttonStyle(.settingsPill)
+                .buttonStyle(.shTouchPill(.primary)).disabled(key.isEmpty || busy)
+                Button("Cancel") { key = ""; adding = false }.buttonStyle(.shTouchPill)
             }
         }
         .padding(SH.Space.l)

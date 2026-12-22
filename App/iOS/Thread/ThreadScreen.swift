@@ -981,15 +981,20 @@ extension EnvironmentValues {
 }
 
 /// The header's one side-pane button (DuoOpenThread, DuoOpenSidePane; the Mac's `SHSidePaneButton`): Show side pane opens it on the
-/// tab it last showed; while it is open its glyph is lit in `lantern` and it hides it.
+/// tab it last showed; while it is open it wears the selection's fill and hides it, its glyph
+/// ink as on the Mac: amber means a thread needs you.
 private struct ThreadSidePaneButton: View {
     let isOn: Bool
     let action: () -> Void
 
     var body: some View {
         let label = isOn ? "Hide side pane" : "Show side pane"
-        Button(action: action) { DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph) }
-            .tint(isOn ? Color.sh.lantern : Color.sh.textPrimary)
+        Button(action: action) {
+            DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph)
+                .padding(SH.Space.s)
+                .background(isOn ? Color.sh.bgSelected : .clear, in: Capsule())
+        }
+            .tint(Color.sh.textPrimary)
             .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -1001,10 +1006,10 @@ private struct ThreadArrangedPicker: View {
 
     var body: some View {
         Button("Transcript", systemImage: "text.alignleft") { choose(false) }
-            .tint(showsTerminal ? nil : Color.sh.lantern)
+            .tint(showsTerminal ? Color.sh.textTertiary : Color.sh.textPrimary)
             .accessibilityAddTraits(showsTerminal ? [] : .isSelected)
         Button("Terminal", systemImage: "apple.terminal") { choose(true) }
-            .tint(showsTerminal ? Color.sh.lantern : nil)
+            .tint(showsTerminal ? Color.sh.textPrimary : Color.sh.textTertiary)
             .accessibilityAddTraits(showsTerminal ? .isSelected : [])
     }
 }

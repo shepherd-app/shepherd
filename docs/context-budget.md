@@ -2,20 +2,17 @@
 
 > Read when you add or change a tool, a prompt line or an instruction file, or when a thread compacts too often.
 
-A request carries the harness's system prompt, instructions, skills list and directly exposed tool
-definitions before the user says anything. The checked-in ordinary Pi thread baseline is 7,963
-estimated tokens. It measures Pi's extensions, not Kestrel's prompt or host tools. What fills a window is the run: each tool result, each file written
-and each screenshot rides in every later request until a compaction.
+Every request carries the harness's system prompt, instructions, skills list and direct tool
+definitions before the user says anything. Each tool result, written file and screenshot then rides in
+every later request until it is cleared or compacted.
 
 ## The guard
 
-`scripts/context-budget.json` holds the token count of each section of a thread's first request,
-measured when someone last decided the numbers were right. The extension CI job runs
-`python3 scripts/context_budget.py --check` against a real pi as a non-blocking step (it reports and
-never fails the run): a row may grow by 5% or 60 tokens and the total by 2% or 150 tokens; past that
-the check names the row and fails until `--update` rewrites the file. That is the moment to say in the pull request what the
-tokens buy, or to shorten or defer the tool instead. The project's own `AGENTS.md` is not in the
-guard.
+`scripts/context-budget.json` holds the token count of each section of an ordinary Pi thread's first
+request. It does not measure Kestrel or the project's own `AGENTS.md`. CI runs
+`python3 scripts/context_budget.py --check` without failing the run. The check fails when a row grows
+past 5% (at least 60 tokens) or the total past 2% (at least 150). Then either say in the pull request
+what the tokens buy and run `--update`, or shorten or defer the tool.
 
 ```bash
 export PI_PACKAGE_DIR="$(npm root -g)/@earendil-works/pi-coding-agent"   # or the staged engine's package
@@ -25,50 +22,37 @@ python3 scripts/context_budget.py --check                      # what CI runs
 python3 scripts/context_budget.py --update                     # after a growth someone decided is right
 ```
 
-Tokens are characters divided by four, rounded up (pi's own estimate and the Context card's).
-The scenarios are `thread`, `thread-defer-off`, `thread-without-mcp-or-skills`,
-`thread-with-design-reference`, `automation`, `design`, `subagent` and `bare` (pi alone, which
-tells what pi owns from what Shepherd adds).
+Tokens are characters divided by four, rounded up. `SCENARIOS` in `Tests/Extensions/context-harness.mjs`
+lists the scenarios; `bare` is pi alone, which shows what Shepherd adds.
 
 ## Deferred tools
 
-In Pi, a tool the model rarely needs is registered `deferred`, so its definition is not sent. With codemode
-on (the default) a script calls it without loading it, and there is no `tool_search`: the rule line
-names each family and points at `describeNamespace`/`describeTool` for its rules and arguments, and
-images from nested calls reach the model with the script's result (at most 8). With codemode off, pi's
-`tool_search` finds it by name or description and loads it for the rest of the thread. The
-browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread, automation, review, project and app tools (`app_list`, `app_run`, `app_stop`,
-`app_logs`, `app_save`, `app_remove`), the rarer native-helper tools
-(`shepherd_child_agents`, `shepherd_child_cancel`, `shepherd_workflow`) are deferred this way.
-`ask_user` stays direct, since a model that has to search for it asks in prose instead. `codemode`
-stays direct too: deferred, it saved about 1,080 tokens a request, but agents stopped using it, and a
-script can call any deferred tool without loading it.
-Settings ▸ Pi ▸ Context and tools ▸ Load rarely used tools on demand turns this off (every tool direct). The
-Pi registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
+A rarely needed tool is registered `deferred`, so Pi does not send its definition. With codemode on (the
+default) a script calls it without loading it: a rule line names each family and points at
+`describeNamespace`/`describeTool`. With codemode off, `tool_search` finds and loads it. The browser,
+computer use, other-thread, automation, review, app, project and rarer native-helper tools are deferred.
+Keep `ask_user` direct (a model that must search for it asks in prose) and `codemode` direct (deferred,
+agents stopped using it). Settings ▸ Pi ▸ Context and tools ▸ Load rarely used tools on demand turns
+deferral off. `Tests/Extensions/context-tools.json` records each tool's verdict.
 
-Kestrel always has Codemode. With deferral on (except for design agents and Project
-coordinators), `KestrelDeferred` lists available families in
-one instruction line. A script reads arguments with `await tools.describe_tool({name})` and
-calls the tool directly. Check that mapping separately when changing a shared tool; the Pi
-budget guard won't catch a Kestrel tool becoming direct.
+Kestrel always has codemode. With deferral on (not for design agents or Project coordinators),
+`KestrelDeferred` lists families in one instruction line and a script reads arguments with
+`await tools.describe_tool({name})`. Check this mapping when changing a shared tool; the Pi guard won't
+catch a Kestrel tool becoming direct.
 
 ## Clearing
 
-In Pi, old tool results are cleared from later requests once they are far enough behind the newest turn
-and the window is past a share; the session file keeps everything. Compaction summary requests
-use the same clipping and recorded clearing boundary, so they do not resend cleared tool contents. The Context card on a thread shows the split (system prompt and tools, instructions,
-messages, tool results) and where Compact at sits. Settings ▸ Pi ▸ Context and tools ▸ Compact at
-writes pi's per-model `compaction.modelOverrides[…].reserveTokens`, never below pi's 16,384.
-`KestrelLaunch` passes trimming and compaction settings to Kestrel as `--trim-context` and
-`--compact-at` (a percentage), with `--context-window` when known. Pi's reserve isn't a
-Kestrel token limit.
+With Trim old tool output on, Pi's large tool results (over about 6k tokens) are clipped and old content
+is cleared from later requests once the window is past a share (`Extensions/shepherd-context.ts`). The
+session file keeps everything, and compaction summaries use the same boundary. Settings ▸ Pi ▸ Context
+and tools ▸ Compact at writes pi's per-model `compaction.modelOverrides[…].reserveTokens`, never below
+16,384. Kestrel gets `--trim-context`, `--compact-at` (a percentage) and `--context-window` instead.
 
 ## For agents
 
-- Ask for what you need: `| head`, `--stat`, a file by range, a command that prints a summary. A
-  tool result over about 6k tokens is clipped on its way to Pi's model anyway.
-- A broad search, a long log or an exploration of unknown code belongs to a helper
-  (`shepherd_child_start`): only its answer comes back.
+- Ask for what you need: `| head`, `--stat`, a file by range, a command that prints a summary.
+- Give a broad search, a long log or unknown code to a helper (`shepherd_child_start`): only its answer
+  comes back.
 - Write a file once; the contents of a `write` or `edit` ride in every later request until cleared.
-- A new tool, prompt line or instruction is paid for in every thread. Prefer text that is read when
-  needed (a skill, a doc) to text that is always sent, and a `deferred` tool to one always declared.
+- A new tool, prompt line or instruction is paid for in every thread. Prefer text read when needed (a
+  skill, a doc) to text always sent, and a `deferred` tool to a direct one.
