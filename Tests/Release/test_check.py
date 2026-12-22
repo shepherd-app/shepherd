@@ -37,6 +37,7 @@ class SkipTests(unittest.TestCase):
         self.addCleanup(queue.cleanup)
         for patcher in (patch.object(check, "ROOT", self.root), patch.object(check, "BUILD", self.root / ".build"),
                         patch.object(check, "build", self.build), patch.dict(os.environ, SHEPHERD_QUEUE_DIR=queue.name),
+                        patch.object(check.shared_packages, "share"),
                         patch.object(check.machine_queue, "short_of_memory", lambda: False)):
             patcher.start()
             self.addCleanup(patcher.stop)

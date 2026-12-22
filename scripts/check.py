@@ -43,6 +43,7 @@ import time
 
 import build_storage
 import machine_queue
+import shared_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
@@ -196,6 +197,7 @@ def build_if_changed(target, verbose, rebuild):
     with machine_queue.lane("build", f"check.py {target}"):
         free = build_storage.free_gb()
         build_storage.report(build_storage.make_room(), free)
+        shared_packages.share()
         before, record = fingerprint(), built_record(target)
         record.unlink(missing_ok=True)
         status = build(target, verbose)

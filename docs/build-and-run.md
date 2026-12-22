@@ -48,7 +48,7 @@ only use Kestrel: stage before the first build and whenever `scripts/pi-engine-p
 ```bash
 python3 scripts/pi_engine.py stage           # downloads to .build/pi-engine-cache, checks the pin
 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
-  -onlyUsePackageVersionsFromResolvedFile build
+  -derivedDataPath .build/mac-dd -clonedSourcePackagesDirPath .build -onlyUsePackageVersionsFromResolvedFile build
 ```
 
 Keep `-onlyUsePackageVersionsFromResolvedFile`: without it, a build from a fresh DerivedData rewrites
@@ -60,7 +60,8 @@ commit a bumped `Package.resolved` by accident.
 
 ```bash
 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath .build/ios-dd -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath .build/ios-dd -clonedSourcePackagesDirPath .build -onlyUsePackageVersionsFromResolvedFile \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
 Keep `ARCHS=arm64`: a generic simulator destination otherwise compiles everything again for Intel. Keep one

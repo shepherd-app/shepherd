@@ -28,6 +28,8 @@ import sys
 import threading
 import time
 
+import shared_packages
+
 # The build and suite names are the ones check.py has always used, so checkouts on older branches share them.
 LANES = {"build": "shepherd-swift-build", "suite": "shepherd-swift-suite", "simulator": "shepherd-simulator"}
 CORES = os.cpu_count() or 4
@@ -207,6 +209,8 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) > 3 and argv[0] == "run" and argv[1] in LANES and argv[2] == "--":
         with lane(argv[1], " ".join(argv[3:])[:120]):
+            if argv[1] == "build":
+                shared_packages.share()
             return subprocess.run(["nice", "-n", "10", *argv[3:]]).returncode
     print(__doc__)
     return 64

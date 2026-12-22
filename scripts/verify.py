@@ -209,7 +209,7 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             notes.append("no check covers: " + ", ".join(uncovered))
         return checks, notes
     checks.append(Check("ios/build", ["xcodebuild", "-project", "Shepherd.xcodeproj", "-scheme", "Shepherd iOS",
-                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED),
+                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED), "-clonedSourcePackagesDirPath", ".build",
                                       "-skipPackagePluginValidation", "-skipMacroValidation", "-onlyUsePackageVersionsFromResolvedFile",
                                       "-jobs", str(machine_queue.jobs()), "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"], lane="build"))
     if not simulator:
