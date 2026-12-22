@@ -1091,6 +1091,10 @@ public final class SessionServer: @unchecked Sendable {
     public let forge: ForgeService
     /// How queues go for agents with no choice of their own (Settings ▸ Agents).
     private var defaultQueueMode: NativeQueueMode = .all
+    /// Settings ▸ Models ▸ Suggested prompts and Short text (`setPromptSuggestions`).
+    var promptSuggestions = (on: false, model: "")
+    /// Replaces the model's reply to a suggestion's prompt in tests.
+    var promptSuggester: ((String) async -> String?)?
     /// The names Settings ▸ Pi ▸ Slash commands turned off, left out of every thread's `/` menu.
     private var hiddenSlashCommands: Set<String> = []
     private var goalsEnabled = false
@@ -2537,6 +2541,17 @@ public final class SessionServer: @unchecked Sendable {
         guard let next else { return }
         pushSettingsChanged(.slashCommands)
         DispatchQueue.main.async { [weak self] in self?.onSlashCommandCatalogChanged?(next) }
+    }
+
+    /// Settings ▸ Models ▸ Suggested prompts, and Short text's model that writes them. Off, a suggestion that shows goes.
+    public func setPromptSuggestions(_ on: Bool, model: String) {
+        queue.async {
+            self.promptSuggestions = (on, model)
+            for session in self.sessions.values {
+                guard let thread = session.thread else { continue }
+                thread.suggests = on && thread.takesSuggestions
+            }
+        }
     }
 
     /// The queue mode of every agent that has not chosen its own (`NativeQueueAction.setMode`).
@@ -11382,6 +11397,12 @@ public final class SessionServer: @unchecked Sendable {
                 catch { ShepherdLog.warning("Could not read agent recovery checkpoint") }
             }
             thread.defaultQueueMode = defaultQueueMode
+            thread.takesSuggestions = Self.suggestsPrompts(environment: params.env ?? [:])
+            thread.suggests = promptSuggestions.on && thread.takesSuggestions
+            thread.onSuggest = { [weak serverWeak, weak thread] prompt, done in
+                guard let server = serverWeak, let thread else { done(nil); return }
+                server.suggestPrompt(prompt, for: thread, sessionQueue: sessionQueue, done: done)
+            }
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
@@ -12381,7 +12402,7 @@ public final class SessionServer: @unchecked Sendable {
         return sessions[sessionID]?.isAlive != true
     }
 
-    private func agentID(forSession sessionID: SessionID) -> AgentID? {
+    func agentID(forSession sessionID: SessionID) -> AgentID? {
         if sessionAgents?.version != store.version {
             let tabs = Dictionary(store.state.tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var agents: [SessionID: AgentID] = [:]

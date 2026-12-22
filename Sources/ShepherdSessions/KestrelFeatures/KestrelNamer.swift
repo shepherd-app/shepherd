@@ -71,18 +71,10 @@ final class KestrelNamer {
     private var work: [String] = []
     private var lastFailed = false
 
-    /// `models` is Settings ▸ Models ▸ Titles and commit messages; `threadModel` the thread's own.
+    /// `models` is Settings ▸ Models ▸ Short text; `threadModel` the thread's own.
     init(features: KestrelFeatures, models: String, threadModel: String?) {
         self.features = features
-        let choice = TextGeneration(models)
-        if let choice, choice.engine == .kestrel, let slash = choice.model.firstIndex(of: "/"),
-           threadModel?.hasPrefix(choice.model[...slash]) == true {
-            preferred = String(choice.model[choice.model.index(after: slash)...])
-            external = nil
-        } else {
-            preferred = nil
-            external = choice
-        }
+        (preferred, external) = TextGeneration.route(models, threadModel: threadModel)
     }
 
     /// The person's first message: the thread's objective, named at once.

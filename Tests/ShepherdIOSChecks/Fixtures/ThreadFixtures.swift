@@ -18,6 +18,8 @@ extension FixtureCatalog {
         return [
             // MobileThread, iPadThread: a finished turn, tokens in the header, the changes card.
             FixtureScreen(name: "thread", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)]),
+            // SuggestBPhone, SuggestBDuo, SuggestBPad: a finished turn's suggested prompt in the empty composer.
+            FixtureScreen(name: "thread-suggestion", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.suggesting()), routes: [.thread(preview)]),
             FixtureScreen(name: "thread-origins-damaged", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.thread().withDamagedOrigins()),
                           routes: [.thread(preview)]),
             // AppsRunning: the header's Run shows the space's app running with its port; then its
@@ -181,6 +183,12 @@ enum ThreadFixtures {
     static let deleted = UUID(uuidString: "5E0A0000-0000-4000-8000-0000000000A4")!
 
     /// The default hosts, with Studio's preview, extensions and dock threads replaced.
+    static func suggesting() -> NativeThreadSnapshot {
+        var snapshot = thread()
+        snapshot.suggestedPrompt = "Start on slash commands"
+        return snapshot
+    }
+
     static func hosts(preview: NativeThreadSnapshot = thread(), running: NativeThreadSnapshot = approval(),
                       dock: NativeThreadSnapshot = select()) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()

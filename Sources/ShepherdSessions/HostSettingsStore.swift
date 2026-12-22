@@ -28,6 +28,7 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var defaultThinking = ThinkingLevel.medium
         public var defaultServiceTier = ServiceTier.standard
         public var textGenerationModel = ""
+        public var promptSuggestions = true
         public var visionModel = ""
         public var queueDelivery = NativeQueueMode.all
         public var trimToolOutput = true

@@ -78,6 +78,7 @@ final class AppSettings {
         static let defaultThinking = "shepherd.agent.defaultThinking"
         static let defaultServiceTier = "shepherd.agent.defaultServiceTier"
         static let textGenerationModel = "shepherd.agent.textGenerationModel"
+        static let promptSuggestions = "shepherd.agent.promptSuggestions"
         static let visionModel = "shepherd.agent.visionModel"
         /// Where the same choice lived while the setting was the session naming model. Read once
         /// at load to move the choice over, then removed: the old setting is gone.
@@ -149,7 +150,7 @@ final class AppSettings {
 
         static let all = [
             terminalFontFamily, terminalFontSize, defaultModel,
-            defaultThinking, defaultServiceTier, textGenerationModel, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, shellPath, editor, editorsByType,
+            defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, shellPath, editor, editorsByType,
             piPanesExtension, piReviewExtension, subagentDisplay, piNativeSubagents,
             piMCPExtension, piBrowserExtension, piUsageExtension, piDesignReferences,
             childConcurrency, childModel, childThinking, childContext,
@@ -242,8 +243,21 @@ final class AppSettings {
         didSet {
             store.set(textGenerationModel, forKey: Key.textGenerationModel)
             hostPreferences?.update { $0.agents.textGenerationModel = textGenerationModel }
+            if textGenerationModel != oldValue { onPromptSuggestionsChange?() }
         }
     }
+
+    /// Settings ▸ Models ▸ Suggested prompts: after a turn, the text generation model writes a next prompt the empty
+    /// composer offers. Off, none is written and one that shows goes.
+    var promptSuggestions: Bool {
+        didSet {
+            store.set(promptSuggestions, forKey: Key.promptSuggestions)
+            hostPreferences?.update { $0.agents.promptSuggestions = promptSuggestions }
+            if promptSuggestions != oldValue { onPromptSuggestionsChange?() }
+        }
+    }
+    /// The host hears a change to the switch or the model at once (`SessionServer.setPromptSuggestions`).
+    @ObservationIgnored var onPromptSuggestionsChange: (() -> Void)?
 
     /// Settings ▸ Agents ▸ Image reading model: "provider/id" for the model that describes
     /// each image to a thread whose own model cannot view images, or "" for Automatic (the
@@ -908,6 +922,7 @@ final class AppSettings {
         agents.defaultThinking = defaultThinking
         agents.defaultServiceTier = defaultServiceTier
         agents.textGenerationModel = textGenerationModel
+        agents.promptSuggestions = promptSuggestions
         agents.visionModel = visionModel
         agents.queueDelivery = queueDelivery
         agents.trimToolOutput = trimToolOutput
@@ -952,6 +967,7 @@ final class AppSettings {
         }
         store.removeObject(forKey: Key.legacyNamingModel)
         textGenerationModel = store.string(forKey: Key.textGenerationModel) ?? ""
+        promptSuggestions = store.object(forKey: Key.promptSuggestions) as? Bool ?? true
         visionModel = store.string(forKey: Key.visionModel) ?? ""
         skillsInSlashMenu = store.object(forKey: Key.skillsInSlashMenu) as? Bool ?? Defaults.skillsInSlashMenu
         hiddenSlashCommands = Set(store.stringArray(forKey: Key.hiddenSlashCommands) ?? [])
@@ -1088,6 +1104,7 @@ final class AppSettings {
         fleetBatteryCountsHalf = true
         shareDiagnostics = false
         textGenerationModel = ""
+        promptSuggestions = true
         visionModel = ""
         skillsInSlashMenu = Defaults.skillsInSlashMenu
         hiddenSlashCommands = []
@@ -1258,7 +1275,7 @@ final class AppSettings {
     static let followed: [(AppSettings, AppSettings) -> Void] = [
         take(\.terminalFontFamily), take(\.terminalFontSize), take(\.defaultModel), take(\.defaultThinking),
         take(\.defaultServiceTier), take(\.goalsEnabled), take(\.projectsEnabled), take(\.shareDiagnostics),
-        take(\.textGenerationModel), take(\.visionModel), take(\.skillsInSlashMenu), take(\.hiddenSlashCommands), take(\.mcpProjectConfig),
+        take(\.textGenerationModel), take(\.promptSuggestions), take(\.visionModel), take(\.skillsInSlashMenu), take(\.hiddenSlashCommands), take(\.mcpProjectConfig),
         take(\.queueDelivery), take(\.trimToolOutput), take(\.notifyOnTurnFinished),
         take(\.deferTools), take(\.threadsStartThreads), take(\.subThreadPlace), take(\.codemode), take(\.compactAtPercent), take(\.uiDensity), take(\.uiTextScale),
         take(\.sidebarWidth), take(\.sidebarRowDensity), take(\.sidebarStyle),

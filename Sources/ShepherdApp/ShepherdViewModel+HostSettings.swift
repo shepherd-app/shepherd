@@ -76,6 +76,7 @@ enum HostSettingsMapping {
             defaultThinking: agents.defaultThinking,
             defaultServiceTier: agents.defaultServiceTier,
             textGenerationModel: agents.textGenerationModel.isEmpty ? nil : agents.textGenerationModel,
+            promptSuggestions: agents.promptSuggestions,
             visionModel: agents.visionModel.isEmpty ? nil : agents.visionModel,
             compactAtPercent: agents.compactAtPercent,
             queueDelivery: agents.queueDelivery,
@@ -135,6 +136,7 @@ enum HostSettingsMapping {
         case .defaultThinking(let level): app.defaultThinking = level
         case .defaultServiceTier(let tier): app.defaultServiceTier = tier
         case .textGenerationModel(let model), .namingModel(let model): app.textGenerationModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        case .promptSuggestions(let on): app.promptSuggestions = on
         case .visionModel(let model): app.visionModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         case .compactAtPercent(let percent):
             // A share Settings does not offer is left as it is, as the Mac's own loader does.

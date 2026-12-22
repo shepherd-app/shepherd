@@ -335,11 +335,15 @@ struct ThreadComposer: View {
         // A narrow column (iPhone Duo's, beside its rail), or a phone-width one with dictation's mic, has no room for the words beside
         // the buttons: the words take the whole width over a row of them (DuoComposerA), the + and the mic at the left, the model with
         // its thinking level, the ring and the action at the right. It stays two rows while empty, so the first keystroke moves nothing.
-        let stacked = narrow || (dictates && compact)
+        // A suggested prompt needs that room on a phone too (SuggestBPhone); the card keeps its rows until the suggestion goes, so using
+        // or typing over it moves nothing.
+        let suggests = project == nil && !designChat && live
+        let stacked = narrow || (compact && (dictates || (suggests && store.suggestedPrompt != nil)))
+        let suggestion = suggests && state.attachments.isEmpty && state.pendingImports == 0 ? store.composerSuggestion : nil
         // A command draft shows in mono while its list is open (iPadPortrait).
         let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
         let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
-                              dictation: listening?.display)
+                              dictation: listening?.display, suggestion: listening == nil ? suggestion : nil, suggestionFills: stacked)
         let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
         // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
         let micLeads = stacked && plus.drawn
@@ -415,13 +419,16 @@ struct ThreadComposer: View {
     // MARK: Parts
 
     private func field(store: NativeThreadStore, state: ComposerState, live: Bool, placeholder: String, command: Bool = false,
-                       style: SHTextStyle = .body, dictation: DictationDisplay? = nil) -> some View {
+                       style: SHTextStyle = .body, dictation: DictationDisplay? = nil,
+                       suggestion: String? = nil, suggestionFills: Bool = false) -> some View {
         @Bindable var bindable = store
         let paste: (([NSItemProvider]) -> Void)? = live && acceptsImages(store) ? { providers in state.attach(providers: providers) } : nil
         let composer = dictationComposer(store: store, state: state)
         return ComposerTextView(text: $bindable.draft, placeholder: placeholder, focused: $focused, style: command ? .code : style,
                                 label: "Message to agent", pasteImages: paste, dictation: dictation, caret: dictationCaret,
-                                presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil)
+                                presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil,
+                                suggestion: suggestion, suggestionFills: suggestionFills,
+                                useSuggestion: { if let suggestion { store.draft = suggestion } })
             // ⌘/ (Focus Composer). A question in the field's place keeps the keyboard: no field, so nothing to focus.
             .onChange(of: presentation.focusRequest) { _, _ in if detailActive { focused = true } }
     }

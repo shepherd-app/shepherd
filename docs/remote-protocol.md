@@ -396,7 +396,9 @@
     `designs.v1` with `capabilitiesChanged`. The bundled extension list gains `designReferences`. `experiments.computerUse.v1` switches Computer use (`computerUseEnabled`, missing from an older host: off); running threads follow at their next start. `experiments.threadGroups.v1` switches Thread groups (`threadGroupsEnabled`, missing from an older host: off); it is offered while the experiment is off, and turning it on offers `threadGroups.v1` with `capabilitiesChanged`. While `threadGroups.v1` is offered, a client lists each thread's `Agent.group` (an id threads on every Mac share, and a name) in a Groups section and may send `RemoteAgentAction.setGroup` (nil takes the thread out of its group); the host keeps the group on the thread whether or not the experiment is on. An agent groups this Mac's threads with the extension's `groupAgents` (`agent_group`), refused while it is off. An older host offered `experiments.loops.v1` and `loopsEnabled` for its Loops switch; Loops have no switch now, so a client ignores both. `hostSettings.closeOnMerge.v1` adds Close threads
     when their pull request merges (missing from an older host: off). `hostSettings.subThreads.v1`
     adds Threads can start threads and Where they work (`threadsStartThreads`, `subThreadPlace`;
-    missing from an older host: off and the same checkout).
+    missing from an older host: off and the same checkout). `hostSettings.promptSuggestions.v1` adds Suggested prompts
+    (`promptSuggestions`); such a host sends a finished turn's next prompt in the snapshot's `suggestedPrompt`, which a client
+    offers only in an empty composer and never sends by itself.
   - `hostInventory` (`hostInventory.v1`): read-only, what the host's Settings ▸ Tools (MCP), Agents ▸ Profiles and
     Harnesses (sign-in) show (`RemoteHostInventoryRequest`: `mcp`, `subagents`, `subagent(file:)`,
     `providers`, `extensions`), answered by the host through `HostStores`. A sign-in column in words that name no machine ("Not

@@ -111,7 +111,7 @@ struct HostSettingsMappingTests {
             switch change {
             case .goalCrossProviderEvaluation, .commitRemainingWork, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod,
                  .updatePiDaily, .updateExtensionsDaily, .loopsEnabled: true
-            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .visionModel, .namingModel, .compactAtPercent,
+            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .promptSuggestions, .visionModel, .namingModel, .compactAtPercent,
                  .queueDelivery, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
@@ -122,7 +122,7 @@ struct HostSettingsMappingTests {
         let host = UUID()
         let samples: [HostSettingChange] = [
             .defaultModel("acme/model-a"), .defaultThinking(.high), .defaultServiceTier(.fast), .textGenerationModel("acme/text"),
-            .visionModel("acme/vision"), .namingModel("acme/naming"), .compactAtPercent(80), .queueDelivery(.oneAtATime),
+            .promptSuggestions(false), .visionModel("acme/vision"), .namingModel("acme/naming"), .compactAtPercent(80), .queueDelivery(.oneAtATime),
             .goalCrossProviderEvaluation(true), .goalsEnabled(true), .projectsEnabled(true), .orchestratorsEnabled(true), .worktreeBase(.head),
             .fetchBeforeCreating(false), .commitRemainingWork(false), .generatePRDescriptions(false), .deleteLocalBranch(false),
             .mergePRAutomatically(true), .mergeMethod(.merge), .closeOnMerge(true), .bundledExtension(id: "review", on: false),
@@ -159,6 +159,7 @@ struct HostSettingsMappingTests {
             $0.agents.defaultThinking = .high
             $0.agents.defaultServiceTier = .fast
             $0.agents.textGenerationModel = "acme/store-text"
+            $0.agents.promptSuggestions = false
             $0.agents.visionModel = "acme/store-vision"
             $0.agents.compactAtPercent = 80
             $0.agents.queueDelivery = .oneAtATime
@@ -171,7 +172,7 @@ struct HostSettingsMappingTests {
         #expect(app.defaultModel.isEmpty && app.codemode, "AppSettings still holds its own values")
         let reply = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
         #expect(reply.defaultModel == "acme/store-model" && reply.defaultThinking == .high && reply.defaultServiceTier == .fast)
-        #expect(reply.textGenerationModel == "acme/store-text" && reply.visionModel == "acme/store-vision" && reply.compactAtPercent == 80)
+        #expect(reply.textGenerationModel == "acme/store-text" && !reply.promptSuggestions && reply.visionModel == "acme/store-vision" && reply.compactAtPercent == 80)
         #expect(reply.queueDelivery == .oneAtATime && reply.threadsStartThreads && reply.subThreadPlace == .worktree)
         for id in ["context", "deferTools", "codemode"] {
             #expect(reply.bundledExtensions.first { $0.id == id }?.on == false, Comment(rawValue: id))

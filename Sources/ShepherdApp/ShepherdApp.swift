@@ -279,6 +279,12 @@ extension ShepherdHost {
         server.setHarnesses(settings.harnesses)
         settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)
+        let suggest = { [weak server, weak settings] in
+            guard let settings else { return }
+            server?.setPromptSuggestions(settings.promptSuggestions, model: settings.textGenerationModel)
+        }
+        suggest()
+        settings.onPromptSuggestionsChange = suggest
         settings.onQueueDeliveryChange = { [weak server] in server?.setDefaultQueueMode($0) }
         server.setGoalsEnabled(settings.goalsEnabled)
         settings.onGoalsChange = { [weak server] in server?.setGoalsEnabled($0) }
