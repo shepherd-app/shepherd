@@ -7,14 +7,9 @@ Do not report suspected vulnerabilities in public issues, discussions, or pull r
 If private reporting is unavailable, open a public issue that says only that you need a private
 security contact, with no technical details.
 
-Please include:
-
-- the Shepherd version or commit
-- the security boundary you expected, and what happened instead
-- the potential impact
-- reproduction steps or a minimal reproducer
-- any prerequisites for exploitation
-- a proposed mitigation, if you have one
+Please include the Shepherd version or commit, the boundary you expected and what happened instead,
+the potential impact, reproduction steps or a minimal reproducer, any prerequisites for exploitation,
+and a proposed mitigation if you have one.
 
 Use test credentials. Remove real tokens, private prompts, repository contents, and personal
 information from anything you attach. Allow time for a fix before publishing details, and
@@ -22,9 +17,9 @@ coordinate disclosure through the private advisory.
 
 ## What Shepherd trusts
 
-Shepherd runs coding agents with your permissions. Each agent is a `pi` process started by the
-app as your macOS user. The agent's tools, its extensions, and any native subagents it starts can
-normally read and write whatever you can. The workflow runner in the native subagent extension
+Shepherd runs coding agents with your permissions. Each agent is a harness process (`pi` by default)
+started by Shepherd as your macOS user. The agent's tools, its extensions, and any native subagents
+it starts can normally read and write whatever you can. The workflow runner in the native subagent extension
 is restricted JavaScript execution, not an OS sandbox. Run untrusted work in an OS-contained
 environment.
 
@@ -33,26 +28,16 @@ other. Each piece of work gets its own managed Git worktree and branch, which ke
 but is not a sandbox. The Orchestrator is told to dispatch changes rather than make them; that is an
 instruction, not a restriction. The host decides which threads a call may act on: only those the
 calling Orchestrator dispatched, and none while the person has it stopped.
-An assignment the lead marks
-read-only gets the same profile without the Space, so it may run beside that writer; if the
-profile cannot be applied, the engineer does not start. The profile denies access to pi's active
-and saved sign-in files, models and MCP configuration. The bundled lead uses the same
-restrictions with no writable Space. Private turns don't inherit ambient provider keys.
-The profile does not generally restrict reads, network access or requests to other
-services, and is not an isolation boundary for untrusted code.
 
-For each private turn a host-side pi runtime loads enabled home providers, not project code.
-It resolves request credentials for the selected model over an inherited socket. Only that runtime
-uses the normal credential store and its refresh lock. Rotation can finish even when the worker
-stops. The worker loads the selected provider's registration, not its session hooks or tools;
-installed provider code must still be trusted, as it handles the outgoing request.
+Adding a space is the decision to run its configuration. A space's `.shepherd/` settings, skills,
+prompts, extensions, MCP servers, hooks and subagent profiles, its `.agents/skills`, and the hooks
+in its `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` and
+`.codex/config.toml` load with no separate approval, so add only repos you would run yourself.
+Settings ▸ Hooks can turn off reading the `.claude` and `.codex` files. Shepherd never loads
+configuration from a space's `.pi/`. The home folder is never treated as a space.
 
-Adding a space is the decision to run its configuration. A space's `.shepherd/` and `.pi/` settings,
-skills, prompts, extensions, MCP servers and subagent profiles load with no separate approval, so
-add only repos you would run yourself. The home folder is never treated as a space.
-
-The boundaries below are deliberate. A report about one of them should show behavior outside
-what is described here, or a way around the protection it states.
+The boundaries below are deliberate. A report about one should show behavior outside what is
+described here, or a way around the protection it states.
 
 ### The local extension socket
 
@@ -79,8 +64,9 @@ Shepherd Nightly, or wherever `SHEPHERD_SUPPORT_DIR` points).
 
 ### The remote listener
 
-A Mac can serve its agents to other devices. It is **off by default**. Turn it on in
-Settings ▸ Remote ▸ Serve this Mac ▸ Listener.
+A Mac can serve its agents to other devices. The listener is **closed by default**. It is open while
+Settings ▸ Fleet ▸ Serve this Mac ▸ Listener is on, and also whenever a Mac or device is paired or a
+pairing code is showing, even with that switch off.
 
 - **Binding:** it binds TCP on **all IPv4 interfaces**, port 7433 by default (7434 in Shepherd
   Nightly).
@@ -98,19 +84,19 @@ Settings ▸ Remote ▸ Serve this Mac ▸ Listener.
   - create agents that run pi with your credentials
   - send agents instructions
   - list host directories
-  - read text files in a thread's folder (read-only, bounded, never outside that folder)
+  - read text files in a thread's folder, save over them and create new ones there (bounded, never
+    outside that folder)
   - upload files (up to 32 MiB each, into a private `0700` directory)
   - review diffs and revert files
   - create and delete worktrees
 - **Revoking:** Settings ▸ Fleet ▸ Phones and tablets ▸ Revoke ends that device's connections on every Mac of
   the fleet and refuses its token from then on. A device pairs again with a new code.
-- **Bind errors** appear in Settings ▸ Remote rather than being ignored.
+- **Bind errors** appear in Settings ▸ Fleet rather than being ignored.
 
 ### The Browser over the remote connection
 
-A thread's Browser tab works across Macs, in two directions.
-Both ride the authenticated connection (no TLS, so the same VPN or trusted network as everything
-above) and neither has a switch yet.
+A thread's Browser tab works across Macs, in two directions. Both ride the authenticated connection
+(no TLS, so the same VPN or trusted network as above) and neither has a switch yet.
 
 - **A client reaching the host's ports.** A connected client can ask the host to carry a connection
   to one of the host's own **loopback** ports (`127.0.0.1`, then `::1`, never another address, so the
@@ -164,8 +150,8 @@ above) and neither has a switch yet.
 
 ### MCP server secrets
 
-- **Where they live.** A header or environment value written as `${keychain:<server>/<NAME>}` in
-  Settings ▸ MCP servers' file is stored in the Keychain on the host, never in the file. At an
+- **Where they live.** A header or environment value written as `${keychain:<server>/<NAME>}` in the
+  file behind Settings ▸ Tools ▸ MCP servers is stored in the Keychain on the host, never in the file. At an
   agent's launch the app puts the values the derived `mcp.json` refers to into pi's environment as
   `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>`; the derived file in Shepherd's pi home holds only the
   names. OAuth tokens are pi's (`mcp-auth.json` in that home, mode `0600`), kept per space for a space's own servers.
@@ -174,7 +160,7 @@ above) and neither has a switch yet.
   Another process of the same user can still read a running process's environment (`ps eww`), and a
   server you point at a secret can do anything with it: this is the trust you gave the server.
   Native subagents and drafts get none.
-- **A repo's own servers.** With Settings ▸ MCP servers ▸ Also use a repo's .mcp.json on (off by
+- **A repo's own servers.** With Settings ▸ Tools ▸ Also use a repo's .mcp.json on (off by
   default) a repo's file can start any command as you, so turn it on only for repos you trust.
   Shepherd still keeps the app's values from it: its servers start with every Keychain value
   blanked, and its `env`, `headers` and `command` cannot refer to a `SHEPHERD_*` variable
@@ -188,7 +174,12 @@ above) and neither has a switch yet.
   of a recorded agent turn. Undo requires no extra confirmation and refuses when the turn's
   files changed afterward. Reading changes creates unreachable loose git objects through a
   private index; it does not write the user's index, working tree, HEAD, refs, stash or config.
-  Shepherd removes or prunes only worktrees it created.
+  Shepherd removes or prunes worktrees it created. The one exception is Settings ▸ Git ▸ Worktree
+  storage, where you can confirm one checkout linked to a space's repository, wherever it is:
+  Shepherd removes it only if it is clean and merged, without force and keeping its branch, or moves
+  its ignored compiler cache to Trash.
+  [docs/rules.md](docs/rules.md#only-these-paths-mutate-repositories) lists everything that may change
+  a repository.
 - **pi configuration:** Shepherd runs its own pi, shipped inside the app, in its own home
   (`<support directory>/pi`: its settings, sign-ins, models and conversations). It never runs your `pi` or `npm`, and never writes your pi's
   folder (`~/.pi/agent`, or wherever your `PI_CODING_AGENT_DIR` points), lock folders included.

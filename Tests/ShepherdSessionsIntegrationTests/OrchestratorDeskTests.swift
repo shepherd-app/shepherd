@@ -16,7 +16,8 @@ struct OrchestratorDeskTests {
         let repo: URL
         let lead = AgentID()
         let mail: ExtensionClient
-        let desk: OrchestratorDesk
+        private(set) var desk: OrchestratorDesk
+        private let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
         init() async throws {
@@ -32,6 +33,7 @@ struct OrchestratorDeskTests {
                 ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
                                        worktreeFetchBeforeCreate: false)
             }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            self.hosting = hosting
             h.server.serveThreads(hosting)
             let space = Space(name: "Shop", path: repo.path)
             try await h.server.addSpace(space)
@@ -43,6 +45,14 @@ struct OrchestratorDeskTests {
             mail = try ExtensionClient(path: h.socketPath)
             try mail.send(.helloAgent(agentID: lead))
             h.server.serveOrchestrators(hosting)
+            desk = try #require(h.server.orchestratorDesk)
+        }
+
+        /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
+        func updateHost(_ meanwhile: () async throws -> Void) async throws {
+            h.server.orchestratorDesk = nil
+            try await meanwhile()
+            h.server.serveOrchestrators(hosting, tookOver: true)
             desk = try #require(h.server.orchestratorDesk)
         }
 
@@ -232,6 +242,23 @@ struct OrchestratorDeskTests {
         #expect(told?.contains("restarted while you were working") == true)
         await s.desk.continueInterrupted(after: 0)
         #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
+    }
+
+    @Test func workGoesOnThroughAHostUpdateWhetherItsTurnEndsDuringOrAfterIt() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Ends during", brief: "Say hello"), .init(title: "Ends after", brief: "Say hello"))
+        try await s.runs(1)
+        try await s.runs(2)
+        try await s.updateHost {
+            try await s.finishes(1)
+            try await eventuallyOnMain("its turn to end unseen") { s.thread(1)?.status == .done }
+            #expect(s.record[1]?.state == .working)
+        }
+        try await s.settled(1, .inReview)
+        #expect(s.record[2]?.state == .working)
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

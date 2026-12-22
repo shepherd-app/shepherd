@@ -315,40 +315,22 @@ public enum DesignReferenceFence {
         var text = preamble + "\n"
         for record in records {
             let json = (try? encoder.encode(record)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            text += "<design-ref nonce=\"\(nonce)\">\n\(json)\n</design-ref nonce=\"\(nonce)\">\n"
+            text += NonceFence.wrap(json, tag: "design-ref", nonce: nonce)
         }
         return text + "\n"
     }
 
     /// `text` starts with a references fence.
     public static func opens(_ text: String) -> Bool {
-        text.hasPrefix(preamble + "\n<design-ref nonce=\"")
+        NonceFence.opens(text, preamble: preamble, tag: "design-ref")
     }
 
     /// The records a message starts with, and the words after them; nil when it starts with no
     /// well-formed fence (every record between markers of one nonce, then a blank line).
     public static func parse(_ message: String) -> (records: [DesignReferenceRecord], text: Substring)? {
-        let head = preamble + "\n"
-        guard message.hasPrefix(head + "<design-ref nonce=\"") else { return nil }
-        var rest = message.dropFirst(head.count)
-        let open = "<design-ref nonce=\""
-        let nonce = rest.dropFirst(open.count).prefix { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
-        guard nonce.count == 12 else { return nil }
-        let start = "<design-ref nonce=\"\(nonce)\">\n"
-        let close = "\n</design-ref nonce=\"\(nonce)\">\n"
-        var records: [DesignReferenceRecord] = []
-        while rest.hasPrefix(start) {
-            let body = rest.dropFirst(start.count)
-            guard let end = body.range(of: close),
-                  let record = try? JSONDecoder().decode(DesignReferenceRecord.self, from: Data(body[..<end.lowerBound].utf8)) else {
-                return nil
-            }
-            records.append(record)
-            rest = body[end.upperBound...]
-            guard records.count <= DesignReferenceRecord.maxParsed else { return nil }
-        }
-        guard !records.isEmpty, rest.hasPrefix("\n") else { return nil }
-        return (records, rest.dropFirst())
+        let found: (records: [DesignReferenceRecord], rest: Substring)? =
+            NonceFence.parseAll(message, preamble: preamble, tag: "design-ref", limit: DesignReferenceRecord.maxParsed)
+        return found.map { ($0.records, $0.rest) }
     }
 
     /// The short line a message with references carries under its words, so the thread says what

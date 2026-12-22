@@ -10,7 +10,7 @@
     --platforms iphone,ipad,duo   --screens home,thread   --flows TapOpenThread   --base <ref>   --again
 
 The plan runs one check at a time. Builds and simulators take scripts/machine_queue.py's lanes, so any number of agents
-can run this at once and the machine does one build and one simulator. A check that passed is not run again until a file
+can run this at once and the machine does two builds and one simulator. A check that passed is not run again until a file
 changes, so a run that was interrupted (or timed out waiting for its turn) carries on where it stopped: start it again.
 
 Results, logs and screenshots are in .build/verify/. Exit 0: everything planned passed. 1: something failed.
@@ -209,7 +209,7 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             notes.append("no check covers: " + ", ".join(uncovered))
         return checks, notes
     checks.append(Check("ios/build", ["xcodebuild", "-project", "Shepherd.xcodeproj", "-scheme", "Shepherd iOS",
-                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED),
+                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED), "-clonedSourcePackagesDirPath", ".build",
                                       "-skipPackagePluginValidation", "-skipMacroValidation", "-onlyUsePackageVersionsFromResolvedFile",
                                       "-jobs", str(machine_queue.jobs()), "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"], lane="build"))
     if not simulator:

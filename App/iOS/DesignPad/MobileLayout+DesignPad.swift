@@ -30,13 +30,10 @@ extension MobileLayout {
     static let padDesignReplyCardWidth: CGFloat = 360
     static let padDesignReplyCardPaddingVertical: CGFloat = SH.Space.l
     static let padDesignReplyCardPaddingHorizontal: CGFloat = 14
-    /// The Comments tab's cards: 16pt in, 12 apart.
+    /// The Comments tab's cards: 16pt in.
     static let padDesignCommentsPadding: CGFloat = SH.Space.xl
-    static let padDesignCommentsSpacing: CGFloat = SH.Space.l
     /// A Tweak prop's text field.
     static let padDesignTweakFieldWidth: CGFloat = 140
-    /// The Designs list's cards: at least this wide, in as many columns as fit.
-    static let padDesignCardMinWidth: CGFloat = 260
 
     /// The wide header's glass pills (iPadDesign): 42pt tall, "‹ Designs" in 17 medium, the name in
     /// 18 semibold over 12pt secondary, a three-swatch mark of the design system.

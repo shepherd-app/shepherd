@@ -23,7 +23,7 @@ struct DesignCommentIntegrationTests {
     }
 
     /// A design drawn by `agentID`, with board A placed on its canvas.
-    private func design(_ h: ScratchServer, space: SpaceID, agentID: AgentID?) async throws -> DesignID {
+    static func design(_ h: ScratchServer, agentID: AgentID?) async throws -> DesignID {
         let id = DesignID()
         _ = try await h.server.createDesign(Design(id: id, name: "Checkout funnel", agentID: agentID, createdAt: 1_000))
         _ = try await h.server.writeDesignBoard(id, path: Self.board, source: DesignTests.board(root: Self.card))
@@ -33,7 +33,7 @@ struct DesignCommentIntegrationTests {
         return id
     }
 
-    private func prompts(_ pi: PiAgent) -> [String] {
+    static func prompts(_ pi: PiAgent) -> [String] {
         pi.stdin("prompt").compactMap { $0["message"] as? String }
     }
 
@@ -43,7 +43,7 @@ struct DesignCommentIntegrationTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, space: pi.agent.spaceID, agentID: pi.agent.id)
+        let designID = try await Self.design(h, agentID: pi.agent.id)
         _ = try await pi.send("tools:1 build", from: try await pi.ready())
         _ = try await pi.snapshot("the first tool call to run") { s in
             s.running && s.provisional.contains { $0.toolCallID != nil && $0.status == "running" }
@@ -59,14 +59,14 @@ struct DesignCommentIntegrationTests {
         let queued = try await pi.snapshot("the comment in the queue") { $0.queue?.items.map(\.id) == [comment.id] }
         #expect(queued.queue?.items.first?.text == "tools:0 Show the counts.")
         #expect(queued.running)
-        #expect(prompts(pi).count == 1, "nothing was steered into the running turn")
+        #expect(Self.prompts(pi).count == 1, "nothing was steered into the running turn")
 
         pi.finishTool(1)
         let done = try await pi.snapshot("the comment's turn to settle") { s in
             !s.running && s.queue?.items.isEmpty == true && s.messages.contains { $0.origin?.designComment == comment.id }
                 && s.messages.last?.role == "assistant"
         }
-        let prompt = try #require(prompts(pi).last)
+        let prompt = try #require(Self.prompts(pi).last)
         let parsed = try #require(DesignCommentFence.parse(prompt))
         #expect(parsed.fence == DesignCommentFence(comment))
         #expect(parsed.text == "tools:0 Show the counts.")
@@ -83,7 +83,7 @@ struct DesignCommentIntegrationTests {
         }
         let replyMessage = try #require(answered.messages.last { $0.role == "user" })
         #expect(replyMessage.origin?.designComment == nil)
-        #expect(DesignCommentFence.parse(try #require(prompts(pi).last))?.fence.reply == true)
+        #expect(DesignCommentFence.parse(try #require(Self.prompts(pi).last))?.fence.reply == true)
     }
 
     /// Words that start with "/" are a comment, never a command: pi gets them behind the fence.
@@ -91,7 +91,7 @@ struct DesignCommentIntegrationTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, space: pi.agent.spaceID, agentID: pi.agent.id)
+        let designID = try await Self.design(h, agentID: pi.agent.id)
         _ = try await pi.ready()
 
         let outcome = try await h.server.addDesignComment(designID, draft: Self.draft(text: "/tighten the header tools:0"))
@@ -100,7 +100,7 @@ struct DesignCommentIntegrationTests {
             !s.running && s.messages.contains { $0.origin?.designComment == outcome.comment.id }
                 && s.messages.last?.role == "assistant"
         }
-        let prompt = try #require(prompts(pi).last)
+        let prompt = try #require(Self.prompts(pi).last)
         let parsed = try #require(DesignCommentFence.parse(prompt))
         #expect(parsed.fence.comment == outcome.comment.id)
         #expect(parsed.text == "/tighten the header tools:0")
@@ -111,7 +111,7 @@ struct DesignCommentIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, space: space.id, agentID: nil)
+        let designID = try await Self.design(h, agentID: nil)
         let outcome = try await h.server.addDesignComment(designID, draft: Self.draft())
         #expect(outcome.undelivered == "The design has no agent.")
         #expect(try await h.server.designComments(designID).comments == [outcome.comment])
@@ -165,7 +165,7 @@ struct DesignCommentIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, space: space.id, agentID: nil)
+        let designID = try await Self.design(h, agentID: nil)
         let before = try await h.server.designSnapshot(designID).revision
 
         let first = try await h.server.addDesignComment(designID, draft: Self.draft(), baseRevision: 0).comment
@@ -200,7 +200,7 @@ struct DesignCommentIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, space: space.id, agentID: nil)
+        let designID = try await Self.design(h, agentID: nil)
         do {
             _ = try await h.server.addDesignComment(designID, draft: draft)
             Issue.record("\(name) was kept")
@@ -215,7 +215,7 @@ struct DesignCommentIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, space: space.id, agentID: nil)
+        let designID = try await Self.design(h, agentID: nil)
         let comment = try await h.server.addDesignComment(designID, draft: Self.draft()).comment
 
         // A badge drawn ahead of the total moves it to 1/2 and tid 5.
@@ -241,7 +241,7 @@ struct DesignCommentIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, space: space.id, agentID: nil)
+        let designID = try await Self.design(h, agentID: nil)
         let comment = try await h.server.addDesignComment(designID, draft: Self.draft()).comment
         let reread = DesignStore(directory: h.server.designs.directory)
         let comments = try await reread.comments(designID)

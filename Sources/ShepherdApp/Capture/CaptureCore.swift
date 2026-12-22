@@ -179,15 +179,13 @@ struct CaptureRect: Codable, Equatable, Sendable {
     var width: Double
     var height: Double
 
-    init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x; self.y = y; self.width = width; self.height = height
-    }
+    var cg: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
 
+extension CaptureRect {
     init(_ rect: CGRect) {
         self.init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
     }
-
-    var cg: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
 // MARK: The manifest
@@ -207,26 +205,9 @@ struct CaptureManifest: Codable, Equatable, Sendable {
         var pixelWidth: Int = 0
         var pixelHeight: Int = 0
 
-        init(mode: String = "screen", app: String? = nil, bundleID: String? = nil, window: String? = nil, display: String? = nil,
-             screenWidth: Double = 0, screenHeight: Double = 0, pixelWidth: Int = 0, pixelHeight: Int = 0) {
-            self.mode = mode; self.app = app; self.bundleID = bundleID; self.window = window; self.display = display
-            self.screenWidth = screenWidth; self.screenHeight = screenHeight; self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "screen"
-            app = try c.decodeIfPresent(String.self, forKey: .app)
-            bundleID = try c.decodeIfPresent(String.self, forKey: .bundleID)
-            window = try c.decodeIfPresent(String.self, forKey: .window)
-            display = try c.decodeIfPresent(String.self, forKey: .display)
-            screenWidth = try c.decodeIfPresent(Double.self, forKey: .screenWidth) ?? 0
-            screenHeight = try c.decodeIfPresent(Double.self, forKey: .screenHeight) ?? 0
-            pixelWidth = try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0
-            pixelHeight = try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0
-        }
-
         var screen: CGSize { CGSize(width: screenWidth, height: screenHeight) }
+        /// The app and its window, else the display; nil when neither is known.
+        var place: String? { app.map { app in window.map { "\(app), “\($0)”" } ?? app } ?? display }
     }
 
     struct Frame: Codable, Equatable, Sendable {
@@ -239,20 +220,6 @@ struct CaptureManifest: Codable, Equatable, Sendable {
         var crop: CaptureRect?
         /// The uncropped frame, when it was cropped.
         var full: String?
-
-        init(number: Int, at: TimeInterval, file: String, reasons: [CaptureKeyframes.Reason] = [], crop: CaptureRect? = nil, full: String? = nil) {
-            self.number = number; self.at = at; self.file = file; self.reasons = reasons; self.crop = crop; self.full = full
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            number = try c.decodeIfPresent(Int.self, forKey: .number) ?? 0
-            at = try c.decodeIfPresent(TimeInterval.self, forKey: .at) ?? 0
-            file = try c.decodeIfPresent(String.self, forKey: .file) ?? ""
-            reasons = (try? c.decodeIfPresent([CaptureKeyframes.Reason].self, forKey: .reasons)) ?? []
-            crop = try c.decodeIfPresent(CaptureRect.self, forKey: .crop)
-            full = try c.decodeIfPresent(String.self, forKey: .full)
-        }
     }
 
     static let videoFile = "recording.mov"
@@ -276,33 +243,8 @@ struct CaptureManifest: Codable, Equatable, Sendable {
     /// What was said, word by word; nil when the microphone was off.
     var transcript: CaptureTranscript?
 
-    init(id: String, createdAt: Date, duration: TimeInterval, target: Target, frames: [Frame],
-         strokes: [CaptureMarks.Stroke], pins: [CaptureMarks.Pin], video: String? = nil, videoOffset: TimeInterval = 0,
-         fps: Double = 0, events: [CaptureEvent] = [], transcript: CaptureTranscript? = nil) {
-        self.id = id; self.createdAt = createdAt; self.duration = duration; self.target = target
-        self.frames = frames; self.strokes = strokes; self.pins = pins
-        self.video = video; self.videoOffset = videoOffset; self.fps = fps; self.events = events; self.transcript = transcript
-    }
-
     /// The words as sentences.
     var sentences: [CaptureSentence] { CaptureSpeech.sentences(transcript?.words ?? []) }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(timeIntervalSince1970: 0)
-        duration = try c.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0
-        target = try c.decodeIfPresent(Target.self, forKey: .target) ?? Target()
-        frames = try c.decodeIfPresent([Frame].self, forKey: .frames) ?? []
-        strokes = try c.decodeIfPresent([CaptureMarks.Stroke].self, forKey: .strokes) ?? []
-        pins = try c.decodeIfPresent([CaptureMarks.Pin].self, forKey: .pins) ?? []
-        video = try c.decodeIfPresent(String.self, forKey: .video)
-        videoOffset = try c.decodeIfPresent(TimeInterval.self, forKey: .videoOffset) ?? 0
-        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
-        events = (try? c.decodeIfPresent([CaptureEvent].self, forKey: .events)) ?? []
-        transcript = try? c.decodeIfPresent(CaptureTranscript.self, forKey: .transcript)
-    }
 
     /// Every event with the marks in it, in time order: what the timeline, the viewer and the command show.
     var timeline: [CaptureEvent] {
@@ -349,12 +291,11 @@ struct CaptureManifest: Codable, Equatable, Sendable {
                               cropped: croppedDescription, timeline: lines.lines, moreEvents: lines.more, commands: commands)
     }
 
-    /// A line per key frame for the review and the viewer: what happened on it, in words.
-    func frameLines() -> [CaptureFrameLine] {
+    /// A line per key frame: what happened on it, in words.
+    func frameLines() -> [(at: TimeInterval, text: String)] {
         let summary = summary(folder: "", note: "")
         return zip(frames, summary.frames).map { frame, line in
-            CaptureFrameLine(number: frame.number, at: frame.at, text: CaptureFrameLine.text(line, reasons: frame.reasons),
-                             marked: line.strokes > 0 || !line.pins.isEmpty)
+            (at: frame.at, text: CaptureFrameLine.text(line, reasons: frame.reasons))
         }
     }
 
@@ -397,19 +338,54 @@ struct CaptureManifest: Codable, Equatable, Sendable {
     }
 }
 
-/// A key frame as the review and the viewer list it: "#3 0:10  Drew ✎① and pin 1."
-struct CaptureFrameLine: Equatable, Identifiable, Sendable {
-    var number: Int
-    var at: TimeInterval
-    var text: String
-    /// It shows a mark first: its tick on the viewer's timeline is ink-colored.
-    var marked: Bool
+extension CaptureManifest.Target {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "screen"
+        app = try c.decodeIfPresent(String.self, forKey: .app)
+        bundleID = try c.decodeIfPresent(String.self, forKey: .bundleID)
+        window = try c.decodeIfPresent(String.self, forKey: .window)
+        display = try c.decodeIfPresent(String.self, forKey: .display)
+        screenWidth = try c.decodeIfPresent(Double.self, forKey: .screenWidth) ?? 0
+        screenHeight = try c.decodeIfPresent(Double.self, forKey: .screenHeight) ?? 0
+        pixelWidth = try c.decodeIfPresent(Int.self, forKey: .pixelWidth) ?? 0
+        pixelHeight = try c.decodeIfPresent(Int.self, forKey: .pixelHeight) ?? 0
+    }
+}
 
-    var id: Int { number }
-    /// Its id beside the viewer's other rows.
-    var rowID: String { "frame-\(number)" }
-    var label: String { "#\(number) " + CaptureSummary.clock(at) }
+extension CaptureManifest.Frame {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        number = try c.decodeIfPresent(Int.self, forKey: .number) ?? 0
+        at = try c.decodeIfPresent(TimeInterval.self, forKey: .at) ?? 0
+        file = try c.decodeIfPresent(String.self, forKey: .file) ?? ""
+        reasons = (try? c.decodeIfPresent([CaptureKeyframes.Reason].self, forKey: .reasons)) ?? []
+        crop = try c.decodeIfPresent(CaptureRect.self, forKey: .crop)
+        full = try c.decodeIfPresent(String.self, forKey: .full)
+    }
+}
 
+extension CaptureManifest {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(timeIntervalSince1970: 0)
+        duration = try c.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0
+        target = try c.decodeIfPresent(Target.self, forKey: .target) ?? Target()
+        frames = try c.decodeIfPresent([Frame].self, forKey: .frames) ?? []
+        strokes = try c.decodeIfPresent([CaptureMarks.Stroke].self, forKey: .strokes) ?? []
+        pins = try c.decodeIfPresent([CaptureMarks.Pin].self, forKey: .pins) ?? []
+        video = try c.decodeIfPresent(String.self, forKey: .video)
+        videoOffset = try c.decodeIfPresent(TimeInterval.self, forKey: .videoOffset) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        events = (try? c.decodeIfPresent([CaptureEvent].self, forKey: .events)) ?? []
+        transcript = try? c.decodeIfPresent(CaptureTranscript.self, forKey: .transcript)
+    }
+}
+
+/// A key frame in words.
+enum CaptureFrameLine {
     /// Its tags as sentences, then its marks; else why it was taken.
     static func text(_ frame: CaptureSummary.Frame, reasons: [CaptureKeyframes.Reason]) -> String {
         var sentences = frame.tags.map { $0.prefix(1).uppercased() + $0.dropFirst() + "." }

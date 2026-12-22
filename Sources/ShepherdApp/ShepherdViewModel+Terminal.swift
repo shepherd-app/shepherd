@@ -168,8 +168,7 @@ extension ShepherdViewModel {
 
     /// Where a target's requests go: the agent's host, which for a local agent is the background host.
     func terminalRef(_ target: TerminalTarget) -> RemoteAgentRef? {
-        if let remote = target.remote { return remote }
-        return state.agents.first { $0.tabID == target.key.tab }.flatMap { localRef($0.id) }
+        target.remote ?? terminalRef(forPanel: target.key)
     }
 
     /// The pushed layout of a panel, and its thread.

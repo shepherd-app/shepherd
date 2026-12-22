@@ -54,7 +54,7 @@ struct CaptureRecordingTests {
             .init(at: 1, gray: dark),
         ]
         // The cursor moving is 1% of the pixels: not a change.
-        #expect(CaptureKeyframes.visualChanges(samples) == [0.5, 1])
+        #expect(CaptureKeyframes.changes(samples).map(\.at) == [0.5, 1])
     }
 
     @Test func aChangeKnowsWhereItHappened() {

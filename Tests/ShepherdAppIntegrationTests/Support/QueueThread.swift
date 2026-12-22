@@ -120,14 +120,7 @@ final class QueueThread {
 
     /// The composer's key monitor (it watches only while the composer has focus; tests hand it
     /// events directly).
-    var keyMonitor: ComposerKeyMonitor? {
-        func find(_ view: NSView) -> ComposerWindowReader.Reader? {
-            if let reader = view as? ComposerWindowReader.Reader,
-               reader.monitor?.chord() == KeybindingsStore.shared.chord(for: .alternateSend) { return reader }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        return find(window.host)?.monitor
-    }
+    var keyMonitor: ComposerKeyMonitor? { composerKeyMonitor(in: window.host) }
 
     /// A key press in this window, built but never posted.
     func key(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {

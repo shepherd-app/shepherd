@@ -13,9 +13,6 @@ import UniformTypeIdentifiers
 /// The terminal can only ever receive text, so an image has to become a path
 /// on disk somewhere; doing it here keeps that detail out of the pane.
 public enum TerminalImageDrop {
-    /// Drag types worth accepting. `image` covers PNG/TIFF/JPEG and friends.
-    public static let acceptedTypes: [UTType] = [.fileURL, .image]
-
     /// Longest edge kept for a dropped raster image.
     ///
     /// Resizing happens where the image *enters* Shepherd, because an oversized
@@ -203,7 +200,7 @@ public enum TerminalImageDrop {
             return (data, type)
         }
 
-        let isJPEG = getResizedOutputType(type) == .jpeg
+        let isJPEG = type == .jpeg
         let outputType: UTType = isJPEG ? .jpeg : .png
         let properties: [NSBitmapImageRep.PropertyKey: Any] =
             isJPEG ? [.compressionFactor: jpegQuality] : [:]
@@ -251,11 +248,6 @@ public enum TerminalImageDrop {
             return (data, type)
         }
         return (encoded, outputType)
-    }
-
-    /// JPEG in, JPEG out; anything else becomes PNG.
-    private static func getResizedOutputType(_ type: UTType) -> UTType {
-        type == .jpeg ? .jpeg : .png
     }
 
     /// Target size preserving aspect ratio, or nil when already within budget.

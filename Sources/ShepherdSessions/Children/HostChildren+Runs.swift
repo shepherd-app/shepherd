@@ -362,10 +362,10 @@ extension HostChildren {
                 guard let self else { return }
                 _ = try? self.command(run, "clear_queue", timeout: 0.5, expected: closed)
                 _ = try? self.command(run, "abort", timeout: 1, expected: closed)
-                if process.process.isRunning {
+                if process.isRunning {
                     for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
                     process.signal(SIGTERM)
-                    if !closed.wait(timeout: 0.5), process.process.isRunning {
+                    if !closed.wait(timeout: 0.5), process.isRunning {
                         for target in ChildProcess.descendants(of: process.pid) { kill(target, SIGKILL) }
                         process.signal(SIGKILL)
                     }

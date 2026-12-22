@@ -35,7 +35,7 @@ final class OrchestratorDesk {
     /// The last word from GitHub, until it is recorded and its thread closed.
     private var noting: Task<Void, Never>?
 
-    init(server: SessionServer, hosting: ThreadHosting) {
+    init(server: SessionServer, hosting: ThreadHosting, tookOver: Bool = false) {
         self.server = server
         self.hosting = hosting
         let status = server.onAgentStatus
@@ -43,6 +43,7 @@ final class OrchestratorDesk {
             status?(id, now, failure)
             MainActor.assumeIsolated { self?.statusChanged(id, now, failure) }
         }
+        if tookOver { takeOver() }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
@@ -52,6 +53,21 @@ final class OrchestratorDesk {
     }
 
     deinit { ticker?.cancel() }
+
+    /// Threads the build before this one was watching. One still in its turn is watched from here; one whose turn ended while the
+    /// builds changed over, or while the last one was asking GitHub about it, is heard now: nothing else would ever report it.
+    private func takeOver() {
+        for agent in leads {
+            for item in agent.orchestrator?.work ?? [] where item.state == .working && item.brief == nil {
+                guard let thread = item.threadID, let status = server.state.agents.first(where: { $0.id == thread })?.status else { continue }
+                switch status {
+                case .working, .blocked: working.insert(thread); continued.insert(thread)
+                case .done: Task { await turnEnded(thread, nil, lead: agent.id) }
+                case .idle: break
+                }
+            }
+        }
+    }
 
     private var leads: [Agent] { server.state.agents.filter { $0.orchestrator != nil } }
     private func lead(_ id: AgentID) -> OrchestratorLead? { server.state.agents.first { $0.id == id }?.orchestrator }

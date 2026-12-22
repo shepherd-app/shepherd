@@ -392,10 +392,10 @@ extension SessionServer {
     }
 
     /// The merge turn's time limit: past it, the turn is stopped and the merge reads Stopped.
-    private func scheduleMergeDeadline(_ designID: DesignID, operation: UUID) {
+    func scheduleMergeDeadline(_ designID: DesignID, operation: UUID, after limit: TimeInterval? = nil) {
         queue.async { [weak self] in
             guard let self else { return }
-            self.queue.asyncAfter(deadline: .now() + self.designGitMergeTimeout) { [weak self] in
+            self.queue.asyncAfter(deadline: .now() + (limit ?? self.designGitMergeTimeout)) { [weak self] in
                 self?.mergeDeadlinePassed(designID, operation: operation)
             }
         }
@@ -469,7 +469,7 @@ extension SessionServer {
 }
 
 /// A design's pull that needs a merge, while it is handled. Server queue.
-struct DesignGitMergeRun {
+struct DesignGitMergeRun: Codable {
     var merge: DesignGitMerge
     var agentID: AgentID?
     /// The merge turn's message, while it is the agent's.

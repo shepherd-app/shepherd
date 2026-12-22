@@ -123,7 +123,7 @@ public struct SHDesignReferenceSpecimens: View {
             }
             section("From the canvas") {
                 VStack(alignment: .leading, spacing: SH.Space.l) {
-                    SHBoardActions(size: .compact, actions: SHBoardActions.Actions(comment: {}, tweak: {}, variations: {}, duplicate: {},
+                    SHBoardActions(actions: SHBoardActions.Actions(comment: {}, tweak: {}, variations: {}, duplicate: {},
                                                                                   implement: {}))
                         .fixedSize()
                     HStack(alignment: .top, spacing: SH.Space.xl) {

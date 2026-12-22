@@ -16,9 +16,10 @@ extension SessionServer {
     /// Dispatches for this host's Orchestrators from here on. Once, after its threads and pull request links are served, so work a
     /// restart cut short goes on.
     @MainActor
-    func serveOrchestrators(_ hosting: ThreadHosting) {
+    /// `tookOver`: this host became a new build in place, so threads an earlier one started still run.
+    func serveOrchestrators(_ hosting: ThreadHosting, tookOver: Bool = false) {
         guard orchestratorDesk == nil else { return }
-        orchestratorDesk = OrchestratorDesk(server: self, hosting: hosting)
+        orchestratorDesk = OrchestratorDesk(server: self, hosting: hosting, tookOver: tookOver)
     }
 
     /// Makes a thread an Orchestrator, or an ordinary thread again. Its tools come with its next start, so this is for a thread being made.

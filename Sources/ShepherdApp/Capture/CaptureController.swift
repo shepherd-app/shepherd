@@ -62,7 +62,7 @@ final class CaptureController {
     @ObservationIgnored private var recorder: Task<CaptureRecorder, Error>?
     @ObservationIgnored private var folder: URL?
     @ObservationIgnored private var startHost: TimeInterval = 0
-    @ObservationIgnored private var startFront: (app: String?, bundleID: String?, window: String?) = (nil, nil, nil)
+    @ObservationIgnored private var startFront = CaptureShot.Front()
     @ObservationIgnored private var cleanup: Timer?
     /// The recording's speech-to-text session, starting or listening, and where the recorder's
     /// queue leaves the level and the words for the ticker.
@@ -442,10 +442,7 @@ final class CaptureController {
                 showReview(result)
             } catch {
                 guard generation == self.generation else { return }
-                phase = .idle
-                try? FileManager.default.removeItem(at: folder)
-                failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                panels.showFailure(on: screen)
+                fail(error, on: screen)
             }
         }
     }
@@ -477,6 +474,16 @@ final class CaptureController {
 
     /// ↩ Add to draft: the capture waits in that thread's composer, and Shepherd comes forward to it.
     func addToDraft() {
+        send { try await $0.addCaptureToDraft($1.result, note: $1.note, to: $2) }
+    }
+
+    /// ⌘↩ Send now: through the thread's ordinary send, queued if the agent is busy.
+    func sendNow() {
+        send { try await $0.sendCapture($1.result, note: $1.note, to: $2) }
+    }
+
+    private func send(_ deliver: @escaping @MainActor (ShepherdViewModel, CaptureReviewModel,
+                                                      CaptureReviewModel.Destination) async throws -> AgentID?) {
         guard let review, let destination = review.destination, !review.sending, let vm else { return }
         review.sending = true
         review.error = nil
@@ -484,23 +491,7 @@ final class CaptureController {
             defer { review.sending = false }
             do {
                 // A Project is not a thread the next capture can be suggested to.
-                if let id = try await vm.addCaptureToDraft(review.result, note: review.note, to: destination) { lastSent = (id, Date()) }
-                closeAll()
-            } catch {
-                review.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            }
-        }
-    }
-
-    /// ⌘↩ Send now: through the thread's ordinary send, queued if the agent is busy.
-    func sendNow() {
-        guard let review, let destination = review.destination, !review.sending, let vm else { return }
-        review.sending = true
-        review.error = nil
-        Task {
-            defer { review.sending = false }
-            do {
-                if let id = try await vm.sendCapture(review.result, note: review.note, to: destination) { lastSent = (id, Date()) }
+                if let id = try await deliver(vm, review, destination) { lastSent = (id, Date()) }
                 closeAll()
             } catch {
                 review.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
@@ -676,8 +667,7 @@ final class CaptureReviewModel {
     /// "Safari, “Checkout · acme-web”, cropped to where you clicked and drew", or the display when no app was in front.
     var source: String {
         let target = result.manifest.target
-        let place = target.app.map { app in target.window.map { "\(app), “\($0)”" } ?? app } ?? target.display ?? "Screen"
-        return place
+        return target.place ?? "Screen"
     }
 
     /// The thread the capture is going to, as the To field shows it.
@@ -714,11 +704,6 @@ final class CaptureReviewModel {
     }
 
     var canSend: Bool { destination != nil && !sending }
-}
-
-extension NativeCaptureCard {
-    /// "0:14 · 1 frame · 2 marks": the review's header.
-    var metaWithDuration: String { duration + " · " + meta }
 }
 
 /// The recorder's queue writes the microphone's level and the speech engine's words here; the
