@@ -47,10 +47,12 @@ public struct ClaudeHarness: AgentHarness {
         return fast.isEmpty ? nil : Dictionary(fast, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Whether Claude Code offers fast mode for `model` ("anthropic/<id>"), from the cached listing.
-    func supportsFast(_ model: String) -> Bool {
-        guard let executable else { return false }
-        return available(executable).contains { "anthropic/" + $0.id == model && $0.fast }
+    /// Whether Claude Code offers fast mode for `model` ("anthropic/<id>"). Reads the cached listing
+    /// only: asking Claude Code takes seconds, and a thread start must not wait for it. Before the
+    /// first listing a thread whose Fast switch is on still asks for fast mode (`fast`).
+    func supportsFast(_ model: String, fast: Bool) -> Bool {
+        guard let executable, let hit = Self.cache.withLock({ $0 }), hit.key == executable.path else { return fast }
+        return hit.models.contains { "anthropic/" + $0.id == model && $0.fast }
     }
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
@@ -139,7 +141,7 @@ public struct ClaudeHarness: AgentHarness {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }
-        if supportsFast(model) {
+        if supportsFast(model, fast: agent.serviceTier == .fast) {
             // The adapter offers the switch for this model and starts the turn in fast mode when it's on.
             args += ["--fast-mode", agent.serviceTier == .fast ? "on" : "off"]
         }
