@@ -357,7 +357,7 @@ struct ToolOutputSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if truncated {
-                Text("The host clipped this output; the full text is in the agent's session file.")
+                Text("The host left part of this output out; the full text is in the agent's session file.")
                     .font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(SH.Space.l)
             }
         }

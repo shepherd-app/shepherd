@@ -382,8 +382,8 @@ final class BrowserSession {
     private(set) var waitingFor: URL?
     /// The dev servers the thread's repository offers, once read.
     var devServers: [DevServer]?
-    /// Why nothing loaded: a port of the host that can't be forwarded here (something else on this
-    /// Mac uses it). Cleared by the next load, or dismissed.
+    /// Why nothing loaded: a page that didn't load or answer, or a port of the host that can't be
+    /// forwarded here. Cleared by the next load or page, or dismissed.
     var notice: BrowserNotice?
 
     /// The agent is using the page: the pane's ring, pointer and card. Nil when it is not (or the
@@ -397,6 +397,8 @@ final class BrowserSession {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var delegate: Delegate?
     @ObservationIgnored private var waitTask: Task<Void, Never>?
+    /// How long `wait(for:)` polls for an answer (tests shorten it).
+    @ObservationIgnored var waitSeconds: Double = 90
     /// The page's zoom the viewport last applied.
     @ObservationIgnored private(set) var zoom: CGFloat = 1
 
@@ -444,6 +446,12 @@ final class BrowserSession {
     }
     /// Why the last port of the host could not be forwarded, for what an agent is told.
     @ObservationIgnored private(set) var forwardRefusal: BrowserPortForwarder.Refusal?
+
+    /// Puts a page's dialog in front of the user (tests answer it themselves).
+    @ObservationIgnored var presentDialog: BrowserDialogPresenter = BrowserDialogSheet.present
+    @ObservationIgnored private var openDialog: BrowserOpenDialog?
+    /// The pane showing this page is on screen (`BrowserPageView`).
+    @ObservationIgnored private var paneOnScreen = true
 
     // Off-screen hosting: a page nobody looks at still lays out and runs.
     @ObservationIgnored private var parkWindow: BrowserParkWindow?
@@ -522,9 +530,17 @@ final class BrowserSession {
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
 
+    /// Reload, or Stop while the page loads. A first load that failed left the web view nothing to
+    /// reload, so the address is loaded again.
     func reload() {
         guard let webView else { return }
-        if webView.isLoading { webView.stopLoading() } else { webView.reload() }
+        if webView.isLoading {
+            webView.stopLoading()
+        } else if webView.url == nil, let url {
+            load(url)
+        } else {
+            webView.reload()
+        }
     }
 
     func focusAddress() { addressFocusRequests &+= 1 }
@@ -581,15 +597,17 @@ final class BrowserSession {
         if let url = server.url { wait(for: url) }
     }
 
-    /// Opens `url` once it answers (an app's address), polling for up to 90 s.
+    /// Opens `url` once it answers (an app's address), polling for up to `waitSeconds`.
     func wait(for url: URL) {
         waitTask?.cancel()
         // A remote host's port is forwarded here first, so it answers by the way the page will go.
         guard forwardPort(of: url) else { return }
+        if notice != nil { notice = nil }
         waitingFor = url
         let remote = remote
+        let seconds = waitSeconds
         waitTask = Task { [weak self] in
-            let deadline = ContinuousClock.now + .seconds(90)
+            let deadline = ContinuousClock.now + .seconds(seconds)
             while !Task.isCancelled, ContinuousClock.now < deadline {
                 let up: Bool
                 if let remote, let port = BrowserTunnelTarget.port(of: url) {
@@ -604,8 +622,29 @@ final class BrowserSession {
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            if let self, self.waitingFor == url, !Task.isCancelled { self.waitingFor = nil }
+            guard !Task.isCancelled, let self, self.waitingFor == url else { return }
+            self.waitingFor = nil
+            let shown = BrowserAddress.display(url)?.host ?? url.absoluteString
+            self.notice = BrowserNotice(message: "\(shown) didn’t answer on \(remote?.hostName ?? "this Mac"). Start its dev server and try again.")
         }
+    }
+
+    /// Whether something already answers where `server` would: asked before Start runs its command,
+    /// so another app's page is not opened as this one's.
+    func portTaken(_ server: DevServer) async -> Bool {
+        guard let url = server.url else { return false }
+        if let remote, let port = BrowserTunnelTarget.port(of: url) { return await remote.answers(port: port) }
+        return await Self.answers(url)
+    }
+
+    /// Start ran `server`'s command: its page opens once it answers, unless its port was taken before.
+    func devServerStarted(_ server: DevServer, portTaken: Bool) {
+        guard portTaken, let url = server.url else {
+            wait(for: server)
+            return
+        }
+        stopWaiting()
+        notice = BrowserNotice(message: BrowserNoticeWords.portInUse(url))
     }
 
     func stopWaiting() {
@@ -630,6 +669,7 @@ final class BrowserSession {
     }
 
     func closePage() {
+        dismissDialog()
         tabClosed = true
         // The tab's ports go with it; a port another open tab asked for stays.
         remote?.release(tab: tabID)
@@ -704,6 +744,48 @@ final class BrowserSession {
         case .credentialRequest:
             events.credentialRequested = true
         }
+    }
+
+    // MARK: The page's dialogs
+
+    var agentIsActing: Bool { agentOverlay != nil || hostRequestsInFlight > 0 || activeOperationEpoch != nil }
+
+    func paneShown(_ onScreen: Bool) {
+        paneOnScreen = onScreen
+        if !onScreen { dismissDialog() }
+    }
+
+    /// Asks the user, when the click was theirs: no agent is acting and the page is in a pane on
+    /// screen. `answer` is called exactly once, with nil when nobody is asked or the sheet is taken
+    /// down, which means the automatic answer.
+    func askUser(_ dialog: BrowserPageDialog, answer: @escaping @MainActor (BrowserDialogAnswer?) -> Void) {
+        guard openDialog == nil, !tabClosed, paneOnScreen, !agentIsActing,
+              let view = webView, let window = view.window, window !== parkWindow, !view.isHiddenOrHasHiddenAncestor else {
+            answer(nil)
+            return
+        }
+        let open = BrowserOpenDialog(answer: answer)
+        openDialog = open
+        open.takeDown = presentDialog(dialog, window) { [weak self] reply in
+            if self?.openDialog === open { self?.openDialog = nil }
+            open.finish(reply)
+        }
+    }
+
+    /// The agent wants the page, or it left the screen: its scripts must not stay waiting on a sheet.
+    func dismissDialog() {
+        guard let open = openDialog else { return }
+        openDialog = nil
+        open.finish(nil)
+        open.takeDown?()
+    }
+
+    /// A download, which this browser doesn't save: the agent is told, and so is a user who asked.
+    fileprivate func downloadBlocked(_ name: String, from url: URL?) {
+        events.downloads.append(name)
+        guard !agentIsActing else { return }
+        let words = BrowserNoticeWords.downloadBlocked(name, from: url)
+        notice = BrowserNotice(message: "\(words) Use Open in your browser.")
     }
 
     // MARK: The agent using the page
@@ -790,6 +872,7 @@ final class BrowserSession {
     /// and animation frames and can be snapshotted. The page never reloads.
     func parkOffscreen() {
         guard let webView, webView.superview == nil else { return }
+        dismissDialog()
         let window = parkWindow ?? makeParkWindow()
         parkWindow = window
         placeParked(window)
@@ -1045,6 +1128,8 @@ final class BrowserSession {
     /// A new document: its console, network count, pick and selecting start over. An open find
     /// bar keeps its query and searches the new page.
     fileprivate func committed() {
+        // Another Mac holding the agent's browser is still true of the new document.
+        if notice != nil, notice?.message != BrowserRemote.supersededMessage { notice = nil }
         console.clear()
         clearPick()
         find.pageChanged()
@@ -1070,6 +1155,16 @@ final class BrowserSession {
         // A navigation replaced by another one reports itself cancelled; the newer one decides.
         if failure.code == NSURLErrorCancelled, failure.domain == NSURLErrorDomain { return }
         loadState = .failed(BrowserLoadFailure.describe(failure))
+        // A navigation the policy cancelled (a download, a refused address) is not a failed load.
+        if failure.domain == "WebKitErrorDomain", failure.code == 102 { return }
+        let failing = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? url
+        let shown = BrowserAddress.display(failing)?.host ?? "The page"
+        let reason = if let remote, !remote.isConnected, let failing, BrowserTunnelTarget.port(of: failing) != nil {
+            "\(remote.hostName) is not connected."
+        } else {
+            failure.localizedDescription
+        }
+        notice = BrowserNotice(message: "\(shown) didn’t load: \(reason)")
     }
 
     /// Whether the address field's own `file:` (or the like) load may go through, once.
@@ -1114,7 +1209,7 @@ final class BrowserSession {
                 guard let session else { decisionHandler(.allow); return }
                 if navigationAction.shouldPerformDownload {
                     let name = navigationAction.request.url?.lastPathComponent ?? "a file"
-                    session.events.downloads.append(name)
+                    session.downloadBlocked(name, from: navigationAction.request.url)
                     decisionHandler(.cancel)
                     return
                 }
@@ -1190,7 +1285,7 @@ final class BrowserSession {
                 let http = response as? HTTPURLResponse
                 let attachment = http?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") == true
                 if navigationResponse.isForMainFrame, !navigationResponse.canShowMIMEType || attachment {
-                    session.events.downloads.append(response.suggestedFilename ?? response.url?.lastPathComponent ?? "a file")
+                    session.downloadBlocked(response.suggestedFilename ?? response.url?.lastPathComponent ?? "a file", from: response.url)
                     decisionHandler(.cancel)
                     return
                 }
@@ -1224,7 +1319,7 @@ final class BrowserSession {
             }
         }
 
-        // MARK: UI: a page has no way to put anything in front of the user or the agent
+        // MARK: UI: the user's own clicks get the page's dialogs; an agent's are answered for it
 
         /// A new window is a tab, retaining WebKit's supplied configuration and opener semantics.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
@@ -1248,37 +1343,50 @@ final class BrowserSession {
             }
         }
 
-        /// Alerts are accepted; confirms and prompts are dismissed. Each is told to the agent.
+        /// Automatically, alerts are accepted and confirms and prompts dismissed, each told to the agent.
         func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                      completionHandler: @escaping () -> Void) {
             MainActor.assumeIsolated {
-                session?.events.dialogs.append(BrowserReport.dialog(kind: "alert", message: message, handled: "accepted"))
-                completionHandler()
+                guard let session else { return completionHandler() }
+                session.askUser(.alert(message, from: frame.securityOrigin.host)) { [weak session] reply in
+                    if reply == nil { session?.events.dialogs.append(BrowserReport.dialog(kind: "alert", message: message, handled: "accepted")) }
+                    completionHandler()
+                }
             }
         }
 
         func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                      completionHandler: @escaping (Bool) -> Void) {
             MainActor.assumeIsolated {
-                session?.events.dialogs.append(BrowserReport.dialog(kind: "confirm", message: message, handled: "dismissed"))
-                completionHandler(false)
+                guard let session else { return completionHandler(false) }
+                session.askUser(.confirm(message, from: frame.securityOrigin.host)) { [weak session] reply in
+                    if reply == nil { session?.events.dialogs.append(BrowserReport.dialog(kind: "confirm", message: message, handled: "dismissed")) }
+                    completionHandler(reply == .ok)
+                }
             }
         }
 
         func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                      initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
             MainActor.assumeIsolated {
-                session?.events.dialogs.append(BrowserReport.dialog(kind: "prompt", message: prompt, handled: "dismissed"))
-                completionHandler(nil)
+                guard let session else { return completionHandler(nil) }
+                session.askUser(.prompt(prompt, text: defaultText ?? "", from: frame.securityOrigin.host)) { [weak session] reply in
+                    if reply == nil { session?.events.dialogs.append(BrowserReport.dialog(kind: "prompt", message: prompt, handled: "dismissed")) }
+                    if case .text(let text)? = reply { completionHandler(text) } else { completionHandler(nil) }
+                }
             }
         }
 
-        /// A file chooser is cancelled.
+        /// Automatically, a file chooser is cancelled.
         func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
                      completionHandler: @escaping ([URL]?) -> Void) {
             MainActor.assumeIsolated {
-                session?.console.append(.warning, "A file chooser was cancelled.")
-                completionHandler(nil)
+                guard let session else { return completionHandler(nil) }
+                let dialog = BrowserPageDialog.files(multiple: parameters.allowsMultipleSelection, folders: parameters.allowsDirectories)
+                session.askUser(dialog) { [weak session] reply in
+                    if reply == nil { session?.console.append(.warning, "A file chooser was cancelled.") }
+                    if case .files(let urls)? = reply { completionHandler(urls) } else { completionHandler(nil) }
+                }
             }
         }
 
@@ -1297,11 +1405,14 @@ final class BrowserSession {
 /// to the session's off-screen window (`parkOffscreen`) and comes here again when the pane does.
 struct BrowserPageView: NSViewRepresentable {
     let session: BrowserSession
+    /// The layout holding the pane is on screen.
+    var active = true
 
     func makeNSView(context: Context) -> Container { Container(session: session) }
 
     func updateNSView(_ container: Container, context: Context) {
         container.attach(session.webView)
+        session.paneShown(active)
     }
 
     static func dismantleNSView(_ container: Container, coordinator: ()) {

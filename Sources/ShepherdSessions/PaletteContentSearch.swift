@@ -31,12 +31,13 @@ public enum PaletteContentSearch {
     }
 
     /// Case-insensitive substring search across the given agents' sessions, under pi's
-    /// `sessionsRoot`, and for the agents `kestrel` names, their Kestrel transcripts in its home. Owns the off-main scan so cancellation reaches it from either caller.
+    /// `sessionsRoot`, and for the agents `kestrel` and `muse` name, their transcripts in that harness's home. Owns the off-main scan so cancellation reaches it from either caller.
     public static func search(
         query: String,
         agents: [(id: AgentID, piSessionID: String, cwd: String)],
         sessionsRoot: URL,
         kestrel: (home: URL, agents: Set<AgentID>)? = nil,
+        muse: (home: URL, agents: Set<AgentID>)? = nil,
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
         readSnippet: @escaping @Sendable (String, URL) -> String? = { snippet(for: $0, inSessionAt: $1) }
     ) async -> [Match] {
@@ -45,8 +46,21 @@ public enum PaletteContentSearch {
         let work = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { () -> [Match] in
             // A Kestrel thread's conversation is its transcript (`KestrelSessionFile`).
             let onKestrel = kestrel?.agents ?? []
-            let agents = everyone.filter { !onKestrel.contains($0.id) }
+            // So is a Muse thread's, once Muse has one; until then it is pi's session.
+            var museTranscripts: [AgentID: URL] = [:]
+            if let muse {
+                for agent in everyone where muse.agents.contains(agent.id) {
+                    museTranscripts[agent.id] = MuseSessionFile.transcript(sessionID: agent.piSessionID, cwd: agent.cwd, home: muse.home)
+                }
+            }
+            let agents = everyone.filter { !onKestrel.contains($0.id) && museTranscripts[$0.id] == nil }
             var matches: [Match] = []
+            for agent in everyone {
+                guard !Task.isCancelled else { return [] }
+                if let file = museTranscripts[agent.id], let snippet = KestrelSessionFile.snippet(for: query, transcript: file) {
+                    matches.append(Match(agentID: agent.id, snippet: snippet))
+                }
+            }
             if let kestrel {
                 for agent in everyone where onKestrel.contains(agent.id) {
                     guard !Task.isCancelled else { return [] }

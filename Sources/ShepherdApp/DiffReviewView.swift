@@ -642,7 +642,7 @@ private struct ReviewDiffList: View, Equatable {
 
     var body: some View {
         let _ = SHRenderProbe.tick("review.diffList")
-        let canRevert = model.actions.revert != nil && (session.engine == nil ? !session.isPRMode : session.scope == .uncommitted)
+        let canRevert = model.actions.revert != nil && session.canRevertFiles
         let canOpen = model.actions.open != nil
         let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         ScrollViewReader { proxy in

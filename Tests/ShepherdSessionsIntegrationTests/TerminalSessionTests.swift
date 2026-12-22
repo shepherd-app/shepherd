@@ -293,30 +293,52 @@ struct TerminalSessionTests {
 
     // MARK: - Kill and shutdown
 
-    @Test func killSessionTerminatesWithSIGTERMAndIsIdempotent() async throws {
+    @Test func killSessionHangsUpTheTerminalAndIsIdempotent() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let callbacks = Callbacks(h.server)
-        let info = try await h.shell("trap 'exit 42' TERM; echo READY; while :; do sleep 0.05; done")
+        let info = try await h.shell("trap 'exit 42' HUP; echo READY; while :; do sleep 0.05; done")
         try await h.waitForScreen(info.id, toContain: "READY")
 
         h.server.killSession(info.id)
         try await eventually("the kill to land") { callbacks.exited(info.id) }
-        #expect(callbacks.exitCode(info.id) == .some(42), "the TERM handler must run before escalation")
+        #expect(callbacks.exitCode(info.id) == .some(42), "the HUP handler must run before escalation")
         h.server.killSession(info.id)
         h.server.killSession(SessionID())
         #expect(await h.server.listSessions().map(\.isAlive) == [false])
     }
 
-    @Test func killEscalatesToSIGKILLForAChildThatIgnoresSIGTERM() async throws {
+    @Test func killEscalatesToSIGKILLForAChildThatIgnoresSIGHUP() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let callbacks = Callbacks(h.server)
-        let info = try await h.shell("trap '' TERM; echo READY; while :; do sleep 0.05; done")
+        let info = try await h.shell("trap '' HUP TERM; echo READY; while :; do sleep 0.05; done")
         try await h.waitForScreen(info.id, toContain: "READY")
 
         h.server.killSession(info.id)
         try await eventually("the SIGKILL escalation", timeout: .seconds(15)) { callbacks.exited(info.id) }
+    }
+
+    /// An interactive zsh writes its history when its terminal closes, not when it is killed.
+    @Test(arguments: [false, true])
+    func closingATerminalKeepsItsShellHistory(stoppingServer: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let history = h.dir.appendingPathComponent("history")
+        try "unsetopt global_rcs\n".write(to: h.dir.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+        try "HISTFILE='\(history.path)'\nHISTSIZE=100\nSAVEHIST=100\nPROMPT='ready> '\n"
+            .write(to: h.dir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        let info = try await h.server.createSession(params: CreateSessionParams(
+            cwd: h.dir.path, command: ["/bin/zsh", "-i"], env: ["ZDOTDIR": h.dir.path]))
+        try await h.waitForScreen(info.id, toContain: "ready>")
+        h.server.write(sessionID: info.id, data: Data("echo kept-in-history\n".utf8))
+        try await eventually("the next prompt") { await h.screen(info.id).components(separatedBy: "ready>").count == 3 }
+
+        if stoppingServer { h.server.stop() } else { h.server.killSession(info.id) }
+
+        try await eventually("the history file") {
+            (try? String(contentsOf: history, encoding: .utf8))?.contains("echo kept-in-history") == true
+        }
     }
 
     @Test func killTakesTheWholeProcessGroup() async throws {
@@ -403,5 +425,69 @@ struct TerminalSessionTests {
         try await eventually("the leader's exit") { callbacks.exited(info.id) }
         #expect(callbacks.exitCode(info.id) == .some(0))
         try await eventually("the descendant to die") { !isRunning(child) }
+    }
+
+    // MARK: - A terminal tab and its shell
+
+    private static var hosting: ThreadHosting {
+        ThreadHosting(defaults: { fatalError() }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+    }
+
+    /// An agent with its thread (never started) and one terminal tab bound to `session`.
+    @MainActor private func terminalTab(_ h: ScratchServer, session: SessionID? = nil) async throws -> (agent: AgentID, tab: TabID, terminal: PaneID) {
+        let space = Space(name: "acme-web", path: h.dir.path)
+        let agentID = AgentID()
+        let thread = LeafPane(cwd: h.dir.path, agentID: agentID)
+        let terminal = LeafPane(sessionID: session, cwd: h.dir.path)
+        let layout = try #require(PaneNode.leaf(thread).splitting(pane: thread.id, axis: .horizontal, newPane: terminal))
+        let tab = Tab(spaceID: space.id, order: 0, layout: layout)
+        let agent = Agent(id: agentID, name: "worker", spaceID: space.id, tabID: tab.id, paneID: thread.id)
+        try await h.server.putState(ShepherdState(spaces: [space], tabs: [tab], agents: [agent]))
+        return (agentID, tab.id, terminal.id)
+    }
+
+    @MainActor @Test(arguments: ["exit 0\n", "exit 3\n"])
+    func aShellThatExitsByItselfClosesItsTab(line: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let made = try await terminalTab(h)
+        let session = try await h.server.startTerminal(made.terminal, inTab: made.tab, shell: Self.hosting.shell())
+        h.server.write(sessionID: session, data: Data(line.utf8))
+        try await eventuallyOnMain("its tab to close") { h.server.state.tabs.first?.layout.leaf(withID: made.terminal) == nil }
+        #expect(h.server.state.tabs.first?.layout.leaves.count == 1, "the thread stays")
+    }
+
+    @MainActor @Test func aShellShepherdKillsKeepsItsTab() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let callbacks = Callbacks(h.server)
+        let made = try await terminalTab(h)
+        let session = try await h.server.startTerminal(made.terminal, inTab: made.tab, shell: Self.hosting.shell())
+        h.server.killSession(session)
+        try await eventuallyOnMain("the exit callback") { callbacks.exited(session) }
+        // Behind the exit's own work on the server queue.
+        _ = await h.server.sessionInfo(sessionID: session)
+        #expect(h.server.state.tabs.first?.layout.leaf(withID: made.terminal) != nil)
+    }
+
+    @MainActor @Test func stoppingTheHostKeepsTerminalTabs() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let made = try await terminalTab(h)
+        _ = try await h.server.startTerminal(made.terminal, inTab: made.tab, shell: Self.hosting.shell())
+        h.server.stop()
+        #expect(h.server.state.tabs.first?.layout.leaf(withID: made.terminal) != nil)
+    }
+
+    /// A restored layout still names the last run's session.
+    @MainActor @Test func aTerminalWithNoProcessIsNotAliveAndTakesNoInput() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let made = try await terminalTab(h, session: SessionID())
+        let listed = await h.server.handleTerminalRequest(.list(agentID: made.agent), hosting: Self.hosting)
+        #expect(listed == .panes([PaneInfo(id: made.terminal, cwd: h.dir.path, isAgentPane: false, isFocused: false, isAlive: false)]))
+        let sent = await h.server.handleTerminalRequest(
+            .sendInput(agentID: made.agent, paneID: made.terminal, text: "ls", submit: true), hosting: Self.hosting)
+        #expect(sent == .failed(code: "no_session", message: "terminal \(made.terminal) has no running process"))
     }
 }

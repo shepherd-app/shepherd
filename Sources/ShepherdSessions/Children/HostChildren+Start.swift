@@ -295,6 +295,8 @@ extension HostChildren {
         run.starting = starting; run.closed = ChildGate(); run.stopping = nil
         run.cancelled = false; run.preparing = true; run.settled = false
         run.state = "queued"; run.startedAt = Self.now(); run.endedAt = nil
+        // The last launch's counts must not stop this one while it is still being prepared.
+        run.launchCounts = (run.toolCalls, run.turns); run.launchTokens = 0
         return starting
     }
 
@@ -372,8 +374,8 @@ extension HostChildren {
             if !run.needsReply { dropNotice(run.id) }
             run.attempt = UUID().uuidString.lowercased()
             run.exitCode = nil; run.endedAt = nil; run.startedAt = Self.now(); run.state = "running"
-            run.stalled = false; run.lastOutputAt = run.startedAt
-            run.runningTools = []; run.currentTool = nil; run.launchCounts = (run.toolCalls, run.turns)
+            run.stalled = false; run.lastOutputAt = configuration.awakeClock()
+            run.runningTools = []; run.currentTool = nil; run.launchCounts = (run.toolCalls, run.turns); run.launchTokens = 0
             run.relayTools = relayTools; run.relays = [:]
             var plan = ChildLauncher.Run(id: run.id, dir: run.dir, cwd: run.cwd, engine: run.engine,
                                          model: AgentEngine.parse(run.model).model, thinking: run.thinking, tools: run.tools,
@@ -536,7 +538,9 @@ extension HostChildren {
             return run.process != nil && !run.exited && !run.settled && !run.cancelled
         }
         if working { return try send(run, message, mode: mode ?? "steer", question: question, expected: closed) }
-        return try resume(run, message, cancellation: cancellation, question: question, expected: closed)
+        let stopped = run.engine == .pi && run.tools.contains("bash")
+        return try resume(run, stopped ? "\(message)\n\n\(Self.askedJobsNote)" : message, cancellation: cancellation, question: question,
+                          expected: closed)
     }
 
     /// A person's message from the app's card or inspector: recorded beside the session first, so the inspector captions
@@ -565,6 +569,8 @@ extension HostChildren {
         case .resume:
             _ = try resume(run, run.task, cancellation: nil)
         case .pause, .continue:
+            // Pause is a command of pi's child extension; another harness would take it as words for its model.
+            guard run.engine == .pi else { throw Failure("This helper’s harness can’t pause.") }
             let closed = try lock.withLock {
                 guard run.process != nil, !run.exited, !run.settled, !run.cancelled else { throw Failure("Child is not running") }
                 return run.closed

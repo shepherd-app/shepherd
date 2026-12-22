@@ -34,7 +34,7 @@ extension ChangesService {
         let operation = restoreLock(for: repository)
         operation.lock()
         defer { operation.unlock() }
-        let current = try snapshot(repository).tree
+        let current = try snapshot(repository, timeout: ChangesGit.filterTimeout).tree
         let changed = try ChangesGit.checked(["diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", revision.new, current, "--"] + paths,
                                              in: repository.root, literalPaths: true)
             .stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
@@ -50,7 +50,9 @@ extension ChangesService {
         if let oldPath {
             guard inHead(oldPath) else { throw ChangesError(ChangesError.invalid, "\(oldPath) is not in HEAD.") }
             try restoreFiles(repository, from: revision.old, paths: [oldPath])
-            if FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) { try trash(root.appendingPathComponent(path)) }
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path), !GitDiff.namesOneFile(oldPath, path, in: root) {
+                try trash(root.appendingPathComponent(path))
+            }
         } else if inHead(path) {
             try restoreFiles(repository, from: revision.old, paths: [path])
         } else {

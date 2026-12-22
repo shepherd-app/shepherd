@@ -30,27 +30,19 @@ struct OrchestratorLeadScreen: View {
         let title = OrchestratorPresentation.name(session.flatMap(Self.selectedLead))
         let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly
             && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
+        // The head is the conversation's own, so the inspector beside it starts at the top edge (OrchestratorComposer).
+        let head = OrchestratorHead(title: inlineTitle ? title : nil, sidebarHidden: sidebarHidden)
         return Group {
             if let session {
-                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
+                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true, head: head,
+                                        showsWork: $showsWork)
             } else {
                 SHEmptyState(Text("This Orchestrator is gone"), message: "Its host was forgotten, or it no longer serves Orchestrators.") {}
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(head)
             }
         }
         .background(Color.sh.bgWindow)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if inlineTitle {
-                HStack(spacing: SH.Space.m) {
-                    if sidebarHidden { PadSidebarButton() }
-                    Text(title).font(.sh(.ui, weight: .semibold)).lineLimit(1)
-                }
-                .padding(.horizontal, MobileLayout.padThreadGutter)
-                .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
-                .background(Color.sh.bgWindow)
-                .accessibilityAddTraits(.isHeader)
-            }
-        }
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -64,10 +56,32 @@ struct OrchestratorLeadScreen: View {
     }
 }
 
+/// The title over the conversation where the bars run down the side (iPhone Duo open); nothing where `title` is nil.
+private struct OrchestratorHead: ViewModifier {
+    let title: String?
+    let sidebarHidden: Bool
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if let title {
+                HStack(spacing: SH.Space.m) {
+                    if sidebarHidden { PadSidebarButton() }
+                    Text(title).font(.sh(.ui, weight: .semibold)).lineLimit(1)
+                }
+                .padding(.horizontal, MobileLayout.padThreadGutter)
+                .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
+                .background(Color.sh.bgWindow)
+                .accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
+}
+
 private struct OrchestratorLeadContent: View {
     let host: UUID
     let client: OrchestratorClient
     let connected: Bool
+    let head: OrchestratorHead
     @Binding var showsWork: Bool
 
     var body: some View {
@@ -79,11 +93,13 @@ private struct OrchestratorLeadContent: View {
             // One stack either way, the conversation first: it keeps its identity (scroll position, focus) as the inspector comes and goes.
             HStack(spacing: 0) {
                 OrchestratorConversation(host: host, client: client, connected: connected)
+                    .modifier(head)
                     .paneWidth(wide ? fold?.lowerBound : nil)
                     .padding(.trailing, wide ? (fold.map { $0.upperBound - $0.lowerBound } ?? 0) : 0)
                 if wide {
                     SHHairline(.vertical)
-                    OrchestratorInspector(host: host, client: client)
+                    OrchestratorInspector(host: host, client: client,
+                                          headHeight: head.title == nil ? SH.Height.touch : SHPadPaneMetrics.duoHeadHeight)
                         .frame(minWidth: fold == nil ? MobileLayout.orchestratorInspectorWidth : 0,
                                maxWidth: fold == nil ? MobileLayout.orchestratorInspectorWidth : .infinity)
                 }
@@ -119,6 +135,7 @@ private struct OrchestratorConversation: View {
     let client: OrchestratorClient
     let connected: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var bottomInset: CGFloat = 0
 
     var body: some View {
         let gutter = sizeClass == .regular ? MobileLayout.padThreadGutter : MobileLayout.gutter
@@ -138,11 +155,18 @@ private struct OrchestratorConversation: View {
                     }
                 }
                 .padding(.horizontal, gutter)
-                // The thread's own composer, which brings its own gutter and bottom inset.
-                OrchestratorComposerHost(host: host, client: client)
+                // The thread's own composer, which brings its own gutter and bottom inset. At regular width it sits as high as a
+                // thread's (iPadThread); a phone keeps its own gap (OrchestratorComposerPhone).
+                VerticalBars { bars in
+                    OrchestratorComposerHost(host: host, client: client)
+                        .environment(\.composerBottomPadding, sizeClass == .regular
+                            ? MobileLayout.composerBottomPadding(compact: false, bottomInset: bottomInset, sideBars: bars) : nil)
+                }
             }
             .background(Color.sh.bgWindow)
         }
+        // Measured around the composer's inset, which would otherwise shrink what it measures.
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
     }
 }
 

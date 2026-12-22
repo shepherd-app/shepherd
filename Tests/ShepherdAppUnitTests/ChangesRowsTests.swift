@@ -210,6 +210,28 @@ struct ChangesTextTests {
         #expect(ChangesText.compareLead(session) == .turn(title: "The agent’s last turn", detail: ChangesText.turnDetail(turn)))
     }
 
+    /// Revert discards back to HEAD, so only a diff of the working tree against HEAD offers it.
+    @Test func onlyADiffOfTheWorkingTreeAgainstHEADOffersRevert() {
+        for (reference, offered) in [(nil, true), ("pr", false), ("main..HEAD", false), ("HEAD", false)] as [(String?, Bool)] {
+            let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: reference)
+            session.isPRMode = reference == "pr"
+            #expect(session.canRevertFiles == offered, "\(reference ?? "no reference")")
+        }
+        let loading = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, isLoading: true)
+        #expect(!loading.canRevertFiles, "the files up may still be a reference's")
+        let failed = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, loadError: "git failed")
+        #expect(!failed.canRevertFiles)
+
+        let engine = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil)
+        engine.engine = ChangesEngine.unused
+        #expect(engine.canRevertFiles)
+        engine.list = ChangesList(scope: .branch(base: nil), revision: ChangesRevision(old: "a", new: "b"),
+                                  comparison: ChangesComparison(head: "agent/x", base: "main"), files: [])
+        #expect(!engine.canRevertFiles, "the branch's files are still up")
+        engine.scope = .branch(base: nil)
+        #expect(!engine.canRevertFiles)
+    }
+
     @Test func copyingAPatchAsACommandWrapsItInAHereDocument() {
         #expect(changesApplyCommand("diff --git a/x b/x\n") == "git apply --3way <<'SHEPHERD_PATCH'\ndiff --git a/x b/x\nSHEPHERD_PATCH\n")
         #expect(changesApplyCommand("SHEPHERD_PATCH").hasPrefix("git apply --3way <<'SHEPHERD_PATCH_'"), "a marker the patch never holds")

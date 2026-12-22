@@ -140,6 +140,39 @@ struct RetryTests {
         #expect(h.stdin("recover_checkpoint").count == 1 && h.stdin("prompt").count == 1)
     }
 
+    /// A Stop with nothing queued holds nothing back: what is queued while Continue runs goes when that run ends.
+    @Test func aMessageQueuedWhileContinueRunsGoesWhenItEnds() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let h = try await PiAgent.launch(on: host)
+        let go = host.dir.appendingPathComponent("flaky-go")
+        #expect(try await h.send("flaky-hold", from: try await h.ready()).wasAccepted)
+        _ = try await h.snapshot("the turn to run") { $0.running }
+        try Data().write(to: go)
+        _ = try await h.snapshot("the failed turn to settle with a recovery checkpoint") { !$0.running && $0.checkpointRecovery?.checkpoint != nil }
+        try await eventually("the failed turn's capture to finish") {
+            try await h.server.enqueue { h.server.rpcThread(forAgent: h.agent.id)?.canRecoverCheckpoint(operationID: UUID()) == true }
+        }
+        try FileManager.default.removeItem(at: go)
+        let failed = try await h.snapshot()
+        #expect(try await h.request(.abort(expectedSessionID: failed.piSessionID, generation: failed.generation,
+                                          operationID: UUID())).wasAccepted)
+        // The stub settles again after an idle abort: let that capture finish too.
+        try await eventually("the stop's capture to finish") {
+            try await h.server.enqueue { h.server.rpcThread(forAgent: h.agent.id)?.canRecoverCheckpoint(operationID: UUID()) == true }
+        }
+        #expect(try await h.request(recoveryRequest(try await h.snapshot())).wasAccepted)
+        let continuing = try await h.snapshot("the continued run") { $0.running }
+        let after = UUID()
+        #expect(try await h.send("tools:0 after", operationID: after, from: continuing).wasAccepted)
+        let queued = try await h.snapshot("the message to wait") { $0.queue?.items.map(\.id) == [after] }
+        #expect(queued.queue?.paused == false)
+        try Data().write(to: go)
+        _ = try await h.snapshot("the queued message to go") { s in
+            !s.running && s.queue?.items.isEmpty == true && s.messages.contains { $0.operationID == after }
+        }
+    }
+
     @Test func preservesUsersAndOriginalFailureAndReplaysWithoutDispatch() async throws {
         let host = try ScratchServer()
         defer { host.stop() }

@@ -127,6 +127,58 @@ public func shellQuoted(_ value: String) -> String {
 }
 
 extension LoginShell {
+    /// A test's stand-in for the login shell's PATH.
+    @TaskLocal static var suppliedPath: String?
+
+    /// A test's stand-in for the login shell's environment.
+    @TaskLocal static var suppliedEnvironment: [String: String]?
+
+    /// The person's login shell PATH, for what runs their hooks and tools without a shell; nil when it can't be read.
+    /// Blocking the first time.
+    static var path: String? { suppliedPath ?? loginEnvironment?["PATH"].flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// The login shell's environment, for MCP servers started without a shell; this process's when it can't be
+    /// read. The first read blocks, so it happens off the caller's thread.
+    static func environment() async -> [String: String] {
+        if let suppliedEnvironment { return suppliedEnvironment }
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                done.resume(returning: loginEnvironment ?? ProcessInfo.processInfo.environment)
+            }
+        }
+    }
+
+    private static let loginEnvironment = readEnvironment()
+
+    private final class Read: @unchecked Sendable { var environment: [String: String]? }
+
+    /// Reads on a thread of its own: `BoundedCommand` honours task cancellation, so a first caller in a
+    /// cancelled task would otherwise settle on nil for the life of the process.
+    static func readEnvironment() -> [String: String]? {
+        let read = Read(), done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { done.signal() }
+            guard let result = try? BoundedCommand.run(["/bin/zsh", "-l", "-c", "printf '\\0'; /usr/bin/env -0"], input: nil,
+                                                       timeout: 10, outputLimit: 4 << 20),
+                  result.status == 0 else { return }
+            let found = variables(result.output)
+            if !found.isEmpty { read.environment = found }
+        }
+        done.wait()
+        return read.environment
+    }
+
+    /// `env -0` between NULs. What startup files print comes before the first one, and logout's after the last.
+    /// The shell's own bookkeeping is left out: its folder is not the one a server starts in.
+    static func variables(_ output: Data) -> [String: String] {
+        let entries = output.split(separator: 0, omittingEmptySubsequences: false).dropFirst().dropLast()
+        return Dictionary(entries.compactMap { entry -> (String, String)? in
+            let text = String(decoding: entry, as: UTF8.self)
+            guard let equals = text.firstIndex(of: "=") else { return nil }
+            return (String(text[..<equals]), String(text[text.index(after: equals)...]))
+        }, uniquingKeysWith: { _, last in last }).filter { !["PWD", "OLDPWD", "SHLVL", "_"].contains($0.key) }
+    }
+
     /// git's closing advice after a failed remote operation; it never names the problem.
     static let gitRemoteBoilerplate: Set<String> = [
         "fatal: Could not read from remote repository.",

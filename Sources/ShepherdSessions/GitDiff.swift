@@ -2,6 +2,9 @@ import Foundation
 import ShepherdProtocol
 
 public enum GitDiff {
+    /// A patch the parser can read whatever the person's `diff.*` settings say: no external diff program, `a/` and `b/` paths.
+    static let patchArguments = ["--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
+
     /// The parser lives with `DiffFile` (ShepherdProtocol), which every review client shares.
     public static func parse(_ unified: String) -> [DiffFile] {
         DiffFile.parse(unified)
@@ -66,8 +69,22 @@ public enum GitDiff {
         }
         if file.isRenamed, let path = file.newPath, FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) {
             _ = try runGit(["rm", "--cached", "-q", "--ignore-unmatch", "--", path], cwd: cwd)
+            if let old = file.oldPath, namesOneFile(old, path, in: root) { return }
             try trash(path)
         }
+    }
+
+    /// Whether two names are one file on this disk (a rename that only changed case, on a case-insensitive
+    /// volume): trashing the new name would then trash the file just restored under the old one.
+    static func namesOneFile(_ old: String, _ new: String, in root: URL) -> Bool {
+        guard old.lowercased() == new.lowercased() else { return false }
+        func identity(_ path: String) -> [Int]? {
+            guard let found = try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(path).path),
+                  let volume = found[.systemNumber] as? Int, let file = found[.systemFileNumber] as? Int else { return nil }
+            return [volume, file]
+        }
+        guard let first = identity(old) else { return false }
+        return identity(new) == first
     }
 
     public static func load(cwd: String, reference: String?) throws -> [DiffFile] {
@@ -78,7 +95,7 @@ public enum GitDiff {
         let headExists = (try? runGit(["rev-parse", "--verify", "-q", "HEAD"], cwd: cwd))?.status == 0
         var files: [DiffFile] = []
         if headExists || reference != nil {
-            let diffArguments = ["-c", "core.quotepath=off", "diff", "--no-color", reference ?? "HEAD"]
+            let diffArguments = ["-c", "core.quotepath=off", "diff", "--no-color"] + patchArguments + [reference ?? "HEAD"]
             let tracked = try runGit(diffArguments, cwd: cwd)
             guard tracked.status == 0 else {
                 throw GitDiffError.commandFailed(
@@ -91,7 +108,7 @@ public enum GitDiff {
 
         // Root-relative like the tracked diff's paths, so every DiffFile path means the same
         // thing (revert and "open" resolve them against the repository root).
-        let listArguments = ["-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "--full-name"]
+        let listArguments = ["ls-files", "-z", "--others", "--exclude-standard", "--full-name"]
         let untracked = try runGit(listArguments, cwd: cwd)
         guard untracked.status == 0 else {
             throw GitDiffError.commandFailed(
@@ -100,8 +117,9 @@ public enum GitDiff {
         }
         let root = repositoryRoot(cwd: cwd)
 
-        for path in untracked.stdout.split(whereSeparator: \.isNewline).map(String.init) {
-            let arguments = ["-c", "core.quotepath=off", "diff", "--no-color", "--no-index", "--", "/dev/null", path]
+        // NUL-separated: git quotes and escapes a name with a quote or backslash in line-based output.
+        for path in untracked.stdout.split(separator: "\0").map(String.init) {
+            let arguments = ["-c", "core.quotepath=off", "diff", "--no-color"] + patchArguments + ["--no-index", "--", "/dev/null", path]
             let result = try runGit(arguments, cwd: root)
             guard result.status == 0 || result.status == 1 else {
                 throw GitDiffError.commandFailed(
@@ -150,17 +168,17 @@ public enum GitDiff {
         let tracked = (try? runGit(["ls-files", "--error-unmatch", "--", relative], cwd: realRoot))?.status == 0
         guard tracked else {
             guard FileManager.default.fileExists(atPath: realPath) else { return nil }
-            return diff(["diff", "--no-color", "--no-ext-diff", whole, "--no-index", "--", "/dev/null", relative], allowed: [0, 1])
+            return diff(["diff", "--no-color"] + patchArguments + [whole, "--no-index", "--", "/dev/null", relative], allowed: [0, 1])
                 .map { FileChange(file: $0, source: .untracked) }
         }
         if (try? runGit(["rev-parse", "--verify", "-q", "HEAD"], cwd: realRoot))?.status == 0,
-           let file = diff(["diff", "--no-color", "--no-ext-diff", whole, "HEAD", "--", relative]) {
+           let file = diff(["diff", "--no-color"] + patchArguments + [whole, "HEAD", "--", relative]) {
             return FileChange(file: file, source: .uncommitted)
         }
         guard let log = try? runGit(["log", "-1", "--format=%h%x00%s", "--", relative], cwd: realRoot), log.status == 0 else { return nil }
         let parts = log.stdout.trimmingCharacters(in: .newlines).split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard let shortID = parts.first, !shortID.isEmpty,
-              let file = diff(["show", "--no-color", "--no-ext-diff", "--format=", "--diff-merges=first-parent", whole, shortID, "--", relative])
+              let file = diff(["show", "--no-color"] + patchArguments + ["--format=", "--diff-merges=first-parent", whole, shortID, "--", relative])
         else { return nil }
         return FileChange(file: file, source: .commit(shortID: shortID, subject: parts.count > 1 ? parts[1] : ""))
     }
@@ -200,6 +218,8 @@ public enum GitDiff {
         environment["GIT_TERMINAL_PROMPT"] = "0"; environment["GH_PROMPT_DISABLED"] = "1"
         // Reads never take the index lock to refresh it (`git diff` would otherwise write the user's index).
         environment["GIT_OPTIONAL_LOCKS"] = "0"
+        // Diff and checkout run the repository's filters, from the person's PATH, which the background host lacks.
+        if let path = LoginShell.path { environment["PATH"] = path }
         do {
             let result = try BoundedCommand.run(argv, directory: URL(fileURLWithPath: cwd), environment: environment, timeout: 600)
             return GitResult(status: result.status, stdout: String(decoding: result.output, as: UTF8.self),

@@ -25,6 +25,24 @@ struct HarnessSupportTests {
         }
     }
 
+    @Test func museSaysWhichHooksDoNotRun() {
+        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
+        #expect(HarnessSupport.missing(.hooks, harness: "muse"))
+        #expect(!HarnessSupport.missing(.subagentProfiles, harness: "muse"))
+        #expect(HarnessSupport.note(.hooks, among: [muse]) == "Partly on Muse Code")
+        let said = "On Muse Code, only thread start, thread end, compaction and notification hooks run. "
+            + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        #expect(HarnessSupport.hooksGap(among: [muse]) == said)
+        #expect(HarnessSupport.gapSentence(harness: muse) == said + " Goals aren’t on Muse Code yet.")
+        #expect(HarnessSupport.missing(.goals, harness: "muse"))
+        #expect(!HarnessSupport.missing(.goals, harness: "kestrel"))
+        #expect(HarnessSupport.hooksGap(among: rows(kestrel: true)) == nil)
+        for event in [HookEvent.userPromptSubmit, .preToolUse, .postToolUse, .stop, .subagentStart, .subagentStop] {
+            #expect(!HarnessSupport.runs(event, harness: "muse"))
+            #expect(HarnessSupport.runs(event, harness: "kestrel"))
+        }
+    }
+
     @Test func aHarnessPageSaysWhatItSharesAndNothingMissing() {
         let kestrel = rows(kestrel: true)[1]
         #expect(HarnessSupport.gapSentence(harness: kestrel) == nil)

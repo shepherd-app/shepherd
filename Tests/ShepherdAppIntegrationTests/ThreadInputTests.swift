@@ -384,6 +384,59 @@ struct ThreadInputTests {
         #expect(store.attachedFiles.map(\.path) == [file.path])
     }
 
+    /// Another thread shown, or a question, while a large photo is read: it still lands in this thread's draft.
+    @Test func aDropReadWhileTheComposerIsAwayStillLands() async throws {
+        let input = ThreadInput()
+        let store = NativeThreadStore()
+        let file = try makeScratchDirectory("away-composer-input").appendingPathComponent("notes.txt")
+        try Data("notes".utf8).write(to: file)
+        let (files, reply) = AsyncStream<URL>.makeStream()
+        defer { reply.finish() }
+        input.prepareImages = { _ in
+            for await file in files { return [(file, nil)] }
+            return []
+        }
+        let owner = UUID()
+        input.setAvailable(true, for: owner)
+        input.attach([NSItemProvider()], store: store, localFiles: true)
+        input.setAvailable(false, for: owner)
+        reply.yield(file)
+        try await eventuallyOnMain("file provider to finish") { input.preparingImages == 0 }
+        input.setAvailable(true, for: owner)
+        #expect(store.attachedFiles.map(\.path) == [file.path])
+    }
+
+    /// Many threads shown while a photo is read: this one lets its history go, and the drop still lands in its draft.
+    @Test func aDropReadAsTheThreadsHistoryIsReleasedStillLands() async throws {
+        let input = ThreadInput()
+        let store = NativeThreadStore()
+        let file = try makeScratchDirectory("released-composer-input").appendingPathComponent("shot.png")
+        try ThreadImagesControlTests.png(.systemBlue).write(to: file)
+        let image = try #require(ImageFile(url: file))
+        let (files, reply) = AsyncStream<URL>.makeStream()
+        defer { reply.finish() }
+        input.prepareImages = { _ in
+            for await file in files { return [(file, image)] }
+            return []
+        }
+        input.setAvailable(true, for: UUID())
+        var snapshot = ComposerThread.snapshot(messages: 2, commands: [])
+        snapshot.supportedActions.append("sendImages")
+        let served = snapshot
+        let polling = Task { await store.run(request: { _ in .snapshot(value: served) }) }
+        defer { polling.cancel(); store.stop() }
+        try await eventuallyOnMain("the thread to load") { store.ready }
+        input.attach([NSItemProvider()], store: store, localFiles: true)
+        polling.cancel()
+        store.suspend()
+        store.release()
+        #expect(store.session == nil)
+        reply.yield(file)
+        try await eventuallyOnMain("file provider to finish") { input.preparingImages == 0 }
+        #expect(input.attachments.images.count == 1)
+        #expect(input.attachments.error == nil)
+    }
+
     @Test func aDropWhileTheThreadStartsSurvivesItsFirstSession() async throws {
         let input = ThreadInput()
         let store = NativeThreadStore()

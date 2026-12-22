@@ -105,6 +105,8 @@ struct FleetDispatchHost: @unchecked Sendable {
     var unattended: @Sendable () -> Set<AgentID> = { [] }
     /// A move's source (server queue): the thread's pi session, its conversation file and the folder pi runs in. Nil when it isn't a thread here.
     var moveSource: @Sendable (AgentID) -> FleetMoveSource? = { _ in nil }
+    /// The messages waiting in a thread's queue (server queue).
+    var queuedMessages: @Sendable (AgentID) -> FleetQueuedMessages = { _ in FleetQueuedMessages() }
     /// Stops a thread's pi but not its agent, for a move, and returns once it has stopped.
     var stopPiForMove: @Sendable (AgentID) async -> Void = { _ in }
     /// Writes a move's tombstone (`Agent.movedTo`) and closes the thread's terminals, as one step that is saved before it returns (server
@@ -134,6 +136,10 @@ struct FleetThreadFacts: Sendable {
     var failure: TurnFailure?
     /// The bound pi already exited; retained by the host even if Fleet had no run to notify yet.
     var stopProblem: NativeStartProblem? = nil
+    /// The thread serves in this process (its conversation is read), so its last message can be read.
+    var served = true
+    /// Its turn ended to wait on background helpers (`SessionServer+Helpers.swift`).
+    var waitingOnHelpers = false
 }
 
 /// Dispatch (`fleet.dispatch.v1`): a thread on this Mac sends work to another, which makes a fresh
@@ -175,6 +181,10 @@ final class FleetDispatch: @unchecked Sendable {
     let hostID: UUID
     let clock: @Sendable () -> Date
     var host = FleetDispatchHost()
+    /// Whether this host took over from the build before it, so the agents' turns go on (`SessionServer.tookOver`).
+    var tookOver = false
+    /// After a take-over, how long a move waiting for its turn also waits for its Mac's link.
+    var linksDueBy: ContinuousClock.Instant?
     /// Receiver's available capacity on the local volume holding Shepherd's worktrees.
     var freeWorktreeBytes: @Sendable (String) -> UInt64? = { path in
         let attributes = try? FileManager.default.attributesOfFileSystem(forPath: path)
@@ -214,6 +224,10 @@ final class FleetDispatch: @unchecked Sendable {
     /// Pushes to the sending Mac on their way (never twice at once).
     var pushing: Set<UUID> = []
     var closingThreads: Set<UUID> = []
+    /// Cancels on their way to another Mac (never twice at once).
+    var cancelling: Set<UUID> = []
+    /// Cancels still owed for records Try again replaced: the old id, and the Mac to tell. Saved (`cancelsFile`).
+    var owedCancels: [UUID: UUID] = [:]
     /// Tool calls waiting on a placement that is under way, answered together.
     var waiters: [UUID: [(Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void]] = [:]
     var timer: DispatchSourceTimer?
@@ -222,9 +236,12 @@ final class FleetDispatch: @unchecked Sendable {
     var indexService: FleetIndexService?
     /// What the sender worked out for each dispatch whose snapshot is on its way (in memory: nothing resumes it after a restart).
     var snapshots: [UUID: FleetSnapshotSender.Built] = [:]
-    /// Where each dispatch was pinned (the checkout it is read from).
+    /// Where each dispatch was pinned (the checkout it is read from). Saved beside the records (`pinsFile`), never on them: a record goes to
+    /// other Macs and devices, and a folder of this Mac's doesn't.
     var pins: [UUID: FleetDispatchGit.Pin] = [:]
     var transferring: Set<UUID> = []
+    /// How often each transfer lost its link with nothing more arriving.
+    var transferStalls: [UUID: Int] = [:]
     /// Receiver: the pieces of each snapshot that is arriving.
     var snapshotsIn: [UUID: SnapshotIn] = [:]
     /// Tests: what the receiver did to build each worktree, and a way to change a content on the wire.
@@ -276,6 +293,8 @@ final class FleetDispatch: @unchecked Sendable {
 
     static let outboundFile = "dispatches.json"
     static let inboundFile = "dispatches-inbound.json"
+    static let pinsFile = "dispatch-pins.json"
+    static let cancelsFile = "dispatch-cancels.json"
     /// Finished records kept, newest first.
     static let keptFinished = 100
     /// While anything waits, the engine looks again this often.
@@ -300,6 +319,8 @@ final class FleetDispatch: @unchecked Sendable {
         var space: Space?
         let requestedBranch: String?
         let began = ContinuousClock.now
+        /// When the sender last sent any of it (`handoffBlocker`).
+        var lastArrival = ContinuousClock.now
         var parts: [Int: FleetSnapshotPart] = [:]
         /// Where the repository comes from, when this Mac has no checkout of it yet (`space` is nil until it has one).
         var repo: FleetRepoSource?
@@ -336,8 +357,9 @@ final class FleetDispatch: @unchecked Sendable {
     // MARK: Persistence
 
     /// Loads the records, and makes a restart safe (Q9): nothing unplaced resumes, running work is
-    /// re-followed (`reconcile`), nothing is ever sent again by itself.
-    func load() {
+    /// re-followed (`reconcile`), nothing is ever sent again by itself. `tookOver`: this host became the next build in place, which is
+    /// no restart, so what waited goes on waiting.
+    func load(tookOver: Bool = false) {
         if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.outboundFile)),
            let saved = try? JSONDecoder().decode([FleetDispatchRecord].self, from: data) {
             outbound = Dictionary(saved.map { ($0.id, $0) }) { first, _ in first }
@@ -346,21 +368,34 @@ final class FleetDispatch: @unchecked Sendable {
            let saved = try? JSONDecoder().decode([Inbound].self, from: data) {
             inbound = Dictionary(saved.map { ($0.record.id, $0) }) { first, _ in first }
         }
+        if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.pinsFile)),
+           let saved = try? JSONDecoder().decode([String: FleetDispatchGit.Pin].self, from: data) {
+            pins = Dictionary(saved.compactMap { key, pin in UUID(uuidString: key).map { ($0, pin) } }) { first, _ in first }
+        }
+        if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.cancelsFile)),
+           let saved = try? JSONDecoder().decode([String: UUID].self, from: data) {
+            owedCancels = Dictionary(saved.compactMap { key, target in UUID(uuidString: key).map { ($0, target) } }) { first, _ in first }
+        }
         // A fix that ended before this host started is not news.
         fixesEnded = Set(outbound.values.filter { !$0.fixes.isEmpty && Self.fixEnded.contains($0.state) }.map(\.id))
         // Nor is a loop step's: its cycle was interrupted when this host stopped (`recoverLoopCycles`).
         loopStepsTold = Dictionary(outbound.values.filter { $0.kind == .loopStep }.map { ($0.id, Self.loopStepSignature($0)) }) { a, _ in a }
         var changed = false
         for (id, record) in outbound {
-            switch record.state {
-            case .placing, .waitingRoom, .waitingWake, .heldLimit:
-                outbound[id]?.state = .heldRestart
-                outbound[id]?.updatedAt = now
-                changed = true
-            default: break
+            let held = switch record.state {
+            // Whoever asked for this placement went with the old process.
+            case .placing: true
+            // One an older build saved without saying its checkout can't go by itself with its edits.
+            case .waitingRoom, .waitingWake, .heldLimit: !tookOver || (wantsSnapshot(record) && pins[id] == nil)
+            default: false
             }
+            guard held else { continue }
+            outbound[id]?.state = .heldRestart
+            outbound[id]?.updatedAt = now
+            changed = true
         }
         // A move that hadn't handed over when this Mac went down ends: the thread stays (the other Mac drops what it holds when told).
+        if tookOver { linksDueBy = .now + .seconds(30) }
         settleMovesAfterRestart()
         for (id, entry) in inbound where entry.record.kind == .move && entry.record.state == .preparing && entry.record.move?.stage == .starting {
             // The thread's start was cut short: the sender's repeated hand over starts it (it is made once, by its id).
@@ -374,7 +409,8 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.cloneDirectory = nil
             inbound[id]?.record.clone = nil
             inbound[id]?.record.state = .failed
-            inbound[id]?.record.failure = FleetDispatchCode.snapshotFailed
+            inbound[id]?.record.failure = FleetDispatchCode.restarted
+            // A sender on an older Shepherd shows the detail: "It wasn't sent: restarted".
             inbound[id]?.record.failureDetail = "restarted"
             inbound[id]?.unsent = true
             changed = true
@@ -393,6 +429,12 @@ final class FleetDispatch: @unchecked Sendable {
         }
         if let data = try? encoder.encode(inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }) {
             FleetStore.write(data, to: directory.appendingPathComponent(Self.inboundFile))
+        }
+        if let data = try? encoder.encode(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) })) {
+            FleetStore.write(data, to: directory.appendingPathComponent(Self.pinsFile))
+        }
+        if let data = try? encoder.encode(Dictionary(uniqueKeysWithValues: owedCancels.map { ($0.key.uuidString, $0.value) })) {
+            FleetStore.write(data, to: directory.appendingPathComponent(Self.cancelsFile))
         }
         updateReserved()
         notifyLoopSteps()
@@ -417,8 +459,13 @@ final class FleetDispatch: @unchecked Sendable {
             let done = items.filter { finished($0.value) }.sorted { order($0.value) > order($1.value) }
             for (id, _) in done.dropFirst(Self.keptFinished) { items[id] = nil }
         }
-        trim(&outbound, finished: { !$0.state.isLive }, order: \.updatedAt)
+        trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
         trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        // A pin goes with its record, once nothing can send it again. A failed dispatch keeps it: Try again sends the same checkout.
+        pins = pins.filter { id, _ in
+            guard let record = outbound[id] else { return false }
+            return record.state != .done && record.state != .cancelled && (record.kind != .move || record.state.isLive)
+        }
     }
 
     private func updateReserved() {
@@ -467,11 +514,34 @@ final class FleetDispatch: @unchecked Sendable {
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
+    // MARK: Updates
+
+    /// How long after the last of a snapshot arrived an update still waits for the rest.
+    static let arrivalPatience: Duration = .seconds(60)
+
+    /// Why the host can't become another build yet (`SessionServer.handoffBlocker`): what is being sent or taken is in memory only. A sender
+    /// that has gone quiet stops holding the update; its dispatch isn't failed for it, since a Mac that slept carries on.
+    var handoffBlocker: String? {
+        guard !stopped else { return nil }
+        if !sending.isEmpty || !transferring.isEmpty || !waiters.isEmpty || outbound.values.contains(where: { $0.state == .placing }) {
+            return "sending a thread to another Mac"
+        }
+        let now = ContinuousClock.now
+        let taking = inbound.contains { id, entry in
+            // A move's worktree that waits to be handed over is kept across the update.
+            guard entry.record.state == .preparing, !(entry.record.kind == .move && entry.record.move?.stage == .staged) else { return false }
+            guard clones[id] == nil, let snapshot = snapshotsIn[id] else { return true }
+            return snapshot.building || now - snapshot.lastArrival < Self.arrivalPatience
+        }
+        return taking ? "taking a thread from another Mac" : nil
+    }
+
     // MARK: Lifecycle
 
-    func start() {
+    func start(tookOver: Bool = false) {
         stopped = false
-        load()
+        load(tookOver: tookOver)
+        takeUpEndedRuns()
         scheduleEvaluation()
         reconcile()
     }
@@ -493,7 +563,8 @@ final class FleetDispatch: @unchecked Sendable {
     }
 
     private var hasWork: Bool {
-        outbound.values.contains { [.waitingRoom, .waitingWake, .heldLimit, .waitingTurn, .delivering, .preparing, .running].contains($0.state) || $0.move?.cancelPending == true }
+        outbound.values.contains { [.waitingRoom, .waitingWake, .heldLimit, .waitingTurn, .delivering, .preparing, .running].contains($0.state) || $0.move?.cancelPending == true || $0.cancelPending == true }
+            || !owedCancels.isEmpty
             || inbound.values.contains { $0.unsent || $0.record.state == .delivering }
     }
 
@@ -527,9 +598,12 @@ final class FleetDispatch: @unchecked Sendable {
                 if canStart(record) { place(record.id, completion: nil) }
             case .delivering:
                 deliverResult(record.id)
+            case .cancelled where record.cancelPending == true, .failed where record.cancelPending == true:
+                sendCancel(record.id)
             default: break
             }
         }
+        for id in Array(owedCancels.keys) { sendCancel(id) }
         evaluateMoves()
         scheduleEvaluation()
     }
@@ -1175,8 +1249,10 @@ final class FleetDispatch: @unchecked Sendable {
     func cancel(_ id: UUID, save shouldSave: Bool = true) {
         guard var record = outbound[id], record.state.isLive else { return }
         if record.kind == .move { return cancelMove(id) }
-        let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake].contains(record.state)
+        // A held one with a target may be running there: the answer to its create can have been lost before the restart.
+        let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
         record.state = .cancelled
+        record.cancelPending = sent && record.targetHostID != hostID ? true : nil
         record.updatedAt = now
         outbound[id] = record
         releaseSnapshot(id: id)
@@ -1184,9 +1260,43 @@ final class FleetDispatch: @unchecked Sendable {
         guard sent, let target = record.targetHostID else { return }
         if target == hostID {
             queue.async { [weak self] in self?.control(id, .cancel, from: self?.hostID ?? UUID()) { _ in } }
-        } else if let link = client(target) {
-            Task { _ = try? await link.fleetDispatchControl(id, .cancel) }
+        } else {
+            sendCancel(id)
+            scheduleEvaluation()
         }
+    }
+
+    /// Tells the Mac running a stopped dispatch, until it answers or says it has none.
+    func sendCancel(_ id: UUID) {
+        guard let target = cancelTarget(id) else { return }
+        // A Mac that left the fleet can't be told.
+        guard peers().contains(where: { $0.hostID == target }) else { return cancelSettled(id) }
+        guard !cancelling.contains(id), let link = client(target) else { return }
+        cancelling.insert(id)
+        Task { [weak self] in
+            let settled: Bool
+            do { _ = try await link.fleetDispatchControl(id, .cancel); settled = true }
+            catch RemoteHostClientError.rejected(let code, _) where !Self.transportCodes.contains(code) { settled = true }
+            catch { settled = false }
+            self?.queue.async {
+                guard let self else { return }
+                self.cancelling.remove(id)
+                guard settled, self.cancelTarget(id) != nil else { return }
+                self.cancelSettled(id)
+            }
+        }
+    }
+
+    /// The Mac still to be told that `id` stopped.
+    private func cancelTarget(_ id: UUID) -> UUID? {
+        guard let record = outbound[id] else { return owedCancels[id] }
+        return [.cancelled, .failed].contains(record.state) && record.cancelPending == true ? record.targetHostID : nil
+    }
+
+    private func cancelSettled(_ id: UUID) {
+        outbound[id]?.cancelPending = nil
+        owedCancels[id] = nil
+        save()
     }
 
     /// Controls a dispatch only for the thread that sent it.
@@ -1419,8 +1529,9 @@ final class FleetDispatch: @unchecked Sendable {
             save()
             // A result the Mac still holds for us comes now (it pushes it too).
             if theirs.state == .delivering || theirs.state == .done, let text = theirs.resultText {
-                _ = self.result(id, text: text, facts: theirs.resultBranchFacts, from: record.targetHostID ?? hostID)
+                _ = self.result(id, text: text, facts: theirs.resultBranchFacts, loopReport: theirs.loopReport, from: record.targetHostID ?? hostID)
             }
+            if theirs.state == .preparing { resumeSending(id) }
         case .failure(let error):
             guard case RemoteHostClientError.rejected(let code, _) = error, code == FleetDispatchProtocol.Code.unknownDispatch else { return }
             if record.state == .running {
@@ -1433,6 +1544,17 @@ final class FleetDispatch: @unchecked Sendable {
             outbound[id] = record
             save()
         }
+    }
+}
+
+extension FleetDispatch {
+    /// The target still waits for a snapshot nothing here is sending: the process that was sending it is gone. It goes again under the same
+    /// id from the saved pin, and the target says where it stands; with nothing to make it from, the dispatch ends.
+    private func resumeSending(_ id: UUID) {
+        guard var record = outbound[id], record.state == .preparing, record.kind != .move, record.snapshotBytes != nil,
+              snapshots[id] == nil, !sending.contains(id), !transferring.contains(id) else { return }
+        if pins[id] != nil, wantsSnapshot(record) { return send(id, completion: nil) }
+        endSending(&record, FleetDispatchCode.snapshotFailed, "interrupted while sending")
     }
 }
 

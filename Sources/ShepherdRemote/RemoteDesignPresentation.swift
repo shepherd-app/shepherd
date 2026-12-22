@@ -19,8 +19,7 @@ public struct HostDesignRef: Hashable, Codable, Sendable {
 }
 
 /// A design's tile on the Designs screen (MobileDesigns): its first board for the thumbnail, its
-/// name, and "acme-web · 4 boards · 2m" (its system), or "Drawing · 2 boards" while its agent
-/// works.
+/// name, and "4 boards · 2m", or "Drawing · 2 boards" while its agent works.
 public struct RemoteDesignTile: Identifiable, Equatable, Sendable {
     public var ref: HostDesignRef
     public var name: String
@@ -100,9 +99,9 @@ public struct RemoteDesignsModel: Equatable, Sendable {
             for summary in listing.designs where !summary.design.buildsSystem && !held.designs.contains(summary.id) {
                 let design = designs[summary.id] ?? summary.design
                 let working = design.agentID.flatMap { agents[$0] }?.status == .working
-                // A design belongs to no project: its line names its system, by its title.
+                // A design belongs to no project: it names its system, by its title.
                 let system = design.systemNamespace.map { namespace in titles[namespace] ?? namespace }
-                let detail = RemoteDesignPresentation.tileDetail(system: system, boards: summary.boardCount, drawing: working,
+                let detail = RemoteDesignPresentation.tileDetail(boards: summary.boardCount, drawing: working,
                                                                  edited: design.lastActiveAt, now: now)
                 tiles.append((RemoteDesignTile(ref: HostDesignRef(host: host.id, design: design.id), name: design.name,
                                                detail: detail, system: system, boards: summary.boardCount,
@@ -123,12 +122,47 @@ public struct RemoteDesignsModel: Equatable, Sendable {
     }
 }
 
+/// What a board on screen was drawn from, to tell what a change on the host asks of it.
+public struct RemoteDrawnBoard: Equatable, Sendable {
+    public enum Update: Equatable, Sendable {
+        case keep
+        /// Its source or Tweak values changed: swap them in place.
+        case reload
+        /// A change a page takes only as it loads: load the board again.
+        case reopen
+    }
+
+    public var sha: String?
+    public var size: CGSize
+    /// Its Tweak values, from canvas.json.
+    public var tweaks: [String: JSONValue]
+    /// The files it draws from outside its own (`BoardDependencies`' digest).
+    public var dependencies: String?
+
+    public init?(_ path: DesignPath, in snapshot: DesignSnapshot?, dependencies: [DesignPath: String]?) {
+        guard let snapshot, let board = snapshot.index.boards[path] else { return nil }
+        sha = snapshot.boards[path]
+        size = CGSize(width: board.w, height: board.h)
+        tweaks = snapshot.index.tweaks(for: path)
+        self.dependencies = dependencies?[path]
+    }
+
+    public func update(to next: RemoteDrawnBoard, booted: Bool, failed: Bool) -> Update {
+        // Digests that weren't read say nothing about a change.
+        let restyled = dependencies != nil && next.dependencies != nil && dependencies != next.dependencies
+        if failed || size != next.size || restyled { return .reopen }
+        if sha == next.sha, tweaks == next.tweaks { return .keep }
+        return booted ? .reload : .reopen
+    }
+}
+
 /// The words and measures the phone's design screens use.
 public enum RemoteDesignPresentation {
-    /// A tile's line: "acme-web · 4 boards · 2m"; "Drawing · 2 boards" while its agent works.
-    public static func tileDetail(system: String?, boards: Int, drawing: Bool, edited: Double, now: Date) -> String {
+    /// A tile's line: "4 boards · 2m"; "Drawing · 2 boards" while its agent works. The system is
+    /// left to VoiceOver: ahead of the count it cut the line on a narrow tile (MobileDesigns).
+    public static func tileDetail(boards: Int, drawing: Bool, edited: Double, now: Date) -> String {
         if drawing { return "Drawing · " + boardsText(boards) }
-        return [system, boardsText(boards), age(edited, now: now)].compactMap { $0 }.joined(separator: " · ")
+        return boardsText(boards) + " · " + age(edited, now: now)
     }
 
     /// "1 board", "4 boards".

@@ -245,7 +245,7 @@ public struct AutomationTriggerDetail: Equatable, Sendable {
         let day: (Double?) -> String? = { seconds in
             seconds.map { AutomationsModel.dayTime(Date(timeIntervalSince1970: $0), now: now, timeZone: timeZone, locale: locale) }
         }
-        let limits = settings.limits ?? .default
+        let limits = settings.limits?.applied(to: .default) ?? .default
         var github = false
         if case .github = trigger { github = true }
         let gate = settings.authorGate ?? .collaborators

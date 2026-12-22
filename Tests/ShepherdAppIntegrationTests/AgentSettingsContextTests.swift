@@ -103,11 +103,11 @@ struct AgentSettingsContextTests {
         let window = page(settings)
         defer { window.close() }
 
-        // Compact at is a menu: Default, then each share.
+        // Compact at is a menu: Default, then each share. macOS 27.2's menu button answers no label, so the group around it says the name.
         window.layout()
-        let menu = try #require(AccessibilityNode.all(under: window.host).first {
-            $0.role == ControlRole.menuButton && ($0.title ?? $0.label ?? "").contains("Compact at")
-        }, "Compact at is a menu: \(window.controls())")
+        let menu = try #require(ControlPress.controls(in: "Compact at", under: window.host).first {
+            $0.role == ControlRole.menuButton
+        }?.node, "Compact at is a menu: \(window.controls())")
         #expect(menu.value == (start.map { "\($0)%" } ?? "Default"), "it shows the current share")
         let offered = try await NativeMenuChoice.choose(title, from: menu)
         #expect(offered == ["Default", "60%", "70%", "80%", "90%"], "pi's default, then each share")

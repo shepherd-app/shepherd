@@ -87,6 +87,7 @@ final class MobileNavigator {
     @ObservationIgnored private(set) var recentPadThreads: [AgentRef] = []
     var padSelection: AgentRef? {
         didSet {
+            if padSelection != oldValue { bookReturn = nil }
             guard let padSelection, padSelection != oldValue else { return }
             // A thread takes the detail from an Orchestrator's conversation; going back to it is its sidebar row.
             padOrchestratorHost = nil
@@ -98,16 +99,33 @@ final class MobileNavigator {
     /// `MobileOrchestrators`). Cleared when a thread is chosen.
     var padOrchestratorHost: UUID?
     /// Screens pushed over the detail's root.
-    var padPath: [MobileRoute] = []
+    var padPath: [MobileRoute] = [] {
+        didSet {
+            // Back from the Changes an arrangement pushed leaves the review queue, as hiding the pane on them does.
+            guard let queuedReview, isArranged(queuedReview) else { return }
+            let changes = { (route: MobileRoute) in route.sidePaneTab == .changes }
+            if oldValue.contains(where: changes), !padPath.contains(where: changes) { self.queuedReview = nil }
+        }
+    }
     /// Whether the sidebar card shows. `.all` from the start (`.automatic` reads as `.detailOnly`, which drew the first frames with
     /// the sidebar away and then slid it in); `PadShell` corrects it as soon as it knows the window's shape, without animating.
-    var padColumns: NavigationSplitViewVisibility = .all
+    var padColumns: NavigationSplitViewVisibility = .all {
+        didSet { if padColumns != oldValue { foldShowedSidebar = false } }
+    }
+    /// The book pose brought back a sidebar that was hidden (`padFoldChanged`): laid flat it hides again, unless the sidebar has
+    /// been shown or hidden since. Every change of `padColumns` but the layout's own (`layOutPadColumns`) clears it, and so does a
+    /// change of layout (`adopt`): shutting the phone passes half open and takes `PadShell` away before it sees the display flat.
+    @ObservationIgnored private var foldShowedSidebar = false
     /// Portrait: the sidebar slides over the thread, so choosing a row hides it again; with no
     /// thread chosen it stays out.
     var padSidebarOverlays = false
     /// iPhone Duo half open (`PadShell`): Issues & PRs then splits the window at the fold, its
     /// list on one side and the item on the other, with the sidebar out (DuoBookPR).
     var padFolded = false
+    /// iPhone Duo folded into the laptop pose (`PadShell`): the thread on screen is arranged.
+    @ObservationIgnored private(set) var padLaptop = false
+    /// What the arrangement held above the fold when the book pose ended it, for the turn back (`poseLaptop`).
+    @ObservationIgnored private var bookReturn: (thread: AgentRef, terminal: Bool, screens: [MobileRoute], paneOnTerminal: Bool)?
     /// Issues & PRs shows a pull request beside its diff (iPadPRChanges): the sidebar steps aside.
     var padForgeDiff = false
     /// The side pane beside the thread on regular width, and the laptop arrangement.
@@ -117,15 +135,62 @@ final class MobileNavigator {
     /// reports it a moment after the first frame.
     var hingeClosed: Bool? = HingeMemory.last
     /// The thread whose composer has the focus in this window (`ThreadComposer`).
-    @ObservationIgnored var focusedComposer: AgentRef?
-    /// The composer to focus again as it mounts: the split view's change of style (a turn
-    /// between portrait and landscape) builds its columns anew, and the keyboard would go down
-    /// mid-draft (`PadShell`).
-    @ObservationIgnored var refocusComposer: AgentRef?
+    @ObservationIgnored private(set) var focusedComposer: AgentRef?
+    /// The composer to focus again as it mounts: a change of shell or the laptop arrangement builds
+    /// the thread's views anew, and the keyboard would go down mid-draft.
+    @ObservationIgnored private(set) var refocusComposer: AgentRef?
+    @ObservationIgnored private var focusedField: UUID?
+    @ObservationIgnored private var focusMark = 0
+    @ObservationIgnored private var refocusExpiry: Task<Void, Never>?
+
+    /// How long a field that lost the keyboard still counts as focused: a rebuild ends its editing
+    /// around the same update as the change that causes it, in either order.
+    static let focusReleaseDelay: Duration = .milliseconds(500)
+    /// How long a rebuild has to mount the composer again before the focus is given up.
+    static let refocusWindow: Duration = .seconds(2)
+
+    func composerFocused(_ thread: AgentRef, field: UUID) {
+        focusedComposer = thread
+        focusedField = field
+        focusMark += 1
+    }
+
+    /// The field lost the keyboard or left the screen.
+    func composerBlurred(field: UUID) {
+        guard focusedField == field else { return }
+        let mark = focusMark
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.focusReleaseDelay)
+            guard let self, focusMark == mark else { return }
+            focusedComposer = nil
+            focusedField = nil
+        }
+    }
+
+    /// Called before the thread's views are rebuilt: only a focused composer of the thread still
+    /// selected takes the keyboard again, so it is never raised uninvited.
+    func keepComposerFocus() {
+        guard let focusedComposer, focusedComposer == selectedThread else { return }
+        refocusComposer = focusedComposer
+        refocusExpiry?.cancel()
+        refocusExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.refocusWindow)
+            guard !Task.isCancelled else { return }
+            self?.refocusComposer = nil
+        }
+    }
+
+    /// Whether `thread`'s composer, mounting now, takes the keyboard again. Once.
+    func takeRefocus(_ thread: AgentRef) -> Bool {
+        guard refocusComposer == thread else { return false }
+        refocusComposer = nil
+        return true
+    }
 
     /// Window-local presentation. Operation/data stores remain shared across windows.
     let settingsSelection = SettingsSelection()
     let composerPresentation = ComposerPresentations()
+    let reviewPresentation = ReviewPresentations()
     var commitPopover: AgentRef?
     /// Review advancement is local to the window that opened the queue.
     @ObservationIgnored var queuedReview: AgentRef?
@@ -133,6 +198,12 @@ final class MobileNavigator {
     init() {
         sidePane.leftChanges = { [weak self] in self?.queuedReview = nil }
         sidePane.openChanged = { [weak self] in self?.syncPadColumns() }
+        // What the arrangement pushed over its thread is the pane's tab once it ends.
+        sidePane.arrangementEnded = { [weak self] in
+            guard let self, layout == .pad, !padFolded else { return }
+            takePaneScreens()
+        }
+        sidePane.arrangementWillChange = { [weak self] in self?.keepComposerFocus() }
         sidePane.closedSideChat = { [weak self] in
             guard let self, let thread = selectedThread else { return }
             closedSideChat?(thread)
@@ -142,8 +213,18 @@ final class MobileNavigator {
     /// A thread's side chat was closed in this window (its sheet dismissed, the pane hidden on it): it ends (`SideChats.end`).
     @ObservationIgnored var closedSideChat: ((AgentRef) -> Void)?
 
-    /// The window's size as `PadShell` last measured it, for `padOverlays`.
-    @ObservationIgnored var padWindow: CGSize = .zero
+    /// The window's size as `PadShell` last measured it, for `padOverlays` and `paneColumn`.
+    var padWindow: CGSize = .zero {
+        didSet {
+            let tall = PadSplitLayout.sidebarOverlays(window: padWindow)
+            if padWindowTall != tall { padWindowTall = tall }
+        }
+    }
+    /// The window is taller than wide (`WindowsAvailable`). Not `padSidebarOverlays`, which an open side pane also raises.
+    private(set) var padWindowTall = false
+
+    /// No Mac is saved, as `PadShell` last saw it, for `desiredPadColumns`.
+    @ObservationIgnored var padHasNoHosts = false
 
     /// Whether the sidebar slides over the thread instead of sitting beside it: a window taller than wide, or an open side pane
     /// that leaves the thread too little beside a docked sidebar (iPhone Duo's inner display).
@@ -157,18 +238,28 @@ final class MobileNavigator {
         return PadSplitLayout.sidebarOverlays(window: window) || crowded || needsWorkSpace
     }
 
+    /// The width the thread and its open side pane are laid out for, in a detail column `measured` wide now. The pane opening sends a
+    /// docked sidebar away in the same change, but the thread inside the navigation stack is drawn once more in the old, narrower
+    /// column first: by that width the pane would cover the thread for a moment, and the composer give up the keyboard. With no
+    /// sidebar beside it (`PadShell`) the detail has the whole window.
+    func paneColumn(measured: CGFloat) -> CGFloat {
+        guard padColumns == .detailOnly || padOverlays(window: padWindow) else { return measured }
+        return max(measured, padWindow.width)
+    }
+
     /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no thread chosen the sidebar stays
-    /// out (the overview alone offers no way to one); else both. A design takes the whole window either way (iPadDesign; DesignPad/).
-    func desiredPadColumns(overlays: Bool) -> NavigationSplitViewVisibility {
+    /// out (the overview alone offers no way to one); else both. With no Mac yet there is nothing to pick, so an overlaying sidebar
+    /// leaves Add a Mac whole. A design takes the whole window either way (iPadDesign; DesignPad/).
+    func desiredPadColumns(overlays: Bool, noHosts: Bool? = nil) -> NavigationSplitViewVisibility {
         if padShowsDesign || padShowsForgeWide || padShowsFullReview { return .detailOnly }
-        return overlays && (padSelection != nil || padOrchestratorHost != nil || !padPath.isEmpty) ? .detailOnly : .all
+        return overlays && (noHosts ?? padHasNoHosts || padSelection != nil || padOrchestratorHost != nil || !padPath.isEmpty) ? .detailOnly : .all
     }
 
     /// The thread's Changes are full screen (iPadReviewSplit, from the pane's Full screen): they take the window, the sidebar out until
     /// "‹ Thread" (`PadChangesFull`) brings the thread, and the sidebar with it, back.
     var padShowsFullReview: Bool {
         guard layout == .pad, sidePane.isOpen, sidePane.tab == .changes, sidePane.arranged == nil, let ref = selectedThread else { return false }
-        return ReviewStores.shared.store(for: ref).padLayout == .full
+        return reviewPresentation.state(for: ref).padLayout == .full
     }
 
     /// The detail's first pushed screen beside the sidebar has no Back (`PadShell`), and the screens that draw their own column bar
@@ -184,8 +275,29 @@ final class MobileNavigator {
         guard layout == .pad, padWindow != .zero else { return }
         let overlays = padOverlays(window: padWindow)
         if padSidebarOverlays != overlays { padSidebarOverlays = overlays }
-        let columns = desiredPadColumns(overlays: overlays)
-        if padColumns != columns { padColumns = columns }
+        layOutPadColumns(desiredPadColumns(overlays: overlays))
+    }
+
+    /// The columns the layout settles on by itself, which is not the person touching the sidebar.
+    func layOutPadColumns(_ columns: NavigationSplitViewVisibility) {
+        guard padColumns != columns else { return }
+        let showedByFold = foldShowedSidebar
+        padColumns = columns
+        foldShowedSidebar = showedByFold
+    }
+
+    /// Half folded like a book, the list is on one half and the thread on the other (DuoBook): a hidden sidebar comes back, or the
+    /// thread's column would run across the hinge. Only with a thread and no pane: pushed screens split at the fold without it
+    /// (`PadListDetail`), and the pane takes the other half itself.
+    func padFoldChanged(_ folded: Bool) {
+        if folded {
+            guard padPath.isEmpty, !sidePane.isOpen, sidePane.arranged == nil, padColumns == .detailOnly else { return }
+            syncPadColumns()
+            foldShowedSidebar = padColumns == .all
+        } else if foldShowedSidebar {
+            foldShowedSidebar = false
+            if padPath.isEmpty, padSelection != nil || padOrchestratorHost != nil { padColumns = .detailOnly }
+        }
     }
 
     /// A route shown modally over everything.
@@ -218,8 +330,16 @@ final class MobileNavigator {
     func open(_ route: MobileRoute) {
         if let queuedReview, route.thread != queuedReview { self.queuedReview = nil }
         MobileDiagnostics.record(.open, route: route)
-        // A side chat is a sheet over the thread where no pane sits beside it (a phone, a half-open Duo).
-        if case .sidePane(.sideChat) = route, layout == .phone || padFolded {
+        // The laptop pose arranges whatever thread is opened, so another thread's tool opens over its arrangement, not in a
+        // pane the arrangement then hides. The thread already selected stays as it is: after Back, its pane is on screen.
+        if layout == .pad, padLaptop, route.sidePaneTab != nil, let thread = route.thread, thread != padSelection {
+            padSelection = thread
+            if !padPath.isEmpty { padPath = [] }
+            sidePane.arranged = thread
+            if padSidebarOverlays { padColumns = .detailOnly }
+        }
+        // A side chat is a sheet over the thread where no pane sits beside it (a phone, a half-open or laptop-posed Duo).
+        if case .sidePane(.sideChat(let thread)) = route, layout == .phone || padFolded || isArranged(thread) {
             present(route)
             return
         }
@@ -234,9 +354,11 @@ final class MobileNavigator {
             }
         case .pad:
             // A thread's Changes, Terminal, Subagents, Files or Browser opens as the pane's tab
-            // beside the thread, never as a screen over it; half open (iPhone Duo) it is pushed over
-            // the thread, the sidebar kept on the fold's left (DuoBookChanges).
-            if !padFolded, let tab = route.sidePaneTab, let thread = route.thread {
+            // beside the thread, never as a screen over it; half open (iPhone Duo) with the pane
+            // closed it is pushed over the thread, the sidebar kept on the fold's left (DuoBookChanges).
+            if let tab = route.sidePaneTab, let thread = route.thread, isArranged(thread) {
+                openArranged(route, tab: tab)
+            } else if let tab = route.sidePaneTab, let thread = route.thread, !padFolded || isPaneOpen(beside: thread) {
                 // Beside the thread on screen: the selection, or one pushed over the stack.
                 if padPath.last != .thread(thread) {
                     if padSelection != thread { padSelection = thread }
@@ -259,6 +381,26 @@ final class MobileNavigator {
                 padPath.append(route)
                 if padSidebarOverlays { padColumns = .detailOnly }
             }
+        }
+    }
+
+    /// Whether the laptop arrangement of `thread` is what the window draws (`PadShell`): it has no side pane.
+    func isArranged(_ thread: AgentRef) -> Bool {
+        sidePane.arranged == thread && padSelection == thread
+    }
+
+    /// Whether the open side pane is on screen beside `thread`: a screen pushed then would cover both, across the fold.
+    private func isPaneOpen(beside thread: AgentRef) -> Bool {
+        sidePane.isOpen && (padPath.last == .thread(thread) || (padPath.isEmpty && padSelection == thread))
+    }
+
+    /// The arrangement holds the terminal itself; the other tools open over it, with Back.
+    private func openArranged(_ route: MobileRoute, tab: PadSidePaneTab) {
+        if tab == .terminal {
+            sidePane.arrangedTerminal = true
+            if !padPath.isEmpty { padPath = [] }
+        } else if padPath.last != route {
+            padPath.append(route)
         }
     }
 
@@ -316,6 +458,7 @@ final class MobileNavigator {
     func forget(host: UUID) {
         recentPadThreads.removeAll { $0.host == host }
         composerPresentation.forget(host: host)
+        reviewPresentation.forget(host: host)
         if commitPopover?.host == host { commitPopover = nil }
         if queuedReview?.host == host { queuedReview = nil }
         for tab in Tab.allCases {
@@ -346,9 +489,70 @@ final class MobileNavigator {
         sidePane.show(tab)
     }
 
+    /// Folded into the laptop pose or out of it (`PadShell`).
+    func poseLaptop(_ laptop: Bool) {
+        guard laptop != padLaptop else { return }
+        padLaptop = laptop
+        guard laptop else { return }
+        if let left = bookReturn, left.thread == padSelection {
+            bookReturn = nil
+            // A Terminal opened in the book pose goes above the fold, whatever was there before.
+            let opened = paneShowsTerminal && !left.paneOnTerminal
+            returnFromBook(terminal: left.terminal || opened, screens: left.screens)
+            return
+        }
+        // The fold carries the pane's tab above the composer: its terminal, else the transcript. A thread still arranged
+        // keeps what its capsule chose, as does the next thread opened in the pose.
+        if sidePane.arranged == nil || sidePane.arranged != padSelection {
+            sidePane.arrangedTerminal = paneShowsTerminal
+        }
+        arrangeLaptop()
+    }
+
+    private var paneShowsTerminal: Bool { sidePane.isOpen && sidePane.tab == .terminal }
+
+    /// Held like a book, the split view is back (DuoBook), so the arrangement ends.
+    func endArrangementForBook() {
+        guard let arranged = sidePane.arranged else { return }
+        // Read before the end, which moves the pushed screens into the pane.
+        let (terminal, screens) = (sidePane.arrangedTerminal, padPath)
+        sidePane.arranged = nil
+        if arranged == padSelection { bookReturn = (arranged, terminal, screens, paneShowsTerminal) }
+    }
+
+    /// The display is no longer half open: the next fold reads the pane afresh.
+    func forgetBookReturn() {
+        bookReturn = nil
+    }
+
+    /// Turned back from the book pose: what was above the fold is again. The tool that was open over the thread comes back
+    /// if the book pose still showed it, pushed or as the pane's tab. The pane stays as it is: closing it would leave Changes.
+    private func returnFromBook(terminal: Bool, screens: [MobileRoute]) {
+        sidePane.arrangedTerminal = terminal
+        // A Terminal pushed over the thread in the book pose is the arrangement's own, as in `openArranged`.
+        if padPath.last?.sidePaneTab == .terminal {
+            sidePane.arrangedTerminal = true
+            padPath = []
+            arrangeLaptop()
+        } else if let tool = screens.last?.sidePaneTab, padPath == screens || (padPath.isEmpty && sidePane.isOpen && sidePane.tab == tool) {
+            sidePane.arranged = padSelection
+            padPath = screens
+        } else {
+            arrangeLaptop()
+        }
+    }
+
+    /// The laptop pose arranges the selected thread (DuoLaptop) unless a screen is pushed over it.
+    func arrangeLaptop() {
+        guard padLaptop, let padSelection, padPath.isEmpty else { return }
+        sidePane.arranged = padSelection
+    }
+
     /// Unfolded (or restored wide) with the selected thread's Changes, Terminal, Subagents, Files
     /// or Browser pushed over it: those screens become the open pane's tab (DuoClosedThreadMenu).
     func takePaneScreens() {
+        // Arranged, no pane is drawn: what is pushed over the thread stays.
+        if let arranged = sidePane.arranged, arranged == padSelection { return }
         guard let pane = NavigationCarry.takePaneScreens(selection: padSelection, path: padPath) else { return }
         padPath = pane.path
         showInPane(pane.route, tab: pane.tab)
@@ -357,6 +561,9 @@ final class MobileNavigator {
     /// Carry the active stack across size classes, not an old selection from the other layout.
     func adopt(_ layout: Layout) {
         guard layout != self.layout else { return }
+        foldShowedSidebar = false
+        bookReturn = nil
+        keepComposerFocus()
         switch layout {
         case .pad:
             let carry = NavigationCarry.widen(tab: tab, path: currentPhonePath)
@@ -366,6 +573,7 @@ final class MobileNavigator {
             takePaneScreens()
             self.layout = layout
         case .phone:
+            padLaptop = false
             let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route)
             tab = carry.tab
             self[path: carry.tab] = carry.path

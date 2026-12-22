@@ -419,8 +419,11 @@ public struct SHRunBars: View, Equatable {
                     .foregroundStyle(sh.textTertiary)
                     .accessibilityHidden(true)
             }
-            HStack(alignment: .bottom, spacing: SHAutomationMetrics.barSpacing) {
+            // The bars take their width first and the room left goes between them, so the first and
+            // the last stand over their dates.
+            HStack(alignment: .bottom, spacing: 0) {
                 ForEach(bars) { bar in
+                    if bar.id != bars.first?.id { Spacer(minLength: SHAutomationMetrics.barSpacing) }
                     UnevenRoundedRectangle(topLeadingRadius: SHAutomationMetrics.barRadius,
                                            topTrailingRadius: SHAutomationMetrics.barRadius)
                         .fill(bar.state.color)
@@ -428,6 +431,7 @@ public struct SHRunBars: View, Equatable {
                         .frame(height: max(SH.Space.xxs, SHAutomationMetrics.chartHeight * min(1, max(0, bar.height))))
                         .accessibilityElement()
                         .accessibilityLabel(bar.label)
+                        .layoutPriority(1)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: SHAutomationMetrics.chartHeight, maxHeight: SHAutomationMetrics.chartHeight,

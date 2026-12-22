@@ -249,7 +249,7 @@ private struct ForgeCommentBox: View {
     /// A comment's words with their inline Markdown (`code`, **bold**, links) as written.
     private func paragraph(_ text: String) -> some View {
         let words = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-        return Text(words)
+        return Text(SHLinkSchemes.filtered(words))
             .shText(.ui)
             .foregroundStyle(Color.sh.textPrimary)
             .textSelection(.enabled)

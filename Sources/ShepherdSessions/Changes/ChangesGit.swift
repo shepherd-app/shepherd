@@ -17,6 +17,13 @@ struct ChangesGit {
 
     static let executable = "/usr/bin/git"
 
+    /// For the `add` and `restore` of an Undo, Redo or Revert, which run the repository's filters over every file they take.
+    static let filterTimeout: TimeInterval = 120
+
+    /// Commands that can run the repository's filters. `write-tree` does when it writes the index back: git
+    /// rereads a file modified in the same second as the index, or later.
+    private static let filterCommands: Set<String> = ["add", "restore", "write-tree"]
+
     #if DEBUG
     /// Tests: how many times git ran, by directory (each test's repository is its own).
     static let runs = ChangesLocked<[String: Int]>([:])
@@ -49,6 +56,8 @@ struct ChangesGit {
         }
         if let index { environment["GIT_INDEX_FILE"] = index }
         if literalPaths { environment["GIT_LITERAL_PATHSPECS"] = "1" }
+        // A repository's filters (Git LFS) are on the person's PATH, which the background host lacks.
+        if let command = arguments.first, filterCommands.contains(command), let path = LoginShell.path { environment["PATH"] = path }
         do {
             let result = try BoundedCommand.run([executable] + configuration + arguments,
                                                 directory: URL(fileURLWithPath: directory), environment: environment,

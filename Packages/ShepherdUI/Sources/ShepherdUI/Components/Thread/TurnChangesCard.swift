@@ -162,11 +162,26 @@ public struct SHTurnChangesCard: View, Equatable {
         let stacked = typeSize.isAccessibilitySize
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: SH.Space.xxs)) : AnyLayout(HStackLayout(spacing: SH.Space.m))
         let content = layout {
-            Text("\(Text(file.directory).foregroundStyle(sh.textTertiary))\(Text(file.name).foregroundStyle(sh.textPrimary))")
-                .font(.shSans(14))
-                .lineLimit(stacked ? 2 : 1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if stacked {
+                    Text("\(Text(file.directory).foregroundStyle(sh.textTertiary))\(Text(file.name).foregroundStyle(sh.textPrimary))")
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                } else {
+                    // The folder gives way first: the name is what tells files apart.
+                    HStack(spacing: 0) {
+                        Text(file.directory).foregroundStyle(sh.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        Text(file.name).foregroundStyle(sh.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .layoutPriority(1)
+                    }
+                }
+            }
+            .font(.shSans(14))
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: SH.Space.m) {
                 if file.isNew { Text("new").font(.sh(.caption)).foregroundStyle(sh.textTertiary) }
                 SHDiffStat(added: file.added, removed: file.removed, font: .sh(.caption))

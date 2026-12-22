@@ -38,9 +38,9 @@ struct PadDesignsScreen: View {
                                 let drawing = row.agentID.flatMap { hosts.host(row.ref.host)?.agent($0) }?.status == .working
                                 SHDesignTile(name: row.name,
                                              detail: drawing ? "Drawing · \(row.boards)"
-                                                 : [row.system, row.boards, RemoteDesignPresentation.age(row.lastActive, now: now)]
-                                                     .compactMap { $0 }.joined(separator: " · "),
+                                                 : "\(row.boards) · \(RemoteDesignPresentation.age(row.lastActive, now: now))",
                                              host: tagsHosts ? row.hostName : nil,
+                                             spoken: row.system,
                                              action: { PadDesignHooks.open(row.ref, navigator: navigator) }) {
                                     PadDesignThumbnail(image: thumbnails.image(row.ref), version: thumbnails.versions[row.ref] ?? 0)
                                 }

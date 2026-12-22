@@ -535,8 +535,32 @@ extension FleetDispatch {
         pushPending()
     }
 
+    /// A turn can end while nothing is listening (a build that takes over reads its agents' output before the fleet starts), and the process
+    /// can be replaced while a result is being read: what a running dispatch's thread has already done is taken up once the records are in,
+    /// and again for a thread (`only`) that serves after that, since its last message can't be read before.
+    func takeUpEndedRuns(of only: AgentID? = nil) {
+        guard !stopped else { return }
+        for (id, found) in inbound where found.record.state == .running && found.record.kind != .move && found.record.movedOn == nil
+            && (only == nil || found.record.remoteAgentID == only) {
+            guard let agent = found.record.remoteAgentID, liveMove(of: agent) == nil, let facts = host.threadFacts(agent) else { continue }
+            var entry = found
+            // Only a result or a move that was cut off leaves a running dispatch expecting nothing.
+            entry.expectsResult = true
+            if let completed = facts.completedAt, completed > entry.acceptedAt { entry.startedWorking = true }
+            inbound[id] = entry
+            if let problem = facts.stopProblem {
+                failStoppedRun(id, entry, problem: problem)
+            } else if facts.status == .done, entry.startedWorking, facts.served {
+                finishRun(id, entry, facts: facts)
+            }
+        }
+    }
+
     /// The thread settled: read its last message and its branch, keep them on the record, and push them.
     private func finishRun(_ id: UUID, _ found: Inbound, facts: FleetThreadFacts?) {
+        // A loop step waiting on its helpers may still report: `endHelperHold` comes back to it. One that has reported is over,
+        // whatever its helpers do.
+        if found.record.kind == .loopStep, facts?.waitingOnHelpers == true, found.record.loopReport?.answersStep != true { return }
         if let failure = facts?.failure { return failRun(id, found, message: failure.message) }
         var entry = found
         entry.expectsResult = false

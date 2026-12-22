@@ -35,7 +35,7 @@ public enum SHTouchComposerMetrics {
     /// The command name's column on a wide composer (iPad); a phone stacks name over description.
     public static let commandNameWidth: CGFloat = 190
     public static let commandNameSize: CGFloat = 14
-    public static let commandRuleInset: CGFloat = 44
+    public static let commandRuleInset: CGFloat = SH.Space.xl
     /// The menu's header (iPadPortrait's `.gt-qh`).
     public static let commandHeaderHeight: CGFloat = 42
 }

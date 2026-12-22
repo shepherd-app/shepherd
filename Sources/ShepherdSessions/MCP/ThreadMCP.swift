@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import ShepherdProtocol
@@ -52,7 +53,9 @@ import ShepherdProtocol
             switch arguments.first {
             case "list":
                 guard arguments == ["list", "--json"] || arguments == ["list"] else { return 2 }
-                let report = try await NativeMCP.list(home: home, environment: environment, timeout: 120)
+                // A thread already runs under the login shell.
+                let report = try await NativeMCP.list(home: home, environment: environment, timeout: 120,
+                                                      inherited: ProcessInfo.processInfo.environment)
                 let listing = try JSONDecoder().decode(JSONValue.self, from: Data(report.utf8))
                 let servers = listing["servers"]?.arrayValue ?? []
                 if arguments.count == 2 { print(report) }
@@ -129,9 +132,14 @@ import ShepherdProtocol
         var instructions: String?
         var provider: String?
         var discovery: Task<Void, Never>?
+        /// Set once `discover` gives up, with the sign-ins as they were then.
+        var gaveUp = false
+        var signIns: Data?
+        var signInRestarts = 0
         var failure: String?
         var tools: [JSONValue] = []
         var connected = false
+        var connectedSince: ContinuousClock.Instant?
         var namespace: String { "mcp__" + KestrelMCP.namespace(name) }
 
         init(_ candidate: KestrelMCP.Candidate, config: Data) {
@@ -152,6 +160,11 @@ import ShepherdProtocol
             description = candidate.entry["description"] as? String
         }
 
+        var usesSignIn: Bool {
+            guard provider == nil, case .http(_, _, _?)? = server?.endpoint else { return false }
+            return true
+        }
+
         var row: JSONValue {
             var group: [String: JSONValue] = ["name": .string(namespace), "aliases": .array([.string(name)])]
             if let instructions { group["instructions"] = .string(instructions) }
@@ -167,7 +180,10 @@ import ShepherdProtocol
                 row["direct"] = .bool(exposure == "direct" || overrides.values.contains("direct"))
             }
             if exposure != "direct" && exposure != "hidden" || tools.contains(where: { $0["exposure"] == .string("deferred") }) {
-                let route = exposure == "deferred" || tools.contains { $0["exposure"] == .string("deferred") } ? "tool_search" : exposure
+                // A deferred server whose tools all fell back to codemode has nothing for tool_search.
+                let searched = tools.contains { $0["exposure"] == .string("deferred") }
+                let scripted = tools.contains { $0["exposure"] == .string("codemode") }
+                let route = searched ? "tool_search" : exposure != "deferred" ? exposure : scripted ? "codemode" : "tool_search"
                 row["prompt"] = .string("- \(namespace) (\(route))")
             }
             return .object(row)
@@ -209,6 +225,7 @@ import ShepherdProtocol
     private func refresh() {
         var old = sessions
         sessions = [:]
+        let signIns = signInContents()
         let candidates = KestrelMCP.candidates(environment: environment, piHome: home.directory, cwd: cwd, userHome: home.userHome,
                                                registrations: registrations, projectTrusted: projectTrusted)
         for var candidate in candidates {
@@ -220,8 +237,11 @@ import ShepherdProtocol
             let name = candidate.name
             guard MCPPiConfig.isPiName(name), candidate.entry["enabled"] as? Bool != false, candidate.entry["disabled"] as? Bool != true,
                   let key = try? JSONSerialization.data(withJSONObject: [String(describing: candidate.source), candidate.entry], options: .sortedKeys) else { continue }
-            if let prior = old[name], prior.config == key, prior.failure == nil {
+            // Any file beside the watched ones lands here, so an unchanged server keeps its retry count. One
+            // that gave up starts again only for a changed sign-in.
+            if let prior = old[name], prior.config == key {
                 sessions[name] = old.removeValue(forKey: name)
+                if prior.gaveUp && prior.usesSignIn && prior.signIns != signIns { restart(prior) }
                 continue
             }
             let session = Session(candidate, config: key)
@@ -244,51 +264,102 @@ import ShepherdProtocol
         publish()
     }
 
-    private func discover(_ session: Session) async {
-        do {
-            try Task.checkCancellation()
-            guard let server = session.server else { throw NativeMCP.needsSignIn }
-            let connection: any ThreadMCPConnection
-            switch server.endpoint {
-            case .stdio(let command, let folder, let environment):
-                connection = ThreadMCPStdio(command: command, folder: folder, environment: environment, timeout: server.timeout)
-            case .http(let url, let headers, let signIn):
-                var providerToken: (@Sendable () async throws -> String)?
-                if let provider = session.provider { providerToken = { try await self.token(provider) } }
-                connection = ThreadMCPHTTP(url: url, headers: headers, signIn: providerToken == nil ? signIn : nil,
-                                           home: home, timeout: server.timeout, providerToken: providerToken)
-            }
-            session.connection = connection
-            let catalogs = AsyncStream<ThreadMCPCatalog>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let updates = Task {
-                for await catalog in catalogs.stream { self.catalog(catalog, session: session) }
-            }
-            defer { catalogs.continuation.finish(); updates.cancel(); connection.close() }
-            try await connection.run { catalogs.continuation.yield($0) }
-            throw LoopMCP.Failure("The MCP server stopped.")
-        } catch {
-            guard sessions[session.name] === session else { return }
-            session.failure = Self.reason(error)
-            session.connection = nil
-            session.hasResources = false
-            session.tools = []
-            publish()
+    private func signInContents() -> Data? { try? Data(contentsOf: home.directory.appendingPathComponent("mcp-auth.json")) }
+
+    private func restart(_ session: Session) {
+        session.gaveUp = false
+        let wait = Self.signInRestartDelay(session.signInRestarts)
+        session.signInRestarts += 1
+        session.discovery = Task { [weak self] in
+            do { try await Task.sleep(for: wait) } catch { return }
+            await self?.discover(session)
         }
     }
 
+    /// Another thread's token renewal changes the sign-in file too, so a server that refuses every
+    /// token would otherwise be restarted as fast as threads renew for it.
+    nonisolated static func signInRestartDelay(_ restarts: Int) -> Duration {
+        .seconds([0, 1, 5, 30, 60][min(restarts, 4)])
+    }
+
+    /// Connects, and connects again after a failure for as long as the thread has this session. Only the
+    /// connection is retried: a tool call is never sent twice.
+    private func discover(_ session: Session) async {
+        var failures = 0
+        while !Task.isCancelled && sessions[session.name] === session {
+            var local = false
+            do {
+                try Task.checkCancellation()
+                guard let server = session.server else { throw NativeMCP.needsSignIn }
+                let connection: any ThreadMCPConnection
+                switch server.endpoint {
+                case .stdio(let command, let folder, let environment):
+                    local = true
+                    connection = ThreadMCPStdio(command: command, folder: folder, environment: environment, timeout: server.timeout)
+                case .http(let url, let headers, let signIn):
+                    var providerToken: (@Sendable () async throws -> String)?
+                    if let provider = session.provider { providerToken = { try await self.token(provider) } }
+                    connection = ThreadMCPHTTP(url: url, headers: headers, signIn: providerToken == nil ? signIn : nil,
+                                               home: home, timeout: server.timeout, providerToken: providerToken)
+                }
+                session.connection = connection
+                let catalogs = AsyncStream<ThreadMCPCatalog>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let updates = Task {
+                    // An ended connection's buffered catalog must not clear its failure.
+                    for await catalog in catalogs.stream where !Task.isCancelled { self.catalog(catalog, session: session) }
+                }
+                defer { catalogs.continuation.finish(); updates.cancel(); connection.close() }
+                try await connection.run { catalogs.continuation.yield($0) }
+                throw LoopMCP.Failure("The MCP server stopped.")
+            } catch {
+                guard sessions[session.name] === session else { return }
+                let before = session.row
+                session.failure = Self.reason(error)
+                session.connection = nil
+                session.connected = false
+                session.hasResources = false
+                session.tools = []
+                if let since = session.connectedSince, ContinuousClock.now - since >= .seconds(60) {
+                    failures = 0
+                    session.signInRestarts = 0
+                }
+                session.connectedSince = nil
+                failures += 1
+                let delay = Self.retryDelay(after: error, failures: failures, local: local)
+                // Read before publishing: a sign-in made in answer to this failure must count as new.
+                if delay == nil {
+                    session.gaveUp = true
+                    session.signIns = signInContents()
+                }
+                if session.row != before { publish() }
+                guard let delay else { return }
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+        }
+    }
+
+    /// The wait before connecting again after `failures` in a row; nil gives up. A refused sign-in or a
+    /// bad configuration never heals, and a broken local command would otherwise respawn forever.
+    nonisolated static func retryDelay(after error: Error, failures: Int, local: Bool) -> Duration? {
+        if (error as? LoopMCP.Failure)?.permanent == true || local && failures >= 3 { return nil }
+        return .seconds([1, 5, 30, 60][min(failures, 4) - 1])
+    }
+
     private func catalog(_ catalog: ThreadMCPCatalog, session: Session) {
-        guard sessions[session.name] === session, session.failure == nil else { return }
+        guard sessions[session.name] === session else { return }
         do {
             session.tools = try Self.definitions(catalog.tools, namespace: session.namespace, exposure: session.exposure, overrides: session.overrides)
             session.hasResources = catalog.hasResources
             session.instructions = catalog.instructions
+            session.failure = nil
             session.connected = true
+            if session.connectedSince == nil { session.connectedSince = .now }
         } catch { session.failure = Self.reason(error); session.tools = [] }
         publish()
     }
 
     nonisolated static func definitions(_ data: Data, namespace: String, exposure: String, overrides: [String: String]) throws -> [JSONValue] {
-        var names = Set<String>()
+        var names = Set<String>(), originals = Set<String>()
         return try JSONDecoder().decode([JSONValue].self, from: data).compactMap { raw in
             guard let original = raw["name"]?.stringValue, !original.isEmpty else { return nil }
             let wildcard = overrides.keys.filter { $0.contains("*") }.sorted().first { pattern in
@@ -297,17 +368,57 @@ import ShepherdProtocol
             }
             var route = overrides[original] ?? wildcard.flatMap { overrides[$0] } ?? exposure
             if route == "codemode-deferred" { route = "codemode" }
-            if route == "direct", case .object(let properties) = raw["inputSchema"]?["properties"],
-               properties.keys.contains(where: { $0.range(of: "[^a-zA-Z0-9_.-]", options: .regularExpression) != nil }) { route = "codemode" }
-            guard ["direct", "deferred", "codemode"].contains(route) else { return nil }
-            let name = namespace + "__" + original.replacingOccurrences(of: "[^a-zA-Z0-9_]", with: "_", options: .regularExpression)
+            // Providers reject an object schema without these, and MCP servers may leave them out.
+            var schema: [String: JSONValue] = [:]
+            if case .object(let fields) = raw["inputSchema"] { schema = fields }
+            if schema["type"] ?? .null == .null { schema["type"] = .string("object") }
+            if schema["properties"] ?? .null == .null { schema["properties"] = .object([:]) }
+            if route == "direct" || route == "deferred", !declarable(.object(schema)) { route = "codemode" }
+            guard ["direct", "deferred", "codemode"].contains(route), originals.insert(original).inserted else { return nil }
+            // Providers limit tool names to 64 characters. A name too long, or taken by another tool, ends in a hash.
+            let full = namespace + "__" + original.replacingOccurrences(of: "[^a-zA-Z0-9_]", with: "_", options: .regularExpression)
+            var name = full
+            if name.count > 64 || names.contains(name) {
+                let hash = SHA256.hash(data: Data("\(namespace)\u{0}\(original)".utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+                name = String(full.prefix(55)) + "_" + hash
+            }
             guard names.insert(name).inserted else { return nil }
             var tool: [String: JSONValue] = ["name": .string(name), "label": .string(original), "original": .string(original),
                 "description": raw["description"] ?? .string(original), "exposure": .string(route),
-                "inputSchema": raw["inputSchema"] ?? .object(["type": .string("object")])]
-            tool["annotations"] = raw["annotations"]
+                "inputSchema": .object(schema)]
+            // Write rules name the whole tool. Annotations are what another extension can read of a tool.
+            var annotations: [String: JSONValue] = [:]
+            if case .object(let fields) = raw["annotations"] { annotations = fields }
+            annotations["shepherdFullName"] = name == full ? nil : .string(full)
+            if !annotations.isEmpty { tool["annotations"] = .object(annotations) }
             tool["outputSchema"] = raw["outputSchema"]
             return .object(tool)
+        }
+    }
+
+    /// Whether a loop's write rules name a published tool; with no patterns, any tool not marked read-only.
+    nonisolated static func writes(_ tool: JSONValue, patterns: [String]) -> Bool {
+        guard !patterns.isEmpty else { return tool["annotations"]?["readOnlyHint"] != .bool(true) }
+        guard let name = (tool["annotations"]?["shepherdFullName"] ?? tool["name"])?.stringValue else { return false }
+        return patterns.contains {
+            name.range(of: "^" + $0.replacingOccurrences(of: "*", with: ".*") + "$", options: .regularExpression) != nil
+        }
+    }
+
+    /// Whether every property name in a schema, at any depth, is one a model provider accepts.
+    nonisolated private static func declarable(_ schema: JSONValue) -> Bool {
+        switch schema {
+        case .array(let items):
+            return items.allSatisfy { declarable($0) }
+        case .object(let fields):
+            return fields.allSatisfy { key, value in
+                if key == "properties", case .object(let properties) = value {
+                    return properties.allSatisfy { $0.key.wholeMatch(of: #/[a-zA-Z0-9_.-]{1,64}/#) != nil && declarable($0.value) }
+                }
+                return ["const", "enum", "default", "examples"].contains(key) || declarable(value)
+            }
+        default:
+            return true
         }
     }
 
@@ -346,7 +457,8 @@ import ShepherdProtocol
         }
         if let id = message["credential"]?.stringValue, let continuation = credentials.removeValue(forKey: id) {
             if let token = message["token"]?.stringValue, !token.isEmpty { continuation.resume(returning: token) }
-            else { continuation.resume(throwing: NativeMCP.needsSignIn) }
+            // pi also answers with no token when it can't refresh one, as when offline, so this is retried.
+            else { continuation.resume(throwing: LoopMCP.Failure(NativeMCP.needsSignIn.description)) }
             return
         }
         if let id = message["cancel"]?.countValue { calls[id]?.task.cancel(); return }
@@ -371,10 +483,7 @@ import ShepherdProtocol
                    let name = tool["name"]?.stringValue {
                     let rules = scope.readOnly
                     let patterns = rules["writes"] as? [String] ?? []
-                    let writes = patterns.isEmpty ? tool["annotations"]?["readOnlyHint"] != .bool(true) : patterns.contains {
-                        name.range(of: "^" + $0.replacingOccurrences(of: "*", with: ".*") + "$", options: .regularExpression) != nil
-                    }
-                    if writes { throw LoopMCP.Failure((rules["reason"] as? String ?? "Write refused.").replacingOccurrences(of: "{tool}", with: name)) }
+                    if Self.writes(tool, patterns: patterns) { throw LoopMCP.Failure((rules["reason"] as? String ?? "Write refused.").replacingOccurrences(of: "{tool}", with: name)) }
                 }
                 let params: [String: JSONValue] = ["name": .string(original), "arguments": .object(args)]
                 let data = try await connection.request(method: "tools/call", params: JSONEncoder().encode(params))

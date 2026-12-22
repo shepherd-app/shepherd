@@ -9,6 +9,29 @@ import UniformTypeIdentifiers
 @Suite("Prose image identity", .mainActorExclusive)
 @MainActor
 struct ProseImageIdentityTests {
+    @Test func aFileWrittenAgainIsReadAgain() async throws {
+        let folder = try makeScratchDirectory("prose-images-rewritten")
+        let url = folder.appendingPathComponent("chart.png")
+        func write(side: Int) throws {
+            let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+        }
+        try write(side: 16)
+        let first = try #require(await SHProseThumbnails.load(url, pixels: 64))
+        let again = await SHProseThumbnails.load(url, pixels: 64)
+        #expect(again === first, "an unchanged file is not decoded again")
+
+        try write(side: 32)
+        // A date of its own, whatever the file system's resolution.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: url.path)
+        #expect(SHProseThumbnails.cached(url)?.width == 16, "the old picture is drawn until the new one is ready")
+        let rewritten = await SHProseThumbnails.load(url, pixels: 64)
+        #expect(rewritten?.width == 32)
+        #expect(SHProseThumbnails.cached(url)?.width == 32)
+    }
+
     @Test func changingToACachedSourceReplacesTheDisplayedPixels() async throws {
         let folder = try makeScratchDirectory("prose-images")
         func image(_ name: String, blue: Bool) throws -> URL {

@@ -238,6 +238,8 @@ public struct SHDesignSystemCard<MenuItems: View>: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([name, source, count].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(action == nil ? [] : .isButton)
+        // A tap gesture has no AXPress.
+        .accessibilityAction { action?() }
     }
 }
 

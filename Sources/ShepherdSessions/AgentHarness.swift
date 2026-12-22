@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// What a harness's launch reads, resolved by the host: the thread's model and thinking level (its own, else its
 /// space's or the host's default), and where Shepherd's things are.
@@ -111,8 +112,9 @@ public protocol AgentHarness: Sendable {
     /// One or two words under the name in Settings ▸ Harnesses: "Experimental".
     var note: String { get }
     /// The models it can run now, as "provider/id" in the names Shepherd's catalog uses, for the pickers. Blocking (it
-    /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none.
-    func models() -> ModelListing
+    /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
+    /// when it couldn't find out.
+    func models() throws -> ModelListing
     /// Whether a new agent can start on this harness. One that can't starts on pi.
     func runs(_ config: NewAgentConfig) -> Bool
     /// The command that serves `agent`'s thread in `cwd`. What it throws is said in the thread as why it can't start.
@@ -125,12 +127,16 @@ public protocol AgentHarness: Sendable {
     /// The conversation it keeps for `sessionID` in `cwd`, as a file of RPC messages one per line (what `get_messages`
     /// answers), when there is one: what the host gives another harness when the thread moves there.
     func transcript(sessionID: String, cwd: String) -> URL?
+    /// Whether it can take over a turn another harness held part way (`get_restart_recovery`, `resume_session`). A thread
+    /// moving to one that can't moves when its run ends.
+    var continuesInterruptedTurns: Bool { get }
 }
 
 extension AgentHarness {
     public func check(model: String) throws {}
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
+    public var continuesInterruptedTurns: Bool { true }
 }
 
 public enum AgentHarnessLaunchLine {
@@ -152,7 +158,7 @@ public struct KestrelHarness: AgentHarness {
     public var note: String { KestrelEngine.version }
 
     /// What Kestrel's own `--list-models` prints: the models of each provider signed in or keyed on this Mac.
-    public func models() -> ModelListing {
+    public func models() throws -> ModelListing {
         struct Listed: Decodable {
             struct Model: Decodable {
                 var provider: String
@@ -173,13 +179,13 @@ public struct KestrelHarness: AgentHarness {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return ModelListing(models: [], defaultModel: nil) }
-        // It may ask a provider for its list: one that never answers is stopped, and offers nothing this time.
+        try process.run()
+        // It may ask a provider for its list: one that never answers is stopped, and fails this time.
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
         // Read to the end before waiting: a list longer than the pipe's buffer would otherwise never finish.
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard let listed = try? JSONDecoder().decode(Listed.self, from: data) else { return ModelListing(models: [], defaultModel: nil) }
+        let listed = try JSONDecoder().decode(Listed.self, from: data)
         // Kestrel's provider, as the catalog names it.
         let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
         var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
@@ -227,7 +233,7 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     private var generation = 0
-    private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
+    private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
     private let museRuntime: HarnessRuntimeStore
 
@@ -266,16 +272,29 @@ final class HarnessOffer: @unchecked Sendable {
         }
     }
 
-    /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
-    func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
+    /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
+    /// fails leaves the list this runtime gave last, and is tried again sooner.
+    func models(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> ModelListing {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
         let store = runtimeStore(for: harness.id)
         let runtime = store?.active(harness.id.rawValue)
         if store != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
         let (cached, request) = lock.withLock { (cache[harness.id], generation) }
-        if let cached, cached.runtime == runtime, now.timeIntervalSince(cached.at) < 60 { return cached.listing }
-        let listing = harness.models()
-        lock.withLock { if generation == request { cache[harness.id] = (runtime, now, listing) } }
+        if let cached, cached.runtime == runtime, clock() < cached.until { return cached.listing }
+        let listing: ModelListing, lifetime: TimeInterval
+        do {
+            listing = try harness.models()
+            lifetime = 60
+        } catch {
+            ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
+            let last = lock.withLock { cache[harness.id] }
+            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil } ?? ModelListing(models: [], defaultModel: nil)
+            // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
+            lifetime = 10
+        }
+        // Counted from the answer: a failure can take longer to arrive than it is kept.
+        let until = clock().addingTimeInterval(lifetime)
+        lock.withLock { if generation == request { cache[harness.id] = (runtime, until, listing) } }
         return listing
     }
 }

@@ -69,8 +69,11 @@ struct MobileHostsCheck {
         let firstSession = live.session
         hosts.setForeground(false)
         check(hosts.hosts.allSatisfy { $0.phase == .disconnected && $0.session == nil }, "background disconnects")
+        check(!live.answered, "a host the app let go of is waited for, not offline")
+        check(old.answered, "a host that could not be reached stays offline")
         hosts.setForeground(true)
         try await waitUntil("reconnected") { live.phase == .connected && live.session != nil && live.session != firstSession }
+        check(live.answered, "the reconnect is its answer")
 
         // A failing host retries on its own; disconnecting stops it.
         try await waitUntil("unreachable host retried") { old.phase == .connecting || old.phase.failure != nil }
@@ -112,7 +115,25 @@ struct MobileHostsCheck {
         check(retiredCount.value == 1 && retiredHost.phase.failure?.retries == false, "a retired shared token is not retried on its own")
         check(retiredHost.phase.failure?.message(host: "Mac mini") == "Mac mini no longer accepts the old shared token. Pair again with a code.", "it says to pair again")
         await retiredTask.value
-        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again")
+
+        // A workspace too large to send is the same on every route: the round ends there, so a later dead route doesn't replace the reason.
+        let large = try Listener()
+        let largeCount = Locked(0)
+        let largeTask = Task.detached { large.refuse(connections: 1, count: largeCount, code: RemoteProtocol.stateTooLargeCode, message: "too large") }
+        let routed = RemoteHostRecord(name: "Build Mac", routes: [RemoteHostRoute(host: "127.0.0.1", port: large.port),
+                                                                 RemoteHostRoute(host: "127.0.0.1", port: 1)])
+        let routedDefaults = scratchDefaults("routed")
+        routedDefaults.set(RemoteHostRecord.encodeList([routed]), forKey: MobileHosts.recordsKey)
+        try tokens.save("test-token", routed.id)
+        let routedHosts = MobileHosts(defaults: routedDefaults, tokens: tokens, pause: { _ in try await Task.sleep(for: .seconds(3600)) })
+        routedHosts.setForeground(true)
+        let largeHost = routedHosts.host(routed.id)!
+        try await waitUntil("the two-route host failed") { largeHost.phase.failure != nil }
+        check(largeHost.phase.failure?.kind == .workspaceTooLarge && largeHost.phase.failure?.retries == true,
+              "too large is kept over a later route, and still retried")
+        routedHosts.setForeground(false)
+        await largeTask.value
+        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again, too large ends the route round")
     }
 
     static func check(_ condition: @autoclosure () throws -> Bool, _ what: String) rethrows {

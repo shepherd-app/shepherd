@@ -19,6 +19,9 @@ import ShepherdRemote
 //                                                                                         folded shut and open again (Duo, `-f open`)
 //   s3-survive-window                                                                     the same in an iPad window dragged
 //                                                                                         across the compact line
+//   s3-survive-shut                                                                       the sheet filled shut, then opened and
+//                                                                                         shut again (Duo, `-f closed`)
+//   s3-survive-window-shut                                                                the same from a compact iPad window
 extension FixtureCatalog {
     static var resize: [FixtureScreen] {
         let preview = FixtureData.ref(FixtureData.preview)
@@ -91,6 +94,11 @@ extension FixtureCatalog {
             // The same on an iPad, in a window dragged narrower than the compact line (640 pt) and wider again (760 pt).
             FixtureScreen(name: "s3-survive-window", hosts: ResizeFixtures.surviveHosts(), routes: [.thread(preview)],
                           prepare: { app in await ResizeFixtures.survive(app, widths: (shut: 640, open: 760)) }, frameWidth: 760),
+            // The other direction: the sheet is filled on the compact side and the window widens under it.
+            FixtureScreen(name: "s3-survive-shut", hosts: ResizeFixtures.surviveHosts(), routes: [.thread(preview)],
+                          prepare: { app in await ResizeFixtures.surviveFromShut(app) }),
+            FixtureScreen(name: "s3-survive-window-shut", hosts: ResizeFixtures.surviveHosts(), routes: [.thread(preview)],
+                          prepare: { app in await ResizeFixtures.surviveFromShut(app, widths: (shut: 640, open: 760)) }, frameWidth: 640),
         ]
     }
 }
@@ -201,14 +209,104 @@ enum ResizeFixtures {
         let creation = NewThreadFixtures.hosts()[0].reply
         hosts[0].models = NewThreadFixtures.models
         hosts[0].reply = { request in terminal?(request) ?? files?(request) ?? creation?(request) }
+        // A second Mac with its own repo, for the sheet's choice that is not the one New thread opens on.
+        hosts[1].state.spaces = [NewThreadFixtures.orders]
+        hosts[1].reply = creation
         return acme(hosts)
     }
 
     static let draftEdit = "// edited on the Duo, not saved yet\n"
     static let sheetText = "Show the order total under the promo field instead of “pending”, and add a test for it."
 
-    /// An unsaved edit in the Files editor, a terminal and a half-filled New thread sheet, then the Duo folds shut and opens
-    /// again. One line per object and stage, `FIXTURE CHECK survival <object> (<stage>): kept|lost`; none of them fails the run.
+    static let sheetBranch = "worktree/kept-otter-0001"
+    static let sheetModel = "anthropic/claude-haiku"
+
+    /// The New thread sheet as it was filled: the form itself and the images it was given.
+    struct FilledSheet {
+        let form: NewThreadModel
+        let images: [UUID]
+    }
+
+    /// Opens New thread and fills it with what a rebuilt form would not have: a prompt, two images, another Mac's repo,
+    /// a branch and a model.
+    static func fillSheet(_ app: MobileApp) async -> FilledSheet {
+        app.navigator.present(NewThreadFixtures.compose)
+        await NewThreadFixtures.form { form in
+            form.prompt = sheetText
+            form.choose(repo: NewThreadRepoRow.ID(host: FixtureData.buildBox, space: NewThreadFixtures.orders.id))
+            form.setBranch(sheetBranch)
+            form.setModel(sheetModel)
+            for (color, name) in [(UIColor.systemTeal, "kept-1"), (UIColor.systemOrange, "kept-2")] {
+                if let image = NewThreadFixtures.image(color, name: name) { form.add(image) }
+            }
+        }
+        guard let form = NewThreadModel.active, form.attachments.count == 2 else { FixtureCheck.fail("New thread was not filled") }
+        await FixtureWindows.wait("the chosen repo's defaults and base", seconds: 10) {
+            form.defaults.ready && (!form.usesWorktree || form.base.resolved)
+        }
+        await FixtureCheck.wait("the sheet shows its text", seconds: 10) { shows(sheetText) }
+        return FilledSheet(form: form, images: form.attachments.map(\.id))
+    }
+
+    /// Fails the run unless the sheet is still up with the form it had and everything put in it.
+    static func checkSheet(_ filled: FilledSheet, _ navigator: MobileNavigator, stage: String) {
+        let form = NewThreadModel.active
+        var lost: [String] = []
+        if navigator.presented == nil { lost.append("the sheet") }
+        if form !== filled.form { lost.append("the form") }
+        if form?.prompt != sheetText { lost.append("the prompt (\(form?.prompt.count ?? 0) of \(sheetText.count) characters)") }
+        if form?.attachments.map(\.id) != filled.images { lost.append("the images") }
+        if form?.hostID != FixtureData.buildBox || form?.spaceID != NewThreadFixtures.orders.id { lost.append("the host and repo") }
+        if form?.branch != sheetBranch { lost.append("the branch") }
+        if form?.defaults.model != sheetModel { lost.append("the model") }
+        if !shows(sheetText) { lost.append("the text on screen") }
+        guard lost.isEmpty else { FixtureCheck.fail("survival sheet (\(stage)): lost \(lost.joined(separator: ", "))") }
+        FixtureCheck.report("FIXTURE CHECK ok: survival sheet (\(stage)): kept")
+    }
+
+    /// Folds or unfolds the Duo, or drags the window's edge across the compact line, and waits for the shell to follow.
+    /// False where nothing moves it.
+    static func move(_ navigator: MobileNavigator, shut: Bool, widths: (shut: CGFloat, open: CGFloat)?) async -> Bool {
+        let pose = shut ? "closed" : "open"
+        if let widths, let framed = FixtureWindows.shared.framed {
+            let width = shut ? widths.shut : widths.open
+            framed.frame = CGRect(x: ((framed.windowScene?.coordinateSpace.bounds.width ?? width) - width) / 2, y: 0,
+                                  width: width, height: framed.frame.height)
+        } else {
+            print("FIXTURE POSE \(pose)")
+            fflush(stdout)
+        }
+        // Without a hinge to move (a run without -f) the layout never changes.
+        let layout: MobileNavigator.Layout = shut ? .phone : .pad
+        let deadline = Date().addingTimeInterval(20)
+        while navigator.layout != layout, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        guard navigator.layout == layout else {
+            FixtureCheck.report("FIXTURE CHECK ok: not run, the layout never became \(pose) (the Duo needs -f)")
+            return false
+        }
+        return true
+    }
+
+    /// The sheet filled on compact width, then carried to regular width and back. It is left up for the picture.
+    static func surviveFromShut(_ app: MobileApp, widths: (shut: CGFloat, open: CGFloat)? = nil) async {
+        let navigator = app.navigator
+        guard navigator.layout == .phone else {
+            FixtureCheck.report("FIXTURE CHECK ok: not run, this needs compact width: the Duo posed closed (-f closed) or s3-survive-window-shut")
+            return
+        }
+        let filled = await fillSheet(app)
+        for shut in [false, true] {
+            guard await move(navigator, shut: shut, widths: widths) else { return }
+            try? await Task.sleep(for: .seconds(2))
+            checkSheet(filled, navigator, stage: shut ? "closed" : "open")
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        try? await Task.sleep(for: .seconds(1))
+    }
+
+    /// An unsaved edit in the Files editor, a terminal and a filled New thread sheet, then the Duo folds shut and opens
+    /// again. A sheet that loses anything fails the run; the editor and terminal print
+    /// `FIXTURE CHECK survival <object> (<stage>): kept|lost` and do not.
     static func survive(_ app: MobileApp, widths: (shut: CGFloat, open: CGFloat)? = nil) async {
         let navigator = app.navigator
         let ref = FilesFixture.ref
@@ -231,9 +329,7 @@ enum ResizeFixtures {
         guard let original = model.edits[path]?.text else { FixtureCheck.fail("The file did not open in the editor") }
         model.setText(draftEdit + original, for: path)
         await FixtureCheck.wait("the editor shows the edit", seconds: 10) { visibleEditorShowsCheckout() }
-        navigator.present(NewThreadFixtures.compose)
-        await NewThreadFixtures.form { $0.prompt = sheetText }
-        await FixtureCheck.wait("the sheet shows its text", seconds: 10) { shows(sheetText) }
+        let filled = await fillSheet(app)
         FixtureCheck.report("FIXTURE CHECK ok: set up, editor, terminal and sheet open on \(layout(navigator))")
 
         func report(_ object: String, _ stage: String, _ kept: Bool, _ detail: String) {
@@ -243,10 +339,7 @@ enum ResizeFixtures {
         func look(_ stage: String, editorVisible: Bool) async {
             try? await Task.sleep(for: .seconds(2))
             // The sheet first, as it stands: a kept sheet would cover the pane below, so it is recorded and then dismissed.
-            let form = NewThreadModel.active
-            report("sheet", stage, navigator.presented != nil && form?.prompt == sheetText,
-                   "presented: \(navigator.presented != nil), form \(form == nil ? "gone" : "present"), prompt \(form?.prompt.count ?? 0) of \(sheetText.count) characters, "
-                   + "text on screen: \(shows(sheetText))")
+            checkSheet(filled, navigator, stage: stage)
             let edit = model.edits[path]
             // Once the window is regular again, dismiss the sheet and expose the Files pane, then look at the editor a person
             // would see: a model that kept the edit is not enough if the pane is blank, covered or clipped.
@@ -266,22 +359,7 @@ enum ResizeFixtures {
         }
 
         for (pose, closed) in [("closed", true), ("open", false)] {
-            if let widths, let framed = FixtureWindows.shared.framed {
-                // A window's edge dragged across the compact line.
-                let width = closed ? widths.shut : widths.open
-                framed.frame = CGRect(x: ((framed.windowScene?.coordinateSpace.bounds.width ?? width) - width) / 2, y: 0,
-                                      width: width, height: framed.frame.height)
-            } else {
-                print("FIXTURE POSE \(pose)")
-                fflush(stdout)
-            }
-            // Without a hinge to move (a run without -f) the layout never changes.
-            let deadline = Date().addingTimeInterval(20)
-            while navigator.layout != (closed ? .phone : .pad), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
-            guard navigator.layout == (closed ? .phone : .pad) else {
-                FixtureCheck.report("FIXTURE CHECK ok: not run, the layout never became \(pose) (the Duo needs -f open)")
-                return
-            }
+            guard await move(navigator, shut: closed, widths: widths) else { return }
             await look(pose, editorVisible: !closed)
             FixtureCheck.report("FIXTURE CHECK ok: \(pose), \(layout(navigator))")
         }

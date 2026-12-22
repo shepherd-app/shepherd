@@ -97,6 +97,50 @@ struct TurnStoreTests {
         #expect(try Data(contentsOf: url) == damaged)
     }
 
+    @Test func anUnchangedFileIsNotDecodedAgain() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        let good = Data(Self.legacy.utf8)
+        try good.write(to: url)
+        let store = TurnStore(url: url)
+        let loads = Locked(0)
+        store.beforeLoad = { loads.withValue { $0 += 1 } }
+        _ = try store.history(Self.agent)
+        _ = try store.history(Self.agent)
+        #expect(loads.current == 1)
+        try store.updateAndCheckpoint(Self.agent) { $0[0].turn.prompt = "checkpoint" }
+        _ = try store.history(Self.agent)
+        #expect(loads.current == 1, "the store's own write is not read back")
+        try good.write(to: url, options: .atomic)
+        _ = try store.history(Self.agent)
+        #expect(loads.current == 2)
+    }
+
+    @Test func anUpdateThatChangesNothingWritesOnlyToRetryAFailedSave() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        try Data(Self.legacy.utf8).write(to: url)
+        let store = TurnStore(url: url)
+        let writes = Locked(0)
+        store.beforeWrite = { _ in
+            if writes.withValue({ $0 += 1; return $0 }) == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }
+        store.update(Self.agent) { _ in }
+        store.flush()
+        #expect(writes.current == 0)
+        store.update(Self.agent) { $0[0].turn.prompt = "kept" }
+        store.flush()
+        store.update(Self.agent) { _ in }
+        store.flush()
+        #expect(writes.current == 2)
+        #expect(TurnStore(url: url).latest(Self.agent)?.turn.prompt == "kept")
+        store.update(Self.agent) { _ in }
+        store.flush()
+        #expect(writes.current == 2)
+    }
+
     @Test func repairKeepsUnflushedTurnsRunningInTheLiveHost() throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

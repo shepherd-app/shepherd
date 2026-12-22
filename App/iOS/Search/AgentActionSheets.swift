@@ -263,7 +263,7 @@ private struct DeleteWorktreeAgentForm: View {
                         Text(failure).font(.sh(.caption)).foregroundStyle(Color.sh.failed)
                     }
                     if operation.finished, operation.error == nil {
-                        Label("Agent, checkout and local branch removed", systemImage: "checkmark.circle")
+                        Label(WorktreeDeletion.removedMessage(note: operation.note), systemImage: "checkmark.circle")
                             .foregroundStyle(Color.sh.done)
                     }
                 }
@@ -351,10 +351,12 @@ private struct DeleteWorktreeAgentForm: View {
         }
         // Confirmed (with the warning shown): the thread closes at once, and the host's operation is followed
         // in the background (`ThreadClosingFlow`); reopening the delete shows its status.
-        let (ref, hosts, operations) = (ref, hosts, operations)
+        let (ref, hosts, operations, navigator) = (ref, hosts, operations, navigator)
         let id = operations.start(ref)
         ThreadClosingFlow.close(ref, hosts: hosts, navigator: navigator, title: "Couldn’t delete the worktree") {
-            try await ThreadClosingFlow.deleteWorktree(ref, info: info, operationID: id, client: client, hosts: hosts, operations: operations)
+            let note = try await ThreadClosingFlow.deleteWorktree(ref, info: info, operationID: id, client: client, hosts: hosts, operations: operations)
+            // Over nothing the person has since opened.
+            if let note, navigator.presented == nil { navigator.present(.search(.problem(title: "Branch kept", message: note))) }
         }
     }
 

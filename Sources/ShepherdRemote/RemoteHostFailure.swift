@@ -22,6 +22,8 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
         /// The saved token cannot be read now (the iOS Keychain while the device is locked).
         case tokenUnreadable
         case workspaceRepairRequired
+        /// The host's workspace does not fit in one frame.
+        case workspaceTooLarge
         case other
 
         /// A status row's word ("Unreachable", "Token refused").
@@ -34,6 +36,7 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
             case .tokenMissing: "No token"
             case .tokenUnreadable: "Token locked"
             case .workspaceRepairRequired: "Repair needed"
+            case .workspaceTooLarge: "Too large"
             }
         }
     }
@@ -67,6 +70,8 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
             self.init(kind: .versionMismatch(hostNewer: Self.hostVersion(message).map { $0 > RemoteProtocol.version }), detail: detail)
         case .rejected(RemoteProtocol.workspaceRepairRequiredCode, _):
             self.init(kind: .workspaceRepairRequired, detail: detail)
+        case .rejected(RemoteProtocol.stateTooLargeCode, _):
+            self.init(kind: .workspaceTooLarge, detail: detail)
         case .disconnected:
             self.init(kind: .lost, detail: detail)
         case .rejected, .outcomeUnknown:
@@ -79,7 +84,7 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
     /// of no known kind, which the next launch may well not meet.
     public var persists: Bool {
         switch kind {
-        case .unreachable, .tokenRefused, .sharedTokenRetired, .versionMismatch, .tokenMissing, .workspaceRepairRequired: true
+        case .unreachable, .tokenRefused, .sharedTokenRetired, .versionMismatch, .tokenMissing, .workspaceRepairRequired, .workspaceTooLarge: true
         case .lost, .tokenUnreadable, .other: false
         }
     }
@@ -93,10 +98,14 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
     /// wait for a manual retry.
     public var retries: Bool {
         switch kind {
-        case .unreachable, .lost, .other: true
+        // Deleting threads on the host fixes it, so the backoff keeps asking.
+        case .unreachable, .lost, .workspaceTooLarge, .other: true
         case .tokenRefused, .sharedTokenRetired, .versionMismatch, .tokenMissing, .tokenUnreadable, .workspaceRepairRequired: false
         }
     }
+
+    /// Whether the host's other routes would fail the same way, so a round over them stops here.
+    public var endsRound: Bool { !retries || kind == .workspaceTooLarge }
 
     public var headline: String { kind.headline }
 
@@ -113,6 +122,7 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
         case .tokenMissing: "No token is saved for \(host). Pair it again with a code."
         case .tokenUnreadable: "The saved token can't be read until this device is unlocked."
         case .workspaceRepairRequired: "Workspace state.json on \(host) needs repair. Workspace writes are disabled."
+        case .workspaceTooLarge: "\(host) holds more threads than it can send to this device. View them on \(host)."
         case .other: "Couldn't connect to \(host)."
         }
     }

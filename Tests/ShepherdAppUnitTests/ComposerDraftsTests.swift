@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+@testable import ShepherdRemote
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -94,9 +95,67 @@ struct ComposerDraftsTests {
         stores.drafts?.flush()
         #expect(ComposerDrafts(defaults: defaults).restore(id.rawValue) == "Before the quit, and after")
 
-        // A key with no string identity (a remote ref) keeps nothing and asks for nothing.
+        // A key with no string identity keeps nothing and asks for nothing.
         let remote = NativeThreadStores<Int>()
         remote.drafts = ComposerDrafts(defaults: defaults)
         #expect(remote.store(for: 7).draft.isEmpty)
+    }
+
+    /// iPhone's and iPad's New thread form keeps its prompt under its own key.
+    @Test func thePhonesNewThreadPromptIsKeptUntilEmptied() {
+        NativeDraftKey.saveNewThreadPrompt("Typed on the phone", in: defaults)
+        #expect(NativeDraftKey.newThreadPrompt(in: defaults) == "Typed on the phone")
+        NativeDraftKey.saveNewThreadPrompt("", in: defaults)
+        #expect(NativeDraftKey.newThreadPrompt(in: defaults).isEmpty)
+    }
+
+    /// The app's three places for typing, wired as the view model wires them.
+    private func app() -> (drafts: ComposerDrafts, local: NativeThreadStores<AgentID>, remote: NativeThreadStores<RemoteAgentRef>, newThread: NewThreadState) {
+        let drafts = ComposerDrafts(defaults: defaults)
+        let local = NativeThreadStores<AgentID>()
+        let remote = NativeThreadStores<RemoteAgentRef>()
+        let newThread = NewThreadState()
+        drafts.keep(local: local, remote: remote, newThread: newThread)
+        return (drafts, local, remote, newThread)
+    }
+
+    @Test func aPairedMacsDraftAndCapturedSendSurviveARelaunch() async throws {
+        let ref = RemoteAgentRef(hostID: UUID(), agentID: AgentID())
+        let local = AgentID()
+        let first = app()
+
+        let sending = first.remote.store(for: ref)
+        let admit = try #require(sending.captureAdmission)
+        let submission = NativeThreadSubmission(id: UUID(), typed: "Sent over a slow link", files: [], references: [], elements: [],
+                                                images: [], delivery: .followUp, state: .sending)
+        #expect(admit(submission))
+        sending.draft = "Typed since"
+        first.local.store(for: local).draft = "On this Mac"
+        let remoteID = "\(ref.hostID.uuidString)/\(ref.agentID.rawValue)"
+        try await eventuallyOnMain("both drafts are noted") {
+            first.drafts.restore(local.rawValue) == "On this Mac" && first.drafts.restore(remoteID) == "Typed since"
+        }
+        first.drafts.flush()
+
+        let second = app()
+        let restored = second.remote.store(for: ref)
+        #expect(restored.draft == "Typed since")
+        #expect(restored.recoverySnapshot.map(\.typed) == ["Sent over a slow link"])
+        #expect(second.local.store(for: local).draft == "On this Mac", "one set's write keeps the other's words")
+    }
+
+    @Test func theNewThreadPromptSurvivesARelaunchUntilItIsCleared() async throws {
+        let first = app()
+        first.newThread.prompt = "A long opening prompt"
+        try await eventuallyOnMain("the prompt is noted") { first.drafts.restore(NewThreadState.draftID) == "A long opening prompt" }
+        first.drafts.flush()
+
+        let second = app()
+        #expect(second.newThread.prompt == "A long opening prompt")
+        // A send clears the prompt; the next launch starts empty.
+        second.newThread.prompt = ""
+        try await eventuallyOnMain("the cleared prompt is noted") { second.drafts.restore(NewThreadState.draftID) == nil }
+        second.drafts.flush()
+        #expect(app().newThread.prompt.isEmpty)
     }
 }

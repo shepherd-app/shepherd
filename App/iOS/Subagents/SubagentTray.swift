@@ -68,7 +68,7 @@ struct SubagentTraySection: View {
                             }
                         }
                     }
-                    .fittedScroll(maxHeight: min(rowsMaxHeight, composerMaxHeight * MobileLayout.trayShare))
+                    .fittedScroll(maxHeight: min(rowsMaxHeight, composerMaxHeight * (state.rows.isEmpty ? MobileLayout.trayAloneShare : MobileLayout.trayShare)))
                     if long {
                         SHSubagentTrayMoreRow(hidden: tray.rows.count - shown, expanded: state.trayExpanded) {
                             withSHAnimation(.disclosure) { state.trayExpanded.toggle() }

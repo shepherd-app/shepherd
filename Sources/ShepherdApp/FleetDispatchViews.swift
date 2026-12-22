@@ -278,6 +278,7 @@ struct FleetCompactDispatchRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.accessibilityLabel)
         .accessibilityAddTraits(card.remoteAgentID == nil ? [] : .isButton)
+        .accessibilityAction { if card.remoteAgentID != nil { actions?.card(.open, card) } }
         .modifier(FleetCardAccessibilityActions(card: card, actions: actions))
     }
 
@@ -390,7 +391,7 @@ struct FleetResultCard: View, Equatable {
                     Text(time).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textTertiary)
                 }
             }
-            Text(Self.styled(result.text))
+            Text(SHLinkSchemes.filtered(Self.styled(result.text)))
                 .font(.sh(.ui, weight: .regular))
                 .lineSpacing(AppLayout.fleetProseSpacing)
                 .foregroundStyle(sh.textPrimary)

@@ -708,6 +708,7 @@ struct PushNotificationsTests {
         let requests = Locked(0)
         let watched = AgentID()
         try queue.sync {
+            pushes.idleSeconds = { 0 }
             try pushes.register(registration())
             pushes.transport = { _, finished in
                 requests.withValue { $0 += 1 }
@@ -725,6 +726,93 @@ struct PushNotificationsTests {
             pushes.send(agentID: watched, kind: .done)
         }
         #expect(requests.current == 2)
+        // Left on screen by someone who walked away: nobody is watching it.
+        queue.sync {
+            pushes.focused = watched
+            pushes.idleSeconds = { RemotePushPreferences.awayAfter }
+            pushes.send(agentID: watched, kind: .done)
+        }
+        #expect(requests.current == 3)
+    }
+
+    @Test func anAlertForAnAwayOnlyPhoneWaitsForTheMacToGoIdle() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "push.held")
+        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let sent = Locked<[String]>([])
+        let idle = Locked<TimeInterval>(0)
+        let clock = Locked<TimeInterval>(1000)
+        let open = Locked(true)
+        let awayOnly = RemotePushRegistration(id: UUID().uuidString, sendToken: String(repeating: "b", count: 64),
+            preferences: RemotePushPreferences(topics: [.questions, .finished], awayOnly: true))
+        try queue.sync {
+            try pushes.register(registration())
+            try pushes.register(awayOnly)
+            pushes.idleSeconds = { idle.current }
+            pushes.now = { Date(timeIntervalSince1970: clock.current) }
+            pushes.watch = { _, _ in { open.current } }
+            pushes.transport = { request, finished in
+                sent.withValue { $0.append(String(request.value(forHTTPHeaderField: "Authorization")!.suffix(1))) }
+                finished(202)
+                return {}
+            }
+        }
+        /// The phones that hear `kind` at once, then those that hear it when the Mac is looked at again
+        /// `later` seconds on, having sat untouched for `untouched` of them.
+        func heard(_ kind: PushNotifications.Kind, topic: RemotePushPreferences.Topic? = nil,
+                   later: TimeInterval = 200, untouched: TimeInterval = 200,
+                   meanwhile: () -> Void = {}) -> (now: [String], held: [String]) {
+            sent.withValue { $0 = [] }
+            idle.withValue { $0 = 0 }
+            open.withValue { $0 = true }
+            queue.sync { pushes.send(agentID: AgentID(), kind: kind, topic: topic) }
+            queue.sync {} // the delivery's completion
+            let now = sent.current
+            sent.withValue { $0 = [] }
+            meanwhile()
+            clock.withValue { $0 += later }
+            idle.withValue { $0 = untouched }
+            queue.sync { pushes.flushHeld() }
+            queue.sync {}
+            let held = sent.current
+            sent.withValue { $0 = [] }
+            queue.sync { pushes.flushHeld() }
+            #expect(sent.current.isEmpty, "a held alert goes once")
+            return (now, held)
+        }
+
+        var result = heard(.needsAnswer)
+        #expect(result.now == ["a"] && result.held == ["b"], "the phone that heard it does not hear it twice")
+        result = heard(.done)
+        #expect(result.held == ["b"])
+        result = heard(.done, later: 300, untouched: 130)
+        #expect(result.held.isEmpty, "the Mac was used since, so its banner told them")
+        result = heard(.needsAnswer, later: 300, untouched: 130)
+        #expect(result.held == ["b"], "an unanswered question is still news")
+        result = heard(.error, topic: .questions, later: 300, untouched: 130)
+        #expect(result.held == ["b"], "a stopped goal still waits")
+        result = heard(.error, topic: .questions, meanwhile: { open.withValue { $0 = false } })
+        #expect(result.held.isEmpty, "the goal was resumed before the Mac went idle")
+        result = heard(.needsAnswer, meanwhile: { open.withValue { $0 = false } })
+        #expect(result.held.isEmpty, "answered before the Mac went idle")
+        result = heard(.needsAnswer, meanwhile: { queue.sync { pushes.muted = { _ in true } } })
+        #expect(result.held.isEmpty)
+        queue.sync { pushes.muted = { _ in false } }
+
+        let watched = AgentID()
+        sent.withValue { $0 = [] }
+        idle.withValue { $0 = 0 }
+        open.withValue { $0 = true }
+        queue.sync {
+            pushes.focused = watched
+            pushes.send(agentID: watched, kind: .needsAnswer)
+        }
+        #expect(sent.current.isEmpty, "the thread on screen")
+        idle.withValue { $0 = RemotePushPreferences.awayAfter }
+        clock.withValue { $0 += RemotePushPreferences.awayAfter }
+        queue.sync { pushes.flushHeld() }
+        #expect(sent.current.sorted() == ["a", "b"], "left on screen by someone who walked away")
     }
 
     @Test func revokedRelaySlotsAreReclaimedButStaleResponsesAndOtherFailuresAreRetained() throws {
@@ -1065,6 +1153,7 @@ struct PushNotificationsTests {
         let posts = Locked<[URLRequest]>([])
         try host.server.queue.sync {
             try host.server.pushNotifications.register(registration)
+            host.server.pushNotifications.idleSeconds = { 0 }
             host.server.pushNotifications.transport = { request, finished in
                 posts.withValue { $0.append(request) }
                 finished(202)
@@ -1184,6 +1273,22 @@ struct PushNotificationsTests {
         try await eventually("retry final settlement") { events.current == ["done"] }
     }
 
+    @Test func aFailedTurnWithAWaitingQueuePushesOnce() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let events = try record(host.server)
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("provider-error", from: try await pi.ready())
+        _ = try await pi.send("tools:0 followup", from: try await pi.snapshot { $0.running })
+        try Data().write(to: host.dir.appendingPathComponent("fail-turn"))
+        let waiting = try await pi.snapshot("the paused queue") { !$0.running && $0.queue?.paused == true }
+        try await eventually("the failed turn's push") { events.current == ["error"] }
+        let ids = try #require(waiting.queue?.items.map(\.id))
+        _ = try await pi.request(.queue(expectedSessionID: waiting.piSessionID, generation: waiting.generation,
+                                        operationID: UUID(), action: .sendNow(ids: ids)))
+        try await eventually("the resumed message's push") { events.current == ["error", "done"] }
+    }
+
     @Test func queuedWorkStopAndParentOnlyChildQuestionsDoNotNotifyEarly() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
@@ -1209,5 +1314,112 @@ struct PushNotificationsTests {
         _ = try await pi.request(.abort(expectedSessionID: active.piSessionID, generation: active.generation, operationID: UUID()))
         _ = try await pi.snapshot("stopped") { !$0.running }
         #expect(events.current == ["done"])
+    }
+
+    private func launchWithGoal(_ host: ScratchServer) async throws -> (PiAgent, (NativeGoalState, String?) async throws -> Void) {
+        let file = host.dir.appendingPathComponent("goal.json")
+        try Data("null".utf8).write(to: file)
+        host.server.setGoalsEnabled(true)
+        let pi = try await PiAgent.launch(on: host, env: ["STUB_PI_GOAL_FILE": file.path, "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
+        _ = try await pi.snapshot("the goal controller to serve") { $0.supportedActions.contains("goal") }
+        return (pi, { state, reason in
+            let goal = NativeGoal(id: "7D444840-9DC0-11D1-B245-5FFDCE74FAD2", text: "Ship it", state: state, reason: reason)
+            try JSONEncoder().encode(goal).write(to: file, options: .atomic)
+            _ = try await pi.snapshot("the goal widget") { $0.goal == goal }
+        })
+    }
+
+    /// `goal_finish` blocked: the goal reads Needs you while its turn still runs.
+    @Test func aBlockedGoalPushesWhenItsTurnSettles() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let payloads = Locked<[[String: String]]>([])
+        let events = try record(host.server, payloads: payloads)
+        let (pi, publish) = try await launchWithGoal(host)
+        try await publish(.working, nil)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running }
+        try await publish(.needsYou, "needs a credential")
+        #expect(events.current.isEmpty, "the turn is still running")
+        pi.finishTool(1)
+        // Not a question: no dialog is open for a Reply to answer.
+        try await eventually("the stopped goal's push") { events.current == ["error"] }
+        #expect(payloads.current[0]["subtitle"] == "Goal needs you")
+        #expect(payloads.current[0]["preview"] == "The goal stopped and needs your input.")
+    }
+
+    @Test func aResumedGoalPushesAgain() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let events = try record(host.server)
+        let (pi, publish) = try await launchWithGoal(host)
+        try await publish(.working, nil)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running }
+        try await publish(.needsYou, "no progress in 3 turns")
+        pi.finishTool(1)
+        try await eventually("the stopped goal's push") { events.current == ["error"] }
+        try Data().write(to: host.dir.appendingPathComponent("goal-kickoff"))
+        let stopped = try await pi.snapshot("the turn settled") { !$0.running }
+        let goal = try #require(stopped.goal)
+        _ = try await pi.request(.goal(expectedSessionID: stopped.piSessionID, generation: stopped.generation,
+                                       operationID: UUID(), action: .resume, expectedGoalID: goal.id,
+                                       expectedGoalRevision: goal.revision, expectedGoalState: goal.state))
+        try await eventually("the resumed goal's push") { events.current == ["error", "error"] }
+    }
+
+    @Test func aGoalsQuestionPushesOnce() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let events = try record(host.server)
+        let (pi, publish) = try await launchWithGoal(host)
+        try await publish(.working, nil)
+        _ = try await pi.send("ask-short", from: try await pi.ready())
+        let asked = try await pi.snapshot("the open question") { !$0.dialogs.isEmpty }
+        try await publish(.needsYou, "waiting for your answer")
+        try await eventually("the question's push") { events.current == ["needsAnswer"] }
+        try await publish(.working, nil)
+        _ = try await pi.request(.answer(expectedSessionID: asked.piSessionID, generation: asked.generation,
+                                         operationID: UUID(), dialogID: asked.dialogs[0].id, answer: .select(value: "30 days")))
+        _ = try await pi.snapshot("the answered question") { !$0.running && $0.dialogs.isEmpty }
+        try host.server.queue.sync {}
+        #expect(events.current == ["needsAnswer"], "a working goal is not finished")
+    }
+
+    /// The 24 hours can run out while a goal rests, with no turn to settle.
+    @Test func aRestingGoalThatReachesItsLimitPushes() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let events = try record(host.server)
+        // A stopped goal stays under the phone's Questions switch, whatever kind carries it.
+        try host.server.queue.sync {
+            try host.server.pushNotifications.register(.init(id: UUID().uuidString, sendToken: String(repeating: "b", count: 64),
+                                                             preferences: .init(topics: [.failures], awayOnly: false)))
+        }
+        let (pi, publish) = try await launchWithGoal(host)
+        try await publish(.working, nil)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running }
+        pi.finishTool(1)
+        _ = try await pi.snapshot("the turn settled") { !$0.running }
+        try host.server.queue.sync {}
+        #expect(events.current.isEmpty, "a working goal is not finished")
+        try await publish(.needsYou, "24h limit reached")
+        try await eventually("the limit's push") { events.current == ["error"] }
+        try host.server.queue.sync {}
+        #expect(events.current == ["error"], "a phone with only Failures on hears nothing")
+    }
+
+    @Test func aGoalsFailedTurnPushesTurnFailed() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let events = try record(host.server)
+        let (pi, publish) = try await launchWithGoal(host)
+        try await publish(.working, nil)
+        _ = try await pi.send("provider-error", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running }
+        try await publish(.needsYou, "work stopped or failed")
+        try Data().write(to: host.dir.appendingPathComponent("fail-turn"))
+        try await eventually("the failed turn's push") { events.current == ["error"] }
     }
 }

@@ -78,7 +78,7 @@ enum DictationFixture {
         let live = DictationLive(start: nil, startedAt: Date().addingTimeInterval(-7.4), meter: DictationMeter(levels: levels),
                                  display: DictationDisplay(settling: NSRange(location: (heard as NSString).length + 1, length: (settling as NSString).length),
                                                            caret: (draft as NSString).length))
-        MobileDictation.shared.showListening("\(ref.host.uuidString)/\(ref.agent.rawValue)", live: live)
+        MobileDictation.shared.showListening(MobileDictation.key(ref, window: MobileWindowSeed.lone.id), live: live)
         try? await Task.sleep(for: .seconds(1))
     }
 

@@ -81,6 +81,14 @@ struct AgentActionRulesTests {
         #expect(query == .deleteWorktree(operationID: id, confirmedWarning: "1 unpushed commit", fingerprint: "abc"))
     }
 
+    @Test(arguments: [
+        (nil as String?, "Agent, checkout and local branch removed"),
+        ("Kept the local branch worktree/one.", "Agent and checkout removed"),
+    ])
+    func aFinishedDeleteNeverClaimsAKeptBranchWasRemoved(note: String?, message: String) {
+        #expect(WorktreeDeletion.removedMessage(note: note) == message)
+    }
+
     @Test func aRefusalForgetsTheOperationButAnUnknownOutcomeKeepsCheckingIt() {
         let refused = WorktreeDeletion.startFailure(RemoteHostClientError.rejected(code: "x", message: "Checkout changed"))
         #expect(refused == .refused("Checkout changed"))

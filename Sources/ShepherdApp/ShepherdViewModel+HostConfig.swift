@@ -19,12 +19,16 @@ extension HostStores {
             var entry = try HostConfigMapping.entry(json, secrets: secrets, existing: mcp.entry(replacing ?? parsedName))
             if let replacing {
                 guard let old = mcp.entry(replacing) else { throw RemoteCreateAgentError("No MCP server is named \(replacing).") }
+                // A rename never lands on another server.
+                if replacing != entry.name, mcp.entry(entry.name) != nil {
+                    throw RemoteCreateAgentError("An MCP server is already named \(entry.name).")
+                }
                 // An edit keeps the Mac's own switches (on, exposure, tools) unless it sets them.
                 if entry.json["shepherd"] == nil { entry.json["shepherd"] = old.json["shepherd"] }
             } else if mcp.entry(entry.name) != nil {
                 throw RemoteCreateAgentError("An MCP server is already named \(entry.name).")
             }
-            try mcp.save(entry, secrets: secrets, replacing: replacing)
+            try mcp.save(entry, secrets: HostConfigMapping.withoutSchemes(secrets, for: entry), replacing: replacing)
             return try await mcpInventory()
         case .mcpSetEnabled(let name, let on):
             try requireServer(name)
@@ -313,13 +317,30 @@ enum HostConfigMapping {
         }
         for key in secrets.keys {
             let reference = MCPSecretReference.reference(server: entry.name, name: key)
-            if env[key] != nil { env[key] = reference } else if headers[key] != nil { headers[key] = reference } else {
+            // A header keeps its scheme: `Bearer ${keychain:server/Authorization}`.
+            if env[key] != nil { env[key] = reference } else if let value = headers[key] {
+                headers[key] = MCPImport.splitScheme(value).scheme + reference
+            } else {
                 throw RemoteCreateAgentError("\(key) isn't one of the server's variables or headers.")
             }
         }
         if env != entry.env { entry.env = env }
         if headers != entry.headers { entry.headers = headers }
         return entry
+    }
+
+    /// `secrets` as the Keychain keeps them: a header whose file value has a scheme stores only the
+    /// token, so a scheme typed with it isn't sent twice.
+    static func withoutSchemes(_ secrets: [String: String], for entry: MCPServerEntry) -> [String: String] {
+        var secrets = secrets
+        for (key, value) in secrets {
+            guard let header = entry.headers[key] else { continue }
+            let typed = MCPImport.splitScheme(value)
+            if !typed.scheme.isEmpty, typed.scheme.lowercased() == MCPImport.splitScheme(header).scheme.lowercased() {
+                secrets[key] = typed.secret
+            }
+        }
+        return secrets
     }
 
     /// `$NAME` names a variable the login shell sets; anything else is the key itself.

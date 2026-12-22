@@ -78,6 +78,22 @@ struct FleetDevicesFlowTests {
         #expect(app.model.deviceRows.isEmpty)
     }
 
+    /// A phone that forgot the Mac, or was reinstalled, keeps its identity: pairing it again is reported as an add, not a dead code.
+    @Test func pairingADeviceTheMacAlreadyHoldsSaysItWasAdded() async throws {
+        let app = try await FleetApp("MacBook Pro", serving: true)
+        defer { app.stop() }
+        let (phone, _) = Self.introduction()
+        for _ in 0..<2 {
+            await app.model.startDeviceCode()
+            _ = try await Self.pair(phone, with: app, code: try #require(app.model.deviceCode).code)
+            try await eventuallyAsync("the sheet to say the phone was added") {
+                await app.model.refresh()
+                return app.model.deviceCodeEnd == .added("iPhone")
+            }
+            #expect(app.model.deviceRows.map(\.title) == ["iPhone"])
+        }
+    }
+
     /// The app's connection to a Mac of the fleet that doesn't hold a token of the app's own (one an earlier version made with the old
     /// shared token, which the Mac no longer takes) moves to a token the app's host made, which every Mac of the fleet takes; the id and
     /// the binding stay.
@@ -108,6 +124,7 @@ struct FleetDevicesFlowTests {
         defer { a.stop() }
         await a.model.refresh()
         #expect(a.model.devicesReady && a.model.snapshot.enabled && a.model.rows.map(\.title) == ["This Mac"] && a.port == nil)
+        #expect(a.model.offersDeviceCode, "a Mac with nothing paired, listening on nothing, offers Add a device")
 
         await a.model.startDeviceCode()
         #expect(a.port != nil, "the code is shown once the listener it is entered against is open")

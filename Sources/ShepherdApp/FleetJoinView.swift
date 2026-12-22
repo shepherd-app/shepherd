@@ -19,6 +19,8 @@ struct FleetJoinView: View {
                 if let link = model.pairingLink(for: join) {
                     FleetShareSection(link: link, routes: model.snapshot.routes)
                 }
+            } else if let problem = model.joinProblem {
+                SHSheetParagraph(problem, centered: true)
             } else {
                 SHSheetParagraph("Opening a code…", style: .small, centered: true)
             }
@@ -27,8 +29,8 @@ struct FleetJoinView: View {
                 SHSheetStatus("The link stops working when the code expires.")
             }
         } actions: {
-            if model.joinEnd == .closed {
-                Button("New code") { Task { await model.startJoin() } }.buttonStyle(.sh(.secondary))
+            if model.joinEnd == .closed || model.joinProblem != nil {
+                Button(model.joinProblem == nil ? "New code" : "Try again") { Task { await model.startJoin() } }.buttonStyle(.sh(.secondary))
             }
             Button(model.joinEnd == nil ? "Cancel" : "Done") { dismiss() }
                 .buttonStyle(.sh(model.joinEnd == nil ? .ghost : .primary)).keyboardShortcut(.cancelAction)

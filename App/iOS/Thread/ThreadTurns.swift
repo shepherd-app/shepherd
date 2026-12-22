@@ -32,6 +32,8 @@ struct UserTurnView: View, Equatable {
     var note: String?
     /// The thread's host: a reference chip's picture comes from its files.
     var host: UUID?
+    /// An Orchestrator's transcript records how many images a message carried, and no pictures.
+    @Environment(\.orchestratorTranscript) private var orchestrator
 
     init(turn: NativeTurn, host: UUID? = nil) {
         self.host = host
@@ -46,6 +48,10 @@ struct UserTurnView: View, Equatable {
         }
         fromQueue = turn.fromQueue
         note = turn.sendingNote
+    }
+
+    static func == (lhs: UserTurnView, rhs: UserTurnView) -> Bool {
+        lhs.bubbles == rhs.bubbles && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note && lhs.host == rhs.host
     }
 
     var body: some View {
@@ -71,8 +77,10 @@ struct UserTurnView: View, Equatable {
                             }
                         } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
                             // The skill file is on the agent's host, so touch has Copy and no Open.
-                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
-                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
+                            let counted = orchestrator != nil && bubble.imageRefs.isEmpty && bubble.images > 0
+                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty && !counted ? Array(repeating: "Image", count: bubble.images) : [],
+                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil,
+                                         imageSummary: counted ? nativeCount(bubble.images, "image") : nil) {
                                 // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                                 if !bubble.imageRefs.isEmpty {
                                     SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
@@ -566,7 +574,7 @@ struct ToolOutputSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if output.truncated {
-                    Text("The host clipped this output; the full text is in the agent's session file.")
+                    Text("The host left part of this output out; the full text is in the agent's session file.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(MobileLayout.gutter)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.sh.bgWindow)

@@ -201,7 +201,7 @@ private struct SidebarTreeItemView: View, Equatable {
                              subtitle: row.subtitle, context: row.context)
                     .padding(.leading, CGFloat(row.projectDepth) * (SHProjectMetrics.chevronSlot + SHProjectMetrics.gap))
                     .help(row.help)
-                    .sidebarTapRow { vm.selectSidebarRow(row.id) }
+                    .sidebarTapRow { vm.pickSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.context?.accessibilityValue ?? "")
                     .accessibilityAddTraits(row.selected ? .isSelected : [])

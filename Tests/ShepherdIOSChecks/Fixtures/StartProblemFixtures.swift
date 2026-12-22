@@ -4,8 +4,8 @@ import ShepherdProtocol
 import ShepherdRemote
 
 extension FixtureCatalog {
-    /// A stopped agent's Can't start banner above the composer: Retry for a pi that stopped, Start new conversation beside it for a
-    /// conversation pi couldn't find, only guidance for a folder that is gone or a pi that isn't signed in, and no button on a host
+    /// A stopped agent's Can't start banner above the composer: Retry for a pi that stopped or isn't signed in, Start new conversation
+    /// beside it for a conversation pi couldn't find, only guidance for a folder that is gone, and no button on a host
     /// that can't restart pi. A Retry under way, and a host's refusal, are the store's `startRestart`.
     static var startProblems: [FixtureScreen] {
         let thread = FixtureData.ref(FixtureData.preview)

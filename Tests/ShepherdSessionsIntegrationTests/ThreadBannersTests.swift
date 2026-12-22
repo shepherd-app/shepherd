@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
@@ -14,17 +15,20 @@ struct ThreadBannersTests {
         let posted = Locked<[AgentBanner]>([])
         let removed = Locked<[String]>([])
         let watching = Locked(false)
+        let spoken = Locked<[ThreadAnnouncement]>([])
         let banners: ThreadBanners
 
         init() async throws {
             pi = try await PiAgent.launch(on: try ScratchServer.fresh())
             let server = pi.server
-            banners = await MainActor.run { [posted, removed, watching] in
-                let banners = ThreadBanners(server: server, state: { server.state }, sink: .init(
+            banners = await MainActor.run { [posted, removed, watching, spoken] in
+                var sink = ThreadBanners.Sink(
                     post: { banner in posted.withValue { $0.append(banner) } },
                     remove: { ids in removed.withValue { $0.append(contentsOf: ids) } },
                     isWatching: { _ in watching.current },
-                    notifyOnTurnFinished: { true }))
+                    notifyOnTurnFinished: { true })
+                sink.announce = { value in spoken.withValue { $0.append(value) } }
+                let banners = ThreadBanners(server: server, state: { server.state }, sink: sink)
                 banners.observeServer()
                 return banners
             }
@@ -87,6 +91,66 @@ struct ThreadBannersTests {
         #expect(pi.stdin("prompt").count == 1)
     }
 
+    /// The report of a failed turn can come while the host still records the turn.
+    @Test func aFailedBannerWaitsForItsCheckpoint() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("flaky", from: try await pi.ready())
+        _ = try await pi.snapshot("settled failure") { !$0.running && $0.continuationCheckpoint != nil }
+        try await pi.thread { $0.settleCapture = UUID() }
+        let posted = Locked<[AgentBanner]>([])
+        let banners = try await MainActor.run {
+            let banners = ThreadBanners(server: pi.server, state: { pi.server.state }, sink: .init(
+                post: { banner in posted.withValue { $0.append(banner) } }, remove: { _ in },
+                isWatching: { _ in false }, notifyOnTurnFinished: { true }), request: { id, request in
+                    let answer = try await pi.server.nativeThread(agentID: id, request: request)
+                    // The recording ends once the banner has read the thread without its checkpoint.
+                    try await pi.thread { @Sendable thread in thread.settleCapture = nil }
+                    return answer
+                })
+            banners.checkpointDelay = defaultWaitTimeout
+            var agent = try #require(pi.server.state.agents.first { $0.id == pi.agent.id })
+            agent.status = .done
+            banners.status(agent, from: .working, failure: TurnFailure(message: "Interrupted"))
+            return banners
+        }
+        try await eventually("the failed turn notification") { !posted.current.isEmpty }
+        #expect(posted.current.map { $0.actions.map(\.title) } == [["Continue", "Open"]])
+        #expect(posted.current.first?.recovery != nil)
+        withExtendedLifetime(banners) {}
+    }
+
+    /// A finished turn's banner goes when its thread is read on another device, starts again or is deleted.
+    @Test func aTurnsBannerComesDownOnceItIsOldNews() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let status = AgentBanners.identifier("status", .agent(s.pi.agent.id))
+        func takenDown() -> Int { s.removed.current.filter { $0 == status }.count }
+        let ready = try await s.pi.ready()
+        _ = try await s.pi.send("hello", from: ready)
+        _ = try await s.pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
+        try await s.report(.working)
+        try await s.report(.done)
+        try await eventually("the turn finished banner") { s.posted.current.contains { $0.identifier == status } }
+
+        var before = takenDown()
+        let completed = try #require(s.pi.server.state.agents.first?.completedAt)
+        try await s.pi.server.markCompletionSeen(s.pi.agent.id, upTo: completed)
+        try await eventually("read elsewhere") { takenDown() == before + 1 }
+
+        try await s.report(.working)
+        try await s.report(.done)
+        try await eventually("the next banner") { s.posted.current.filter { $0.identifier == status }.count == 2 }
+        before = takenDown()
+        try await s.report(.working)
+        try await eventually("a new turn") { takenDown() == before + 1 }
+
+        before = takenDown()
+        await MainActor.run { s.banners.forget(s.pi.agent.id) }
+        #expect(takenDown() == before + 1, "a deleted thread")
+    }
+
     @Test func aWatchedThreadPostsNothing() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -106,6 +170,8 @@ struct ThreadBannersTests {
         try await drainMainQueue()
         #expect(s.posted.current.map(\.title) == ["CI passed"])
         #expect(s.posted.current.first?.body == "\(s.pi.agent.name)\nPR #42 is green")
+        #expect(s.spoken.current.contains(.turnFinished))
+        #expect(s.spoken.current.filter { $0 == .question("Pick one") }.count == 1)
     }
 
     @Test func aQuestionPostsItsChoicesAndAnAnswerTakesItDown() async throws {

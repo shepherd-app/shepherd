@@ -21,18 +21,21 @@ struct QuestionPanel: View {
     let skips: Bool
     let answer: (NativeQuestionAnswer) -> Void
     @Environment(\.composerMaxHeight) private var maxHeight
+    @Environment(\.composerCovered) private var covered
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var picks: NativeQuestionPicks
+    /// Where the thread keeps the picks (`ComposerState.questionDrafts`); without it they last as long as the panel.
+    private let kept: Binding<NativeQuestionDraft?>?
+    @State private var local: NativeQuestionDraft
     @FocusState private var field: SHQuestionDockField?
     @State private var pictures = NativeQuestionPictures()
-    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
-    @State private var preselected: Int?
     /// The option looked at full screen (AskPicsPhoneCloser).
     @State private var looking: Int?
+    /// The panel's width inside its padding, measured: half an open Duo is regular yet too narrow for cards side by side.
+    @State private var cardsWidth: CGFloat = 0
 
     init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, images: NativeThreadImages? = nil, hide: (() -> Void)? = nil,
-         skips: Bool = true, answer: @escaping (NativeQuestionAnswer) -> Void) {
+         skips: Bool = true, draft: Binding<NativeQuestionDraft?>? = nil, answer: @escaping (NativeQuestionAnswer) -> Void) {
         self.skips = skips
         self.prompt = prompt
         self.count = count
@@ -40,9 +43,23 @@ struct QuestionPanel: View {
         self.images = images
         self.hide = hide
         self.answer = answer
-        let picks = NativeQuestionPicks(prompt)
-        _picks = State(initialValue: picks)
-        _preselected = State(initialValue: picks.picked)
+        kept = draft
+        _local = State(initialValue: NativeQuestionDraft(prompt))
+    }
+
+    private var draft: NativeQuestionDraft {
+        get { kept?.wrappedValue ?? local }
+        nonmutating set {
+            if let kept { kept.wrappedValue = newValue } else { local = newValue }
+        }
+    }
+    private var picks: NativeQuestionPicks {
+        get { draft.picks }
+        nonmutating set { draft.picks = newValue }
+    }
+    private var preselected: Int? {
+        get { draft.preselected }
+        nonmutating set { draft.preselected = newValue }
     }
 
     var body: some View {
@@ -81,6 +98,7 @@ struct QuestionPanel: View {
         .accessibilityLabel("Question: \(prompt.question)")
         .task(id: prompt.options.compactMap(\.picture?.imageID)) { pictures.load(prompt, from: images) }
         .onDisappear { pictures.cancel() }
+        .onChange(of: covered && field != nil) { _, hidden in if hidden { field = nil } }
         // A pick the person made is theirs; a question whose pictures all failed drops the one it opened with.
         .onChange(of: picks.picked) { _, picked in if picked != preselected { preselected = nil } }
         .onChange(of: prompt.hasPictures) {
@@ -132,17 +150,22 @@ struct QuestionPanel: View {
     /// AskPicsPhone: cards to swipe, running to the sheet's edge where the next one is cut; on iPad with room, the Mac's row.
     @ViewBuilder private var pictureCards: some View {
         let M = SHTouchQuestionMetrics.self
-        if sizeClass == .regular {
-            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
-                                      pick: pick, look: { looking = $0 })
-                .padding(.horizontal, M.headInset)
-                .disabled(!enabled || prompt.blocked != nil)
-        } else {
-            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
-                                      margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
-                .padding(.horizontal, -M.cardPadding.leading)
-                .disabled(!enabled || prompt.blocked != nil)
+        let wide = sizeClass == .regular
+            && (cardsWidth == 0 || SHQuestionPictureMetrics.rowFits(prompt.options.count, width: cardsWidth - M.headInset * 2))
+        ZStack {
+            if wide {
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
+                                          pick: pick, look: { looking = $0 })
+                    .padding(.horizontal, M.headInset)
+            } else {
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
+                                          margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
+                    .padding(.horizontal, -M.cardPadding.leading)
+            }
         }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardsWidth = $0 }
+        .disabled(!enabled || prompt.blocked != nil)
     }
 
     /// AskPicsPhone's foot: "Something else…" beside Answer.
@@ -232,7 +255,7 @@ struct QuestionPanel: View {
 
     /// An open question's field.
     private var answerField: some View {
-        TextField(prompt.placeholder, text: $picks.text, axis: .vertical)
+        TextField(prompt.placeholder, text: Binding(get: { picks.text }, set: { picks.text = $0 }), axis: .vertical)
             .textFieldStyle(SHTextFieldStyle(mono: prompt.multiline))
             .lineLimit(prompt.multiline ? 4...12 : 1...6)
             .textInputAutocapitalization(prompt.multiline ? .never : .sentences)

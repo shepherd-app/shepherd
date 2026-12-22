@@ -17,6 +17,7 @@ struct HostAwayTests {
             (.failed(RemoteHostFailure(kind: .lost, detail: "eof")), seen, true),
             (.failed(RemoteHostFailure(kind: .unreachable, detail: "refused")), seen, true),
             (.failed(RemoteHostFailure(kind: .tokenRefused, detail: "bad token")), seen, false),
+            (.failed(RemoteHostFailure(kind: .workspaceTooLarge, detail: "too large")), seen, false),
             (.connecting, nil, false),
             (.failed(RemoteHostFailure(kind: .lost, detail: "eof")), nil, false),
             (.connected, seen, false),

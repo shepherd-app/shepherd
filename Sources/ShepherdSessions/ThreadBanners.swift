@@ -18,10 +18,14 @@ public final class ThreadBanners {
         /// Someone else posts the turns and questions for now (the background host's own app,
         /// connected): only the notify tool's banners post here.
         public var quiet: @MainActor () -> Bool = { false }
+        /// VoiceOver's word for what a watched thread posts no banner for.
+        public var announce: @MainActor (ThreadAnnouncement) -> Void
 
         public init(post: @escaping @MainActor (AgentBanner) -> Void, remove: @escaping @MainActor ([String]) -> Void,
                     isWatching: @escaping @MainActor (BannerTarget) -> Bool,
-                    notifyOnTurnFinished: @escaping @MainActor () -> Bool) {
+                    notifyOnTurnFinished: @escaping @MainActor () -> Bool,
+                    announce: @escaping @MainActor (ThreadAnnouncement) -> Void = { _ in }) {
+            self.announce = announce
             self.post = post
             self.remove = remove
             self.isWatching = isWatching
@@ -38,8 +42,20 @@ public final class ThreadBanners {
     /// The question each thread asks, so it posts once and goes when answered.
     public private(set) var asks = ThreadAsks<AgentID>()
     private var statusReports: [AgentID: UUID] = [:]
+    /// Threads whose turn or goal banner may be in Notification Center, so each is taken down once.
+    private var statusUp: Set<AgentID> = []
+    /// Whether the first adopted state has taken down what was left from before this launch.
+    private var swept = false
+    /// Each thread's goal state as last reported, so meeting it posts once.
+    private var goalStates: [AgentID: String] = [:]
+    /// The "Goal met" banner being worded.
+    private var goalReports: [AgentID: UUID] = [:]
+    /// Threads whose next finished turn "Goal met" already stands for.
+    private var metTurns: Set<AgentID> = []
     /// How long a blocked thread waits for its question before "Waiting on your answer." posts.
     var waitingDelay: Duration = .seconds(2)
+    /// How long a failed turn's banner waits for the checkpoint its Continue needs.
+    var checkpointDelay: Duration = .seconds(2)
 
     /// `state` is the workspace as its host last adopted it (the app's copy, or the server's).
     public init(server: SessionServer, state: @escaping @MainActor () -> ShepherdState, sink: Sink,
@@ -70,27 +86,42 @@ public final class ThreadBanners {
     /// A status report: a turn that finished (with its closing line) or failed, and an asking
     /// tool that never opened a question.
     public func status(_ agent: Agent, from old: AgentStatus, failure: TurnFailure?) {
-        guard !sink.quiet(), Self.notifiesAsThread(agent.id, in: state()) else { return }
+        guard Self.notifiesAsThread(agent.id, in: state()) else { return }
+        noteGoal(agent, posting: failure == nil)
+        guard !sink.quiet() else { return }
         let target = BannerTarget.agent(agent.id)
+        // A new turn: the last one's banner is old news.
+        if agent.status == .working, old != .working {
+            metTurns.remove(agent.id)
+            takeDownStatus(agent.id)
+        }
         let report = UUID()
-        statusReports[agent.id] = report
+        // A report sent again changes nothing a banner being worded depends on.
+        if agent.status != old { statusReports[agent.id] = report }
         let watching = sink.isWatching(target)
         if agent.status == .blocked, old == .working, !watching { postWaitingIfNoQuestion(agent.id) }
         // No longer waiting: a "Waiting on your answer." banner (never a question's) comes down.
         if old == .blocked, agent.status != .blocked, !asks.isAsking(agent.id) {
             sink.remove([AgentBanners.identifier("question", target)])
         }
-        guard let banner = AgentBanners.status(of: agent, from: old, failure: failure, watching: watching) else { return }
+        guard let banner = AgentBanners.status(of: agent, from: old, failure: failure, watching: false) else { return }
+        // "Goal met" stands for this turn's end.
+        if metTurns.remove(agent.id) != nil, failure == nil, !watching { return }
+        guard !watching else {
+            if failure != nil { sink.announce(.turnFailed) }
+            else if sink.notifyOnTurnFinished() { sink.announce(.turnFinished) }
+            return
+        }
         guard failure == nil else {
             Task { [weak self] in
                 guard let self else { return }
-                let thread = await self.snapshot(agent.id)
-                guard self.statusReports[agent.id] == report,
+                let thread = await self.failedSnapshot(agent.id, report: report)
+                guard self.statusReports[agent.id] == report, !self.sink.isWatching(target),
                       Self.notifiesAsThread(agent.id, in: self.state()),
                       self.state().agents.first(where: { $0.id == agent.id })?.piSessionID == agent.piSessionID else { return }
                 var stamped = banner
                 stamped.recovery = thread.flatMap(AgentBanners.recovery(in:))
-                self.sink.post(stamped)
+                self.postStatus(stamped, of: agent.id)
             }
             return
         }
@@ -99,10 +130,62 @@ public final class ThreadBanners {
             let reply = await self.snapshot(agent.id).flatMap { AgentBanners.closingReply(in: $0.messages) }
             let current = self.state().agents.first { $0.id == agent.id } ?? agent
             let result = AgentBanners.result(reply)
-            guard self.sink.notifyOnTurnFinished() else { return }
+            guard self.statusReports[agent.id] == report, !self.sink.isWatching(target),
+                  self.sink.notifyOnTurnFinished() else { return }
             if let finished = AgentBanners.status(of: current, from: old, failure: nil, result: result, watching: false) {
-                self.sink.post(finished)
+                self.postStatus(finished, of: agent.id)
             }
+        }
+    }
+
+    /// A failed turn's page, once its checkpoint is known: the host records the turn and asks pi for the
+    /// checkpoint just after pi settles, so the report can come first. Past `checkpointDelay` it goes without.
+    private func failedSnapshot(_ id: AgentID, report: UUID) async -> NativeThreadSnapshot? {
+        let deadline = ContinuousClock.now + checkpointDelay
+        var thread = await snapshot(id)
+        while let current = thread, AgentBanners.awaitsCheckpoint(current), statusReports[id] == report, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            thread = await snapshot(id)
+        }
+        return thread
+    }
+
+    private func postStatus(_ banner: AgentBanner, of id: AgentID) {
+        statusUp.insert(id)
+        sink.post(banner)
+    }
+
+    /// Takes down the thread's turn or goal banner, and any still being worded.
+    private func takeDownStatus(_ id: AgentID) {
+        statusReports.removeValue(forKey: id)
+        goalReports.removeValue(forKey: id)
+        if statusUp.remove(id) != nil { sink.remove([AgentBanners.identifier("status", .agent(id))]) }
+    }
+
+    /// The thread is on screen with Shepherd in front: its turn or goal banner was read.
+    public func shown(_ id: AgentID) {
+        takeDownStatus(id)
+    }
+
+    /// A goal just met posts "Goal met" under the turn's identifier, whatever the turn setting says.
+    private func noteGoal(_ agent: Agent, posting: Bool) {
+        let before = goalStates[agent.id]
+        goalStates[agent.id] = agent.goalState
+        let target = BannerTarget.agent(agent.id)
+        guard posting, agent.goalState == NativeGoalState.met.rawValue,
+              before == NativeGoalState.working.rawValue || before == NativeGoalState.checking.rawValue,
+              !sink.quiet(), !sink.isWatching(target) else { return }
+        metTurns.insert(agent.id)
+        // A turn's banner still being worded would replace this one.
+        statusReports.removeValue(forKey: agent.id)
+        let report = UUID()
+        goalReports[agent.id] = report
+        Task { [weak self] in
+            guard let self else { return }
+            let goal = await self.snapshot(agent.id)?.goal
+            guard self.goalReports[agent.id] == report, !self.sink.isWatching(target) else { return }
+            self.postStatus(AgentBanners.goalMet(agent, label: goal?.state == .met ? goal?.notificationLabel : nil),
+                            of: agent.id)
         }
     }
 
@@ -119,15 +202,22 @@ public final class ThreadBanners {
     }
 
     /// The questions threads ask, from each adopted state: a new one posts, an answered one
-    /// comes down, and a deleted agent's go with it.
+    /// comes down, and a deleted agent's go with it. A turn's banner comes down once its completion is
+    /// seen on any device.
     public func questions() {
-        guard !sink.quiet() else { return }
         let state = state()
-        for agent in state.agents where Self.notifiesAsThread(agent.id, in: state) {
+        let threads = state.agents.filter { Self.notifiesAsThread($0.id, in: state) }
+        for agent in threads { noteGoal(agent, posting: true) }
+        guard !sink.quiet() else { return }
+        sweepStatus(threads)
+        for agent in threads {
             let target = BannerTarget.agent(agent.id)
             switch asks.update(agent.id, waitingOn: agent.waitingOn) {
             case .asked(let question):
-                guard !sink.isWatching(target) else { continue }
+                guard !sink.isWatching(target) else {
+                    sink.announce(.question(question))
+                    continue
+                }
                 let automation = state.automations.contains { $0.agentID == agent.id }
                 postQuestion(agent.id, asked: question, title: agent.name, automation: automation)
             case .answered:
@@ -139,14 +229,39 @@ public final class ThreadBanners {
         let live = Set(state.agents.map(\.id))
         let gone = asks.prune { !live.contains($0) }
         sink.remove(gone.map { AgentBanners.identifier("question", .agent($0)) })
+        for id in statusUp where !live.contains(id) { takeDownStatus(id) }
+        goalStates = goalStates.filter { live.contains($0.key) }
+    }
+
+    /// The first time, any thread may have a banner from before this launch: a seen or working one's goes
+    /// now, the rest are kept track of. After that, those seen since.
+    private func sweepStatus(_ threads: [Agent]) {
+        guard swept else {
+            swept = true
+            statusUp.formUnion(threads.map(\.id))
+            let old = threads.filter { $0.completionSeen == true || $0.status == .working }.map(\.id)
+            statusUp.subtract(old)
+            if !old.isEmpty { sink.remove(old.map { AgentBanners.identifier("status", .agent($0)) }) }
+            return
+        }
+        // A working thread's `completionSeen` speaks of its turn before this one.
+        for agent in threads where agent.completionSeen == true && agent.status != .working && statusUp.contains(agent.id) {
+            takeDownStatus(agent.id)
+        }
     }
 
     /// A thread's question with the dock's choices: its dialog read from the thread.
     private func postQuestion(_ id: AgentID, asked: String, title: String, automation: Bool) {
         Task { [weak self] in
             guard let self else { return }
-            let dialogs = await self.snapshot(id)?.dialogs ?? []
+            let thread = await self.snapshot(id)
+            let dialogs = thread?.dialogs ?? []
             guard self.asks.current(id) == asked else { return }
+            // A stopped goal asks with no dialog: one banner, worded as the goal's.
+            if dialogs.isEmpty, self.state().agents.first(where: { $0.id == id })?.goalState == NativeGoalState.needsYou.rawValue {
+                self.sink.post(AgentBanners.goalNeedsYou(title: title, label: thread?.goal?.notificationLabel, target: .agent(id)))
+                return
+            }
             self.sink.post(Self.question(dialogs, asked: asked, title: title, target: .agent(id), automation: automation))
         }
     }
@@ -159,11 +274,15 @@ public final class ThreadBanners {
                                      target: target, automation: automation)
     }
 
-    /// The agent is gone: its question's banner goes with it.
+    /// The agent is gone: its banners go with it.
     public func forget(_ id: AgentID) {
         asks.forget(id)
         statusReports.removeValue(forKey: id)
-        sink.remove([AgentBanners.identifier("question", .agent(id))])
+        goalReports.removeValue(forKey: id)
+        goalStates.removeValue(forKey: id)
+        metTurns.remove(id)
+        statusUp.remove(id)
+        sink.remove([AgentBanners.identifier("question", .agent(id)), AgentBanners.identifier("status", .agent(id))])
     }
 
     /// A host with no app acts on a banner's answer or Retry itself: an option or Reply…'s words
@@ -203,6 +322,9 @@ extension ThreadBanners {
     public func observeServer() {
         guard let server else { return }
         var statuses = Dictionary(server.state.agents.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        for agent in server.state.agents { goalStates[agent.id] = agent.goalState }
+        // The build before this one posted these; a question opening during the switch is not among them.
+        for (id, question) in server.adoptedQuestions { _ = asks.update(id, waitingOn: question) }
         let (onStatus, onState, onNotify) = (server.onAgentStatus, server.onStateChanged, server.onNotify)
         server.onAgentStatus = { [weak self, weak server] id, status, failure in
             onStatus?(id, status, failure)

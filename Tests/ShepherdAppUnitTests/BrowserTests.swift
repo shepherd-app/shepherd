@@ -56,6 +56,19 @@ struct BrowserTests {
         #expect(shown.host == host && shown.path == path)
     }
 
+    @Test(arguments: [
+        ("report.csv", "http://localhost:5173/report.csv", "report.csv"),
+        ("", "blob:http://localhost:5173/0b1c", "The file"),
+        ("0b1c", "blob:http://localhost:5173/0b1c", "The file"),
+        ("", "data:text/csv,a%2Cb", "The file"),
+        ("/", "http://localhost:5173/", "The file"),
+        (String(repeating: "a", count: 90), "http://localhost:5173/a", String(repeating: "a", count: 79) + "…"),
+    ] as [(String, String, String)])
+    func theBlockedDownloadNoticeNamesTheFileWhenThereIsOne(_ name: String, _ url: String, _ shown: String) {
+        #expect(BrowserNoticeWords.downloadBlocked(name, from: URL(string: url))
+            == "\(shown) wasn’t downloaded: this browser doesn’t save files.")
+    }
+
     // MARK: Viewport
 
     @Test(arguments: [

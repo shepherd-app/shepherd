@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 // Settings for a host's configuration, changed from the phone (`hostSettings.v2`,
 // `hostConfig.v1`): Experiments per host, Subagent defaults, MCP servers and their editor, a
@@ -77,7 +78,7 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "settings-mcp-editor", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
                           prepare: { app in
-                              SettingsStore.of(app.hosts).mcpEditor = MCPEditor(replacing: "postgres", json: FixtureData.postgresJSON)
+                              SettingsStore.of(app.hosts).mcpEditor = MCPEditor(hostID: FixtureData.studio, replacing: "postgres", json: FixtureData.postgresJSON)
                           }),
             FixtureScreen(name: "settings-subagents", hosts: FixtureData.configuredHosts(), routes: [.settings(.subagents)], tab: .settings),
             FixtureScreen(name: "settings-subagent-edit", hosts: FixtureData.configuredHosts(),

@@ -500,7 +500,11 @@ public struct SHRunTabs: View {
                         .foregroundStyle(selected ? sh.textPrimary : sh.textSecondary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: SHRunTouchMetrics.tabHeight)
-                        .background(selected ? sh.bgRaised : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+                        .background {
+                            RoundedRectangle(cornerRadius: SH.Radius.s).fill(sh.bgRaised)
+                                .shadow(color: sh.liftNear, radius: SHLift.nearRadius, y: SHLift.nearOffset)
+                                .opacity(selected ? 1 : 0)
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -509,7 +513,7 @@ public struct SHRunTabs: View {
             }
         }
         .padding(SH.Space.xxs)
-        .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+        .background(sh.bgSelected, in: RoundedRectangle(cornerRadius: SH.Radius.m))
         .shAnimation(.content, value: selection)
     }
 }

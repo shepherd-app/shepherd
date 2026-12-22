@@ -4,9 +4,10 @@ import ImageIO
 /// Markdown paths have no scheme; Launch Services needs an absolute file URL, not a relative URL.
 enum SHProseLink {
     static func destination(_ url: URL, root: URL?) -> URL? {
-        guard url.scheme == nil || url.isFileURL else { return url }
+        guard SHProseFileLinks.isLocal(url) else { return url }
         // A remote agent's path must never open a same-named file on this device.
         guard let root else { return nil }
+        let url = SHProseFileLinks.withoutPosition(url)
         if url.isFileURL { return url }
         guard url.host == nil, !url.path.isEmpty else { return nil }
         let path = (url.path as NSString).expandingTildeInPath
@@ -54,10 +55,12 @@ struct SHProseImageView: View {
             }
         }
         .task(id: source) {
-            guard case .file(let url) = source, SHProseThumbnails.cached(url) == nil else { return }
+            guard case .file(let url) = source else { return }
+            // The cached picture stays drawn while the file is checked: it may have been written again since.
+            let drawn = (thumbnail?.url == url ? thumbnail?.image : nil) ?? SHProseThumbnails.cached(url)
             let loaded = await SHProseThumbnails.load(url, pixels: SHThreadMetrics.proseImageMaxWidth * displayScale)
-            guard !Task.isCancelled else { return }
-            thumbnail = loaded.map { (url, $0) }
+            guard !Task.isCancelled, let loaded, loaded !== drawn else { return }
+            thumbnail = (url, loaded)
         }
     }
 
@@ -169,14 +172,30 @@ struct SHProseImageChip: View {
 }
 
 /// Thumbnails of local images, decoded off the main actor at the size they are drawn (ImageIO
-/// never decodes the full image) and kept for the session.
+/// never decodes the full image) and kept for the session, until the file's date or size changes.
 @MainActor
 enum SHProseThumbnails {
-    private static var values: [URL: CGImage] = [:]
+    private struct Stamp: Equatable, Sendable {
+        let modified: Date?
+        let size: Int?
 
-    static func cached(_ url: URL) -> CGImage? { values[url] }
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path) else { return nil }
+            modified = attributes[.modificationDate] as? Date
+            size = attributes[.size] as? Int
+        }
+    }
 
+    private static var values: [URL: (stamp: Stamp, image: CGImage)] = [:]
+
+    static func cached(_ url: URL) -> CGImage? { values[url]?.image }
+
+    /// The picture of the file as it is now; the cached one when the file has not changed. nil when it cannot be read.
     static func load(_ url: URL, pixels: CGFloat) async -> CGImage? {
+        // Read before the decode, so a write during it is seen the next time.
+        let stamp = await Task.detached(priority: .utility) { Stamp(url) }.value
+        guard let stamp else { return nil }
+        if let entry = values[url], entry.stamp == stamp { return entry.image }
         let image = await Task.detached(priority: .utility) { () -> SendableImage? in
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let options: [CFString: Any] = [
@@ -188,7 +207,7 @@ enum SHProseThumbnails {
         }.value
         guard let image else { return nil }
         if values.count > 64 { values.removeAll(keepingCapacity: true) }
-        values[url] = image.value
+        values[url] = (stamp, image.value)
         return image.value
     }
 

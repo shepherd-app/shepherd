@@ -86,7 +86,7 @@ actor FilesSource {
             } catch {
                 client.disconnect()
                 failure = RemoteHostFailure(error)
-                if !failure.retries { break }
+                if failure.endsRound { break }
             }
         }
         switch failure.kind {

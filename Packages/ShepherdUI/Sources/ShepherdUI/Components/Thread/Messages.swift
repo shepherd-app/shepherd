@@ -56,7 +56,8 @@ extension EnvironmentValues {
 /// No avatar and no name; the time sits beneath, shown only while the message is hovered. A
 /// message steered into a running turn wears "Steered" above it and a `running` line. Its text
 /// follows `shProseSize`. `leading` sits above the words inside the bubble: the design references
-/// the message carries (DesignReferenceChip · sent).
+/// the message carries (DesignReferenceChip · sent). `imageSummary` sits under them: the count of
+/// images a transcript records without their bytes (OrchestratorComposerPhone).
 public struct SHUserBubble<Leading: View>: View {
     /// How the message reached pi.
     public enum Origin: Sendable {
@@ -91,6 +92,7 @@ public struct SHUserBubble<Leading: View>: View {
     let note: String?
     let revealed: Bool
     let origin: Origin
+    let imageSummary: String?
     let leading: Leading
     @Environment(\.shProseSize) private var proseSize
     @Environment(\.shUserBubbleMetrics) private var metrics
@@ -103,7 +105,7 @@ public struct SHUserBubble<Leading: View>: View {
     /// parent"). `title` leads the bubble in semibold, `text` 4pt under it: an answer to a
     /// question (the option chosen, then a note).
     public init(_ text: String, title: String? = nil, attachments: [String] = [], timestamp: String? = nil, note: String? = nil,
-                revealed: Bool = false, origin: Origin = .sent, @ViewBuilder leading: () -> Leading) {
+                revealed: Bool = false, origin: Origin = .sent, imageSummary: String? = nil, @ViewBuilder leading: () -> Leading) {
         self.text = text
         self.title = title
         self.attachments = attachments
@@ -111,6 +113,7 @@ public struct SHUserBubble<Leading: View>: View {
         self.note = note
         self.revealed = revealed
         self.origin = origin
+        self.imageSummary = imageSummary
         self.leading = leading()
     }
 
@@ -149,6 +152,7 @@ public struct SHUserBubble<Leading: View>: View {
                         if !text.isEmpty { line(text, weight: nil) }
                     }
                 }
+                if let imageSummary { SHThreadImageLabel(imageSummary) }
             }
             .modifier(SHFitContentWidthModifier())
             .padding(.vertical, metrics.vertical)
@@ -746,14 +750,18 @@ public struct SHTurnFooter: View {
                     }
             }
             #if os(iOS)
-            // Metadata wraps in the space left by the 44pt actions, including when a scene
-            // narrows while its timing sheet is open. Touch never depends on hover.
-            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                Text(meta).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                if let link, let onLink {
-                    Button(link, action: onLink).buttonStyle(.shLink(font: .sh(.caption)))
-                        .focused($focus, equals: .link)
-                        .frame(minHeight: SH.Height.touch)
+            // One line where it fits. Else the metadata wraps in the space left by the 44pt
+            // actions, including when a scene narrows while its timing sheet is open. Touch
+            // never depends on hover.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    Text(meta).monospacedDigit()
+                    if link != nil, onLink != nil, !meta.isEmpty { Text(" · ").accessibilityHidden(true) }
+                    touchLink
+                }
+                VStack(alignment: .leading, spacing: SH.Space.xs) {
+                    Text(meta).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    touchLink
                 }
             }
             // Touch sets the time and counts in the thread's sans (the boards' `.gt-tf`).
@@ -779,6 +787,16 @@ public struct SHTurnFooter: View {
         .opacity(shown ? 1 : 0)
         .shAnimation(.hover, value: shown)
     }
+
+    #if os(iOS)
+    @ViewBuilder private var touchLink: some View {
+        if let link, let onLink {
+            Button(link, action: onLink).buttonStyle(.shLink(font: .sh(.caption)))
+                .focused($focus, equals: .link)
+                .frame(minHeight: SH.Height.touch)
+        }
+    }
+    #endif
 }
 
 

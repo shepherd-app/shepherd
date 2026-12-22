@@ -25,7 +25,9 @@ struct MobileRoot: View {
     var body: some View {
         @Bindable var navigator = navigator
         let layout: MobileNavigator.Layout = sizeClass == .regular ? .pad : .phone
-        Group {
+        // A ZStack, not a Group: a Group hands each modifier below to the shell, so the other shell taking its place
+        // would take the sheet down and present it again, empty.
+        ZStack {
             switch layout {
             case .phone: PhoneShell()
             case .pad: PadShell()
@@ -75,17 +77,22 @@ struct MobileRoot: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             // Dictation (Settings ▸ Experiments ▸ Dictation): the mic before Parakeet is here opens its page in the window in
-            // front; a window leaving the foreground stops listening and lets the model's memory go.
+            // front; the window listening stops as it leaves the foreground.
             if phase == .active {
                 MobileDictation.shared.openSettings = { [navigator] in navigator.open(.settings(.dictation)) }
                 MobileDictation.shared.driver.followLanguage()
-            } else if phase == .background {
-                MobileDictation.shared.interrupt()
-                Task { await ParakeetEngine.unloadModels() }
             }
             // The first phase can arrive before onAppear: the window counts only once registered.
             app.windows.register(window, navigator: navigator)
             app.windows.setPhase(window.id, phase, hosts: app.hosts)
+            // Another window going away leaves this one's dictation alone; the model goes once no window is in front.
+            if phase == .background {
+                let inFront = app.windows.anyInFront
+                if !inFront || DictationWindowKey.belongs(MobileDictation.shared.listening, to: window.id) {
+                    MobileDictation.shared.interrupt()
+                }
+                if !inFront { Task { await ParakeetEngine.unloadModels() } }
+            }
             app.pushRouter.drainPending(hosts: app.hosts, windows: app.windows)
         }
     }
@@ -104,6 +111,8 @@ private extension MobileRoute {
 /// A presented route in its own stack. On iPad it is a form over the window as tall as what it
 /// holds (iPadNewThread board), not the form's full height: a scroll view offers no height of
 /// its own, so the sheet takes its content's.
+/// A fold or a window's resize changes `fitted` while the sheet is up, so it only ever changes values: a branch on it
+/// would rebuild the stack and lose what was typed. The one branch is on the route, which a presentation never changes.
 private struct PresentedSheet: View {
     let route: MobileRoute
     let fitted: Bool
@@ -113,11 +122,11 @@ private struct PresentedSheet: View {
         NavigationStack {
             route.destination.mobileDestinations()
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height + $0.contentInsets.top } action: { _, new in
-                    if fitted { height = new }
+                    height = new
                 }
         }
         .frame(idealHeight: fitted && height > 0 ? height : nil)
-        .fittedSheet(fitted)
+        .fittedSheet(!route.sizesItself)
     }
 }
 

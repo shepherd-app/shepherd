@@ -2,12 +2,15 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import enum SwiftUI.ScenePhase
 
 /// The real iOS activity store over ActionHost's loopback connection. Poll ticks are released
 /// explicitly: exact request counts do not depend on a wall-clock polling interval or sleeps.
 @MainActor
 enum TerminalActivityCheck {
     static func run(defaults: UserDefaults) async throws {
+        check(MobileTerminalSession.keepsAttached(in: .active) && MobileTerminalSession.keepsAttached(in: .inactive)
+              && !MobileTerminalSession.keepsAttached(in: .background), "only the background lets a terminal go")
         let agentID = AgentID(rawValue: "terminal-check")
         let thread = PaneID(rawValue: "thread")
         let pane = PaneID(rawValue: "shell")

@@ -19,6 +19,7 @@ struct HooksSettings: View {
 
     private var page: some View {
         SettingsPage(title: "Hooks", gap: HarnessSupport.note(.hooks, among: harnesses)) {
+            if let gap = HarnessSupport.hooksGap(among: harnesses) { SettingsNote(text: gap) }
             if let problem = model.snapshot?.settingsProblem ?? model.problem {
                 SettingsGroup(title: "") { SettingsRow(title: "", problem: problem) { EmptyView() } }
             }

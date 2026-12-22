@@ -11,6 +11,7 @@ struct QuestionReasonTests {
     @Test(arguments: [
         ("ask_user", true), ("ask", true), ("question", true), ("human.ask", true), ("QUESTION", true),
         ("questionnaire", false), ("task", false), ("bash", false), ("askUser", false), ("shepherd_parent_message", false),
+        ("mcp__docs__ask_question", false),
     ])
     func askingToolsAreKnownByName(name: String, asks: Bool) {
         #expect(RPCThreadState.asksUser(name) == asks)

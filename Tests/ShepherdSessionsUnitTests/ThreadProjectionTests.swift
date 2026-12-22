@@ -61,6 +61,47 @@ struct ThreadProjectionTests {
 
     // MARK: - project(entryID:message:args:)
 
+    private func toolRow(_ tool: String, output: String, running: Bool = false) -> (text: String, truncated: Bool) {
+        let message = RPCMessage(role: "toolResult", content: [.text(output)], toolName: tool, toolCallId: "call")
+        let row = RPCThreadState.project(entryID: "t", message: message, running: running)
+        return (row.blocks.map(\.text).joined(), row.truncated)
+    }
+
+    @Test func aLongCommandResultLosesItsMiddleAndKeepsItsSummaryAndExitCode() {
+        let ending = "Executed 30 tests, with 2 failures\nCommand exited with code 1"
+        let output = "first line\n" + String(repeating: "compiling\n", count: 4_000) + ending
+        #expect(output.utf8.count > 40_000)
+        let row = toolRow("bash", output: output)
+        #expect(row.truncated)
+        #expect(row.text.hasPrefix("first line\n") && row.text.hasSuffix(ending))
+        #expect(row.text.contains(" KB left out ...]\n"))
+        #expect(row.text.utf8.count <= RPCThreadState.textLimit)
+    }
+
+    @Test(arguments: ["", "a", "ab", "abc"])
+    func aCommandResultIsCutOnCharacterBoundaries(shift: String) {
+        let output = shift + String(repeating: "✔𝄞é", count: 5_000) + shift
+        for running in [false, true] {
+            let row = toolRow("bash", output: output, running: running)
+            #expect(row.truncated && !row.text.contains("\u{FFFD}"))
+            #expect(row.text.utf8.count <= RPCThreadState.textLimit)
+        }
+    }
+
+    @Test func aRunningCommandCarriesOnlyItsNewestOutput() {
+        let output = String(repeating: "compiling\n", count: 4_000) + "newest line"
+        let row = toolRow("bash", output: output, running: true)
+        #expect(row.truncated && row.text.hasSuffix("newest line"))
+        #expect(row.text.utf8.count <= RPCThreadState.runningOutputBytes)
+    }
+
+    @Test func aLongReadIsStillCutFromItsStart() {
+        let output = "first line\n" + String(repeating: "text\n", count: 8_000) + "last line"
+        let row = toolRow("read", output: output)
+        #expect(row.truncated && row.text.hasPrefix("first line\n"))
+        #expect(!row.text.contains("last line") && !row.text.contains("left out"))
+    }
+
     @Test func textAndThinkingBlocksBecomeRowBlocksInOrder() throws {
         let message: RPCMessage = try decode(#"""
         {"role":"assistant","content":[{"type":"thinking","thinking":"weighing it"},

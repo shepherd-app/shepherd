@@ -62,6 +62,9 @@ public enum SHProseInline {
         return value
     }
 
+    /// `attributed` for a `Text` that no prose router stands behind (an agent's question): only web and mail links stay.
+    static func unrouted(_ text: String) -> AttributedString { SHLinkSchemes.filtered(attributed(text)) }
+
     /// Whether `text` is styled (or at least parsed) already: drawing it costs no Markdown parse.
     public static func isPrepared(_ text: String) -> Bool {
         parsedCache.object(forKey: text as NSString) != nil
@@ -189,8 +192,11 @@ public enum SHProseInline {
                 piece.font = Font.sh(.micro)
                 piece.baselineOffset = SHTextStyle.body.size * 0.35
                 piece.foregroundColor = sh.running
-            } else {
+            } else if draws(url) {
                 piece.foregroundColor = sh.running
+            } else {
+                // A link nothing opens is plain words.
+                piece.link = nil
             }
         }
         for tag in open {
@@ -212,6 +218,12 @@ public enum SHProseInline {
             default: break
             }
         }
+    }
+
+    /// Whether `url` stays a link: what the router or a chip can open (`SHProseLinkRouter`).
+    private static func draws(_ url: URL) -> Bool {
+        SHProseFileLinks.isLocal(url) || SHLinkSchemes.opens(url) || url.scheme?.lowercased() == SHThreadLinks.scheme
+            || url.scheme == SHProseTaskLinks.scheme
     }
 
     /// `[^2]` → a link the styler draws as a superscript "2", outside code spans and unless

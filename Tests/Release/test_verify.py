@@ -5,6 +5,7 @@ import fcntl
 import io
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -53,6 +54,45 @@ class PlanTests(unittest.TestCase):
         self.assertIn("mac/ShepherdSessionsUnitTests", names)
         self.assertFalse([n for n in names if n.split("/")[0] in verify.PLATFORMS or n == "ios/build"])
 
+    def test_everything_the_ios_target_compiles_from_sources_builds_it(self):
+        project = (ROOT / "Shepherd.xcodeproj/project.pbxproj").read_text()
+        target = re.search(r"/\* Shepherd iOS \*/ = \{\n\t\t\tisa = PBXNativeTarget;(.*?)\n\t\t\};", project, re.S)[1]
+        products = re.search(r"packageProductDependencies = \((.*?)\);", target, re.S)[1]
+        paths = []
+        for module in re.findall(r"/\* ([\w-]+) \*/", products):
+            if (ROOT / "Sources" / module).is_dir():
+                paths.append(str(next((ROOT / "Sources" / module).rglob("*.swift")).relative_to(ROOT)))
+        paths += re.findall(r'path = "?(Sources/[^;"]+\.swift)"?; sourceTree = SOURCE_ROOT', project)
+        self.assertTrue({"DesignSurfaceKit", "ShepherdSpeech"} <= {path.split("/")[1] for path in paths}, paths)
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn("ios/build", ids([path]))
+
+    def test_each_app_file_builds_the_app_that_uses_it(self):
+        for path, apps in (("App/ShepherdLauncher.swift", {"mac/app"}), ("App/Info.plist", {"mac/app"}),
+                           ("App/Shepherd.entitlements", {"mac/app"}), ("App/AppIconNightly.icon/icon.json", {"mac/app"}),
+                           ("App/AppIcon.icon/icon.json", {"mac/app", "ios/build"}),
+                           ("Shepherd.xcodeproj/project.pbxproj", {"mac/app", "ios/build"}),
+                           ("App/Widgets/Info.plist", {"ios/build"}), ("App/FilesShared/FilesShared.swift", {"ios/build"})):
+            with self.subTest(path=path):
+                checks, notes = verify.plan([path])
+                names = [check.id for check in checks]
+                self.assertEqual({"mac/app", "ios/build"} & set(names), apps)
+                if "mac/app" in apps:
+                    self.assertLess(names.index("node/stage"), names.index("mac/app"))
+                    self.assertTrue(any("unsigned" in note for note in notes), notes)
+
+    def test_extensions_and_the_mac_app_share_one_engine_stage(self):
+        names = ids(["Extensions/x.ts", "App/ShepherdLauncher.swift"])
+        self.assertEqual(names.count("node/stage"), 1)
+
+    def test_an_extension_file_runs_the_suites_for_its_part_and_its_type(self):
+        checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
+        chosen = next(c for c in checks if c.id == "mac/ShepherdSessionsIntegrationTests").command[-1].split("|")
+        self.assertIn("LoopCycleServerTests", chosen)
+        self.assertEqual(len(chosen), verify.MATCHED_SUITES)
+        self.assertTrue(any(note.startswith("ShepherdSessionsIntegrationTests:") for note in notes), notes)
+
     def test_a_changed_suite_runs_even_when_no_source_did(self):
         [check] = verify.plan(["Tests/ShepherdSessionsIntegrationTests/HarnessSwitchTests.swift"])[0]
         self.assertIn("HarnessSwitchTests", check.command[-1])
@@ -71,6 +111,24 @@ class PlanTests(unittest.TestCase):
             self.assertIn(config, sum(verify.FULL_CONFIGS.values(), ()))
         self.assertEqual({a for a in verify.SCREENS if not (ROOT / "App/iOS" / a).is_dir()}, set())
 
+    def test_screens_that_need_a_second_window_get_their_own_duo_check(self):
+        for options in ({}, {"screens": ["windows-fold"]}):
+            with self.subTest(options=options):
+                checks, _ = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], **options)
+                renders = [c for c in checks if "/screens" in c.id]
+                for check in renders:
+                    self.assertFalse("-a" in check.command and set(verify.WINDOW_SCREENS) & set(check.command), check.command)
+                    self.assertNotEqual(check.command[-1], str(verify.FIXTURE))
+                [windows] = [c for c in renders if c.id == "duo/screens-windows"]
+                self.assertIn("windows-fold", windows.command)
+                self.assertEqual(windows.command[windows.command.index("-w"):][:5], ["-w", "-f", "open", "-r", "portrait"])
+                self.assertEqual(len(renders) == 1, bool(options))
+
+    def test_window_screens_without_a_duo_are_noted(self):
+        checks, notes = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], platforms=("iphone",))
+        self.assertFalse([c for c in checks if "windows-fold" in c.command])
+        self.assertTrue(any("windows-fold" in note for note in notes), notes)
+
     def test_an_unknown_screen_is_refused(self):
         with self.assertRaises(SystemExit):
             verify.plan(["App/iOS/Home/HomeView.swift"], screens=["nope"])
@@ -87,8 +145,49 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.outcome("echo fine"), "passed")
         self.assertEqual(self.outcome("exit 1"), "failed")
 
+    def test_a_skipped_device_does_not_hide_a_failure_on_another(self):
+        flows = "flows/iphone,duo-open"
+        for failure in ("FAIL: no flow ran on iphone", "FINDINGS: 2", "NOT ANALYZED: the analyzer gave no verdict"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.outcome(f"echo '{failure}'; echo 'not run: duo-open (no runtime)'; echo 'Results in x'; exit 1", id=flows), "failed")
+        # The script stopped before its results.
+        self.assertEqual(self.outcome("echo 'not run: duo-open (no runtime)'; exit 1", id=flows), "failed")
+        # A simulator that would not boot also exits 1.
+        self.assertEqual(self.outcome("echo 'not run: duo-open (the simulator would not boot)'; echo 'Results in x'; exit 1", id=flows), "not run")
+
     def test_a_filter_that_matched_nothing_is_not_a_pass(self):
         self.assertEqual(self.outcome("echo 'Test run with 0 tests in 0 suites passed'", id="mac/X"), "failed")
+
+
+class FlowScriptTests(unittest.TestCase):
+    def test_a_queued_build_says_so_on_the_scripts_own_output(self):
+        script = (ROOT / verify.IOS / "run-ui-flows.sh").read_text()
+        builds = re.findall(r"^ *python3 scripts/machine_queue\.py run build -- (?:.*\\\n)*?.*\|\| .*$", script, re.M)
+        [build] = [b for b in builds if "build-for-testing" in b]
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, body in (("python3", 'echo "Waiting for the build lane"; shift 4; exec "$@"'),
+                               ("xcodebuild", 'echo "error: compiler output"; exit 65')):
+                tool = Path(scratch) / name
+                tool.write_text(f"#!/bin/bash\n{body}\n")
+                tool.chmod(0o755)
+            result = subprocess.run(["bash", "-c", build], capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, PATH=f"{scratch}:{os.environ['PATH']}", work=scratch, derived=scratch))
+            self.assertEqual(result.stdout.splitlines(), ["Waiting for the build lane", "error: compiler output"])
+            self.assertEqual((Path(scratch) / "flows-build.log").read_text(), "error: compiler output\n")
+            self.assertEqual(result.returncode, 1)
+
+
+class ClientCheckTests(unittest.TestCase):
+    def test_only_a_failed_or_ci_run_keeps_its_build_folder(self):
+        [trap] = re.findall(r"^trap .* EXIT$", (ROOT / verify.IOS / "run.sh").read_text(), re.M)
+        for status, ci, removed in ((0, "", True), (1, "", False), (0, "/dev/null", False)):
+            with self.subTest(status=status, ci=ci):
+                # `rm` only reports here: what matters is whether the trap asks for the folder to go.
+                script = f'rm() {{ echo "removed ${{@: -1}}"; }}; build=/tmp/example-build; {trap}\nexit {status}'
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, GITHUB_ENV=ci))
+                self.assertEqual("removed /tmp/example-build" in result.stdout, removed, result.stdout)
+                self.assertEqual(result.returncode, status)
 
 
 class PickTests(unittest.TestCase):

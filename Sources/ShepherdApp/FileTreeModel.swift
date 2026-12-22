@@ -130,7 +130,7 @@ final class FileTreeModel {
     private(set) var selectedLoading: Bool = false
 
     /// Each open text file's editor state, by path. Survives switching tabs; closing the tab drops it.
-    private(set) var edits: [String: FileEdit] = [:]
+    private(set) var edits: [String: FileEdit] = [:] { didSet { onEditsChanged?() } }
     /// Bumped whenever an editor's text is replaced from outside the editor (a read, a reload,
     /// a revert), so the editor resets its text then and never while the person types.
     private(set) var textRevision: UInt = 0
@@ -141,6 +141,9 @@ final class FileTreeModel {
 
     /// The source writes files (this Mac's disk). A remote host's tree is read-only.
     var canEdit: Bool { source.write != nil }
+
+    /// Told after any editor's text or saved version moves (`UnsavedFiles`).
+    @ObservationIgnored var onEditsChanged: (@MainActor () -> Void)?
 
     /// Told the path of every file a Save wrote, so the branch chip and the Changes tab follow.
     @ObservationIgnored var onSaved: (@MainActor (String) -> Void)?
@@ -336,6 +339,26 @@ final class FileTreeModel {
     }
 
     // MARK: - Editing
+
+    /// The editors with unsaved edits, as `agent`'s entries to keep across a relaunch.
+    func unsaved(agent: AgentID) -> [UnsavedFiles.Entry] {
+        edits.filter { $0.value.isDirty }.map {
+            UnsavedFiles.Entry(agent: agent, root: rootPath, path: $0.key, saved: $0.value.saved, text: $0.value.text)
+        }
+    }
+
+    /// Puts kept edits back as dirty tabs, the first one open. Reading a file folds in what is on
+    /// disk now (`take(disk:)`), so one that changed meanwhile is a conflict, not overwritten.
+    func restore(_ entries: [UnsavedFiles.Entry]) {
+        guard let first = entries.first else { return }
+        for entry in entries {
+            openTabs.append(OpenFileTab(id: entry.path, name: (entry.path as NSString).lastPathComponent))
+            edits[entry.path] = FileEdit(saved: entry.saved, text: entry.text)
+        }
+        textRevision &+= 1
+        selectedPath = first.path
+        Task { await loadFile(at: first.path) }
+    }
 
     /// What the file on disk now holds, folded into its editor. A clean editor takes it (the
     /// lines that changed are marked as the agent's); an editor with unsaved edits keeps them

@@ -13,7 +13,7 @@ enum TurnAttribution {
     static let lead: Double = 2_000
 
     /// A stretch of host-clock ms; an open end is still running.
-    struct Interval: Equatable, Sendable {
+    struct Interval: Codable, Equatable, Sendable {
         var start: Double
         var end: Double?
 

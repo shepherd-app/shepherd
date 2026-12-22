@@ -129,6 +129,10 @@ extension SessionServer {
                 frame["x"] = .number(proposal.x ?? 0)
                 frame["y"] = .number(proposal.y ?? 0)
                 if let title = payload.boardTitle { frame["title"] = .string(title) }
+                // A page deleted since the card was drawn leaves the board on the first one.
+                if let page = proposal.page, snapshot.index.pages?.contains(where: { $0.id == page }) == true {
+                    frame["page"] = .string(page)
+                }
                 var patch: [String: JSONValue] = ["boards": .object([target.rawValue: .object(frame)])]
                 if !snapshot.index.order.isEmpty { patch["order"] = .array((snapshot.index.order + [target]).map { .string($0.rawValue) }) }
                 _ = try await updateDesignIndex(designID, patch: .object(patch))
@@ -179,7 +183,7 @@ extension SessionServer {
         entry.title = title
         entry.w = preview.width
         entry.h = preview.height
-        return (path, entry, .init(kind: .draft, x: entry.x, y: entry.y))
+        return (path, entry, .init(kind: .draft, x: entry.x, y: entry.y, page: entry.page))
     }
 
     /// A board path for a drafted board's title ("B · Pay on phone" → `B-Pay-on-phone.dc.html`),

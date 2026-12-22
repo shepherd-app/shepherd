@@ -251,6 +251,23 @@ struct ProseComponentTests {
         #expect(first.count == 2)
     }
 
+    /// A file link drawn as a plain `Text` link (thinking, beside a chip) is opened by the app's file actions, which never
+    /// run a file, and not by the system.
+    @Test func aPressedFileLinkGoesToTheFileActions() throws {
+        var opened: [URL] = []
+        var handedOn: [URL] = []
+        let router = SHProseLinkRouter()
+        router.root = URL(fileURLWithPath: "/work", isDirectory: true)
+        router.outer = OpenURLAction { handedOn.append($0); return .handled }
+        router.files = SHProseFileLinks(editorName: { _ in "Zed" }, editors: { [] }, open: { url, _ in opened.append(url) },
+                                        reveal: { _ in })
+        router.action(try #require(URL(string: "run.command")))
+        router.action(try #require(URL(string: "file:///tmp/run.command")))
+        router.action(try #require(URL(string: "https://example.com")))
+        #expect(opened.map(\.absoluteString) == ["file:///work/run.command", "file:///tmp/run.command"])
+        #expect(handedOn.map(\.absoluteString) == ["https://example.com"])
+    }
+
     // MARK: Images
 
     @Test(arguments: [

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import ShepherdUI
 import ShepherdSpeech
+import ShepherdRemote
 
 // Dictation on iPhone and iPad (Settings ▸ Experiments ▸ Dictation; DictationAPhone boards): the mic in the composer
 // listens, the words come in as they are heard (the settling ones lighter), × puts the draft back and ✓ keeps the words.
@@ -29,6 +30,13 @@ final class MobileDictation {
         set { driver.openSettings = newValue }
     }
     var problems: [String: String] { driver.problems }
+    var listening: String? { driver.listening }
+
+    /// A thread's composer in one window, and New thread's.
+    static func key(_ thread: AgentRef, window: UUID) -> String {
+        DictationWindowKey.composer("\(thread.host.uuidString)/\(thread.agent.rawValue)", window: window)
+    }
+    static func newThreadKey(window: UUID) -> String { DictationWindowKey.composer("newThread", window: window) }
 
     func live(for key: String) -> DictationLive? { driver.live(for: key) }
     func toggle(_ composer: DictationComposer) { driver.toggle(composer) }
@@ -37,6 +45,8 @@ final class MobileDictation {
     func interrupt() { driver.interrupt() }
     /// `key`'s composer left the screen (another thread shown, the view gone): it stops, keeping its words.
     func leave(_ key: String) { driver.leave(key) }
+    /// `key`'s composer is gone for good: it leaves, and its problem is forgotten.
+    func forget(_ key: String) { driver.forget(key) }
 
     /// Draws `key` listening as `live` says, without a microphone (the simulator fixtures' renders).
     func showListening(_ key: String, live: DictationLive) { driver.showListening(key, live: live) }
@@ -59,7 +69,7 @@ final class MobileDictation {
 
     // MARK: A hardware keyboard (iPad)
 
-    /// A key went down or up in `composer`'s field; true when dictation took it (Esc while listening).
+    /// A key went down or up in `composer`'s field; true when dictation took it (Esc or Return while listening).
     func press(_ key: UIKeyboardHIDUsage, down: Bool, in composer: DictationComposer) -> Bool {
         guard enabled else { return false }
         driver.keyTarget = { composer }
@@ -74,8 +84,12 @@ final class MobileDictation {
         }
         guard down else { return false }
         if key == .keyboardEscape { return driver.escape() }
+        // Return alone while listening is ✓: it keeps the words and goes no further, so it never sends them. Read before
+        // `key()` ends the run.
+        let keepsWords = (key == .keyboardReturnOrEnter || key == .keypadEnter) && heldModifiers.isEmpty
+            && driver.live(for: composer.id) != nil
         driver.key()
-        return false
+        return keepsWords
     }
 }
 

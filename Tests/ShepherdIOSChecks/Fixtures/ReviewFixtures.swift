@@ -25,12 +25,12 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "review-full", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ReviewFixture.annotate(app)
-                ReviewStores.shared.store(for: ref).padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
             }),
             FixtureScreen(name: "review-split", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ReviewFixture.annotate(app)
                 let store = ReviewStores.shared.store(for: ref)
-                store.padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
                 store.diffStyle = .split
             }),
             FixtureScreen(name: "review-pr", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
@@ -43,7 +43,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "review-base", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 let store = ReviewStores.shared.store(for: ref)
                 await ReviewFixture.loaded(store)
-                store.pickingBase = true
+                app.navigator.reviewPresentation.state(for: ref).pickingBase = true
                 await ReviewFixture.until { store.branches != nil }
             }),
             // A host without the Changes engine: today's working tree review, the same screens.

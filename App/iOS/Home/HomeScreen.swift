@@ -24,11 +24,22 @@ struct HomeScreen: View {
                         .padding(.bottom, model.offlineHosts.isEmpty ? 0 : SH.Space.m)
                     SidebarContent(phone: true)
                 }
+                // Room to scroll the last row clear of the fade.
+                .padding(.bottom, SHSidebarMetrics.touchListFade)
             }
         }
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarFooterBar().background(Color.sh.bgWindow)
+            SidebarFooterBar()
+                .background(Color.sh.bgWindow)
+                // The list fades out above the footer, as the sidebar's does (PadSidebar), instead of ending in a hard cut.
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .bottom)
+                        .frame(height: SHSidebarMetrics.touchListFade)
+                        .offset(y: -SHSidebarMetrics.touchListFade)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
         }
         .refreshable {
             hosts.retryAll()

@@ -42,8 +42,9 @@ const RECEIVED_FRAMES = new Set(["response", "tool_execution_start", "tool_execu
 export function queuedChildLimit(run, now = Date.now()) {
   if (!run.queueRequestID || !["running", "queued"].includes(run.state)) return;
   if (now - run.startedAt >= 30 * 60 * 1000) return "Queued subagent reached its 30-minute limit";
-  if (run.turns >= 256) return "Queued subagent reached its 256-turn limit";
-  if (run.tokens >= 1_000_000) return "Queued subagent reached its 1,000,000-token limit";
+  if (run.turns - (run.launchCounts?.turns ?? 0) >= 256) return "Queued subagent reached its 256-turn limit";
+  // This launch's tokens without cached reads, which `tokens` counts again on every request.
+  if (run.launchTokens >= 1_000_000) return "Queued subagent reached its 1,000,000-token limit";
 }
 // A helper waiting on its model never waits silently forever, the same bound as a thread's turn (RPCThreadState+Stall.swift):
 // a running helper whose pi has written nothing for this long, with no tool running, not paused and not asking, is stuck.
@@ -56,10 +57,47 @@ export function stalledChild(run, now = Date.now(), bound = CHILD_STALL_MS) {
     return `No response from the model in ${span}, so Shepherd stopped waiting. Start it again to retry.`;
   }
 }
+// The tick runs every second, so a far longer gap is time the Mac slept (or this process was held), not a helper's silence.
+export function excuseSleep(runs, since, now) {
+  const slept = now - since - 1000;
+  if (slept < 4000) return;
+  for (const run of runs) if (run.lastOutputAt) run.lastOutputAt = Math.min(now, run.lastOutputAt + slept);
+}
+// Pause is a command of the pi child extension; another harness would take it as words for its model.
+export function pauseRefusal(run) {
+  if (run.engine === "kestrel" || run.engine === "muse") return "This helper’s harness can’t pause.";
+}
+// A helper's process, and the background jobs it started, end with the turn that asks its parent.
+const ASKED_JOBS_NOTE = "Background jobs you started before asking were stopped when that turn ended; start again any you still need.";
+// Whether the process a writer lease names still writes: "live", "gone" or "unknown". A lease written before this boot
+// names a pid that may be another process by now; a folder with no owner file is a launch cut off before it wrote one,
+// once it is not brand new.
+function leaseOwner(dir) {
+  const owner = path.join(dir, "owner.json");
+  let text, written;
+  try { text = fs.readFileSync(owner, "utf8"); written = fs.statSync(owner).mtimeMs; }
+  catch (error) {
+    if (error.code !== "ENOENT") return "unknown";
+    try { return Date.now() - fs.statSync(dir).mtimeMs > 10_000 ? "gone" : "unknown"; } catch { return "unknown"; }
+  }
+  let pid;
+  try { pid = JSON.parse(text).pid; } catch { return "unknown"; }
+  if (!Number.isInteger(pid)) return "unknown";
+  if (written < Date.now() - os.uptime() * 1000 - 1000) return "gone";
+  return alive(pid) ? "live" : "gone";
+}
 const clip = (text, limit = MAX_TEXT) => {
   const value = String(text ?? "");
   return Buffer.byteLength(value) <= limit ? value : Buffer.from(value).subarray(0, limit).toString("utf8").replace(/\uFFFD$/, "");
 };
+// A cut that says so and where the rest is. The marker fits inside the limit, so a later clip keeps it.
+const clipMarked = (text, rest, limit = MAX_TEXT) => {
+  const value = String(text ?? "");
+  if (Buffer.byteLength(value) <= limit) return value;
+  const mark = `\n[Cut at ${limit / 1024} KiB. ${rest}]`;
+  return clip(value, limit - Buffer.byteLength(mark)) + mark;
+};
+const clipAnswer = (text, run) => clipMarked(text, `The full conversation is in ${run.sessionFile}`);
 // A question's sidebar reason ("retention?"): one line, or undefined when not given.
 const shortReason = (value) => typeof value === "string" && value.trim() ? clip(value.trim().replace(/\s+/g, " "), 120) : undefined;
 const result = (data) => ({ content: [{ type: "text", text: JSON.stringify(data) }], details: data });
@@ -786,17 +824,18 @@ export function waitTool({ tick = WAIT_TICK_MS } = {}) {
       const condition = { file, pattern: params.pattern, pid: params.pid }, state = {};
       const watching = file !== undefined || params.pid !== undefined;
       const started = Date.now(), deadline = started + params.seconds * 1000;
-      let outcome;
-      for (;;) {
+      let outcome, goneAtStart = false;
+      for (let first = true; ; first = false) {
         if (signal?.aborted) throw Error("Wait cancelled");
-        if (watching && waitCheck(condition, state)) { outcome = "met"; break; }
+        if (watching && waitCheck(condition, state)) { outcome = "met"; goneAtStart = first && params.pid !== undefined; break; }
         if (ctx?.hasPendingMessages?.()) { outcome = "message"; break; }
         if (Date.now() >= deadline) { outcome = "timeout"; break; }
         await new Promise((resolve) => setTimeout(resolve, Math.min(tick, Math.max(0, deadline - Date.now()))));
       }
       const waited = Math.round((Date.now() - started) / 1000);
       const what = params.pid !== undefined ? `process ${params.pid} exited` : params.pattern ? `${params.file} has /${params.pattern}/` : file ? `${params.file} exists` : undefined;
-      const text = outcome === "met" ? `Done after ${waited}s: ${what}.`
+      const text = goneAtStart ? `Process ${params.pid} was not running when this wait began. It may have finished, or been stopped when your last turn ended; check its output.`
+        : outcome === "met" ? `Done after ${waited}s: ${what}.`
         : outcome === "message" ? `Stopped after ${waited}s: your parent sent you a message, which you'll read next. Decide from it whether to wait again.`
         : what ? `Timed out after ${waited}s; not yet: ${what}.` : `Waited ${waited}s.`;
       const tail = file ? tailOf(file) : undefined;
@@ -1085,7 +1124,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // What start, resume and cancel hand back: the record with the task the parent just wrote cut short and at most a
   // little of the output. Returning both whole put about 10 KB into the parent's context on every call.
   const brief = (run) => ({ ...summary(run), task: clip(run.task, 200), output: run.output ? clip(run.output, 1000) : run.output,
-    ...(Buffer.byteLength(run.output ?? "") > 1000 ? { outputNote: "Cut short here; shepherd_child_result has the whole output." } : {}) });
+    ...(Buffer.byteLength(run.output ?? "") > 1000 ? { outputNote: "Cut short here; shepherd_child_result returns up to 16 KiB of it." } : {}) });
   // A result as the parent model reads it: a child that asked also says what to do about it.
   const forParent = (run, extra = {}) => ({ ...summary(run), ...extra, ...(run.needsReply && run.questionID ? { parentAction: parentAction(run) } : {}) });
   // Card projection for the native thread. Every field
@@ -1127,10 +1166,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   function syncTick() {
     const live = active && [...runs.values()].some((run) => run.state === "running" || run.state === "queued");
     if (live && !timer) {
+      let ticked = Date.now();
       timer = timers.setInterval(() => {
+        const now = Date.now();
+        excuseSleep(runs.values(), ticked, now);
+        ticked = now;
         for (const run of runs.values()) {
           const limit = queuedChildLimit(run), stalled = limit ? undefined : stalledChild(run, Date.now(), stallBound);
-          if (stalled) run.stalled = true;
+          // Either way it was stopped for the person, so it failed and its row says why.
+          if (limit || stalled) run.stalled = true;
           if (limit || stalled) void stop(run, limit || stalled); else void controls(run);
         }
         publish();
@@ -1264,7 +1308,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   const compose = (notices) => notices.map((n) => n.content).join("\n\n") + (notices.some((n) => n.question) ? `\n\n${PARENT_QUESTION_GUIDE}` : "");
   function notify(run, message, closedQuestion = false) {
     if (!current(run) || run.workflowId || closedScopes.has(scopeKey(run.projectScope))) return;
-    const content = `Child ${run.id} (${runTitle(run)}): ${clip(message)}\nAttempt: ${run.attempt ?? "unknown"}\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome.`;
+    const content = `Child ${run.id} (${runTitle(run)}): ${message}\nAttempt: ${run.attempt ?? "unknown"}\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome.`;
     enqueueNotice(run.id, content, closedQuestion || run.delivery !== "report");
   }
   // A child's question goes to its parent in either delivery mode, and wakes an idle one; it notifies once.
@@ -1405,7 +1449,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // Publish terminal state only once the goal controller can see who owns the wake.
     if (!run.needsReply && !cliRuns.has(run.id)) {
       const closure = closedQuestion ? "The child failed and its question is closed. Do not answer it.\n" : "";
-      notify(run, `${run.state}\n${closure}${noticeBody(run)}\nSession: ${run.sessionFile}`, closedQuestion);
+      notify(run, `${run.state}\n${closure}${clipAnswer(noticeBody(run), run)}\nSession: ${run.sessionFile}`, closedQuestion);
     }
     save(run); run.resolveClosed();
   }
@@ -1447,7 +1491,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         let details = event.result?.details;
         if (details === undefined) try { details = JSON.parse(text); } catch {}
         if (!event.isError && !run.cancelled && typeof details?.shepherdParentMessage === "string") {
-          run.output = clip(details.shepherdParentMessage);
+          run.output = clipAnswer(details.shepherdParentMessage, run);
           if (details.needsReply === true) {
             run.needsReply = true;
             run.questionID = `${run.attempt}/${event.toolCallId}`;
@@ -1465,12 +1509,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const message = event.message;
       const text = (message.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n");
       // A request that failed or was aborted says nothing; what the helper said before it stays its last message.
-      if (text || !["error", "aborted"].includes(message.stopReason)) run.output = clip(text);
+      if (text || !["error", "aborted"].includes(message.stopReason)) run.output = clipAnswer(text, run);
       // A stop gave its own reason ("Child requested unsupported human interaction…"); the abort it caused is not the cause.
       if (!run.cancelled) run.error = ["error", "aborted"].includes(message.stopReason) ? clip(message.errorMessage || message.stopReason) : undefined;
       run.lastStop = message.stopReason;
       run.turns = (run.turns ?? 0) + 1;
-      if (Number.isFinite(message.usage?.totalTokens)) run.tokens = (run.tokens ?? 0) + message.usage.totalTokens;
+      if (Number.isFinite(message.usage?.totalTokens)) {
+        run.tokens = (run.tokens ?? 0) + message.usage.totalTokens;
+        run.launchTokens = (run.launchTokens ?? 0) + Math.max(0, message.usage.totalTokens - (message.usage.cacheRead ?? 0));
+      }
       // Context fill is the child's own estimate; best-effort, the card renders without it.
       command(run, "get_session_stats", {}, 2000).then((stats) => {
         if (Number.isFinite(stats?.contextUsage?.percent)) { run.contextPercent = stats.contextUsage.percent; saveSoon(run); }
@@ -1514,7 +1561,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     // The get_state and catalog requests have their own deadlines. No model request exists yet.
     run.openingSession = true;
     run.stalled = false; run.lastOutputAt = run.startedAt;
-    run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 };
+    run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 }; run.launchTokens = 0;
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
     // A design agent's helper gets a proxy for each design tool its profile listed (the parent's tool
     // allowlist already narrowed run.tools), and the parent's allowlist for what it may relay.
@@ -1543,9 +1590,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     try { fs.mkdirSync(leaseDir, { mode: 0o700 }); }
     catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const lease = JSON.parse(fs.readFileSync(path.join(leaseDir, "owner.json"), "utf8"));
-      if (alive(lease.pid)) throw new Error("Child session already has a live writer");
-      throw new Error(`Child has an interrupted writer lease at ${leaseDir}. Verify the old process has exited before removing that lease directory; automatic crash recovery is disabled.`);
+      const owner = leaseOwner(leaseDir);
+      if (owner === "live") throw new Error("Child session already has a live writer");
+      if (owner !== "gone") throw new Error(`Child has an interrupted writer lease at ${leaseDir}. Verify the old process has exited before removing that lease directory.`);
+      // A crash or power loss left it: take it over.
+      fs.rmSync(path.join(leaseDir, "owner.json"), { force: true });
+      fs.rmdirSync(leaseDir);
+      fs.mkdirSync(leaseDir, { mode: 0o700 });
     }
     run.token = randomUUID();
     try {
@@ -1718,6 +1769,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (frame.action === "cancel") { await cancel(run); dismissQuestion(run); return; }
     if (frame.action === "resume") { await resume(run, run.task, undefined, sessionContext); return; }
     if (frame.action === "pause" || frame.action === "continue") {
+      if (pauseRefusal(run)) throw Error(pauseRefusal(run));
       if (!run.proc || run.exited || run.settled || run.cancelled) throw Error("Child is not running");
       await command(run, "prompt", { message: `/shepherd-child-${frame.action}`, streamingBehavior: "steer" });
       if (!run.exited && !run.settled) { run.paused = frame.action === "pause"; save(run); }
@@ -2076,7 +2128,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         validate();
       }
       if (run.proc && !run.exited) throw Error("Child has not settled yet. No answer was sent; retry with the same questionID after it settles.");
-      return await resume(run, message, signal, ctx, validate);
+      const stopped = !["kestrel", "muse"].includes(run.engine) && run.tools.includes("bash");
+      return await resume(run, stopped ? `${message}\n\n${ASKED_JOBS_NOTE}` : message, signal, ctx, validate);
     } finally { if (run.answering === question) run.answering = undefined; }
   }
   pi.registerTool({ name: "shepherd_child_message", label: "message child", description: "Message a child. Acceptance is not completion. A running child takes it as steer (after current tools) or followUp (after its turn); a finished one is resumed with it. To answer a child's question (needsReply), pass its questionID: it waits for the child to finish the turn it asked in, then resumes it with the answer.",
@@ -2133,6 +2186,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.workflowId = undefined;
     run.tools = run.tools.filter((name) => parentAllows(name, parentReach()));
     run.state = "queued";
+    // The last launch's counts must not stop this one while it is still being prepared.
+    run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 }; run.launchTokens = 0;
     try { run.starting = launch(run, message, signal, { parentTool: !!signal }); return await run.starting; }
     catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }
   }
@@ -2275,7 +2330,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           else if (active && owner === w.owner && w.async && !closedScopes.has(scopeKey(w.projectScope))) {
             const asking = workflowAsks(w);
             enqueueNotice(w.id,
-              `Workflow ${w.id}: ${w.state}\n${w.error || clip(JSON.stringify(w.output))}${asking.map((run) => `\n${askLine(run)}`).join("")}\nUse this result to continue the task; do not acknowledge receipt.`,
+              `Workflow ${w.id}: ${w.state}\n${w.error || clipMarked(JSON.stringify(w.output), `shepherd_workflow {action: "status", id: "${w.id}"} returns the whole output.`)}${asking.map((run) => `\n${askLine(run)}`).join("")}\nUse this result to continue the task; do not acknowledge receipt.`,
               p.delivery !== "report" || asking.length > 0, asking.length > 0);
           }
           if (active && owner === w.owner) publish();

@@ -192,16 +192,18 @@ struct TerminalScreen: View {
     }
 }
 
-/// The full-screen terminal's bar: its title, no tab bar.
+/// The full-screen terminal's bar: its title, and no tab bar but where the bars run down the side (iPhone Duo).
 private struct PushedTerminalChrome: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
         if active {
-            content
-                .toolbar(.hidden, for: .tabBar)
-                .navigationTitle("Terminal")
-                .navigationBarTitleDisplayMode(.inline)
+            VerticalBars { bars in
+                content
+                    .toolbar(bars ? .automatic : .hidden, for: .tabBar)
+                    .navigationTitle("Terminal")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
         } else {
             content
         }

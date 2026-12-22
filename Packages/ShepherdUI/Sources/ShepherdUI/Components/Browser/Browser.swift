@@ -31,6 +31,8 @@ public enum SHBrowserMetrics {
     /// The console drawer.
     public static let consoleBarHeight: CGFloat = 32
     public static let consoleRowHeight: CGFloat = 22
+    /// The mono size of a console line on iPhone and iPad (PaneBrowser).
+    public static let consoleTouchFont: CGFloat = 11
     public static let consoleListHeight: CGFloat = 136
     public static let consoleToggle: CGFloat = 24
     /// The Mac's page card and console card (GXPaneBrowser's `.web` and `.cons`): the page 8pt in from the
@@ -656,6 +658,27 @@ public struct SHConsoleLine: Identifiable, Equatable, Sendable {
     }
 }
 
+/// What the open drawer says for a page that has logged nothing, on a line shaped as a console row.
+public struct SHConsoleEmpty: View {
+    public init() {}
+
+    public var body: some View {
+        #if os(macOS)
+        line.font(.sh(.mono))
+            .padding(.horizontal, SHBrowserMetrics.consoleHeaderLeading)
+            .frame(maxWidth: .infinity, minHeight: SHBrowserMetrics.consoleLineHeight, alignment: .leading)
+        #else
+        line.font(.shMono(SHBrowserMetrics.consoleTouchFont))
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: SHBrowserMetrics.consoleRowHeight, alignment: .leading)
+        #endif
+    }
+
+    private var line: some View {
+        Text("No console messages").foregroundStyle(Color.sh.textTertiary)
+    }
+}
+
 /// The console drawer's bar (PaneBrowser): "Console", the network count and the warnings (the
 /// page's own errors show as warnings too: no board draws a separate count). The whole row opens
 /// and closes the drawer.
@@ -787,10 +810,10 @@ public struct SHConsoleRow: View, Equatable {
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .font(.shMono(11))
+        .font(.shMono(SHBrowserMetrics.consoleTouchFont))
         .padding(.horizontal, 14)
         .frame(minHeight: SHBrowserMetrics.consoleRowHeight)
-        .background(line.level == .warning ? sh.lanternTint : .clear)
+        .background(line.level == .warning ? sh.lanternTint : .clear, ignoresSafeAreaEdges: [])
         .help(line.text)
         #endif
     }

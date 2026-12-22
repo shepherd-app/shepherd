@@ -44,8 +44,14 @@ OUT = ROOT / ".build" / "verify"
 IOS = Path("Tests/ShepherdIOSChecks")
 DERIVED = ROOT / ".build/ios-dd"  # where the simulator scripts build too
 PRODUCTS = DERIVED / "Build/Products/Debug-iphonesimulator"
+MAC_DERIVED = ROOT / ".build/mac-dd"
 FIXTURE = OUT / "ShepherdFixture.app"
+# What the 'Shepherd iOS' target compiles from Sources: the modules it links, and the files it builds itself.
+IOS_MODULES = ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote", "ShepherdSpeech", "DesignSurfaceKit")
+IOS_SOURCES = ("Sources/ShepherdApp/Thread/ComposerMentions.swift",)
 PLATFORMS = tuple(PREFERRED)
+# These open a real second window, which the shared fixture app (-a) cannot: run-simulator.sh -w, on iPhone Duo open in portrait.
+WINDOW_SCREENS = ("windows-fold", "windows-new")
 MATCHED_SUITES = 6  # integration or preview suites chosen by the types a change declares, per target
 MIN_FREE_GB = 15
 
@@ -104,6 +110,16 @@ def matching_suites(root: Path, target: str, types: set[str]) -> list[str]:
     return [name for name, _ in counts.most_common()]
 
 
+def suites_named_for(root: Path, target: str, parts: set[str]) -> list[str]:
+    """The target's suites named for an extension file's part: Type+Loops.swift has LoopCycleServerTests."""
+    if not parts:
+        return []
+    stems = sorted({stem for part in parts for stem in (part, part.removesuffix("s"))})
+    pattern = re.compile("(?:" + "|".join(map(re.escape, stems)) + ")(?![a-z])")
+    return sorted({suite for file in (root / "Tests" / target).rglob("*.swift")
+                   for suite in SUITE.findall(file.read_text(errors="replace")) if pattern.match(suite)})
+
+
 def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None = None, screens: list[str] | None = None,
          flows: list[str] | None = None, full: bool = False, simulator: bool = True) -> tuple[list[Check], list[str]]:
     """The checks for a change, cheapest first, and notes on what they leave out."""
@@ -111,12 +127,14 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
     units: set[str] = set()
     suites: dict[str, set[str]] = collections.defaultdict(set)
     types: set[str] = set()
+    extended: set[str] = set()  # the types that Type+Part.swift files extend
+    file_parts: set[str] = set()
     release: set[str] = set()
     areas: set[str] = set()
     fixture_screens: list[str] = []
     changed_flows: list[str] = []
     named: set[str] = set()  # platforms whose own files changed
-    shared_ui = docs = node = ios_logic = ios_app = False
+    shared_ui = docs = node = ios_logic = ios_app = mac_app = False
     uncovered: list[str] = []
     targets = {p.name for p in (root / "Tests").iterdir() if p.is_dir()}
 
@@ -130,9 +148,16 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                 units.add(module + "UnitTests")
             else:
                 uncovered.append(path)
-            types |= set(TYPE.findall(read(root, path))) or {Path(path).stem.split("+")[0]}
+            base, plus, part = Path(path).stem.partition("+")
+            declared = set(TYPE.findall(read(root, path)))
+            if plus:
+                types |= declared
+                extended.add(base)
+                file_parts.add(part)
+            else:
+                types |= declared or {base}
             ios_logic |= module in ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote")
-            ios_app |= module in ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote")
+            ios_app |= module in IOS_MODULES or path in IOS_SOURCES
             shared_ui |= module == "ShepherdSidebar"
         elif path.startswith("Packages/ShepherdUI/"):
             units.add("ShepherdUIUnitTests")
@@ -163,7 +188,11 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                 named.add("duo")
             else:
                 named.update(PLATFORMS)
-        elif parts[0] in ("App", "Shepherd.xcodeproj"):
+        elif parts[0] == "App" and (len(parts) == 2 or parts[1] == "AppIconNightly.icon"):
+            mac_app = True  # the Mac target alone
+        elif parts[0] == "Shepherd.xcodeproj" or path.startswith("App/AppIcon.icon/"):
+            mac_app = ios_app = True
+        elif parts[0] == "App":
             ios_app = True
         elif parts[0] == "Extensions" or path.startswith("Tests/Extensions/"):
             node = True
@@ -185,9 +214,10 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
         release.add("test_doc_links.py")
     for test in sorted(release):
         checks.append(Check("python/" + test[5:-3], python("-m", "unittest", "discover", "-s", "Tests/Release", "-p", test)))
+    if node or mac_app:  # the Mac target's 'Embed pi engine' phase needs a staged engine
+        checks.append(Check("node/stage", python("scripts/pi_engine.py", "stage")))
     if node:
         engine = root / ".build/pi-engine"
-        checks.append(Check("node/stage", python("scripts/pi_engine.py", "stage")))
         checks.append(Check("node/fast", python("scripts/node_tests.py", "fast"), needs=("node/stage",),
                             env={"PI_PACKAGE_DIR": str(engine / "Resources/pi-engine"), "NODE": str(engine / "Helpers/node")}))
     for target in sorted(units):
@@ -195,13 +225,23 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
     if ios_logic:
         checks.append(Check("ios/logic", ["bash", f"{IOS}/run.sh", "--fast"], lane="build"))
     for target in sorted(t for t in targets if re.search(r"(Integration|Preview)Tests$", t)):
-        matched = matching_suites(root, target, types)
+        # Most specific first, because only the first MATCHED_SUITES run.
+        matched = list(dict.fromkeys(suites_named_for(root, target, file_parts) + matching_suites(root, target, types)
+                                     + matching_suites(root, target, extended)))
         if left := [s for s in matched[MATCHED_SUITES:] if s not in suites[target]]:
             notes.append(f"{target}: {len(left)} more suites mention the changed types ({', '.join(left[:4])}{', …' if len(left) > 4 else ''})")
         chosen = sorted(suites[target] | set(matched[:MATCHED_SUITES]))
         if chosen:
             env = {"SHEPHERD_PREVIEW_DIR": str(OUT / "shots/mac")} if target.endswith("PreviewTests") else {}
             checks.append(Check("mac/" + target, python("scripts/check.py", target, "|".join(chosen)), env=env))
+
+    if mac_app:
+        checks.append(Check("mac/app", ["xcodebuild", "-project", "Shepherd.xcodeproj", "-scheme", "Shepherd (Dev)",
+                                        "-destination", "platform=macOS", "-derivedDataPath", str(MAC_DERIVED), "-clonedSourcePackagesDirPath", ".build",
+                                        "-skipPackagePluginValidation", "-skipMacroValidation", "-onlyUsePackageVersionsFromResolvedFile",
+                                        "-jobs", str(machine_queue.jobs()), "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"],
+                            lane="build", needs=("node/stage",)))
+        notes.append("mac/app is an unsigned build: it does not check what the entitlements or signing allow")
 
     touch_ui = bool(areas or shared_ui or fixture_screens or changed_flows or screens or flows)
     if not (ios_app or touch_ui):
@@ -221,10 +261,20 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
         known = {s for file in (root / IOS / "Fixtures").glob("*.swift") for s in SCREEN.findall(file.read_text(errors="replace"))}
         if screens and (unknown := set(screens) - known):
             raise SystemExit(f"no fixture screen named {', '.join(sorted(unknown))} (run-simulator.sh --list prints them)")
+        requested = screens or fixture_screens
+        if windowed := [s for s in WINDOW_SCREENS if s in requested]:
+            fixture_screens = [s for s in fixture_screens if s not in windowed]
+            if "duo" in chosen_platforms:
+                checks.append(Check("duo/screens-windows",
+                                    ["bash", f"{IOS}/run-simulator.sh", "-d", "@duo", "-n", "duo", "-o", str(OUT / "shots/duo"),
+                                     "-p", str(PRODUCTS), "-w", "-f", "open", "-r", "portrait", *windowed], needs=("ios/build",),
+                                    env={"FIXTURE_WAIT_STEPS": "900"}))
+            else:
+                notes.append(f"not rendered: {', '.join(windowed)} (they need iPhone Duo's multiple windows: --platforms duo)")
         if len(fixture_screens) > 8:
             notes.append(f"fixtures: rendering 8 of {len(fixture_screens)} screens in the changed fixture files (--screens picks others)")
         for platform in chosen_platforms:
-            shown = list(screens or [])
+            shown = [s for s in screens or [] if s not in WINDOW_SCREENS]
             if not screens:
                 for area in sorted(areas):
                     shown += PLATFORM_SCREENS.get((area, platform), ()) or SCREENS.get(area, CORE)
@@ -232,6 +282,8 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                 if shared_ui or not shown:
                     shown += CORE
             shown = list(dict.fromkeys(s for s in shown if s in known))
+            if not shown:  # --screens named window screens alone, and run-simulator.sh refuses an empty list
+                continue
             variants = {"iphone": [("", [])], "ipad": [("", [])] + ([("-landscape", ["-r", "landscape"])] if full else []),
                         "duo": [("-" + p, ["-f", p]) for p in (("closed", "open", "book") if full else ("closed", "open"))]}[platform]
             for suffix, options in variants:
@@ -323,7 +375,7 @@ def run(check: Check, log: Path) -> tuple[str, str]:
             if device.returncode:
                 return "not run", (device.stderr or device.stdout).strip()
             command[index] = device.stdout.strip()
-    if "ios-dd" in " ".join(command) and shutil.disk_usage(ROOT).free < MIN_FREE_GB << 30:
+    if any(folder in " ".join(command) for folder in ("ios-dd", "mac-dd")) and shutil.disk_usage(ROOT).free < MIN_FREE_GB << 30:
         return "not run", f"less than {MIN_FREE_GB} GB free"
     log.parent.mkdir(parents=True, exist_ok=True)
     # No new session: a caller that kills this process group must take the check with it.
@@ -350,8 +402,13 @@ def run(check: Check, log: Path) -> tuple[str, str]:
             stop(process)
             raise
     text = log.read_text(errors="replace")
-    if check.id.split("/")[0] in (*PLATFORMS, "flows") and (missing := re.search(r"^not run: .*", text, re.M)):
-        return "not run", missing[0][9:]
+    if check.id.split("/")[0] in (*PLATFORMS, "flows") and (missing := re.findall(r"^not run: (.*)", text, re.M)):
+        # One device's skip must not hide another's failure, or a script that stopped before it reported its results.
+        failure = re.search(r"^(?:FAIL|FINDINGS|NOT ANALYZED)\b.*", text, re.M)
+        stopped = check.id.startswith("flows/") and not re.search(r"^Results in ", text, re.M)
+        if process.returncode and (failure or stopped):
+            return "failed", f"{failure[0] if failure else f'exit {process.returncode}'}; not run: {', '.join(missing)}"
+        return "not run", "; ".join(missing)
     if process.returncode:
         load = os.getloadavg()[0]
         return "failed", f"exit {process.returncode}" + (f", load {load:.0f}: may be the machine" if machine_queue.overloaded() else "")
@@ -413,7 +470,7 @@ def main() -> int:
             last = results.get(check.id, {})
             same = last.get("key") == key and last.get("status") == "passed"
             # A build is a step, not evidence: it is incremental, and what needs it must see this tree's.
-            step = check.id in ("ios/build", "ios/fixture", "node/stage")
+            step = check.id in ("mac/app", "ios/build", "ios/fixture", "node/stage")
             if same and not args.again and (last.get("tree") == state or (args.failed and not step)):
                 outcome[check.id] = "passed" if last.get("tree") == state else "passed earlier, files changed since"
                 print(f"  {outcome[check.id]:8} {check.id} (kept)", flush=True)

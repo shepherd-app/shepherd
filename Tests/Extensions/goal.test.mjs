@@ -125,6 +125,17 @@ test("a question stops the goal on the user and the answer resumes it", async ()
   await f.action({ action: "resume" }); assert.equal(f.goal.state, "working");
 });
 
+test("an MCP tool named like a question leaves the goal working", async () => {
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  await f.emit("before_agent_start");
+  await f.emit("tool_execution_start", { toolName: "mcp__docs__ask_question", toolCallId: "m" });
+  assert.equal(f.goal.state, "working");
+  await f.emit("tool_execution_end", { toolCallId: "m", isError: true });
+  assert.equal(f.goal.state, "working");
+  assert.equal((await f.emit("agent_before_settle", { entries: [], outcome: "completed" }))?.continue, true);
+});
+
 test("the goal reminder leads the request so the conversation prompt cache survives each turn", async () => {
   const f = fixture();
   await f.action({ action: "set", text: "Acceptance passes" });

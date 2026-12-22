@@ -26,6 +26,23 @@ extension MuseAdapter {
     }
 }
 
+/// A Muse Code thread's conversation for the Mac app, which reads its own threads' files.
+public enum MuseSessionFile {
+    /// Muse's home, beside pi's.
+    public static func home(beside piHome: URL) -> URL {
+        piHome.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true)
+    }
+
+    public static func transcript(sessionID: String, cwd: String, home: URL) -> URL? {
+        MuseHarness(home: home).transcript(sessionID: sessionID, cwd: cwd)
+    }
+
+    /// `MuseHarness.fork`.
+    public static func fork(sessionID: String, cwd: String, sessionsRoot: URL, home: URL) throws -> String? {
+        try MuseHarness(home: home).fork(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot)
+    }
+}
+
 /// Muse always uses a managed installation. The MSP server owns the subscription credential;
 /// Shepherd supplies a key only for an explicit pay-as-you-go selection.
 struct MuseHarness: AgentHarness {
@@ -37,6 +54,8 @@ struct MuseHarness: AgentHarness {
         HarnessRuntimeStore(root: home.deletingLastPathComponent().appendingPathComponent("harnesses")).active(id.rawValue)
     }
     var binary: URL? { runtime?.appendingPathComponent("Helpers/muse") }
+    /// The adapter has no restart recovery.
+    var continuesInterruptedTurns: Bool { false }
 
     struct Problem: LocalizedError, CustomStringConvertible {
         let description: String
@@ -60,6 +79,15 @@ struct MuseHarness: AgentHarness {
         guard Self.validID(sessionID) else { return nil }
         let file = home.appendingPathComponent("sessions/\(sessionID).harness-transcript")
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
+
+    /// A fork's or side chat's conversation: what Muse keeps of the thread, copied into a new Pi session, which the new
+    /// thread's Muse takes as its history at its first start. Nil when Muse has nothing said.
+    func fork(sessionID: String, cwd: String, sessionsRoot: URL) throws -> String? {
+        guard let file = transcript(sessionID: sessionID, cwd: cwd), HarnessHistory.seed(transcript: file) != nil else { return nil }
+        let child = UUID().uuidString.lowercased()
+        guard try HarnessHistory.appendToPi(transcript: file, sessionID: child, cwd: cwd, sessionsRoot: sessionsRoot, model: nil) > 0 else { return nil }
+        return child
     }
 
     static func environment(home: URL, inherited: [String: String]) -> [String: String] {
@@ -90,6 +118,9 @@ struct MuseHarness: AgentHarness {
         var env = Self.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
+        // A goal runs on a gate the Muse adapter doesn't have, so its threads get no goal controller.
+        env[GoalExtension.environmentKey] = nil
+        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath
@@ -126,14 +157,10 @@ struct MuseHarness: AgentHarness {
         return SessionCommand(argv: [executable.path, "--muse-rpc"], env: env)
     }
 
-    func models() -> ModelListing {
-        guard let binary,
-              !MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) || (try? MuseDistribution.verify(binary)) != nil,
-              let env = try? environment(),
-              let listing = try? Self.catalog(binary: binary, home: home, environment: env) else {
-            return ModelListing(models: [], defaultModel: nil)
-        }
-        return listing
+    func models() throws -> ModelListing {
+        guard let binary else { return ModelListing(models: [], defaultModel: nil) }
+        if MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) { try MuseDistribution.verify(binary) }
+        return try Self.catalog(binary: binary, home: home, environment: environment())
     }
 
     /// A model list can be cached by Muse even when signed out. Never treat it as proof of login.

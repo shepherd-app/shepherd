@@ -15,6 +15,7 @@ extension FixtureCatalog {
         let quiet = DesignsFixtures.hosts(updating: false)
         let updating = DesignsFixtures.hosts(updating: true)
         let damaged = DesignsFixtures.hosts(updating: false, damagedNotes: true)
+        let unreachable = DesignsFixtures.unreachableAgentHosts()
         return [
             FixtureScreen(name: "home-designs", hosts: quiet, prepare: { app in
                 await DesignsFixtures.listed(app)
@@ -59,6 +60,60 @@ extension FixtureCatalog {
                 model.selected = DesignsFixtures.stepsComment
                 await DesignsFixtures.checkLiveViews()
             }),
+            // The connection drops and comes back: what the host pushed meanwhile is lost, so the open board reads again.
+            FixtureScreen(name: "design-board-reconnect", hosts: quiet,
+                          routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { _ in
+                guard let model = await DesignsFixtures.board() else { return }
+                guard let host = FixtureHost.running(FixtureData.studio) else { FixtureCheck.fail("No fixture host to drop") }
+                let reads = { host.requests.filter { $0 == "design.comments" }.count }
+                // A board write moves comments to new element numbers and is pushed as a files change alone.
+                let beforeFiles = reads()
+                await model.hostChanged(files: true, comments: false)
+                guard reads() > beforeFiles else { FixtureCheck.fail("A files change didn't read the comments again") }
+                let before = reads()
+                host.dropConnections()
+                await FixtureWindows.wait("the open board's comments read again after reconnecting", seconds: 30) { reads() > before }
+                print("FIXTURE CHECK ok: the open board was read again after reconnecting")
+            }),
+            // A board opened, and one come back to, while the host is away: each draws once it returns.
+            FixtureScreen(name: "design-board-offline", hosts: quiet, routes: [.designs(.design(checkout))], prepare: { app in
+                await DesignsFixtures.synced(app, checkout)
+                let designs = MobileDesigns.of(app.hosts)
+                @MainActor func dropHost() async {
+                    app.hosts.disconnect(FixtureData.studio)
+                    await FixtureWindows.wait("the host to go", seconds: 10) { designs.source(checkout) == nil }
+                }
+                await dropHost()
+                app.navigator.open(.designs(.board(checkout, path: phone)))
+                await FixtureWindows.wait("the board screen", seconds: 10) { DesignBoardModel.onScreen != nil }
+                guard let model = DesignBoardModel.onScreen else { FixtureCheck.fail("No board screen") }
+                await model.load()
+                guard model.live == nil else { FixtureCheck.fail("A board went live with no host") }
+                app.hosts.retry(FixtureData.studio)
+                await FixtureWindows.wait("the board opened while away to draw", seconds: 30) { model.live?.booted == true }
+                guard model.tweak != nil else { FixtureCheck.fail("A board opened while away has no Tweak") }
+                await dropHost()
+                // What the screen does as it leaves for the agent's thread and comes back.
+                model.close()
+                model.appeared()
+                await model.load()
+                guard model.live == nil else { FixtureCheck.fail("A board went live again with no host") }
+                app.hosts.retry(FixtureData.studio)
+                await FixtureWindows.wait("the board come back to while away to draw", seconds: 30) { model.live?.booted == true }
+                // A read that ends after the screen has left makes no web view behind the thread.
+                model.close()
+                await model.hostChanged(files: true, comments: false)
+                guard model.live == nil else { FixtureCheck.fail("A board went live after its screen left") }
+                print("FIXTURE CHECK ok: boards opened while the host was away drew once it returned")
+            }),
+            // Turning to the board beside it puts that board's own web view on screen.
+            FixtureScreen(name: "design-board-next", hosts: quiet,
+                          routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { _ in
+                guard let model = await DesignsFixtures.board() else { return }
+                model.step(-1)
+                await FixtureWindows.wait("the next board to draw", seconds: 20) { model.live?.path == DesignsFixtures.trend && model.live?.booted == true }
+                print("FIXTURE CHECK ok: the next board drew")
+            }),
             FixtureScreen(name: "design-comment", hosts: updating,
                           routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { app in
                 guard let model = await DesignsFixtures.board() else { return }
@@ -74,6 +129,18 @@ extension FixtureCatalog {
                     FixtureCheck.fail("Comment tap did not pick Checkout started on the phone board")
                 }
                 print("FIXTURE CHECK ok: picked \(pick.tag)")
+            }),
+            // The host keeps the comment but can't hand it to the agent: the editor closes and says so.
+            FixtureScreen(name: "design-comment-undelivered", hosts: unreachable,
+                          routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { _ in
+                guard let model = await DesignsFixtures.board() else { return }
+                await model.pickForComment(at: CGPoint(x: 120, y: 330))
+                model.draftText = "Label the drop-off between each step"
+                await model.sendDraft()
+                guard model.draft == nil, model.draftText.isEmpty, model.problem?.contains("didn't reach the design agent") == true else {
+                    FixtureCheck.fail("An undelivered comment stayed in its editor: \(model.problem ?? "no notice")")
+                }
+                print("FIXTURE CHECK ok: the undelivered comment was kept once")
             }),
             FixtureScreen(name: "design-boards", hosts: quiet,
                           routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))],
@@ -146,6 +213,25 @@ extension FixtureCatalog {
                           routes: [.padDesign(.list), .padDesign(.design(PadDesignRef(host: FixtureData.studio, design: DesignsFixtures.events)))], prepare: { app in
                 await DesignsFixtures.listed(app)
                 try? await Task.sleep(for: .seconds(2))
+            }),
+            // iPad: the agent arrives while the design is up; Variations says it has none before, and reaches it after.
+            FixtureScreen(name: "pad-design-agent-arrives", hosts: quiet,
+                          routes: [.padDesign(.list), .padDesign(.design(PadDesignRef(host: FixtureData.studio, design: DesignsFixtures.events)))], prepare: { app in
+                await DesignsFixtures.listed(app)
+                let canvas = PadDesigns.of(app.hosts).canvas(PadDesignRef(host: FixtureData.studio, design: DesignsFixtures.events))
+                await FixtureWindows.wait("the canvas's boards", seconds: 20) { canvas.viewRecord != nil }
+                canvas.askForVariations(of: DesignsFixtures.explorer)
+                guard canvas.ask == nil, canvas.problem != nil else { FixtureCheck.fail("Variations with no agent said nothing") }
+                canvas.problem = nil
+                guard let host = FixtureHost.running(FixtureData.studio),
+                      let at = host.data.state.designs.firstIndex(where: { $0.id == DesignsFixtures.events }) else {
+                    FixtureCheck.fail("No fixture design to start an agent on")
+                }
+                var state = host.data.state
+                state.designs[at].agentID = DesignsFixtures.onboarder
+                host.push(state)
+                await FixtureWindows.wait("Variations to reach the new agent", seconds: 10) { canvas.ask != nil }
+                print("FIXTURE CHECK ok: the design's agent is wired up once it arrives")
             }),
             FixtureScreen(name: "mention-image-retention", hosts: MentionImageRetentionFixture.hosts(),
                           prepare: MentionImageRetentionFixture.run),
@@ -317,6 +403,18 @@ enum DesignsFixtures {
                           rect: DesignCommentRect(x: 18, y: 222, w: 354, h: 300),
                           text: "Make the bars thicker on phones. Hard to read at a glance.", createdAt: now - 20_000),
         ])
+    }
+
+    /// The design hosts, keeping a new comment but failing to hand it to the design agent.
+    static func unreachableAgentHosts() -> [FixtureHostData] {
+        var hosts = hosts(updating: false)
+        hosts[0].accepts = { request in
+            guard case .design(let id, .addComment(_, let draft, _)) = request else { return nil }
+            let kept = DesignComment(number: 9, board: draft.board, tid: draft.tid, path: draft.path, label: draft.label,
+                                     target: draft.target, rect: draft.rect, text: draft.text, createdAt: 0)
+            return .design(id: id, result: .comment(kept, undelivered: "Its agent isn't running."))
+        }
+        return hosts
     }
 
     /// The design hosts, with a system build reading dashboard-web.

@@ -3,6 +3,7 @@ import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSpeech
 
 // New thread track's screens: the form, Where it runs (the iPad's Run on popover), the model
 // picker, Add repo's folder browser, a host on an older Shepherd, images, an error, and every
@@ -137,6 +138,10 @@ extension FixtureCatalog {
                                   form.errorText = "A branch named \(NewThreadFixtures.branch) already exists on Studio."
                               }
                           }),
+            FixtureScreen(name: "newthread-dictation-stopped", hosts: NewThreadFixtures.hosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in await NewThreadFixtures.dictationStops() },
+                          setup: { DictationFixture.on(.installed(bytes: ParakeetModel.downloadBytes)) }),
             FixtureScreen(name: "newthread-offline", hosts: [NewThreadFixtures.hosts()[2]],
                           presented: NewThreadFixtures.compose,
                           prepare: { _ in await NewThreadFixtures.form() }),
@@ -256,6 +261,29 @@ enum NewThreadFixtures {
         if model.usesWorktree { model.setBranch(branch) }
         await FixtureWindows.wait("new thread worktree base", seconds: 5) { !model.usesWorktree || model.base.resolved }
         change(model)
+    }
+
+    /// The microphone goes while New thread listens: the form says so.
+    @MainActor static func dictationStops() async {
+        await form()
+        guard let model = NewThreadModel.active else { FixtureCheck.fail("New thread form disappeared") }
+        SidebarAutomationsCheck.enableAccessibility()
+        let microphone = SilentMicrophone()
+        MobileDictation.shared.driver.makeEngine = { _ in SilentEngine() }
+        MobileDictation.shared.driver.makeMicrophone = { microphone }
+        MobileDictation.shared.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
+                                                        selection: { nil }, send: {}))
+        await FixtureWindows.wait("dictation listening", seconds: 10) { microphone.listening }
+        microphone.lose()
+        await FixtureWindows.wait("the stopped microphone's line on New thread", seconds: 10) {
+            (FixtureWindows.shared.primary?.windows ?? []).contains { window in
+                var top = window.rootViewController
+                while let next = top?.presentedViewController { top = next }
+                guard let top else { return false }
+                return NewThreadPopoverCheck.elements(in: top).contains { $0.accessibilityLabel?.contains("The microphone stopped") == true }
+            }
+        }
+        FixtureCheck.report("FIXTURE CHECK ok: New thread says the microphone stopped")
     }
 
     /// A small screenshot-like image, prepared as an attached one is.

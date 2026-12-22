@@ -46,6 +46,16 @@ struct PadSplitLayoutTests {
         #expect(PadSplitLayout.pane(column: 0) == .alone)
     }
 
+    @Test(arguments: [
+        (CGFloat(669), false),  // the Duo open and upright: the pane takes the column
+        (CGFloat(780), false),
+        (CGFloat(781), true),
+        (CGFloat(875), true),   // held wide, less its vertical bar column
+    ])
+    func aFlatHingedDisplaySplitsAtItsMiddleOnlyWhereThePaneDocks(column: CGFloat, splits: Bool) {
+        #expect(PadSplitLayout.splitsAtMiddle(column: column) == splits)
+    }
+
     @Test func unfoldingMovesTheTopTabScreensIntoThePane() {
         // A diff over the changes: both are the Changes tab, and the stack empties.
         #expect(PadSplitLayout.unfold([.changes, .changes])! == (0, .changes))
@@ -59,5 +69,27 @@ struct PadSplitLayoutTests {
         #expect(PadSplitLayout.unfold([]) == nil)
         #expect(PadSplitLayout.unfold([nil]) == nil)
         #expect(PadSplitLayout.unfold([.changes, nil]) == nil)
+    }
+
+    @Test(arguments: [
+        // translation, velocity, opening, takes
+        (120.0, 0.0, true, true),
+        (30, 0, true, false),
+        (30, 800, true, true),
+        (120, -800, true, false),
+        (-120, 0, true, false),
+        (-120, 0, false, true),
+        (-30, -800, false, true),
+        (-120, 800, false, false),
+        (120, 0, false, false),
+    ])
+    func aSidebarSwipeTakesByDistanceOrFlick(translation: Double, velocity: Double, opening: Bool, takes: Bool) {
+        #expect(PadSplitLayout.sidebarSwipeTakes(translation: translation, velocity: velocity, opening: opening) == takes)
+    }
+
+    @Test func onlyALeftwardDragStartsHidingTheSidebar() {
+        #expect(PadSplitLayout.sidebarSwipeBegins(velocity: CGPoint(x: -400, y: 100)))
+        #expect(!PadSplitLayout.sidebarSwipeBegins(velocity: CGPoint(x: -100, y: 400)), "a scroll of the list")
+        #expect(!PadSplitLayout.sidebarSwipeBegins(velocity: CGPoint(x: 400, y: 0)))
     }
 }

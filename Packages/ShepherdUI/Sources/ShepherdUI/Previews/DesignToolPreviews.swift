@@ -330,7 +330,7 @@ private let previewActions = SHBoardActions.Actions(comment: {}, tweak: {}, vari
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
             HStack(alignment: .top, spacing: SHPhoneDesignMetrics.gridColumnSpacing) {
-                SHDesignTile(name: "Checkout funnel dashboard", detail: "acme-web · 4 boards · 2m", action: {}) {
+                SHDesignTile(name: "Checkout funnel dashboard", detail: "4 boards · 2m", action: {}) {
                     PreviewBoardPage(phone: false)
                 }
                 SHDesignTile(name: "Onboarding flow", detail: "drawing · 2 boards", action: {}) {

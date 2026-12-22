@@ -75,19 +75,21 @@ struct OrchestratorThreads {
     private static func message(_ entry: OrchestratorEntry) -> NativeThreadMessage {
         let role: String
         let text: String
+        var images = 0
         switch entry.kind {
         case .person:
             role = "user"
-            if let count = entry.imageCount, count > 0 {
-                let summary = count == 1 ? "1 image" : "\(count) images"
-                text = [entry.messageText, summary].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            } else { text = entry.text }
+            // The count travels beside the words, not in them: the bubble draws it as a label.
+            images = max(0, entry.imageCount ?? 0)
+            text = images > 0 ? entry.messageText : entry.text
         case .instruction: role = "user"; text = entry.text
         case .lead, .engineer: role = "assistant"; text = entry.text
         case .progress, .evidence, .failure, .usage, .file:
             role = "custom"; text = entry.kind.rawValue.capitalized + " · " + entry.text
         }
-        return NativeThreadMessage(entryID: entry.id.uuidString, role: role, blocks: [.init(kind: .text, text: text)],
+        let blocks = [NativeThreadBlock(kind: .text, text: text)]
+            + (0..<images).map { _ in NativeThreadBlock(kind: .unsupportedImage, text: "[Image unavailable in native thread]") }
+        return NativeThreadMessage(entryID: entry.id.uuidString, role: role, blocks: blocks,
                                    timestamp: entry.date.timeIntervalSince1970 * 1_000)
     }
 }

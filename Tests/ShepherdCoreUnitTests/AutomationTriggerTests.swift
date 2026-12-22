@@ -127,6 +127,15 @@ struct AutomationTriggerTests {
         #expect(copy.trigger == before.trigger && copy.model == before.model)
     }
 
+    /// The host reads an edit that names one limit and keeps the other.
+    @Test(arguments: [(#"{"limits":{"maxPerDay":5}}"#, 0, 5), (#"{"limits":{"maxConcurrent":3}}"#, 3, 0)])
+    func anEditOfOneLimitKeepsTheOther(json: String, concurrent: Int, perDay: Int) throws {
+        var automation = Automation(name: "n", prompt: "p", cwd: "/tmp",
+                                    limits: AutomationLimits(maxConcurrent: 0, maxPerDay: 0))
+        try JSONDecoder().decode(AutomationSettings.self, from: Data(json.utf8)).apply(to: &automation)
+        #expect(automation.limits == AutomationLimits(maxConcurrent: concurrent, maxPerDay: perDay))
+    }
+
     @Test func limitsKeepDefaultsAndValidateUnlimited() throws {
         #expect(try JSONDecoder().decode(AutomationLimits.self, from: Data("{}".utf8)) == .default)
         #expect(AutomationLimits(maxConcurrent: 11, maxPerDay: 5).validationError != nil)

@@ -1,0 +1,114 @@
+import AppKit
+import ShepherdCore
+import ShepherdTestSupport
+import SwiftUI
+import Testing
+@testable import ShepherdApp
+
+/// Where the keyboard goes when the open thread is picked again or its text is clicked.
+@Suite("Click to type", .mainActorExclusive)
+@MainActor
+struct ThreadClickFocusTests {
+    @Test func pickingTheOpenThreadAgainFocusesItsComposer() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("one", path: app.dir.path)
+        let fixtures = (0..<2).map { Fixture.agent("agent-\($0)", in: space, order: $0) }
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: fixtures))
+        let first = fixtures[0].agent.id
+        vm.selectAgent(fixtures[1].agent.id)
+        let input = vm.threadStores.input(for: first)
+        input.setAvailable(true, for: UUID())
+
+        vm.pickSidebarRow(.local(first))
+        #expect(input.focusRequest == 0, "a switch is the composer's own claim")
+        vm.pickSidebarRow(.local(first))
+        #expect(input.focusRequest == 1)
+        vm.selectSidebarRow(.local(first))
+        #expect(input.focusRequest == 1, "the app reselecting is not a pick")
+    }
+
+    @Test(arguments: ["click", "drag", "selection", "button", "field", "shift"])
+    func aPlainClickOnTextFocusesTheComposer(_ route: String) throws {
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 400, height: 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 260))
+        let document = NSView(frame: scroll.bounds)
+        let text = NSTextView(frame: NSRect(x: 0, y: 100, width: 200, height: 40))
+        text.string = "A reply to read"
+        text.isEditable = false
+        let button = NSButton(frame: NSRect(x: 0, y: 40, width: 200, height: 40))
+        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        let reader = ThreadTextClickReader.Reader(frame: document.bounds)
+        for view in [text, button, reader] as [NSView] { document.addSubview(view) }
+        scroll.documentView = document
+        content.addSubview(scroll)
+        content.addSubview(field)
+        window.contentView = content
+        let input = ThreadInput()
+        input.setAvailable(true, for: UUID())
+        reader.input = input
+        reader.buttonDown = { true }
+        #expect(window.makeFirstResponder(route == "field" ? field : text))
+
+        let target: NSView = route == "button" ? button : text
+        let point = target.convert(NSPoint(x: 10, y: 10), to: nil)
+        let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
+                                                    modifierFlags: route == "shift" ? .shift : [], timestamp: 0,
+                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                    clickCount: 1, pressure: 1))
+        reader.handle(press)
+        // What the text does with the press.
+        window.makeFirstResponder(text)
+        if route == "selection" { text.setSelectedRange(NSRange(location: 0, length: 5)) }
+        reader.settle(at: route == "drag" ? NSPoint(x: point.x + 40, y: point.y) : point)
+
+        #expect(input.focusRequest == (route == "click" ? 1 : 0))
+    }
+
+    /// Replies are SwiftUI's selectable `Text`, which answers for its selection unlike a text view does.
+    @Test func aPlainClickOnAReplyFocusesTheComposer() async throws {
+        let input = ThreadInput()
+        input.setAvailable(true, for: UUID())
+        let screen = OffscreenWindow(size: CGSize(width: 400, height: 300), ScrollView {
+            Text("A reply to read").textSelection(.enabled)
+                .background { ThreadTextClickReader(input: input) }
+        })
+        defer { screen.close() }
+        var found: (reader: ThreadTextClickReader.Reader, text: NSView)?
+        try await eventuallyOnMain("the reply's views") {
+            screen.layout()
+            let reader = Self.view(in: screen.host) { $0 is ThreadTextClickReader.Reader } as? ThreadTextClickReader.Reader
+            let text = Self.view(in: screen.host) { NSStringFromClass(type(of: $0)).contains("TextInteraction") }
+            if let reader, reader.input != nil, let text { found = (reader, text) }
+            return found != nil
+        }
+        let (reader, text) = try #require(found)
+        reader.buttonDown = { true }
+        let point = text.convert(NSPoint(x: text.bounds.midX, y: text.bounds.midY), to: nil)
+        let content = try #require(screen.window.contentView)
+        let hit = try #require(content.hitTest(content.superview?.convert(point, from: nil) ?? point))
+        #expect(screen.window.makeFirstResponder(hit))
+        #expect(!ComposerKeyboard.isHeld(hit), "nothing is selected")
+
+        let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: screen.window.windowNumber, context: nil,
+                                                    eventNumber: 0, clickCount: 1, pressure: 1))
+        reader.handle(press)
+        screen.window.makeFirstResponder(hit)
+        reader.settle(at: point)
+
+        #expect(input.focusRequest == 1)
+    }
+
+    private static func view(in root: NSView, where matches: (NSView) -> Bool) -> NSView? {
+        if matches(root) { return root }
+        for child in root.subviews {
+            if let found = view(in: child, where: matches) { return found }
+        }
+        return nil
+    }
+}

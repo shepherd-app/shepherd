@@ -167,6 +167,7 @@ test("sleep detection, and wait on a file's pattern, a process and plain seconds
     assert.match(met.content[0].text, /Last lines of job.log:\nbuilding\nTest run with 3 tests passed/);
     const gone = await tool.execute("w", { seconds: 10, pid: 2 ** 22 + 12345 }, undefined, undefined, ctx);
     assert.equal(gone.details.outcome, "met");
+    assert.match(gone.content[0].text, /was not running when this wait began/, "not reported as done: it may have been stopped");
     const plain = await tool.execute("w", { seconds: 1 }, undefined, undefined, ctx);
     assert.equal(plain.details.outcome, "timeout");
     const interrupted = await tool.execute("w", { seconds: 30, file: "never.log" }, undefined, undefined, { cwd: dir, hasPendingMessages: () => true });

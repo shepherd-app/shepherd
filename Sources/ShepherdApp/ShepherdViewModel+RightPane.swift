@@ -215,8 +215,8 @@ extension ShepherdViewModel {
         subagentInspector.maximized.remove(owner)
     }
 
-    /// Hides `owner`'s pane: the inspector closes, and the review is discarded like a cancel. A side chat it showed ends: a side
-    /// chat lives only while it is open (`endSideChat`).
+    /// Hides `owner`'s pane: the inspector closes, and a review with nothing unsent is discarded like a cancel. A side chat it
+    /// showed ends: a side chat lives only while it is open (`endSideChat`).
     func hideSidePane(_ owner: SidePaneOwner) {
         if subagentInspector.open.contains(owner), subagentInspector.run(for: owner) == nil, subagentInspector.tab(for: owner) == .sideChat {
             endSideChat(of: owner)
@@ -228,9 +228,9 @@ extension ShepherdViewModel {
         subagentInspector.open.remove(owner)
         switch owner {
         case .local(let agentID):
-            for session in reviewSessions.values where session.agentID == agentID { cancelReview(session) }
+            for session in reviewSessions.values where session.agentID == agentID && !session.hasUnsentText { cancelReview(session) }
         case .remote(let target):
-            if let session = remoteReviews[target], !session.hostReviewPane { cancelReview(session) }
+            if let session = remoteReviews[target], !session.hostReviewPane, !session.hasUnsentText { cancelReview(session) }
         }
     }
 
@@ -266,15 +266,27 @@ extension ShepherdViewModel {
         let cwd = agentCwd(agent)
         if let existing = fileTrees[agentID], existing.rootPath == cwd { return }
         // New or changed root: replace model, prune stale tabs
-        fileTrees[agentID] = makeFileTree(agentID, cwd: cwd)
+        fileTrees[agentID] = makeFileTree(agentID, cwd: cwd, replacing: fileTrees[agentID])
+        unsavedFiles?.changed() // a replaced tree's edits are no longer unsaved
     }
 
     /// A local thread's tree: its Saves tell the branch chip and the Changes tab (`workingTreeChanged`).
-    private func makeFileTree(_ agentID: AgentID, cwd: String) -> FileTreeModel {
+    private func makeFileTree(_ agentID: AgentID, cwd: String, replacing old: FileTreeModel?) -> FileTreeModel {
+        if let old, !Self.folderExists(old.rootPath) { unsavedFiles?.hold(old.unsaved(agent: agentID)) }
         let model = FileTreeModel(rootPath: cwd)
         model.onSaved = { [weak self] _ in self?.workingTreeChanged(agentID) }
         model.onWrite = { [weak self] path in await self?.personWriteBegan(agentID, paths: [path]) }
+        model.onEditsChanged = { [weak self] in self?.unsavedFiles?.changed() }
+        if let kept = unsavedFiles?.take(agent: agentID, root: model.rootPath) { model.restore(kept) }
         return model
+    }
+
+    /// Keeps the Files tab's unsaved edits in `file`, and each thread's tree takes back what an
+    /// earlier run left there. Only the app calls this, before any Files tab opens.
+    func keepUnsavedFiles(in file: URL) {
+        let store = UnsavedFiles(file: file)
+        store.live = { [weak self] in self?.fileTrees.flatMap { $0.value.unsaved(agent: $0.key) } ?? [] }
+        unsavedFiles = store
     }
 
     /// Reading from a view never creates stores or mutates observed state.
@@ -299,11 +311,16 @@ extension ShepherdViewModel {
         for (id, model) in fileTrees {
             guard let agent = agents[id] else {
                 fileTrees.removeValue(forKey: id)
+                unsavedFiles?.changed()
                 continue
             }
             let cwd = agentCwd(agent)
-            if model.rootPath != cwd { fileTrees[id] = makeFileTree(id, cwd: cwd) }
+            if model.rootPath != cwd {
+                fileTrees[id] = makeFileTree(id, cwd: cwd, replacing: model)
+                unsavedFiles?.changed()
+            }
         }
+        unsavedFiles?.prune(agents: Set(agents.keys))
     }
 
     /// The tabs `owner`'s pane shows: a remote thread has the Browser only while its host carries

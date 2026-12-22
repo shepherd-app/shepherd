@@ -71,8 +71,7 @@ public struct NativeStartBanner: Equatable, Sendable {
             self.init(title: "Starting the agent again…", message: "", actions: [], inProgress: true)
         case let restart:
             guard let problem else { return nil }
-            // A phone has no sign-in card: the Mac shows it instead of Retry (`hidesNotSignedIn`), so the advice says to sign in on the host.
-            let retryHere = offered && live && problem.kind != .notSignedIn
+            let retryHere = offered && live
             var message = problem.message(host: host, retryHere: retryHere)
             if case .failed(let why)? = restart { message += "\n\n" + why }
             self.init(title: problem.title(for: engine), message: message, actions: problem.actions(canRestart: retryHere, canLocateFolder: false), inProgress: false)
@@ -133,9 +132,11 @@ extension NativeStartProblem {
         if let model = missingModel {
             // Not a sign-in in general: this one provider is missing where the agent runs.
             let provider = model.split(separator: "/", maxSplits: 1).first.map(String.init) ?? model
-            let mac = here ? "Shepherd's pi" : host ?? "The host"
-            let on = here ? "" : " on \(mac)"
-            return "\(mac) has no \(provider) models: that provider isn't installed or signed in\(here ? "" : " there"). Sign in to it\(on) (Settings ▸ Pi), "
+            // Which Mac lacks it matters to a phone even where it can retry from here.
+            let away = host != nil || !here
+            let mac = away ? host ?? "The host" : "Shepherd's pi"
+            let on = away ? " on \(host ?? "the host")" : ""
+            return "\(mac) has no \(provider) models: that provider isn't installed or signed in\(away ? " there" : ""). Sign in to it\(on) (Settings ▸ Pi), "
                 + "then \(retry). Or start a new thread on another model."
         }
         return switch kind {

@@ -23,11 +23,13 @@ struct RemoteHostFailureTests {
         (.rejected(code: RemoteProtocol.versionMismatchCode, message: "host speaks protocol \(RemoteProtocol.version - 1)"),
          .versionMismatch(hostNewer: false), false),
         (.rejected(code: RemoteProtocol.versionMismatchCode, message: "another protocol"), .versionMismatch(hostNewer: nil), false),
+        (.rejected(code: RemoteProtocol.stateTooLargeCode, message: "too big"), .workspaceTooLarge, true),
     ] as [(RemoteHostClientError, RemoteHostFailure.Kind, Bool)])
     func aConnectErrorSaysWhyAndWhetherRetryingCanHelp(error: RemoteHostClientError, kind: RemoteHostFailure.Kind, retries: Bool) {
         let failure = RemoteHostFailure(error)
         #expect(failure.kind == kind)
         #expect(failure.retries == retries)
+        #expect(failure.endsRound == (!retries || kind == .workspaceTooLarge))
         #expect(failure.detail == error.description, "the client's own reason stays available")
     }
 
@@ -51,7 +53,7 @@ struct RemoteHostFailureTests {
 
     /// The sentence names the host and never shows the client's technical reason.
     @Test(arguments: [RemoteHostFailure.Kind.unreachable, .lost, .tokenRefused, .versionMismatch(hostNewer: true),
-                      .versionMismatch(hostNewer: false), .versionMismatch(hostNewer: nil), .other])
+                      .versionMismatch(hostNewer: false), .versionMismatch(hostNewer: nil), .workspaceTooLarge, .other])
     func theMessageNamesTheHostWithoutTheTechnicalReason(kind: RemoteHostFailure.Kind) {
         let failure = RemoteHostFailure(kind: kind, detail: "connect failed: Connection refused (errno 61)")
         let message = failure.message(host: "QA Mac")
@@ -62,7 +64,7 @@ struct RemoteHostFailureTests {
     @Test func eachWayOfFailingReadsDifferently() {
         let kinds: [RemoteHostFailure.Kind] = [.unreachable, .lost, .tokenRefused, .versionMismatch(hostNewer: true),
                                                .versionMismatch(hostNewer: false), .versionMismatch(hostNewer: nil),
-                                               .tokenMissing, .tokenUnreadable, .other]
+                                               .tokenMissing, .tokenUnreadable, .workspaceTooLarge, .other]
         let messages = Set(kinds.map { RemoteHostFailure(kind: $0, detail: "").message(host: "QA Mac") })
         #expect(messages.count == kinds.count)
         let headlines = [RemoteHostFailure.Kind.unreachable, .tokenRefused, .versionMismatch(hostNewer: nil), .tokenMissing, .tokenUnreadable]

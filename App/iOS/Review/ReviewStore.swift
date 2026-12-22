@@ -65,6 +65,32 @@ final class ReviewStores {
     }
 }
 
+/// Where one window is in a thread's review: two windows on the same thread don't drive each other. What was loaded and what
+/// the reviewer marked is `ReviewStore`'s, shared by every window.
+@MainActor
+@Observable
+final class ReviewPresentation {
+    /// iPad: beside the thread or full screen.
+    var padLayout: ReviewStore.PadLayout = .docked
+    /// The base picker is open (the phone's sheet, the iPad's popover).
+    var pickingBase = false
+}
+
+/// A window's review presentations (`MobileNavigator.reviewPresentation`).
+@MainActor
+final class ReviewPresentations {
+    private var states: [AgentRef: ReviewPresentation] = [:]
+
+    func state(for ref: AgentRef) -> ReviewPresentation {
+        if let state = states[ref] { return state }
+        let state = ReviewPresentation()
+        states[ref] = state
+        return state
+    }
+
+    func forget(host: UUID) { states = states.filter { $0.key.host != host } }
+}
+
 /// An agent's review on this device (MobileChanges, MobileDiff, iPadReview, iPadReviewSplit):
 /// what the host's Changes engine compares (`changes.v1`: a scope, its files, each file's hunks
 /// fetched when it is drawn), or on an older host the working tree's (or the PR's) whole diff;
@@ -163,13 +189,10 @@ final class ReviewStore {
     private(set) var selection: LineKey?
     var draft = ""
 
-    /// iPad: beside the thread or full screen, and the file shown. `diffStyle` is the reviewer's
-    /// choice; nil draws split where the diff is wide enough and unified where it is not.
-    var padLayout: PadLayout = .docked
+    /// iPad: the file shown. `diffStyle` is the reviewer's choice; nil draws split where the diff
+    /// is wide enough and unified where it is not.
     var diffStyle: DiffStyle?
     var currentFile: String?
-    /// The base picker is open (the phone's sheet, the iPad's popover).
-    var pickingBase = false
     /// The path a route asked for, until a file in the list answers to it.
     @ObservationIgnored private var pendingFocus: String?
 

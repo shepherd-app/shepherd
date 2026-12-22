@@ -207,14 +207,14 @@ private struct NeedsYouDetail: View {
                     }
                 }
             }
-            .disabled(busy)
+            .disabled(busy || item.reconnecting)
             HStack(spacing: SHTouchQuestionMetrics.footerSpacing) {
                 Spacer(minLength: 0)
                 Button("Open thread") { open() }
                     .font(.sh(.ui)).foregroundStyle(sh.textSecondary).buttonStyle(.plain)
                 Button("Answer") { Task { await answer() } }
                     .buttonStyle(.sh(.primary, size: .m))
-                    .disabled(busy)
+                    .disabled(busy || item.reconnecting)
             }
             .padding(.horizontal, SHTouchQuestionMetrics.headInset)
             .padding(.top, SHTouchQuestionMetrics.footerTop - SH.Space.l)

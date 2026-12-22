@@ -403,6 +403,25 @@ public struct AutomationLimits: Hashable, Sendable, Codable {
     }
 }
 
+/// The limits an edit sets; an absent one keeps what is saved.
+public struct AutomationLimitsPatch: Hashable, Sendable, Codable {
+    public var maxConcurrent: Int?
+    public var maxPerDay: Int?
+
+    public init(maxConcurrent: Int? = nil, maxPerDay: Int? = nil) {
+        self.maxConcurrent = maxConcurrent
+        self.maxPerDay = maxPerDay
+    }
+
+    public init(_ limits: AutomationLimits) {
+        self.init(maxConcurrent: limits.maxConcurrent, maxPerDay: limits.maxPerDay)
+    }
+
+    public func applied(to limits: AutomationLimits) -> AutomationLimits {
+        AutomationLimits(maxConcurrent: maxConcurrent ?? limits.maxConcurrent, maxPerDay: maxPerDay ?? limits.maxPerDay)
+    }
+}
+
 /// What fired a run: a GitHub event or a schedule tick. Event text is untrusted input; a run
 /// receives it fenced as data, never as part of the automation's prompt.
 public struct AutomationEvent: Codable, Hashable, Sendable, Identifiable {
@@ -493,7 +512,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
     public var destination: AutomationDestination?
     public var workspace: AutomationWorkspace?
     public var authorGate: AutomationAuthorGate?
-    public var limits: AutomationLimits?
+    public var limits: AutomationLimitsPatch?
     /// An empty string clears a pin (back to the default at run time).
     public var model: String?
     public var thinking: String?
@@ -510,7 +529,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
         self.destination = destination
         self.workspace = workspace
         self.authorGate = authorGate
-        self.limits = limits
+        self.limits = limits.map(AutomationLimitsPatch.init)
         self.model = model
         self.thinking = thinking
         self.serviceTier = serviceTier
@@ -534,7 +553,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
         if let destination { next.destination = destination }
         if let workspace { next.workspace = workspace }
         if let authorGate { next.authorGate = authorGate }
-        if let limits { next.limits = limits }
+        if let limits { next.limits = limits.applied(to: next.limits) }
         if let model { next.model = model.isEmpty ? nil : model }
         if let thinking {
             if thinking.isEmpty { next.thinking = nil } else {

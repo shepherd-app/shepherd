@@ -48,6 +48,18 @@ struct LoopPresentationTests {
         #expect(cells[3].word == "Not needed")
     }
 
+    @Test func aStoppedStepOffersRetryWhileItsCycleCanUseOne() {
+        var cycle = Self.picking
+        cycle.steps[1].state = .stopped
+        #expect(LoopWords.steps(cycle, now: Self.now)[1].action == .retry)
+        var built = cycle
+        built.phase = .building
+        built.pick = LoopPick(optionID: "b", by: .auto, at: Self.start)
+        #expect(LoopWords.steps(built, now: Self.now)[1].actionTitle == "Open thread", "past the pick")
+        cycle.phase = .stopped
+        #expect(LoopWords.steps(cycle, now: Self.now)[1].actionTitle == "Open thread", "the cycle is over")
+    }
+
     @Test func metricsReadWithTheirUnit() {
         #expect(LoopWords.metric(412, unit: "ms") == "412 ms")
         #expect(LoopWords.metric(97, unit: "%") == "97%")

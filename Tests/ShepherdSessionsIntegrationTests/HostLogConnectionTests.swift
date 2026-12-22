@@ -18,6 +18,31 @@ struct HostLogConnectionTests {
         }
     }
 
+    /// The name in a `hello` is the client's to choose, up to a whole frame.
+    @Test func aRejectedClientsNameIsBoundedInTheLog() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.checkRejectedName() }
+        }
+    }
+
+    private static func checkRejectedName() async throws {
+        let dir = try makeScratchDirectory("hostlog")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        ShepherdLog.persistHostLog(in: dir)
+        let log = dir.appendingPathComponent("host.log")
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let client = try await r.raw(authenticated: false)
+        let name = String(repeating: "n", count: 5000) + "\nforged line"
+        try client.send(.hello(id: 1, token: "wrong", clientName: name, protocolVersion: RemoteProtocol.version))
+        #expect(try await client.disconnected())
+
+        let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        let rejection = try #require(lines.first { $0.contains("rejected: no token of its own") })
+        #expect(rejection.contains(String(repeating: "n", count: 100) + "'"), "\(rejection)")
+        #expect(!lines.contains { $0.contains("forged line") })
+    }
+
     private static func check() async throws {
         let dir = try makeScratchDirectory("hostlog")
         defer { try? FileManager.default.removeItem(at: dir) }

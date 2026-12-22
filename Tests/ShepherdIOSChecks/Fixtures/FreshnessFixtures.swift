@@ -14,6 +14,8 @@ extension FixtureCatalog {
         let preview = FixtureData.ref(FixtureData.preview)
         return [
             FixtureScreen(name: "home-pins-many", hosts: FreshnessFixtures.manyThreads(50), prepare: FreshnessFixtures.pinAll),
+            // More threads than the iPad's sidebar holds, for walking it with the keyboard (KeyboardFlows).
+            FixtureScreen(name: "sidebar-many", hosts: FreshnessFixtures.manyThreads(50)),
             FixtureScreen(name: "thread-reconnecting", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FreshnessFixtures.reconnecting),
             FixtureScreen(name: "thread-offline", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],

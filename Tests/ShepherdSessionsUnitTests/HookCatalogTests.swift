@@ -80,6 +80,18 @@ struct HookCanonicalTests {
         #expect(HookOutcome.interpret(event: "PostToolUse", exit: 0, stdout: "notes\n", stderr: "") == .allowed)
         #expect(HookOutcome.interpret(event: "PostToolUse", exit: 0, stdout: #"{"additionalContext":"lint ok"}"#, stderr: "") == .context("lint ok"))
     }
+
+    @Test func aRunsTextIsCutAt64KiBButAChangedInputIsWhole() {
+        let long = String(repeating: "x", count: 100_000)
+        func read(_ json: String) -> KestrelHooks.Outcome {
+            KestrelHooks.interpret(.preToolUse, KestrelHooks.Result(exit: 0, stdout: json))
+        }
+        let denied = read(#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"\#(long)","updatedInput":{"content":"\#(long)"}},"systemMessage":"\#(long)","continue":false,"stopReason":"\#(long)"}"#)
+        #expect([denied.reason, denied.systemMessage, denied.stopReason].map { $0?.utf8.count } == [65536, 65536, 65536])
+        #expect(denied.updatedInput?["content"]?.stringValue?.utf8.count == 100_000)
+        #expect(read(#"{"decision":"block","reason":"\#(long)"}"#).reason.utf8.count == 65536)
+        #expect(KestrelHooks.preview(long).map(\.utf8.count) == [65536])
+    }
 }
 
 /// Finding and reading hooks files and their off switches, on scratch folders standing in for the home,

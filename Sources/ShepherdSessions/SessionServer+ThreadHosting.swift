@@ -195,6 +195,20 @@ extension SessionServer {
         }
     }
 
+    /// A sign-in landed in this process's own store (a client's, served by the host): every pi thread that stopped because
+    /// nothing signed in for its model, and that `waitsOn` this sign-in (the thread and pi's lines), starts again as
+    /// Retry does. The app's own sign-ins restart through its view model.
+    @MainActor
+    public func restartThreadsAwaitingSignIn(hosting: ThreadHosting, where waitsOn: (Agent, [String]) -> Bool) async {
+        for agent in state.agents where agent.runsOnPi {
+            guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID,
+                  let problem = await enqueueValue({ self.startProblem(of: session) }), problem.kind == .notSignedIn,
+                  waitsOn(agent, problem.lines) else { continue }
+            do { try await perform(.restartPi(newConversation: false), on: agent.id, hosting: hosting) }
+            catch { ShepherdLog.warning("restart of \(agent.id) after a sign-in failed: \(error)") }
+        }
+    }
+
     /// Moves a thread to another space as the app's drag does (`moveThread` stops its pi). A pi
     /// that ran starts again in the new space, or in the old one when the move failed after
     /// stopping it; a thread that was dormant stays dormant until a client opens it.
@@ -428,9 +442,18 @@ extension SessionServer {
             let focused: PaneID? = await enqueueValue { self.localFocusedPane }
             let leaves: [LeafPane] = TerminalPanel.tabs(in: tab.layout, thread: thread.id).map(\.leaf)
                 .filter { $0.agentID == nil && $0.id != thread.id && $0.isReview != true }
-            return .panes(leaves.map { PaneInfo(id: $0.id, cwd: $0.cwd, isAgentPane: false, isFocused: $0.id == focused, isAlive: $0.sessionID != nil) })
+            var panes: [PaneInfo] = []
+            for leaf in leaves {
+                panes.append(PaneInfo(id: leaf.id, cwd: leaf.cwd, isAgentPane: false, isFocused: leaf.id == focused,
+                                      isAlive: await isRunning(leaf.sessionID)))
+            }
+            return .panes(panes)
         case .open(_, _, let cwd, _, let command):
             let terminal = LeafPane(cwd: cwd.map { ($0 as NSString).expandingTildeInPath } ?? thread.cwd)
+            // Before the split, or a dead tab stays in the layout; never the home folder instead.
+            guard Self.folderExists(terminal.cwd) else {
+                return .failed(code: "no_such_directory", message: "\(terminal.cwd) is missing")
+            }
             guard let layout = tab.layout.splitting(pane: thread.id, axis: .horizontal, newPane: terminal) else {
                 return .failed(code: "open_failed", message: "could not open a terminal beside the thread")
             }
@@ -464,8 +487,8 @@ extension SessionServer {
             switch lookup(id, threadCode: "not_writable") {
             case .failure(let refusal): return .failed(code: refusal.code, message: refusal.message)
             case .success(let leaf):
-                guard let session = leaf.sessionID else {
-                    return .failed(code: "no_session", message: "terminal \(id) has no running process yet")
+                guard let session = leaf.sessionID, await isRunning(session) else {
+                    return .failed(code: "no_session", message: "terminal \(id) has no running process")
                 }
                 write(sessionID: session, data: Data((submit ? text + "\n" : text).utf8))
                 return .ok
@@ -480,6 +503,13 @@ extension SessionServer {
         }
     }
 
+    /// A binding can outlive its process: a restored layout still names the last run's sessions.
+    @MainActor
+    private func isRunning(_ sessionID: SessionID?) async -> Bool {
+        guard let sessionID else { return false }
+        return await sessionInfo(sessionID: sessionID)?.isAlive == true
+    }
+
     /// Starts the shell of terminal `paneID` in tab `tabID` and binds it, unless one is already
     /// running there: its session either way.
     @MainActor
@@ -487,10 +517,11 @@ extension SessionServer {
         guard let leaf = state.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID), leaf.agentID == nil else {
             throw SessionServerError.noSuchPane(paneID)
         }
-        if let bound = leaf.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return bound }
+        if let bound = leaf.sessionID, await isRunning(bound) { return bound }
         // Two demands for one pane are routine (a view shown again, the Mac and a phone, an agent's
         // terminal_open): a request while the shell starts waits for that start rather than failing.
         if let starting = startingTerminals[paneID] { return try await starting.value }
+        guard Self.folderExists(leaf.cwd) else { throw RemoteCreateAgentError("\(leaf.cwd) is missing") }
         let start = Task { @MainActor in
             defer { self.startingTerminals[paneID] = nil }
             // No view has measured it yet: start at the grid this Mac's terminals last reported.

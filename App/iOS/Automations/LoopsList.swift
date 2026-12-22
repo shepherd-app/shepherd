@@ -47,9 +47,14 @@ struct LoopsList: View {
             if !goals.isEmpty {
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption("Goals", tone: pad ? .quiet : .loud, count: goals.count)
+                        .padding(.horizontal, captionInset)
                     if pad {
+                        let lined = ruled(goals)
                         LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(goals) { row in goalRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l)) }
+                            ForEach(goals) { row in
+                                goalRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                                    .overlay(alignment: .top) { if lined.contains(row.key) { padRule } }
+                            }
                         }
                     } else {
                         SettingsLazyCard(goals) { row in goalRow(row, selected: false) }
@@ -59,9 +64,14 @@ struct LoopsList: View {
             if !runs.isEmpty {
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption("Runs", tone: pad ? .quiet : .loud, count: runs.count)
+                        .padding(.horizontal, captionInset)
                     if pad {
+                        let lined = ruled(runs)
                         LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(runs) { row in runRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l)) }
+                            ForEach(runs) { row in
+                                runRow(row, selected: row.key == chosen).clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                                    .overlay(alignment: .top) { if lined.contains(row.key) { padRule } }
+                            }
                         }
                     } else {
                         SettingsLazyCard(runs) { row in runRow(row, selected: false) }
@@ -70,11 +80,25 @@ struct LoopsList: View {
             }
             if !store.pauseAllHosts.isEmpty {
                 SettingsFootnote("Pause all triggers on a host from ···. Schedules, GitHub and slips start nothing while it’s on.")
+                    .padding(.horizontal, captionInset)
             }
             ForEach(store.readOnlyNotes, id: \.self) { note in
                 SettingsFootnote(note)
+                    .padding(.horizontal, captionInset)
             }
         }
+    }
+
+    /// What the iPad's captions and footnotes add to their own padding to start on the rows' text (LoopsPad).
+    private var captionInset: CGFloat { chosen == nil ? 0 : MobileLayout.settingsRowInset - SH.Space.xs }
+
+    /// The iPad's rows with a hairline above: those that, with the row before them, are not the chosen one.
+    private func ruled(_ rows: [AutomationListRow]) -> Set<AutomationKey> {
+        Set(zip(rows, rows.dropFirst()).filter { $0.key != chosen && $1.key != chosen }.map { $1.key })
+    }
+
+    private var padRule: some View {
+        SHHairline().padding(.horizontal, MobileLayout.settingsRowInset)
     }
 
     private func goalRow(_ row: AutomationListRow, selected: Bool) -> some View {
@@ -158,7 +182,7 @@ struct LoopGoalRow: View, Equatable {
                     Text(line.last).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Self.color(line.lastTone)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(row.offline || !isOn ? SHListMetrics.dimmedOpacity : 1)
+                .opacity(row.offline ? SHListMetrics.dimmedOpacity : 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

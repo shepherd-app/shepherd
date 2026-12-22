@@ -5,7 +5,7 @@ import ShepherdUI
 /// ⌘F over an iPad's thread (the Mac's `ThreadFindBar`): the bar at the top of the transcript, its matches kept current as the
 /// thread changes, and the older history they need. ↩ and ⇧↩ hand a match to the transcript's finder (`ComposerPresentation.find`),
 /// which loads older pages until it holds the turn and brings that turn to the top, under the bar. Esc closes it; the composer takes
-/// the keyboard back if it had it (`ThreadComposer`).
+/// the keyboard back if it had it (`ThreadComposer`). Under the side pane (`composerCovered`) the bar takes no key and no keyboard.
 struct PadThreadFindBar: View {
     let find: ThreadFind
     let store: NativeThreadStore
@@ -13,6 +13,7 @@ struct PadThreadFindBar: View {
     let listed: ([NativeThreadRow]) -> [NativeThreadRow]
     let jump: (String) -> Void
     @Environment(\.threadDetailActive) private var active
+    @Environment(\.composerCovered) private var covered
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -30,10 +31,12 @@ struct PadThreadFindBar: View {
                     .background {
                         Button("Previous Match") { go(forward: false) }
                             .keyboardShortcut(.return, modifiers: .shift)
+                            .disabled(covered)
                             .hidden()
                             .accessibilityHidden(true)
                         Button("Close Find") { find.close() }
                             .keyboardShortcut(.cancelAction)
+                            .disabled(covered)
                             .hidden()
                             .accessibilityHidden(true)
                     }
@@ -45,13 +48,16 @@ struct PadThreadFindBar: View {
         .background {
             Button("Find in Thread") { find.open() }
                 .keyboardShortcut(MobileShortcut.find.shortcut)
-                .disabled(!active)
+                .disabled(!active || covered)
                 .hidden()
                 .accessibilityHidden(true)
         }
         .onChange(of: find.openRequests) {
             find.refresh(from: store, force: true, listed: listed)
-            focused = true
+            if !covered { focused = true }
+        }
+        .onChange(of: covered && focused, initial: true) { _, hidden in
+            if hidden { focused = false }
         }
     }
 

@@ -116,11 +116,15 @@ enum NewThreadPlaces {
     static let referencesNote = "Design references go to spaces on this Mac."
 
     /// Why the attached images cannot go with a new thread there, or nil: a host from before
-    /// `createAgentImagesCapability` would drop them, and one send takes only so much. `host` is
-    /// nil for This Mac.
+    /// `createAgentImagesCapability` would drop them. How much they come to doesn't matter, as the
+    /// client compresses them to fit. `host` is nil for This Mac.
     static func imagesRefusal(_ images: [NativeImage], host: (name: String, takesImages: Bool)?) -> String? {
-        guard !images.isEmpty else { return nil }
-        if let host, !host.takesImages { return "Update Shepherd on \(host.name) to start a thread with images." }
+        guard !images.isEmpty, let host, !host.takesImages else { return nil }
+        return "Update Shepherd on \(host.name) to start a thread with images."
+    }
+
+    /// Why the images are too much for a new design, which sends them as they are, or nil.
+    static func designImagesRefusal(_ images: [NativeImage]) -> String? {
         guard NativeImage.fitOneSend(images) else {
             return "The images come to over \(NativeImage.maxBytesPerSend / 1024 / 1024) MiB together. Remove one to send."
         }
@@ -134,6 +138,8 @@ enum NewThreadPlaces {
 @MainActor @Observable
 final class NewThreadState {
     var prompt = ""
+    /// The prompt's name in `ComposerDrafts`, which no thread's can be.
+    static let draftID = "newThread"
     /// Go to pi with the opening prompt, as a thread's composer sends them.
     var attachments = ComposerAttachments()
     /// Dropped or pasted images still being resized and read off the main actor.
@@ -192,6 +198,23 @@ final class NewThreadState {
         var picker: Picker
         var serial: Int
     }
+    /// Brings back the prompt typed before the last quit or crash and keeps it saved from here on. Its words only:
+    /// images, design pieces and the chosen place are not kept, as with a thread's draft.
+    func keepPrompt(in drafts: ComposerDrafts) {
+        if prompt.isEmpty, let saved = drafts.restore(Self.draftID) { prompt = saved }
+        watchPrompt(drafts)
+    }
+
+    private func watchPrompt(_ drafts: ComposerDrafts) {
+        withObservationTracking { _ = prompt } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                drafts.note(Self.draftID, draft: prompt)
+                watchPrompt(drafts)
+            }
+        }
+    }
+
     func requestPicker(_ picker: PickerRequest.Picker) {
         pickerRequest = PickerRequest(picker: picker, serial: pickerRequest.serial + 1)
     }
@@ -409,6 +432,12 @@ final class NewThreadState {
         return harnessPicker.name(of: AgentEngine.parse(model).engine)
     }
 
+    /// Whether the slash menu offers /goal: Goals on, and the chosen model's harness runs them.
+    func offersGoals(_ enabled: Bool) -> Bool {
+        let chosen = model.isEmpty ? listing?.defaultModel ?? "" : model
+        return enabled && !HarnessSupport.missing(.goals, harness: AgentEngine.parse(chosen).engine.rawValue)
+    }
+
     func serviceTiers(_ vm: ShepherdViewModel) -> [ServiceTier] {
         if let host = place?.host,
            vm.remoteHosts.allConnections.first(where: { $0.id == host })?.supportsCreateAgentServiceTier != true { return [] }
@@ -449,6 +478,8 @@ final class NewThreadState {
     func startFromSetup(_ text: String, harness: String?, vm: ShepherdViewModel) {
         prompt = text
         edited.model = false
+        // Setup's pages promise the first thread its own worktree, with or without a project base.
+        worktree = offersWorktree(vm)
         loadDefaults(vm, setupPrompt: text, setupHarness: harness)
     }
 
@@ -669,6 +700,7 @@ final class NewThreadState {
         var remoteRef: RemoteAgentRef?
         let remoteShown: @MainActor (RemoteAgentRef) -> Void = { shownRef in
             remoteRef = shownRef
+            vm.heldRemoteSelections.insert(shownRef.agentID)
             clearSent()
             released = true
             self.starting = false
@@ -676,7 +708,10 @@ final class NewThreadState {
         starting = true
         error = nil
         Task {
-            defer { if !released { starting = false } }
+            defer {
+                if !released { starting = false }
+                if let remoteRef { vm.heldRemoteSelections.remove(remoteRef.agentID) }
+            }
             do {
                 if picker.dispatches || held, let spaceID = place.space {
                     let named: String? = if case .mac(let id)? = wherePick { id.uuidString } else { nil }

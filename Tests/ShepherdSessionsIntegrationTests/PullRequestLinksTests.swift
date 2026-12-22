@@ -24,6 +24,8 @@ struct PullRequestLinksTests {
         var pullState: PullRequestState = .open
         var headRefOid = ""
         var closeOnMerge = true
+        /// gh can't reach GitHub.
+        var offline = false
 
         init(status: AgentStatus = .idle) async throws {
             let commands = commands
@@ -84,7 +86,8 @@ struct PullRequestLinksTests {
     private func serve(_ setup: Setup) -> PullRequestLinks {
         var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
         hosting.lookup = { [unowned setup] _ in
-            ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
+            if setup.offline { throw URLError(.notConnectedToInternet) }
+            return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
         }
         return setup.h.server.servePullRequestLinks(hosting)
     }
@@ -112,7 +115,7 @@ struct PullRequestLinksTests {
         #expect(links.links.isEmpty && links.closeNotes.isEmpty)
     }
 
-    enum Kept: String, CaseIterable { case running, unpushed, switchOff }
+    enum Kept: String, CaseIterable { case running, unpushed, switchOff, shared }
 
     @Test(arguments: Kept.allCases)
     func aThreadThatMightLoseWorkStays(_ kept: Kept) async throws {
@@ -127,11 +130,19 @@ struct PullRequestLinksTests {
             _ = try git(["commit", "-qm", "Not pushed"], in: checkout)
         case .switchOff: setup.closeOnMerge = false
         case .running: break
+        case .shared:
+            // A fork works in the same folder.
+            let space = try #require(setup.h.server.state.spaces.first)
+            let id = AgentID()
+            let pane = LeafPane(cwd: setup.path, agentID: id)
+            let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
+            let fork = Agent(id: id, name: "Fork", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+            try await setup.h.server.addAgent(fork, withTab: tab)
         }
 
         await merge(setup, links)
 
-        #expect(setup.h.server.state.agents.map(\.id) == [setup.agentID])
+        #expect(setup.h.server.state.agents.contains { $0.id == setup.agentID })
         #expect(FileManager.default.fileExists(atPath: setup.path))
         #expect(try setup.branches().contains(Self.branch))
         #expect(!setup.deletedOnGitHub)
@@ -140,7 +151,25 @@ struct PullRequestLinksTests {
         case .running: #expect(links.closeNotes[setup.agentID] == "it's running")
         case .unpushed: #expect(links.closeNotes[setup.agentID] == "1 unpushed commit")
         case .switchOff: #expect(links.closeNotes[setup.agentID] == nil)
+        case .shared: #expect(links.closeNotes[setup.agentID] == "another thread uses its checkout")
         }
+    }
+
+    /// A lookup that failed (waking, offline) is not "no pull request".
+    @Test func aFailedLookupKeepsTheLinkForTheNextPoll() async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let links = serve(setup)
+        await links.poll()
+
+        setup.offline = true
+        await links.poll()
+        #expect(links.links[setup.agentID]?.state == .open)
+
+        setup.offline = false
+        setup.pullState = .merged
+        await links.poll()
+        #expect(!setup.h.server.state.agents.contains { $0.id == setup.agentID })
     }
 
     /// The headless host's poll looks every thread up once, then only open pull requests.

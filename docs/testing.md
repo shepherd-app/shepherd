@@ -45,9 +45,12 @@ previews in both appearances. Name a test as a sentence of the behavior
 | Changed | Checks |
 | --- | --- |
 | docs | the link guard |
-| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares |
+| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares. For `Type+Part.swift`: suites named for `Part` first, then those, then suites that mention `Type` |
 | `App/iOS/<Area>` | the iOS logic checks, one build, the area's fixture screens in light and dark on iPhone, iPad and Duo (closed and open), and the area's motion flow if it has one |
 | `Packages/ShepherdUI`, `Sources/ShepherdSidebar` | the unit and preview suites, and the core screens on every platform |
+| `ShepherdCore`, `ShepherdProtocol`, `ShepherdRemote`, `ShepherdSpeech`, `DesignSurfaceKit`, `ComposerMentions.swift` | also an iOS app build (the first three add the iOS logic checks) |
+| the launcher and other files directly in `App/`, `App/AppIconNightly.icon` | an unsigned build of the Mac app (`Shepherd (Dev)`) |
+| `Shepherd.xcodeproj`, `App/AppIcon.icon` | the Mac and iOS app builds |
 | `Extensions`, `scripts` | the Node or Python tests |
 
 It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,

@@ -188,9 +188,11 @@ enum HarnessHistory {
     // MARK: - Into pi's session
 
     /// Appends to pi's session for `sessionID` in `cwd` the messages of another harness's `transcript` newer than pi's
-    /// newest, then `model` as the session's model. Creates the session when pi has none. Returns how many were added.
+    /// newest, then `model` and `thinking` as the session's model and level. Creates the session when pi has none. Returns
+    /// how many messages were added.
     @discardableResult
-    static func appendToPi(transcript: URL, sessionID: String, cwd: String, sessionsRoot: URL, model: String?) throws -> Int {
+    static func appendToPi(transcript: URL, sessionID: String, cwd: String, sessionsRoot: URL, model: String?,
+                           thinking: ThinkingLevel? = nil) throws -> Int {
         guard let data = try? Data(contentsOf: transcript) else { throw Failure(description: "The conversation could not be read.") }
         let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         if !PiSessionFile.exists(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) {
@@ -263,9 +265,13 @@ enum HarnessHistory {
                 continue
             }
         }
+        let added = lines.count
         if let model, let slash = model.firstIndex(of: "/") {
             _ = add("model_change", at: Date().timeIntervalSince1970 * 1000,
                     ["provider": String(model[..<slash]), "modelId": String(model[model.index(after: slash)...])])
+        }
+        if let thinking {
+            _ = add("thinking_level_change", at: Date().timeIntervalSince1970 * 1000, ["thinkingLevel": thinking.rawValue])
         }
         guard !lines.isEmpty else { return 0 }
         var bytes = Data()
@@ -284,6 +290,6 @@ enum HarnessHistory {
         } catch {
             throw Failure(description: "Pi's session could not be written.")
         }
-        return lines.count - (model == nil ? 0 : 1)
+        return added
     }
 }

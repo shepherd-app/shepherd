@@ -326,4 +326,15 @@ struct DictationPointerTests {
         #expect(gesture.pointer() == .none)
         #expect(gesture.listening)
     }
+
+    // MARK: Windows
+
+    @Test func twoWindowsOnOneThreadAreTwoComposers() {
+        let first = UUID(), second = UUID()
+        let key = DictationWindowKey.composer("host/agent", window: first)
+        #expect(key != DictationWindowKey.composer("host/agent", window: second))
+        #expect(DictationWindowKey.belongs(key, to: first))
+        #expect(!DictationWindowKey.belongs(key, to: second))
+        #expect(!DictationWindowKey.belongs(nil, to: first))
+    }
 }

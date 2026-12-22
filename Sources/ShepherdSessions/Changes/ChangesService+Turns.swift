@@ -21,6 +21,8 @@ struct TurnRecord: Codable, Hashable, Sendable {
     var cwd: String
     var startTree: String?
     var endTree: String?
+    /// What either snapshot left out (`ChangesList.skipped`): never the turn's to undo.
+    var leftOut: [String]?
     /// A durable, bounded journal: never accept an arbitrary post-failure snapshot as safe.
     var recovery: Recovery?
 
@@ -47,12 +49,25 @@ final class TurnStore: @unchecked Sendable {
     private var generation = 0
     private let io = DispatchQueue(label: "shepherd.changes.turns", qos: .utility)
     private var writeScheduled = false
+    /// The file as `io` last decoded or wrote it.
+    private var verified: [Int]?
     /// Installed before serving threads. Reads committed IDs without waiting for the server queue.
     var liveAgentIDs: @Sendable () -> [AgentID] = { [] }
     /// Installed before serving threads. Called on `io`, outside the record lock.
     var onAvailabilityChanged: (@Sendable (Set<AgentID>) -> Void)?
     /// Per-instance test seam, installed before use. Runs on `io`, outside the record lock.
     var beforeWrite: (@Sendable ([String: [TurnRecord]]) throws -> Void)?
+    /// Per-instance test seam, installed before use. Runs on `io` before the file is decoded again.
+    var beforeLoad: (@Sendable () -> Void)?
+
+    /// Every turn recorded as running, ended or not.
+    func running() -> [(agent: AgentID, record: TurnRecord)] {
+        lock.withLock {
+            (records ?? [:]).flatMap { key, list in
+                list.filter { $0.turn.state == .running }.map { (agent: AgentID(rawValue: key), record: $0) }
+            }
+        }
+    }
 
     /// `continuing`: the turns this host's last build was running still are (`HostHandoff`).
     init(url: URL, continuing: Bool = false) {
@@ -90,10 +105,18 @@ final class TurnStore: @unchecked Sendable {
 
     /// Only `io` reads or replaces the file after startup. Turn events never wait for disk.
     private func recheck() throws {
+        // Taken before the read, so a change made during it is decoded next time.
+        let stamp = Self.stamp(url)
+        if let stamp, stamp == verified, lock.withLock({ damage == nil }) { return }
+        beforeLoad?()
         let restored: Records?
         switch PersistedFile<Records>.load(from: url) {
-        case .loaded(let value): restored = value
-        case .missing: restored = nil
+        case .loaded(let value):
+            restored = value
+            verified = stamp
+        case .missing:
+            restored = nil
+            verified = nil
         case .damaged(_, let error):
             let problem = readProblem(error)
             let affected = lock.withLock { () -> Records? in
@@ -151,6 +174,14 @@ final class TurnStore: @unchecked Sendable {
         }
     }
 
+    /// What changes when the file's contents or permissions do (a permission change moves only `ctime`).
+    private static func stamp(_ url: URL) -> [Int]? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), Int(info.st_size),
+                info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+    }
+
     func all(_ agentID: AgentID) -> [TurnRecord] {
         lock.withLock { records?[agentID.rawValue] ?? [] }
     }
@@ -173,7 +204,8 @@ final class TurnStore: @unchecked Sendable {
         lock.withLock {
             guard records != nil else { return nil }
             let result = updateLocked(agentID, body)
-            scheduleWrite()
+            // `dirty`, not this call's change: a write that failed is retried by the next update.
+            if !dirty.isEmpty { scheduleWrite() }
             return result
         }
     }
@@ -252,6 +284,7 @@ final class TurnStore: @unchecked Sendable {
         try lock.withLock { try checkGeneration(generation) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        verified = Self.stamp(url)
         lock.withLock {
             for (key, written) in snapshot.dirty where dirty[key] == written { dirty[key] = nil }
         }
@@ -390,7 +423,7 @@ extension ChangesService {
         captureQueue(agentID).async { [self] in
             defer { completion() }
             guard let context else { return }
-            let baseline = Result { try snapshot(repository(context.cwd)).tree }
+            let baseline = Result { try snapshot(repository(context.cwd)) }
             preparedTurns.withValue { $0[agentID] = (context.cwd, baseline) }
         }
     }
@@ -420,10 +453,11 @@ extension ChangesService {
             do {
                 let repository = try repository(context.cwd)
                 let prepared = preparedTurns.withValue { $0.removeValue(forKey: agentID) }
-                let tree = try prepared.flatMap { $0.cwd == context.cwd ? $0.tree : nil }?.get() ?? snapshot(repository).tree
+                let start = try prepared.flatMap { $0.cwd == context.cwd ? $0.snapshot : nil }?.get() ?? snapshot(repository)
                 turnStore.update(agentID) { records in
                     guard let i = records.firstIndex(where: { $0.turn.id == id }) else { return }
-                    records[i].startTree = tree
+                    records[i].startTree = start.tree
+                    records[i].leftOut = start.skipped.isEmpty ? nil : start.skipped
                 }
             } catch let error as ChangesError where error.code == ChangesError.notARepository {
                 // No repository, no turns to show.
@@ -475,14 +509,16 @@ extension ChangesService {
                     throw ChangesError(ChangesError.unavailable, record.turn.reason ?? "Shepherd couldn’t record where this turn started.")
                 }
                 let repository = try repository(record.cwd)
-                let end = try snapshot(repository).tree
+                let (end, skipped) = try snapshot(repository)
+                let leftOut = (record.leftOut ?? []) + skipped
                 // The window ends with the end capture: a write that lands in it is in the diff.
                 writers.withValue { $0.closeWindow(turn: id, at: Self.nowMs()) }
                 let changed = try files(repository, ChangesRevision(old: start, new: end), ChangesOptions())
-                let cut = try separate(turnID: id, repository: repository, start: start, end: end, changed: changed)
+                let cut = try separate(turnID: id, repository: repository, start: start, end: end, changed: changed, leftOut: leftOut)
                 turnStore.update(agentID) { records in
                     guard let i = records.firstIndex(where: { $0.turn.id == id }) else { return }
                     cut.apply(to: &records[i])
+                    records[i].leftOut = leftOut.isEmpty ? nil : leftOut
                     records[i].turn.state = .ready
                     records = TurnStore.pruned(records)
                 }
@@ -529,10 +565,35 @@ extension ChangesService {
     /// What a failed cut says: like a failed end capture, and the real end is never shown.
     static let separationFailure = "Shepherd couldn’t separate this turn’s files from what other threads changed in this folder."
 
+    /// The changed paths that are not the turn's to undo, since Undo could not put them back: what a
+    /// snapshot left out, whose other state is unknown, any folder holding one, and a folder that
+    /// held files and is now a repository of its own, which the trees hold only as a commit id.
+    static func unrecorded(_ changed: [ChangesFile], leftOut: [String], root: String) -> Set<String> {
+        // Every folder a file went away from, at any depth.
+        var emptied = Set<String>()
+        for path in changed.compactMap({ $0.status == .deleted ? $0.path : $0.oldPath }) {
+            var folder = (path as NSString).deletingLastPathComponent
+            while !folder.isEmpty, emptied.insert(folder).inserted { folder = (folder as NSString).deletingLastPathComponent }
+        }
+        let folders = changed.filter { file in
+            file.status == .added && emptied.contains(file.path)
+                && (try? FileManager.default.attributesOfItem(atPath: root + "/" + file.path)[.type] as? FileAttributeType) == .typeDirectory
+        }.map { $0.path + "/" }
+        let out = leftOut + folders
+        guard !out.isEmpty else { return [] }
+        func isOut(_ path: String) -> Bool {
+            let folder = path + "/"
+            // Trashing a folder takes what was left out inside it.
+            return out.contains { $0.hasPrefix(folder) || ($0.hasSuffix("/") ? folder.hasPrefix($0) : path == $0) }
+        }
+        return Set(changed.filter { isOut($0.path) || $0.oldPath.map(isOut) == true }.map(\.path))
+    }
+
     /// Capture queue. Cuts the turn's `changed` files (start to the real end) to its own, from the
-    /// writer log as it stands. `previous` is the cut already made: a re-cut only takes files away.
+    /// writer log as it stands, less the `unrecorded` ones. `previous` is the cut already made: a
+    /// re-cut only takes files away.
     func separate(turnID: UUID, repository: Repository, start: String, end: String, changed: [ChangesFile],
-                  previous: Set<String>? = nil) throws -> TurnCut {
+                  leftOut: [String], previous: Set<String>? = nil) throws -> TurnCut {
         let now = Self.nowMs()
         let log = writers.withValue { $0 }
         var evidence = TurnAttribution.Evidence()
@@ -555,6 +616,7 @@ extension ChangesService {
         }
         var own = TurnAttribution.classify(changed: changed.map(TurnAttribution.Change.init), evidence: evidence).own
         if let previous { own.formIntersection(previous) }
+        own.subtract(Self.unrecorded(changed, leftOut: leftOut, root: repository.root))
         let kept = changed.filter { own.contains($0.path) }
         if kept.count == changed.count {
             return TurnCut(endTree: end, files: changed, own: own, evidence: evidence, sequence: log.sequence)
@@ -622,7 +684,8 @@ extension ChangesService {
         do {
             let repository = try repository(record.cwd)
             let changed = try files(repository, ChangesRevision(old: start, new: settled.realEnd), ChangesOptions())
-            let cut = try separate(turnID: id, repository: repository, start: start, end: settled.realEnd, changed: changed, previous: settled.own)
+            let cut = try separate(turnID: id, repository: repository, start: start, end: settled.realEnd, changed: changed,
+                                   leftOut: record.leftOut ?? [], previous: settled.own)
             var next = settled
             next.own = cut.own
             next.sequence = cut.sequence
@@ -720,7 +783,7 @@ extension ChangesService {
         guard !entries.isEmpty else { throw ChangesError(ChangesError.invalid, "The turn changed no files.") }
         let (from, to) = redo ? (start, end) : (end, start)
         let paths = entries.map(\.path)
-        let current = try snapshot(repository).tree
+        let current = try snapshot(repository, timeout: ChangesGit.filterTimeout).tree
         func differences(from tree: String) throws -> Set<String> {
             Set(try ChangesGit.checked(["diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", tree, current, "--"] + paths,
                                        in: repository.root, literalPaths: true)
@@ -754,13 +817,16 @@ extension ChangesService {
         // Each path is journaled before writing. After a crash, only exact source/target bytes
         // are accepted for the in-flight path; unrelated edits never become a recovery baseline.
         let absent: Character = redo ? "D" : "A"
+        // Trashing comes first: where only the case of a name changed, both entries are one file on a
+        // case-insensitive disk, and trashing after the restore would take the restored file.
+        let ordered = entries.filter { $0.status == absent } + entries.filter { $0.status != absent }
         let root = URL(fileURLWithPath: repository.root, isDirectory: true)
         // Another turn that began while these files are being written must not take them for its own.
         let span = beginWrite(repository, paths: paths)
         defer { endWrite(span) }
         var mayHaveApplied = !completed.isEmpty || recovery.inFlight.map { !targetChanges.contains($0) } == true
         do {
-            for entry in entries where !completed.contains(entry.path) {
+            for entry in ordered where !completed.contains(entry.path) {
                 recovery.inFlight = entry.path
                 try checkpoint("\(action) was interrupted. Retry \(action.lowercased()) to finish; files may be partially changed.")
                 if targetChanges.contains(entry.path) {
@@ -800,6 +866,6 @@ extension ChangesService {
         _ = try ChangesGit.checked(["read-tree", tree], in: repository.root, index: scratch.path)
         _ = try ChangesGit.checked(["restore", "--source=\(tree)", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"],
                                    in: repository.root, index: scratch.path, literalPaths: true,
-                                   input: Data(paths.joined(separator: "\0").utf8))
+                                   input: Data(paths.joined(separator: "\0").utf8), timeout: ChangesGit.filterTimeout)
     }
 }

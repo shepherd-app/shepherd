@@ -208,9 +208,11 @@ extension SessionServer {
     @MainActor
     public func autoStartAutomations() async {
         // Loop steps that were live when the host stopped are over before anything fires again.
-        if HostHandoff.received == nil { await enqueueValue { self.recoverLoopCycles() } }
+        if !tookOver { await enqueueValue { self.recoverLoopCycles() } }
         await automationTriggers.start()
         automationHosting?.triggersChanged()
+        // After an update taken in place the runs go on, and an automation with none was stopped.
+        guard !tookOver else { return }
         let pending = state.automations.filter { $0.projectID == nil && $0.enabled && !$0.deleteAfterRun && $0.agentID == nil && !$0.isTriggered }
         for automation in pending {
             do { try await startAutomation(automation.id) } catch {
@@ -288,6 +290,8 @@ extension SessionServer {
                 } catch is AutomationTriggers.Damaged {
                     // The trigger already cannot fire. Deleting its definition doesn't need to rewrite its state.
                 }
+                // A Goal loop's stop above only pauses its triggers; its cycles' threads stop here.
+                await enqueueValue { self.stopLoopCycles(automationID) }
                 try await removeAutomation(automationID)
                 await automationTriggers.forget(automationID)
                 automationHosting?.stateChanged()
@@ -449,7 +453,7 @@ extension SessionServer {
     }
 
     /// Event ids of an automation's runs that are still going: its run threads that work, ask or
-    /// haven't settled a first turn. A thread destination counts while its own turn runs.
+    /// haven't settled a first turn, or wait on their helpers. A thread destination counts while its own turn runs.
     public func liveTriggeredRuns(_ id: AutomationID, runs: [AutomationRun]) -> [String?] {
         let state = self.state
         // A Project automation's runs are its open runs (Project tasks not yet settled).
@@ -460,7 +464,7 @@ extension SessionServer {
             guard agent.automationOrigin?.automationID == id else { return nil }
             // Idle before its first turn settles is pi still starting.
             let starting = agent.status == .idle && runs.last { $0.agentID == agent.id }.map { $0.endedAt == nil && $0.settledAt == nil } ?? false
-            let live = agent.status == .working || agent.status == .blocked || starting
+            let live = agent.status == .working || agent.status == .blocked || starting || isWaitingOnHelpers(agent.id)
             return live ? .some(agent.automationOrigin?.eventID) : nil
         }
     }

@@ -86,6 +86,7 @@ final class SettingsStore {
         store.hostConfig.forget(host: host)
         store.hooks.forget(host: host)
         store.apps.forget(host: host)
+        if store.mcpEditor?.hostID == host { store.mcpEditor = nil }
         store.inputs.removeAll { $0.id == host }
         store.hosts.removeAll { $0.id == host }
         // track() sees no change after this, so a confirmation opened on the forgotten host ends here.

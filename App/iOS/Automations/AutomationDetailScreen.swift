@@ -35,22 +35,38 @@ struct AutomationDetailContent: View {
     let pad: Bool
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The iPad's detail column is under `automationDetailWideWidth`.
+    @State private var narrow = false
+
+    /// One edge for the iPad's bar, the page and the action bar.
+    private var inset: CGFloat { pad && !narrow ? MobileLayout.settingsPadPageInset : MobileLayout.gutter }
 
     var body: some View {
         let store = AutomationsStore.of(hosts)
         if let detail = store.details[key] {
-            content(detail, store: store)
+            // Pushed beside the sidebar on iPhone Duo, where the screen starts at the top edge (`DuoTopEdge`), the name heads
+            // the page as a Goal loop's does; the bar's title would lie over it.
+            VerticalBars { bars in content(detail, store: store, headed: bars && !pad && sizeClass == .regular) }
         } else {
             SHEmptyState(Text("Automation gone"), message: "This automation is no longer on its host.") { EmptyView() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func content(_ detail: AutomationDetail, store: AutomationsStore) -> some View {
+    private func content(_ detail: AutomationDetail, store: AutomationsStore, headed: Bool) -> some View {
         let row = detail.row
         let busy = store.busy.contains(key)
         return VStack(spacing: 0) {
-            if pad { header(row, store: store) }
+            if pad {
+                header(row, store: store)
+            } else if headed {
+                Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
+                    .padding(.horizontal, MobileLayout.gutter)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, SH.Space.s)
+                    .accessibilityAddTraits(.isHeader)
+            }
             ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                 if let failure = store.failure, !pad {
@@ -88,13 +104,16 @@ struct AutomationDetailContent: View {
                     SettingsFootnote(reason)
                 }
             }
-            .padding(MobileLayout.gutter)
+            .padding(.horizontal, inset)
+            .padding(.vertical, MobileLayout.gutter)
             .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: pad ? .leading : .center)
             }
             .refreshable { await store.refresh() }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { narrow = $0 < MobileLayout.automationDetailWideWidth }
         .safeAreaInset(edge: .bottom) { actions(row, trigger: detail.trigger, busy: busy, store: store) }
+        .toolbar(removing: headed ? .title : nil)
         .toolbar {
             if !pad {
                 ToolbarItem(placement: .primaryAction) { menu(row, store: store) }
@@ -113,12 +132,12 @@ struct AutomationDetailContent: View {
     /// iPad: the name over when it runs and where, and the ••• menu (iPadAutomations' detail bar).
     private func header(_ row: AutomationListRow, store: AutomationsStore) -> some View {
         PadColumnBar(title: row.name, subtitle: [row.when, row.hostTag ?? row.place].joined(separator: " · "),
-                     inset: MobileLayout.settingsPadPageInset) {
-            menu(row, store: store).buttonStyle(.glass).tint(Color.sh.textPrimary)
+                     inset: inset) {
+            menu(row, store: store, inPadBar: true).glassEffect(.regular, in: Circle()).tint(Color.sh.textPrimary)
         }
     }
 
-    private func menu(_ row: AutomationListRow, store: AutomationsStore) -> some View {
+    private func menu(_ row: AutomationListRow, store: AutomationsStore, inPadBar: Bool = false) -> some View {
         Menu {
             if let run = row.run {
                 Button("Open Run", systemImage: "text.bubble") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
@@ -127,9 +146,13 @@ struct AutomationDetailContent: View {
             Button("Delete Automation", systemImage: "trash", role: .destructive) { store.confirming = .init(key: key, kind: .delete) }
                 .disabled(!row.abilities.edit)
         } label: {
-            Image(systemName: "ellipsis")
-                .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
-                .tint(Color.sh.textPrimary)
+            if inPadBar {
+                AutomationBarGlyph(systemImage: "ellipsis")
+            } else {
+                Image(systemName: "ellipsis")
+                    .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
+                    .tint(Color.sh.textPrimary)
+            }
         }
         .accessibilityLabel("More for \(row.name)")
         .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete, store: store), titleVisibility: .visible) {
@@ -323,10 +346,11 @@ struct AutomationDetailContent: View {
                     .disabled(!row.abilities.run || busy)
             }
         }
-        .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * MobileLayout.gutter : .infinity)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, MobileLayout.gutter)
-        .padding(.vertical, SH.Space.m)
+        .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * inset : .infinity)
+        .frame(maxWidth: .infinity, alignment: pad ? .leading : .center)
+        .padding(.horizontal, inset)
+        .padding(.bottom, SH.Space.m)
+        .floatingBarFade()
     }
 
     /// The bar's main word, in 600.

@@ -30,7 +30,8 @@ struct HooksScreen: View {
                 if let page = state?.page { store.hookEditor = ClientHookEditor(adding: page.snapshot) }
             }
         } content: {
-            if let gap = HarnessSupport.note(.hooks, among: store.settings?.harnesses ?? []) {
+            if let gap = HarnessSupport.hooksGap(among: store.settings?.harnesses ?? [])
+                ?? HarnessSupport.note(.hooks, among: store.settings?.harnesses ?? []) {
                 SettingsFootnote(gap)
             }
             if inColumn {

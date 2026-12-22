@@ -59,17 +59,23 @@ final class ThreadImageLoad {
 
     /// Twice the largest box a thumbnail is drawn in (the widest, 384 points), for a 2x display.
     static let thumbnailPixels: CGFloat = 768
-    /// What a fetch the thread stopped says, with a Retry beside it.
-    static let interrupted = "The connection was interrupted."
-
     let ref: NativeImageRef
     private(set) var state: State = .loading
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The thread's fetch run last asked in (`NativeThreadImages.runs`).
+    @ObservationIgnored private var askedRun: Int?
 
     init(_ ref: NativeImageRef) { self.ref = ref }
 
-    /// Starts once; a failure can be asked again with `retry`.
-    func load(from images: NativeThreadImages?) {
+    /// Starts once; a failure can be asked again with `retry`, and is by itself when the thread fetches again (a new `run`).
+    func load(from images: NativeThreadImages?, run: Int? = nil) {
+        if let run {
+            if let askedRun, askedRun != run {
+                cancel()
+                if case .failed = state { state = .loading }
+            }
+            askedRun = run
+        }
         guard task == nil, case .loading = state else { return }
         guard let images else { state = .unavailable; return }
         task = Task { [weak self] in
@@ -89,8 +95,8 @@ final class ThreadImageLoad {
             case .image(let data): thumbnail.map { State.picture(data, NSImage(cgImage: $0.image, size: $0.size)) } ?? .unavailable
             case .unavailable: .unavailable
             case .failed(let why): .failed(why)
-            // Stopped by the thread, not by this view (which would have returned above): the image may still be there.
-            case .cancelled: .failed(Self.interrupted)
+            // Stopped by the thread, not by this view (which would have returned above): asked for in the next run.
+            case .cancelled: .loading
             }
             self.task = nil
         }
@@ -127,19 +133,22 @@ struct ThreadImageThumb: View {
     }
 
     var body: some View {
-        switch load.state {
-        case .unavailable:
-            SHThreadImageChip(name: name, detail: "not available")
-        case .picture(_, let image):
-            SHThreadImage(name: name, size: size, content: .picture(Image(nsImage: image)), radius: radius, open: open)
-        case .failed:
-            // Retry starts the fetch itself: the `.loading` branch's task only runs when that branch first appears.
-            SHThreadImage(name: name, size: size, content: .failed, radius: radius, open: {}, retry: { load.retry(from: images) })
-        case .loading:
-            SHThreadImage(name: name, size: size, content: .loading, radius: radius, open: open)
-                .task { load.load(from: images) }
-                .onDisappear { load.cancel() }
+        // One container, so the task and its cancel belong to the thumbnail, not to whichever state it is in.
+        ZStack {
+            switch load.state {
+            case .unavailable:
+                SHThreadImageChip(name: name, detail: "not available")
+            case .picture(_, let image):
+                SHThreadImage(name: name, size: size, content: .picture(Image(nsImage: image)), radius: radius, open: open)
+            case .failed:
+                // Retry starts the fetch itself: the task runs only on appearing and on a new run.
+                SHThreadImage(name: name, size: size, content: .failed, radius: radius, open: {}, retry: { load.retry(from: images) })
+            case .loading:
+                SHThreadImage(name: name, size: size, content: .loading, radius: radius, open: open)
+            }
         }
+        .task(id: images?.runs.count) { load.load(from: images, run: images?.runs.count) }
+        .onDisappear { load.cancel() }
     }
 }
 

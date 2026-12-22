@@ -48,7 +48,7 @@ struct LoopPickScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom) {
-            if !fitted, let cycle, let pick { buttons(pick, cycle: cycle, store: store) }
+            if !fitted, let cycle, let pick { buttons(pick, cycle: cycle, store: store).floatingBarFade() }
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

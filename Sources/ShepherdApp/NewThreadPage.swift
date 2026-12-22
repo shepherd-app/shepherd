@@ -74,7 +74,8 @@ struct NewThreadPage: View {
     /// The commands the slash menu offers before the thread exists (`NewThreadState.slashCommands`).
     private var commands: [NativeCommand] {
         NewThreadState.slashCommands(catalog: vm.slashCommands.catalog, hidden: vm.slashCommands.hidden,
-                                     skills: vm.settings.skillsInSlashMenu, goals: vm.settings.goalsEnabled, place: draft.place)
+                                     skills: vm.settings.skillsInSlashMenu,
+                                     goals: draft.offersGoals(vm.settings.goalsEnabled), place: draft.place)
     }
 
     /// The skills "$" lists: Settings ▸ Skills keeps them out of "/" only, as in the thread composer.
@@ -884,7 +885,7 @@ extension NewThreadState {
     /// The slash menu's commands before the thread exists: every command a pi on this Mac has
     /// listed since launch (`SessionServer.slashCommandCatalog`), less what a thread's menu leaves
     /// out (Settings ▸ Pi ▸ Slash commands, skills while Settings ▸ Skills keeps them out, /goal
-    /// without Goals). None for another host, whose commands this Mac never sees, or before a place.
+    /// without Goals or on a harness that runs none). None for another host, whose commands this Mac never sees, or before a place.
     /// ponytail: the union of this Mac's threads, not the chosen project's own registry; and empty
     /// until some pi has listed its commands since launch.
     nonisolated static func slashCommands(catalog: [NativeCommand], hidden: Set<String>, skills: Bool, goals: Bool,

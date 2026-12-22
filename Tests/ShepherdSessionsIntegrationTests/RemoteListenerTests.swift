@@ -27,6 +27,10 @@ struct RemoteListenerTests {
             RemoteProtocol.projectResultCapability,
             // Thread groups start off, as an experiment.
             RemoteProtocol.threadGroupsCapability,
+            // This host still serves Projects, so it has neither Orchestrators nor their switch.
+            RemoteProtocol.orchestratorsExperimentCapability, RemoteProtocol.orchestratorsCapability,
+            RemoteProtocol.orchestratorComposerCapability, RemoteProtocol.orchestratorThreadsCapability,
+            RemoteProtocol.orchestratorSchedulerCapability,
         ])
         let offered = RemoteProtocol.capabilities.filter { !unavailable.contains($0) }
         guard case .helloOk(7, RemoteProtocol.version, let capabilities, _, let hostID) = try await client.next() else { Issue.record("expected helloOk"); return }
@@ -318,6 +322,63 @@ struct RemoteListenerTests {
 
         try lurker.send(.hello(id: 1, token: r.token, clientName: "late", protocolVersion: RemoteProtocol.version))
         guard case .helloOk = try await lurker.next() else { Issue.record("the lurker received a push before authenticating"); return }
+    }
+
+    /// The silent connection's deadline is the later one, on one queue: once it is closed, the authenticated
+    /// connection's deadline has passed too.
+    @Test func aConnectionThatNeverSaysHelloIsClosedAtTheDeadline() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let server = r.server
+        await server.queue.testHop { server.remoteHelloDeadline = .seconds(2) }
+        let client = try await r.raw()
+        let silent = try await r.raw(authenticated: false)
+        #expect(try await silent.disconnected())
+        try client.send(.stateFetch(id: 2))
+        guard case .state = try await client.next() else { Issue.record("the authenticated connection was not served"); return }
+    }
+
+    @Test func connectionsOverTheUnauthenticatedLimitAreClosed() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let server = r.server
+        await server.queue.testHop { server.unauthenticatedRemoteLimit = 2 }
+        let first = try await r.raw(authenticated: false)
+        let second = try await r.raw(authenticated: false)
+        let third = try await r.raw(authenticated: false)
+        #expect(try await third.disconnected())
+
+        // An authenticated connection no longer counts.
+        try await first.hello(token: r.token)
+        _ = try await r.raw()
+        try await second.hello(token: r.token)
+    }
+
+    @Test(arguments: [EMFILE, ENFILE])
+    func acceptingPausesWhenOutOfDescriptorsAndResumes(code: Int32) async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let server = r.server
+        let paused = await server.queue.testHop {
+            server.remoteAcceptBackoff = .milliseconds(100)
+            server.remoteAcceptFailed(code)
+            return server.remoteAcceptPaused
+        }
+        #expect(paused)
+        _ = try await r.raw()
+        #expect(await server.queue.testHop { !server.remoteAcceptPaused })
+    }
+
+    @Test func aPausedListenerStillStops() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let server = r.server
+        await server.queue.testHop {
+            server.remoteAcceptBackoff = .seconds(60)
+            server.remoteAcceptFailed(EMFILE)
+            server.stopRemoteListenerOnQueue()
+        }
+        #expect(await blocking { server.awaitRemoteListenerClosed(within: .seconds(5)) })
     }
 
     @Test func extensionReportsArePushedToRemoteClientsToo() async throws {

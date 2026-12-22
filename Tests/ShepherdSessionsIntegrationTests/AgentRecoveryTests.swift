@@ -432,6 +432,22 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("prompt").isEmpty)
     }
 
+    @Test func aRefusedContinuationWithNothingQueuedSaysSoInTheThread() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        h.stop(keepFiles: true)
+        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
+                               mode: .oneAtATime), for: pi.agent.id)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_RESTART_REFUSAL": "recovery_unsupported"])
+        _ = try await restored.snapshot("the reason in the thread") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text.contains("no safe engine continuation") == true }
+        }
+        #expect(restored.stdin("resume_session").isEmpty && restored.stdin("prompt").isEmpty)
+    }
+
     @Test(arguments: ["unknown", "settled", "absent", "absent-new-runtime", "changed-fence", "legacy"])
     func restartOperationsReconcileBeforeAnyNewModelCall(outcome: String) async throws {
         let h = try ScratchServer.fresh()

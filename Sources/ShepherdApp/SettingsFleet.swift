@@ -176,7 +176,7 @@ extension FleetSettings {
 
     /// Phones and tablets paired as clients.
     @ViewBuilder fileprivate var devices: some View {
-        SettingsGroup(title: "Phones and tablets", links: model.devicesReady && model.snapshot.port != nil
+        SettingsGroup(title: "Phones and tablets", links: model.offersDeviceCode
                       ? [SettingsLink("Add a device") { addingDevice = true }] : []) {
             if model.deviceRows.isEmpty {
                 SettingsRow(title: "No devices", subtitle: "Paired devices can read and send on every Mac in the fleet.") { EmptyView() }

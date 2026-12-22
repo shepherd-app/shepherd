@@ -70,6 +70,16 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     }
 }
 
+extension [SidebarActivityItem] {
+    /// What to scroll to for a thread: the list's identity of its first row, which for a nested or grouped row isn't the
+    /// thread's own id.
+    public func scrollID(of row: SidebarRowID) -> AnyHashable {
+        first { item in
+            if case .row(let listed) = item { listed.id == row } else { false }
+        }?.id ?? AnyHashable(row)
+    }
+}
+
 extension SidebarLists {
     /// The user's order: Designs, Projects, Automations, Needs you, Working, Done, Pinned, Recents.
     /// Pinned is opt-in and follows Done. Projects are not thread rows; `items` places them right after
@@ -82,10 +92,14 @@ extension SidebarLists {
     }
 
     /// `openRunGroups` holds the open automations' keys (`runGroupKey`); a closed one's runs aren't visible.
+    /// A thread drawn twice (in Needs you, and under its starter or group) is walked once, at its first row.
     public func visibleRows(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = []) -> [SidebarListRow] {
-        sections.flatMap { collapsed.contains($0.section) ? [] : $0.rows.foldingSent(open: openRunGroups) }
+        var seen = Set<SidebarRowID>()
+        // Deduped last: with Needs you folded, the second row is still reached.
+        return sections.flatMap { collapsed.contains($0.section) ? [] : $0.rows.foldingSent(open: openRunGroups) }
             .filter { row in row.foldedUnder.map { openRunGroups.contains(Self.runGroupKey($0)) } ?? true }
             .filter { row in !row.groupMember || !openRunGroups.contains("group.closed:" + (row.group?.id ?? "")) }
+            .filter { seen.insert($0.id).inserted }
     }
 
     /// An Activity automation's open key, remembered beside the space tree's (`SidebarRunGroupRow.key`).

@@ -25,6 +25,8 @@ final class GlanceBridge {
     /// A forced publish waits for the hosts to settle (back in front, a heartbeat): what the
     /// surfaces show must be marked fresh even when nothing in it changed.
     private var forcePending = false
+    /// The count the Needs you control was last told to read; nil reloads it whatever the count.
+    private var controlCount: Int?
 
     /// While in front, the snapshot is republished this often so its stale time moves on.
     static let heartbeatInterval: Duration = .seconds(60)
@@ -53,6 +55,7 @@ final class GlanceBridge {
         poll = nil
         heartbeat = nil
         guard active else { return }
+        controlCount = nil
         // Home's feed reads the threads that run or wait only while someone watches it.
         poll = Task { [feed] in await feed.watch() }
         heartbeat = Task { [weak self] in
@@ -67,6 +70,8 @@ final class GlanceBridge {
     private func track() {
         withObservationTracking {
             _ = feed.model
+            // Opening a failed thread takes it off the surfaces.
+            _ = SidebarThreads.of(hosts).state
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }
         }
@@ -83,17 +88,27 @@ final class GlanceBridge {
         // its threads would read as gone and end the Watch.
         let model = feed.model
         guard !model.hosts.contains(where: { $0.phase == .connecting || $0.phase == .disconnected }) else { return }
-        let next = Self.glance(model, now: Date())
+        let seen = SidebarThreads.of(hosts).state
+        let next = Self.glance(model, seen: seen.failureSeen, now: Date())
         let changed = glance.map { $0.items != next.items || $0.hosts != next.hosts } ?? true
         guard changed || forcePending else { return }
         forcePending = false
         glance = next
-        GlanceStore.write(next)
-        WidgetCenter.shared.reloadAllTimelines()
+        write(next)
         Task { await syncActivities(next) }
     }
 
-    private func syncActivities(_ everything: SHGlance) async {
+    private func write(_ next: SHGlance) {
+        GlanceStore.write(next)
+        WidgetCenter.shared.reloadAllTimelines()
+        // A widget reload leaves controls as they were, and this one draws only the count.
+        let count = next.needsYou.count
+        guard count != controlCount else { return }
+        controlCount = count
+        ControlCenter.shared.reloadControls(ofKind: GlanceStore.needsYouControlKind)
+    }
+
+    private func syncWatch(_ everything: SHGlance) async {
         let glance = everything.finished(after: Date().addingTimeInterval(-Self.quietLinger))
         let stale = glance.updated.addingTimeInterval(SHGlance.staleAfter)
         let content = ActivityContent(state: glance.forActivity(), staleDate: stale,
@@ -110,11 +125,18 @@ final class GlanceBridge {
                   let watch = try? Activity.request(attributes: WatchActivity(), content: content) {
             watchDismissal(watch)
         }
+    }
+
+    private func syncActivities(_ glance: SHGlance) async {
+        await syncWatch(glance)
+        let stale = glance.updated.addingTimeInterval(SHGlance.staleAfter)
         for follow in Activity<FollowActivity>.activities where follow.activityState == .active || follow.activityState == .stale {
             guard let item = followed(follow.attributes.item) else {
                 await follow.end(nil, dismissalPolicy: .immediate)
                 continue
             }
+            // An offline Mac's row is only what it last said: left as last sent, its stale date passes and the activity says so.
+            if Self.offline(follow.attributes.item, in: feed.model) { continue }
             let one = ActivityContent(state: SHGlance(items: [item], hosts: glance.hosts, updated: glance.updated).forActivity(kept: 1),
                                       staleDate: stale)
             if item.state == .done || item.state == .failed {
@@ -149,7 +171,7 @@ final class GlanceBridge {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             throw GlanceFailure("Live Activities are disabled. Enable them for Shepherd in Settings.")
         }
-        guard let item = followed(Self.id(ref)) else {
+        guard !Self.offline(Self.id(ref), in: feed.model), let item = followed(Self.id(ref)) else {
             throw GlanceFailure("This thread isn't available to follow yet. Refresh Home and try again.")
         }
         let glance = SHGlance(items: [item], hosts: glance?.hosts ?? [], updated: Date())
@@ -174,6 +196,11 @@ final class GlanceBridge {
         return model.recents.first { Self.id($0.ref) == id }.map(Self.item)
     }
 
+    /// Whether the thread's Mac is not connected, so its row is its last known state.
+    static func offline(_ id: String, in model: FleetModel) -> Bool {
+        model.recents.contains { Self.id($0.ref) == id && $0.offline }
+    }
+
     // MARK: Buttons and links
 
     private func perform(_ command: GlanceCommand) async throws {
@@ -182,12 +209,42 @@ final class GlanceBridge {
             let answer: NativeDialogAnswer = confirms ? .confirm(value: option == "Yes") : .select(value: option)
             try await send(host: host, agent: agent, .answer(expectedSessionID: session.piSessionID, generation: session.generation,
                                                              operationID: UUID(), dialogID: dialogID, answer: answer))
+            await settle("\(host)/\(agent)", as: .running, dialogID: dialogID)
         case .stop(let host, let agent, let session):
             try await send(host: host, agent: agent, .abort(expectedSessionID: session.piSessionID, generation: session.generation,
                                                             operationID: UUID()))
+            await settle("\(host)/\(agent)", as: .done)
         case .open(let url):
             guard let navigator = windows.open.first?.navigator else { throw GlanceFailure("Open Shepherd and try again.") }
             Self.open(url, navigator: navigator)
+        }
+    }
+
+    /// Shows an accepted button on the card it was pressed on. In front, the next read does; behind, nothing
+    /// publishes and Home's model may be empty, so the last glance and activities are edited in place. Awaited
+    /// by the intent: the app may be suspended once it returns.
+    private func settle(_ id: String, as state: SHGlance.State, dialogID: String? = nil) async {
+        guard !hosts.foreground else { return }
+        let now = Date()
+        if let last = GlanceStore.read() ?? glance {
+            let next = last.settling(id, as: state, dialogID: dialogID, at: now)
+            if next != last {
+                glance = next
+                write(next)
+                await syncWatch(next)
+            }
+        }
+        for follow in Activity<FollowActivity>.activities
+        where follow.attributes.item == id && (follow.activityState == .active || follow.activityState == .stale) {
+            let last = follow.content.state
+            let next = last.settling(id, as: state, dialogID: dialogID, at: now)
+            guard next != last else { continue }
+            let content = ActivityContent(state: next, staleDate: follow.content.staleDate)
+            if state == .done {
+                await follow.end(content, dismissalPolicy: .default)
+            } else {
+                await follow.update(content)
+            }
         }
     }
 
@@ -220,13 +277,15 @@ final class GlanceBridge {
     static func id(_ ref: AgentRef) -> String { "\(ref.host.uuidString)/\(ref.agent.rawValue)" }
 
     /// Every host's work as the glance surfaces draw it: what needs you, what failed or finished
-    /// today, what runs (threads and automation runs), and which hosts this device reaches.
-    static func glance(_ model: FleetModel, now: Date, calendar: Calendar = .current) -> SHGlance {
+    /// today, what runs (threads and automation runs), and which hosts this device reaches. A failure
+    /// already `seen` is left out, so it no longer keeps a card up.
+    static func glance(_ model: FleetModel, seen: (FleetRef) -> Bool, now: Date, calendar: Calendar = .current) -> SHGlance {
         var items = model.needsYou.map(item)
         var ids = Set(items.map(\.id))
         func today(_ date: Date?) -> Bool { date.map(calendar.isDateInToday) ?? false }
         for row in model.recents where !row.offline && row.design == nil && !ids.contains(id(row.ref)) {
             let item = item(row)
+            if item.state == .failed && seen(row.ref) { continue }
             if item.state == .running || today(item.since) {
                 items.append(item)
                 ids.insert(item.id)

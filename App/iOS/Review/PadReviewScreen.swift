@@ -55,10 +55,12 @@ struct SidePaneChanges: View {
 /// The Changes tab's ⋯ items: what to compare, the diff's options, the file on screen as viewed, and Full screen.
 struct SidePaneChangesOptions: View {
     let ref: AgentRef
+    @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
         let store = ReviewStores.shared.store(for: ref)
-        ChangesScopeMenu(store: store, pickBase: { store.pickingBase = true }) {
+        let presentation = navigator.reviewPresentation.state(for: ref)
+        ChangesScopeMenu(store: store, pickBase: { presentation.pickingBase = true }) {
             Label("Compare: \(store.scopeTitle)", systemImage: SHGlyph.gitBranch.symbolName)
         }
         if let id = store.currentFile {
@@ -68,7 +70,7 @@ struct SidePaneChangesOptions: View {
             }
         }
         Button("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-            withSHAnimation(.disclosure) { store.padLayout = .full }
+            withSHAnimation(.disclosure) { presentation.padLayout = .full }
         }
         PadDiffOptionItems(store: store, compact: true)
     }
@@ -82,8 +84,9 @@ struct PadChangesFull: View {
 
     var body: some View {
         let store = ReviewStores.shared.store(for: ref)
-        PadFullReview(store: store) {
-            store.padLayout = .docked
+        let presentation = navigator.reviewPresentation.state(for: ref)
+        PadFullReview(store: store, presentation: presentation) {
+            presentation.padLayout = .docked
             navigator.sidePane.isOpen = false
         }
         .task(id: hosts.host(ref.host)?.session) { await store.loadIfNeeded(hosts: hosts) }
@@ -96,15 +99,17 @@ struct PadChangesFull: View {
 /// Commit… trailing. A host without the Changes engine names its two sides instead.
 private struct PaneCompareRow: View {
     let store: ReviewStore
+    @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
         let sh = Color.sh
+        let presentation = navigator.reviewPresentation.state(for: store.ref)
         HStack(spacing: SH.Space.m) {
             if let compare = store.compare {
                 HStack(spacing: SH.Space.s) {
                     Text("vs").foregroundStyle(sh.textTertiary).fixedSize()
                     if compare.basePicks {
-                        Button { store.pickingBase = true } label: {
+                        Button { presentation.pickingBase = true } label: {
                             HStack(spacing: SH.Space.xs) {
                                 Text(compare.base).lineLimit(1)
                                 Image(systemName: "chevron.down").imageScale(.small)
@@ -135,8 +140,8 @@ private struct PaneCompareRow: View {
         .frame(minHeight: MobileLayout.reviewCompareHeight)
         .overlay(alignment: .bottom) { SHHairline() }
         // The base picker opens here, from the base and from the ⋯'s Compare against….
-        .popover(isPresented: Binding(get: { store.pickingBase }, set: { store.pickingBase = $0 })) {
-            ChangesBasePicker(store: store) { store.pickingBase = false }
+        .popover(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
+            ChangesBasePicker(store: store) { presentation.pickingBase = false }
                 .frame(width: MobileLayout.reviewBasePickerSize.width, height: MobileLayout.reviewBasePickerSize.height)
         }
         .accessibilityElement(children: .contain)
@@ -264,11 +269,12 @@ private struct CommitLinkStyle: ButtonStyle {
 /// command and Copy as patch.
 private struct PadDiffOptions: View {
     let store: ReviewStore
+    let presentation: ReviewPresentation
     let compact: Bool
 
     var body: some View {
         Menu {
-            ChangesScopeMenu(store: store, pickBase: { store.pickingBase = true }) {
+            ChangesScopeMenu(store: store, pickBase: { presentation.pickingBase = true }) {
                 Label("Compare: \(store.scopeTitle)", systemImage: SHGlyph.gitBranch.symbolName)
             }
             PadDiffOptionItems(store: store, compact: compact)
@@ -513,6 +519,7 @@ func padPendingText(_ comments: [ReviewComment]) -> String {
 /// compare) at its end; then the file list beside the stacked files, and the send bar.
 private struct PadFullReview: View {
     let store: ReviewStore
+    let presentation: ReviewPresentation
     let close: () -> Void
     @State private var scrollTarget: String?
 
@@ -543,7 +550,7 @@ private struct PadFullReview: View {
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { withSHAnimation(.disclosure) { store.padLayout = .docked } } label: {
+                Button { withSHAnimation(.disclosure) { presentation.padLayout = .docked } } label: {
                     HStack(spacing: SH.Space.xs) {
                         Image(systemName: "chevron.left").font(.sh(.ui, weight: .semibold))
                         Text("Thread")
@@ -553,13 +560,13 @@ private struct PadFullReview: View {
                 .accessibilityLabel("Back to the thread")
             }
             ToolbarItem(placement: .principal) { Group {
-                PadReviewTitle(store: store)
+                PadReviewTitle(store: store, presentation: presentation)
             }.shBarTitleType() }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 PadCommitButton(store: store, inBar: true)
                 Button("Close review", systemImage: "arrow.down.right.and.arrow.up.left", action: close)
                     .tint(Color.sh.textPrimary)
-                PadDiffOptions(store: store, compact: false)
+                PadDiffOptions(store: store, presentation: presentation, compact: false)
                     .tint(Color.sh.textPrimary)
             }
         }
@@ -570,6 +577,7 @@ private struct PadFullReview: View {
 /// It holds the base picker, which opens from the options' Compare against….
 private struct PadReviewTitle: View {
     let store: ReviewStore
+    let presentation: ReviewPresentation
 
     var body: some View {
         let sh = Color.sh
@@ -579,8 +587,8 @@ private struct PadReviewTitle: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        .popover(isPresented: Binding(get: { store.pickingBase }, set: { store.pickingBase = $0 })) {
-            ChangesBasePicker(store: store) { store.pickingBase = false }
+        .popover(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
+            ChangesBasePicker(store: store) { presentation.pickingBase = false }
                 .frame(width: MobileLayout.reviewBasePickerSize.width, height: MobileLayout.reviewBasePickerSize.height)
         }
     }

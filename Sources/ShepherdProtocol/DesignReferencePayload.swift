@@ -119,13 +119,17 @@ public struct DesignReferencePayload: Codable, Hashable, Sendable, Identifiable 
         /// The canvas frame a draft takes once added.
         public var x: Double?
         public var y: Double?
+        /// The canvas page it takes there; nil is the first page, and drafts kept before it was recorded.
+        public var page: String?
 
-        public init(kind: Kind, state: State = .pending, baseSHA: String? = nil, x: Double? = nil, y: Double? = nil) {
+        public init(kind: Kind, state: State = .pending, baseSHA: String? = nil, x: Double? = nil, y: Double? = nil,
+                    page: String? = nil) {
             self.kind = kind
             self.state = state
             self.baseSHA = baseSHA
             self.x = x
             self.y = y
+            self.page = page
         }
     }
 

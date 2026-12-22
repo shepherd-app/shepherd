@@ -86,6 +86,41 @@ struct ThreadLinkTests {
         #expect(opened == [Self.known])
     }
 
+    @Test func onlyWebMailAndAProjectsTaskLinksLeaveProse() throws {
+        var handedOn: [URL] = []
+        let router = SHProseLinkRouter()
+        router.outer = OpenURLAction { url in handedOn.append(url); return .handled }
+        let task = "shepherd-project-task://p/t1"
+        for refused in ["vscode://file/tmp/a", "ssh://host", "smb://host/share", "shortcuts://run-shortcut?name=x", task] {
+            router.open(try #require(URL(string: refused)))
+        }
+        #expect(handedOn.isEmpty)
+        router.tasks = SHProseTaskLinks(links: [:])
+        for allowed in [task, "HTTP://example.com", "mailto:a@example.com"] {
+            router.open(try #require(URL(string: allowed)))
+        }
+        #expect(handedOn.map(\.absoluteString) == [task, "HTTP://example.com", "mailto:a@example.com"])
+    }
+
+    /// A refused link does not look like one that a press would open.
+    @Test func aRefusedLinkIsDrawnAsItsWords() {
+        let source = "[docs](vscode://file/a) <a href=\"ssh://host\">shell</a> [site](https://example.com) [plan](PLAN.md)"
+        let styled = SHProseInline.styled(source)
+        #expect(String(styled.characters) == "docs shell site plan")
+        #expect(styled.runs.compactMap(\.link).map(\.absoluteString) == ["https://example.com", "PLAN.md"])
+        var plain = AttributedString("app")
+        plain.link = URL(string: "shortcuts://run-shortcut")
+        #expect(SHLinkSchemes.filtered(plain).runs.allSatisfy { $0.link == nil })
+    }
+
+    /// A question is a plain `Text`, so a press on its link goes straight to the system: a file link would run its file.
+    @Test func aQuestionKeepsOnlyWebAndMailLinks() {
+        let text = SHProseInline.unrouted("[plan](file:///tmp/run.command) [run](run.command) [thread](shepherd-thread://\(Self.known)) "
+            + "[site](https://example.com)")
+        #expect(String(text.characters) == "plan run thread site")
+        #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://example.com"])
+    }
+
     /// Copy link copies a Markdown link that any composer can take and that parses back to the same thread.
     @Test func copyLinkIsAMarkdownLinkWithTheCurrentTitle() throws {
         let link = try #require(Self.table().links[Self.known])

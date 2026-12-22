@@ -19,6 +19,7 @@ final class MobileApp {
     let windows = MobileWindows()
     let push: PushManager
     let pushRouter = PushRouter()
+    let deliveredPushes = DeliveredPushes()
     /// The Live Activities, widgets and their buttons.
     let glance: GlanceBridge
     /// When the app first shows something usable, and each reconnect (signposts; diagnostics).
@@ -48,9 +49,13 @@ final class MobileApp {
             guard let hosts, let push else { return }
             Task { for host in hosts.hosts { await push.renew(host: host) } }
         }
-        hosts.onHostConnected = { [weak push = self.push] host in
+        hosts.onHostConnected = { [weak push = self.push, delivered = self.deliveredPushes] host in
             MobileBrowsers.shared.connected(host)
             Task { await push?.renewOnReconnect(host: host) }
+            Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: true) }
+        }
+        hosts.onHostStateChanged = { [delivered = self.deliveredPushes] host in
+            Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: false) }
         }
         hosts.onHostDisconnected = { MobileBrowsers.shared.disconnected($0) }
         HomeFeed.of(hosts).projectNative = { [projects] ref, request in

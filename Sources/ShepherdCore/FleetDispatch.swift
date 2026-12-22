@@ -393,6 +393,8 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var loopStep: FleetLoopStep?
     /// A loop step's report, as the Mac that ran it checked it; nil until its thread reports, and for any other dispatch.
     public var loopReport: LoopStepReport?
+    /// The sender's note that it stopped this and the Mac running it hasn't heard: it is told when its link is back. Nil otherwise.
+    public var cancelPending: Bool?
     /// Epoch milliseconds.
     public var createdAt: Double
     public var updatedAt: Double
@@ -455,7 +457,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
         case activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, loopStep, loopReport
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, loopStep, loopReport, cancelPending
     }
 
     public init(from decoder: Decoder) throws {
@@ -510,6 +512,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
         loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
         loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
+        cancelPending = try c.decodeIfPresent(Bool.self, forKey: .cancelPending)
         createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
         updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? createdAt
     }
@@ -565,6 +568,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
         try c.encodeIfPresent(loopReport, forKey: .loopReport)
+        try c.encodeIfPresent(cancelPending, forKey: .cancelPending)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
     }

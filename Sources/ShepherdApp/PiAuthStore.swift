@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import ShepherdProtocol
 import ShepherdRemote
@@ -12,8 +13,15 @@ import ShepherdSessions
 final class PiAuthStore {
     /// The sheet, while one is up.
     var session: PiSignInSession?
-    /// Providers pi said failed to refresh (a turn's error); cleared when one signs in again.
-    private(set) var expired: Set<String> = []
+    /// Providers pi said failed to refresh (a turn's error); cleared when one signs in again, here or in the other
+    /// process on this Mac (`forgetReplacedCredentials`).
+    private(set) var expired: Set<String> = [] {
+        didSet { for provider in oldValue.subtracting(expired) { expiredCredentials[provider] = nil } }
+    }
+    /// A digest of each expired provider's auth.json entry as it stood when marked. Never saved or logged.
+    @ObservationIgnored private var expiredCredentials: [String: Data] = [:]
+    /// The last mark's credential, still being read.
+    @ObservationIgnored private(set) var marking: Task<Void, Never>?
     /// A failed sign-out, by provider.
     private(set) var problems: [String: String] = [:]
     /// Providers this Mac's agents wait on, not signed in (the view model keeps it).
@@ -258,7 +266,7 @@ final class PiAuthStore {
             }
             if pending.isEmpty { break }
         }
-        for provider in broken.keys { expired.insert(provider) }
+        for provider in broken.keys { markExpired(provider) }
         return broken
     }
 
@@ -396,9 +404,42 @@ final class PiAuthStore {
     /// provider itself ("OAuth refresh failed for anthropic"), or the token endpoint's words come
     /// through alone (`invalid_grant`) and `provider` is the agent's model's.
     func noteTurnError(_ message: String, provider: String? = nil) {
-        guard let provider = PiAuthText.expiredProvider(in: message) ?? (PiAuthText.isSignInFailure(message) ? provider : nil),
-              !expired.contains(provider) else { return }
-        expired.insert(provider)
+        guard let provider = PiAuthText.expiredProvider(in: message) ?? (PiAuthText.isSignInFailure(message) ? provider : nil) else { return }
+        markExpired(provider)
+    }
+
+    private func markExpired(_ provider: String) {
+        if !expired.contains(provider) { expired.insert(provider) }
+        let home = pi.home, earlier = marking
+        marking = Task {
+            await earlier?.value
+            let digests = await Task.detached { Self.credentialDigests(in: home) }.value
+            if expired.contains(provider) { expiredCredentials[provider] = digests?[provider] }
+        }
+    }
+
+    /// The Mac's app and its host each keep their own marks over one pi home: a mark whose credential has since been
+    /// replaced or removed (a sign-in in either, or a refresh that went through) goes.
+    func forgetReplacedCredentials() async {
+        await marking?.value
+        let marked = expiredCredentials
+        guard !marked.isEmpty else { return }
+        let home = pi.home
+        guard let now = await Task.detached(operation: { Self.credentialDigests(in: home) }).value else { return }
+        for (provider, digest) in marked where now[provider] != digest && expiredCredentials[provider] == digest {
+            expired.remove(provider)
+        }
+    }
+
+    /// Each provider's entry in the home's auth.json, digested; nil while the file can't be read as that.
+    nonisolated private static func credentialDigests(in home: URL) -> [String: Data]? {
+        let file = home.appendingPathComponent("auth.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+        guard let data = try? Data(contentsOf: file),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return entries.compactMapValues { entry in
+            (try? JSONSerialization.data(withJSONObject: [entry], options: .sortedKeys)).map { Data(SHA256.hash(data: $0)) }
+        }
     }
 }
 

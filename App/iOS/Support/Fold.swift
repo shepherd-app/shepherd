@@ -252,6 +252,31 @@ struct DuoTopEdge: ViewModifier {
     }
 }
 
+/// A screen's head drawn in its column where the bars run down the side (iPhone Duo), in place of the bar's title item, which
+/// the system centres on more than the column. Centred as a phone's (DuoClosedPR); `leading` starts the column at the top edge
+/// (DuoBookChanges).
+struct DuoColumnHead<Head: View>: ViewModifier {
+    let shown: Bool
+    var leading = false
+    @ViewBuilder let head: Head
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if shown {
+                    head
+                        .shBarTitleType()
+                        .padding(.horizontal, leading ? MobileLayout.padThreadGutter : MobileLayout.gutter)
+                        .padding(.vertical, leading ? 0 : SH.Space.s)
+                        .frame(maxWidth: .infinity, minHeight: leading ? SHPadPaneMetrics.duoHeadHeight : nil,
+                               alignment: leading ? .leading : .center)
+                        .background(Color.sh.bgWindow)
+                }
+            }
+            .ignoresSafeArea(.container, edges: shown && leading ? .top : [])
+    }
+}
+
 // MARK: The bars' column
 
 extension MobileLayout {

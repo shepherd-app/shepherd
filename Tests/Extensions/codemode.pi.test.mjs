@@ -258,3 +258,17 @@ test("a hook that stops the agent on a call inside a script ends the turn, as it
     assert.equal(turn.requests.length, 1, "no model request after the stop");
   });
 });
+
+test("a script cannot ask the person: its deadline would drop the question", { timeout: 60000 }, async (t) => {
+  const ask = path.join(path.dirname(status), "shepherd-ask.ts");
+  await withPi(t, {
+    ...hosted, args: [...hosted.args, "-e", ask], env: { ...hosted.env, SHEPHERD_EXT_ASK: "1" }, settings: setting(true),
+    onRequest: script([tool('return await tools.ask_user({ question: "Keep the data?" });')]),
+  }, async (pi) => {
+    const turn = await pi.prompt();
+    const end = pi.toolEvents(turn.events).find((e) => e.type === "tool_execution_end" && e.toolName === "codemode");
+    assert.equal(end?.isError, true);
+    assert.match(JSON.stringify(end.result.content), /Call ask_user directly, outside codemode/);
+    assert.ok(!turn.events.some((e) => e.type === "extension_ui_request" && e.method === "input"), "no question was opened");
+  });
+});

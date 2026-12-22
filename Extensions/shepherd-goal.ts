@@ -414,7 +414,8 @@ export default function shepherdGoal(pi: ExtensionAPI) {
   });
   pi.on("tool_execution_start", (event, ctx) => {
     toolCalls++;
-    if (!USER_WAIT_TOOL.test(event.toolName)) return;
+    // A server's `ask_question` asks its server, not the person.
+    if (event.toolName.startsWith("mcp__") || !USER_WAIT_TOOL.test(event.toolName)) return;
     questions.add(event.toolCallId);
     if (active(goal)) transition("needsYou", ctx, "waiting for your answer");
   });

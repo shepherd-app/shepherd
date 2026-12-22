@@ -9,6 +9,8 @@ struct LoopRuntime: Codable {
     var cycleEvents: [UUID: [AutomationEvent]] = [:]
     /// Build threads that settled with no pull request seen yet, and when.
     var buildSettled: [AgentID: Double] = [:]
+    /// Step threads that settled while waiting on helpers.
+    var heldSettles: Set<AgentID> = []
     /// Steps recorded but not started while their loop had its threads-at-once running, oldest first.
     var waitingSteps: [WaitingStep] = []
 
@@ -21,6 +23,38 @@ struct LoopRuntime: Codable {
         var events: [AutomationEvent]
         /// It found no room once, so its time budget restarts when it starts.
         var waited = false
+    }
+}
+
+extension LoopRuntime {
+    private enum CodingKeys: String, CodingKey { case cycleEvents, buildSettled, heldSettles, waitingSteps }
+
+    /// A build that takes over reads this from the one before it, which may hold no settles back.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cycleEvents = try c.decode([UUID: [AutomationEvent]].self, forKey: .cycleEvents)
+        buildSettled = try c.decode([AgentID: Double].self, forKey: .buildSettled)
+        heldSettles = try c.decodeIfPresent(Set<AgentID>.self, forKey: .heldSettles) ?? []
+        waitingSteps = try c.decode([WaitingStep].self, forKey: .waitingSteps)
+    }
+}
+
+/// A cycle's open pull request that no thread's link covers.
+struct OrphanedLoopPullRequest: Sendable {
+    var automationID: AutomationID
+    var cycleID: UUID
+    var url: String
+    /// The loop's folder, where gh runs.
+    var cwd: String
+}
+
+extension LoopCycle.PRState {
+    init(_ state: PullRequestState) {
+        self = switch state {
+        case .open, .draft: .open
+        case .merged: .merged
+        case .closed: .closed
+        }
     }
 }
 
@@ -124,10 +158,7 @@ extension SessionServer {
             case .stopThread(let agentID):
                 // A step another Mac runs is stopped there.
                 if fleet?.dispatch.cancelLoopStep(agentID) == true { continue }
-                // Its turn stops (and a goal pauses); the thread stays to read, steer or retry.
-                guard let thread = rpcThread(forAgent: agentID), let session = thread.piSessionID else { continue }
-                let request = NativeThreadRequest.abort(expectedSessionID: session, generation: thread.generation, operationID: UUID())
-                Task { [weak self] in _ = try? await self?.nativeThread(agentID: agentID, request: request) }
+                stopLoopThread(agentID)
             case .pauseLoop:
                 let triggers = automationTriggers
                 Task { try? await triggers.pause(id) }
@@ -146,6 +177,23 @@ extension SessionServer {
                 startWaitingSteps(id)
             }
         }
+    }
+
+    /// Server queue: stops a step's thread on this Mac. Its turn stops (and a goal pauses), and the step's own prompt
+    /// is taken back if pi never read it; the thread stays to read, steer or retry, with what a person sent it.
+    private func stopLoopThread(_ agentID: AgentID) {
+        // Its opening prompt carries the thread's id (`OpeningPrompt`).
+        let opening = UUID(uuidString: agentID.rawValue)
+        // A pi that exited before it served left that prompt for Retry to send.
+        if let opening { withdrawKeptPrompt(agentID: agentID, id: opening) }
+        guard let thread = rpcThread(forAgent: agentID) else { return }
+        // Until its pi serves, an abort is refused and the prompt it holds would still run.
+        guard thread.isServable, let session = thread.piSessionID else {
+            if let opening { thread.withdrawOpeningPrompt(id: opening) }
+            return
+        }
+        let request = NativeThreadRequest.abort(expectedSessionID: session, generation: thread.generation, operationID: UUID())
+        Task { [weak self] in _ = try? await self?.nativeThread(agentID: agentID, request: request) }
     }
 
     /// Server queue: starts the loop's waiting steps, oldest first, while fewer of its step threads
@@ -212,6 +260,8 @@ extension SessionServer {
             }
             // Suggest and Reflect work from a fresh reading (a recent one is reused); one that fails leaves a gap.
             if step == .suggest || step == .reflect { _ = try? await automationTriggers.readNow(automation, before: step) }
+            // Stopped, or its loop deleted, while the reading ran.
+            guard await enqueueValue({ self.loopStepStillWanted(automationID, cycleID: cycleID, agentID: agentID) }) else { return }
             let input = try await enqueue { () throws -> LoopPrompt.Input in
                 let cycles = try self.loopStore.cycles(automationID)
                 guard let cycle = cycles.first(where: { $0.id == cycleID }) else { throw AgentStartFailure(message: "The cycle no longer exists") }
@@ -286,9 +336,34 @@ extension SessionServer {
             config.worktreePath = path
         }
         config.automationOrigin = origin
+        // A Goal loop's step can be stopped while the fetch and checkout above run.
+        if await !stepStillWanted(origin, reservedID) {
+            if let path = config.worktreePath {
+                _ = try? await Task.detached { try GitWorktree.remove(repo: cwd, branch: branch, worktree: path) }.value
+            }
+            // The step is over, so the caller's `.stepFailed` changes nothing.
+            throw AgentStartFailure(message: "the step was stopped")
+        }
         let id = try await hosting.startAgent(config)
+        // Stopped while the thread started: the Stop may have found no thread. It is stopped now rather than
+        // deleted, since its row has been there for a person to send to.
+        if await !stepStillWanted(origin, reservedID) { await enqueueValue { self.stopLoopThread(id) } }
         hosting.triggersChanged()
         return id
+    }
+
+    /// True for a Run loop's run, which has no step.
+    @MainActor
+    private func stepStillWanted(_ origin: AutomationOrigin, _ agentID: AgentID?) async -> Bool {
+        guard let step = origin.loopStep, let agentID else { return true }
+        return await enqueueValue { self.loopStepStillWanted(origin.automationID, cycleID: step.cycleID, agentID: agentID) }
+    }
+
+    /// Server queue: false once the step was stopped, failed or interrupted, or its cycle or loop is gone.
+    private func loopStepStillWanted(_ automationID: AutomationID, cycleID: UUID, agentID: AgentID) -> Bool {
+        guard store.state.automations.contains(where: { $0.id == automationID && $0.loop != nil }),
+              let cycle = try? loopStore.cycle(automationID, cycleID: cycleID) else { return false }
+        return cycle.steps.contains { $0.agentID == agentID && [.running, .needsYou, .done].contains($0.state) }
     }
 
     // MARK: Steps across the Fleet
@@ -313,13 +388,18 @@ extension SessionServer {
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         let spaceID = try await triggeredRunSpace(cwd)
         let dispatch = fleet.dispatch
-        let outcome: Result<FleetDispatchRecord?, FleetDispatchRefusal> = await withCheckedContinuation { continuation in
+        let outcome: Result<FleetDispatchRecord?, FleetDispatchRefusal>? = await withCheckedContinuation { continuation in
             queue.async {
+                // Stopped while its space was found: the Stop had no dispatch to cancel yet.
+                guard self.loopStepStillWanted(step.automationID, cycleID: step.cycleID, agentID: step.agentID) else {
+                    return continuation.resume(returning: nil)
+                }
                 dispatch.dispatchLoopStep(step, loop: automation.name, spaceID: spaceID, task: prompt, title: title, host: host,
                                           model: model, thinking: thinking) { continuation.resume(returning: $0) }
             }
         }
         switch outcome {
+        case nil: return true
         case .success(nil): return false
         case .success(let record?):
             if let name = record.targetHostName, record.targetHostID != dispatch.hostID {
@@ -455,40 +535,64 @@ extension SessionServer {
                   let previous = before[id], previous.status != agent.status else { continue }
             var events: [LoopCycles.Event] = []
             if let tokens = rpcThread(forAgent: id)?.stats?.totalTokens { events.append(.usage(id, tokens: tokens)) }
+            var settled = false
             switch agent.status {
             case .working:
                 loopRuntime.buildSettled[id] = nil
+                loopRuntime.heldSettles.remove(id)
                 events.append(.works(id))
             case .blocked: events.append(.asks(id))
-            case .done: events.append(.settled(id))
-            case .idle where previous.status == .working || previous.status == .blocked: events.append(.settled(id))
+            case .done: settled = true
+            case .idle where previous.status == .working || previous.status == .blocked: settled = true
             case .idle: break
             }
-            for event in events {
-                do {
-                    let cycle = try applyLoopEvent(origin.automationID, cycleID: ref.cycleID, event)
-                    if case .settled = event, ref.step == .build, cycle.pullRequestURL == nil,
-                       cycle.steps.last(where: { $0.agentID == id }).map({ $0.state == .running || $0.state == .needsYou }) == true {
-                        loopRuntime.buildSettled[id] = Date().timeIntervalSince1970
-                    }
-                } catch {
-                    // A cycle that is gone or over has nothing to follow.
-                }
+            if settled {
+                if isWaitingOnHelpers(id) { loopRuntime.heldSettles.insert(id) } else { events.append(.settled(id)) }
             }
+            applyStepEvents(events, agentID: id, automationID: origin.automationID, ref: ref)
         }
         for (id, agent) in before where after[id] == nil {
             guard let origin = agent.automationOrigin, let ref = origin.loopStep else { continue }
             loopRuntime.buildSettled[id] = nil
+            loopRuntime.heldSettles.remove(id)
             _ = try? applyLoopEvent(origin.automationID, cycleID: ref.cycleID, .gone(id))
         }
         // A step that ended makes room for one waiting.
         for id in Set(loopRuntime.waitingSteps.map(\.automationID)) { startWaitingSteps(id) }
     }
 
+    private func applyStepEvents(_ events: [LoopCycles.Event], agentID: AgentID, automationID: AutomationID, ref: LoopStepRef) {
+        for event in events {
+            do {
+                let cycle = try applyLoopEvent(automationID, cycleID: ref.cycleID, event)
+                if case .settled = event, ref.step == .build, cycle.pullRequestURL == nil,
+                   cycle.steps.last(where: { $0.agentID == agentID }).map({ $0.state == .running || $0.state == .needsYou }) == true {
+                    loopRuntime.buildSettled[agentID] = Date().timeIntervalSince1970
+                }
+            } catch {
+                // A cycle that is gone or over has nothing to follow.
+            }
+        }
+    }
+
+    /// Server queue: a step's helpers ended and nothing woke it, so the settle it held counts now.
+    func settleHeldLoopStep(_ agentID: AgentID) {
+        guard loopRuntime.heldSettles.contains(agentID),
+              let agent = store.state.agents.first(where: { $0.id == agentID }),
+              agent.status == .done || agent.status == .idle, rpcThread(forAgent: agentID)?.running != true,
+              let origin = agent.automationOrigin, let ref = origin.loopStep else { return }
+        loopRuntime.heldSettles.remove(agentID)
+        applyStepEvents([.settled(agentID)], agentID: agentID, automationID: origin.automationID, ref: ref)
+        startWaitingSteps(origin.automationID)
+    }
+
     /// Server queue: the clock's pass over open cycles: what live steps spent, step time budgets,
-    /// a Build that never showed a pull request, and the wait after a merge.
-    func tickLoops(now: Date = Date()) {
+    /// a Build that never showed a pull request, and the wait after a merge. `asleep` is how long the Mac slept
+    /// since the last pass, which counts against neither a step's time nor a Build's wait for its pull request.
+    func tickLoops(now: Date = Date(), asleep: Double = 0) {
         let time = now.timeIntervalSince1970
+        // One dated ahead (`loopBuildLookupFailed`) stays there.
+        if asleep > 0 { loopRuntime.buildSettled = loopRuntime.buildSettled.mapValues { max($0, min($0 + asleep, time)) } }
         for (agentID, settled) in loopRuntime.buildSettled where time - settled >= Self.buildPullRequestGrace {
             loopRuntime.buildSettled[agentID] = nil
             guard let ref = store.state.agents.first(where: { $0.id == agentID })?.automationOrigin,
@@ -498,6 +602,7 @@ extension SessionServer {
         for automation in store.state.automations where automation.loop != nil {
             guard let cycles = try? loopStore.cycles(automation.id) else { continue }
             for cycle in cycles where !cycle.phase.isEnded {
+                if asleep > 0 { _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .slept(asleep), now: now) }
                 for step in cycle.steps where step.state == .running || step.state == .needsYou {
                     if let agentID = step.agentID, let tokens = rpcThread(forAgent: agentID)?.stats?.totalTokens {
                         _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .usage(agentID, tokens: tokens), now: now)
@@ -515,9 +620,12 @@ extension SessionServer {
         guard loopClock == nil else { return }
         loopClock = Task { [weak self] in
             while !Task.isCancelled {
+                // The continuous clock runs through sleep and the suspending one doesn't.
+                let (all, awake) = (ContinuousClock.now, SuspendingClock.now)
                 try? await Task.sleep(for: Self.loopClockInterval)
                 guard let self else { return }
-                await self.enqueueValue { self.tickLoops() }
+                let slept: Double = ((ContinuousClock.now - all) - (SuspendingClock.now - awake)) / .seconds(1)
+                await self.enqueueValue { self.tickLoops(asleep: slept >= 1 ? slept : 0) }
             }
         }
     }
@@ -538,15 +646,50 @@ extension SessionServer {
     func loopPullRequestSeen(_ agentID: AgentID, _ link: ThreadPullRequest?) {
         guard let link, let origin = state.agents.first(where: { $0.id == agentID })?.automationOrigin,
               let ref = origin.loopStep, ref.step == .build else { return }
-        let state: LoopCycle.PRState = switch link.state {
-        case .open, .draft: .open
-        case .merged: .merged
-        case .closed: .closed
-        }
+        let state = LoopCycle.PRState(link.state)
         let url = "https://github.com/\(link.ref.repo)/pull/\(link.ref.number)"
         queue.async { [self] in
             loopRuntime.buildSettled[agentID] = nil
             _ = try? applyLoopEvent(origin.automationID, cycleID: ref.cycleID, .pullRequest(url: url, state: state))
+        }
+    }
+
+    /// GitHub couldn't be asked about a thread's pull request. True for a Build thread whose cycle still waits on
+    /// one, which is then asked about again: not knowing is not "it opened no pull request".
+    func loopBuildLookupFailed(_ agentID: AgentID) async -> Bool {
+        await enqueueValue {
+            guard let origin = self.store.state.agents.first(where: { $0.id == agentID })?.automationOrigin,
+                  let ref = origin.loopStep, ref.step == .build,
+                  let cycle = (try? self.loopStore.cycles(origin.automationID))?.first(where: { $0.id == ref.cycleID }),
+                  cycle.prState == .open || (cycle.phase == .building && cycle.pullRequestURL == nil) else { return false }
+            if self.loopRuntime.buildSettled[agentID] != nil {
+                // Dated a grace ahead: restarted from now, it would run out before the next poll answers.
+                self.loopRuntime.buildSettled[agentID] = Date().timeIntervalSince1970 + Self.buildPullRequestGrace
+            }
+            return true
+        }
+    }
+
+    /// Cycles whose pull request is open and whose Build thread is gone: no thread's link will report them.
+    func orphanedLoopPullRequests() async -> [OrphanedLoopPullRequest] {
+        await enqueueValue {
+            let agents = Set(self.store.state.agents.map(\.id))
+            return self.store.state.automations.filter { $0.loop != nil }.flatMap { automation in
+                ((try? self.loopStore.cycles(automation.id)) ?? []).compactMap { cycle -> OrphanedLoopPullRequest? in
+                    guard cycle.prState == .open, let url = cycle.pullRequestURL else { return nil }
+                    if let builder = cycle.steps.last(where: { $0.step == .build })?.agentID, agents.contains(builder) { return nil }
+                    return OrphanedLoopPullRequest(automationID: automation.id, cycleID: cycle.id, url: url,
+                                                   cwd: (automation.cwd as NSString).expandingTildeInPath)
+                }
+            }
+        }
+    }
+
+    /// What GitHub says of an orphaned cycle's pull request.
+    func orphanedLoopPullRequestSeen(_ orphan: OrphanedLoopPullRequest, _ link: ThreadPullRequest) async {
+        let state = LoopCycle.PRState(link.state)
+        await enqueueValue {
+            _ = try? self.applyLoopEvent(orphan.automationID, cycleID: orphan.cycleID, .pullRequest(url: orphan.url, state: state))
         }
     }
 
@@ -586,6 +729,15 @@ extension SessionServer {
     /// Server queue: a person's control on a cycle, fenced by the revision they saw.
     func loopControl(_ automationID: AutomationID, cycleID: UUID, revision: UInt64, _ event: LoopCycles.Event) throws(LoopCycles.Refusal) {
         try applyLoopEvent(automationID, cycleID: cycleID, event, revision: revision)
+    }
+
+    /// Server queue: Stop cycle on every cycle still open, before a loop goes: nothing would end or limit its step threads after.
+    /// A damaged cycles file is skipped, so the loop can still be deleted.
+    func stopLoopCycles(_ automationID: AutomationID) {
+        guard let cycles = try? loopStore.cycles(automationID) else { return }
+        for cycle in cycles where !cycle.phase.isEnded {
+            _ = try? applyLoopEvent(automationID, cycleID: cycle.id, .stop)
+        }
     }
 
     // MARK: Agent tools

@@ -48,7 +48,9 @@ final class ReviewSession: Identifiable {
     var cwd: String
     /// The agent's own directory, for a local review. A review of any other directory (an
     /// agent's `review_diff` with `cwd`) says which one in its header.
-    let agentCwd: String?
+    var agentCwd: String?
+    /// The thread's folders from before it moved to another checkout: nothing shown from one writes there.
+    @ObservationIgnored var movedFrom: Set<String> = []
     /// A legacy review's git reference (an agent's `review_diff` reference, or the PR's).
     var reference: String?
     /// A legacy review showing its PR diff.
@@ -137,6 +139,9 @@ final class ReviewSession: Identifiable {
     /// compare equal without a scan), and a row finds its comment in O(1).
     private(set) var commentsByFile: [String: [Int: ReviewComment]] = [:]
 
+    /// Comments or a summary not yet sent: nothing but a send or the user drops the review then.
+    var hasUnsentText: Bool { !comments.isEmpty || !summary.isEmpty }
+
     struct CommentKey: Hashable {
         let fileID: String
         let lineID: Int
@@ -152,6 +157,14 @@ final class ReviewSession: Identifiable {
     private func updateTotals() {
         addedCount = files.reduce(0) { $0 + $1.addedCount }
         removedCount = files.reduce(0) { $0 + $1.removedCount }
+    }
+
+    /// Whether Revert File may be offered: only a diff of the working tree against HEAD shows everything a
+    /// revert would discard. The files on screen can be another scope's until a load lands, so they count too.
+    var canRevertFiles: Bool {
+        if engine != nil { return scope == .uncommitted && (list?.scope ?? .uncommitted) == .uncommitted }
+        // A reference (the PR's, or an agent's) hides uncommitted edits; a load in flight or failed leaves its files up.
+        return !isPRMode && reference == nil && !isLoading && loadError == nil
     }
 
     /// The reviewed directory's name while it is not the agent's own, else nil.
@@ -170,12 +183,15 @@ final class ReviewSession: Identifiable {
 
     /// Points the review at another repository or worktree. Comments, viewed marks and the list
     /// belonged to the old diff, so they go with it; the pane starts over (`ReviewPane` keys its
-    /// state on `cwd`).
-    func retarget(cwd: String) {
+    /// state on `cwd`). `keepingUnsent` is for the thread's own move to another checkout, where what the
+    /// reader wrote still applies.
+    func retarget(cwd: String, keepingUnsent: Bool = false) {
         self.cwd = cwd
         files = []
-        comments = []
-        summary = ""
+        if !keepingUnsent {
+            comments = []
+            summary = ""
+        }
         viewed = []
         loadError = nil
         focusFile = nil

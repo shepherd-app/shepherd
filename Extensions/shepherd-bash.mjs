@@ -5,21 +5,26 @@ import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const executable = fileURLToPath(import.meta.url);
+// How long output must be quiet, once the shell has reported, before a call stops waiting for a background job that still
+// holds stdout or stderr. Pi's own runner gives the same grace.
+const QUIET_AFTER_EXIT_MS = 100;
 
 // One supervisor per Bash call. It leads the group until the jobs leave it, so neither an
 // intermediary's exit nor a normal tool return loses ownership of a background process.
 export function managedBash(sweep) {
   const groups = new Set();
   const pendingSweeps = new Set();
+  const stoppedByUs = new WeakSet();
   const stop = (group) => group.stdin.destroy(); // EOF is an owned handle, not a reusable PID.
   return {
     stopAll() {
-      for (const group of groups) stop(group);
+      for (const group of groups) { stoppedByUs.add(group); stop(group); }
       // Request sweeps now: closing stdin can settle these calls before pi's abort arrives.
       for (const requestSweep of pendingSweeps) requestSweep();
     },
     async exec(command, cwd, { onData, signal, timeout, env }) {
-      signal?.throwIfAborted();
+      // Pi's bash tool keeps what a command printed only for an error reading exactly "aborted" or "timeout:<seconds>".
+      if (signal?.aborted) throw new Error("aborted");
       if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2147483.647)) throw new Error("Invalid bash timeout");
       const thread = process.env.SHEPHERD_OWNED_THREAD;
       const scope = sweep && thread ? randomUUID() : undefined;
@@ -48,20 +53,34 @@ export function managedBash(sweep) {
       // Supervisors that survive a successful call do not keep the engine alive. Its pipe closes
       // at engine exit, including when Fleet cancels or closes the entire thread.
       group.unref(); group.stdin.unref();
-      let exitCode = null;
+      let exitCode = null, ended = false, succeeded = false, quietTimer;
+      const restartQuiet = () => quietTimer.refresh();
       try {
-        await Promise.all([
-          complete(group, stdout), complete(group, stderr),
-          complete(group, status, (text) => { if (/^\d+\n$/.test(text)) exitCode = Number(text); }),
-        ]);
-        signal?.throwIfAborted();
+        const output = Promise.all([complete(group, stdout), complete(group, stderr)]).then(() => { ended = true; });
+        const reported = complete(group, status, (text) => { if (/^\d+\n$/.test(text)) exitCode = Number(text); });
+        // A background job inherits stdout and stderr and holds them open for as long as it lives.
+        const quiet = reported.then(() => new Promise((resolve) => {
+          quietTimer = setTimeout(resolve, QUIET_AFTER_EXIT_MS);
+          stdout.on("data", restartQuiet); stderr.on("data", restartQuiet);
+        }));
+        await Promise.race([Promise.all([output, reported]), quiet]);
+        if (signal?.aborted) throw new Error("aborted");
         if (timedOut) throw new Error(`timeout:${timeout}`);
-        if (exitCode === null) throw new Error("Bash supervisor exited without reporting a status");
+        if (exitCode === null) throw new Error(stoppedByUs.has(group) ? "aborted" : "Bash supervisor exited without reporting a status");
+        succeeded = true;
         return { exitCode };
       } finally {
         pendingSweeps.delete(requestSweep);
-        clearTimeout(timer); signal?.removeEventListener("abort", abort);
-        stdout.destroy(); stderr.destroy(); status.destroy();
+        clearTimeout(timer); clearTimeout(quietTimer); signal?.removeEventListener("abort", abort);
+        status.destroy();
+        for (const stream of [stdout, stderr]) {
+          stream.off("data", restartQuiet); stream.off("data", onData);
+          if (succeeded && !ended) {
+            // The job outlives the call: closing its pipe would break its next write, so drain and drop what it says.
+            stream.on("error", () => {});
+            stream.resume(); stream.unref();
+          } else stream.destroy();
+        }
       }
     },
   };

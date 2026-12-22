@@ -50,24 +50,33 @@ enum MCPImport {
         return entries.sorted { $0.name < $1.name }
     }
 
+    /// A header value's auth scheme ("Bearer ", or "" for none) and what follows it.
+    static func splitScheme(_ value: String) -> (scheme: String, secret: String) {
+        let parts = value.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, ["bearer", "token", "basic"].contains(parts[0].lowercased()) else { return ("", value) }
+        return (String(parts[0]) + " ", String(parts[1].drop { $0 == " " }))
+    }
+
     /// Moves every secret-looking literal (env and header values whose key names a secret) to the
     /// Keychain and leaves a `${keychain:…}` reference in its place. Values that already refer to
-    /// a variable stay as they are.
-    static func moveSecrets(_ entry: inout MCPServerEntry, to secrets: MCPSecretStore) throws {
+    /// a variable stay as they are. `storedAs` names the Keychain item a key's value goes to.
+    static func moveSecrets(_ entry: inout MCPServerEntry, to secrets: MCPSecretStore,
+                            storedAs: (String) -> String = { $0 }) throws {
         var env = entry.env
         for (key, value) in env where MCPSecretReference.looksSecret(key: key) && !MCPSecretReference.isReference(value) {
-            try secrets.set(value, for: MCPSecretReference.account(server: entry.name, name: key))
-            env[key] = MCPSecretReference.reference(server: entry.name, name: key)
+            let name = storedAs(key)
+            try secrets.set(value, for: MCPSecretReference.account(server: entry.name, name: name))
+            env[key] = MCPSecretReference.reference(server: entry.name, name: name)
         }
         if env != entry.env { entry.env = env }
         var headers = entry.headers
         for (key, value) in headers where MCPSecretReference.looksSecret(key: key) && !MCPSecretReference.isReference(value) {
             // `Bearer abc` keeps its scheme in the file: `Bearer ${keychain:server/Authorization}`.
-            let parts = value.split(separator: " ", maxSplits: 1)
-            let scheme = parts.count == 2 && ["bearer", "token", "basic"].contains(parts[0].lowercased()) ? String(parts[0]) + " " : ""
-            let secret = scheme.isEmpty ? value : String(parts[1])
-            try secrets.set(secret, for: MCPSecretReference.account(server: entry.name, name: key))
-            headers[key] = scheme + MCPSecretReference.reference(server: entry.name, name: key)
+            var (scheme, secret) = splitScheme(value)
+            if secret.isEmpty { (scheme, secret) = ("", value) }
+            let name = storedAs(key)
+            try secrets.set(secret, for: MCPSecretReference.account(server: entry.name, name: name))
+            headers[key] = scheme + MCPSecretReference.reference(server: entry.name, name: name)
         }
         if headers != entry.headers { entry.headers = headers }
     }

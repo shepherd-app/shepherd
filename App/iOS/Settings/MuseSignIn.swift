@@ -9,7 +9,8 @@ import ShepherdUI
 struct MuseSignIn: View {
     let config: ClientHostConfig
     let host: SettingsHost
-    @State private var browser = MuseVerificationBrowser()
+    /// Owned by the page: this view goes away while the host is offline, and the sign-in page stays open.
+    let browser: MuseVerificationBrowser
     @State private var problem: String?
 
     var body: some View {
@@ -45,13 +46,6 @@ struct MuseSignIn: View {
                 problem = nil
                 await config.follow(signInOn: host, page: .muse)
             }
-            .onChange(of: progress.phase) { _, phase in
-                if phase != .waiting { browser.close() }
-            }
-            .onDisappear {
-                browser.close()
-                Task { await cancel(progress.id) }
-            }
         }
     }
 
@@ -63,7 +57,7 @@ struct MuseSignIn: View {
 
 /// Anchor the sheet to the scene displaying the account, including Duo and iPad.
 @MainActor
-private final class MuseVerificationBrowser: UIView {
+final class MuseVerificationBrowser: UIView {
     private var session: ASWebAuthenticationSession?
     private var context: Context?
 

@@ -1297,7 +1297,8 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     "pullRequestReview", "pullRequestComment", "pullRequestCommits", "pullRequestMerged"];
   const TRIGGER_PARAMS = {
     trigger: Type.Optional(Type.Object({
-      type: Type.String({ description: "manual (Run now / a watcher started at launch), schedule, or github" }),
+      type: Type.Union([Type.Literal("manual"), Type.Literal("schedule"), Type.Literal("github")],
+        { description: "manual (Run now / a watcher started at launch), schedule, or github" }),
       rrule: Type.Optional(Type.String({ description: "schedule: RFC 5545 RRULE in local time, e.g. FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0 or FREQ=MINUTELY;INTERVAL=30. Runs at least 5 minutes apart." })),
       triggers: Type.Optional(Type.Array(Type.Object({
         repo: Type.Optional(Type.String({ description: "owner/name; omit for the cwd's GitHub origin" })),
@@ -1316,19 +1317,27 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     model: Type.Optional(Type.String({ description: "Pin a model for runs; empty string clears (runs use the default)" })),
     thinking: Type.Optional(Type.String({ description: "Pin a thinking level; empty string clears" })),
   };
+  // An unknown word is refused: read as a default, it would quietly change when or where runs go.
+  function mustBe(field, value, words) {
+    if (!words.includes(value)) throw new Error(`${field} must be one of: ${words.join(", ")}.`);
+  }
   function triggerSettings(params) {
     const settings = {};
     if (params.trigger) {
       const t = params.trigger;
+      mustBe("trigger.type", t.type, ["manual", "schedule", "github"]);
+      if (t.type === "github") for (const g of t.triggers ?? []) for (const event of g.events ?? []) mustBe("event", event, GITHUB_EVENTS);
       settings.trigger = t.type === "schedule" ? { type: "schedule", rrule: t.rrule ?? "" }
         : t.type === "github" ? { type: "github", triggers: t.triggers ?? [] } : { type: "manual" };
     }
+    if (params.destination !== undefined) mustBe("destination", params.destination, ["newThread", "thisThread"]);
     if (params.destination === "thisThread") settings.destination = { type: "thread", agentID };
     else if (params.destination === "newThread") settings.destination = { type: "newThread" };
     if (params.workspace) settings.workspace = params.workspace;
     if (params.authorGate) settings.authorGate = params.authorGate;
     if (params.maxConcurrent !== undefined || params.maxPerDay !== undefined) {
-      settings.limits = { maxConcurrent: params.maxConcurrent ?? 2, maxPerDay: params.maxPerDay ?? 20 };
+      // Only the limits named: Shepherd keeps the other (an absent field isn't sent).
+      settings.limits = { maxConcurrent: params.maxConcurrent, maxPerDay: params.maxPerDay };
     }
     if (params.model !== undefined) settings.model = params.model;
     if (params.thinking !== undefined) settings.thinking = params.thinking;

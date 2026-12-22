@@ -33,6 +33,13 @@ extension FixtureCatalog {
                 FixtureCheck.report(title == BrowserFixture.title
                     ? "FIXTURE CHECK ok browser-page \(title ?? "")"
                     : "FIXTURE CHECK FAILED browser-page title \(title ?? "nil"), notice \(MobileBrowsers.shared.existing(ref)?.notice ?? "none")")
+                // The thread menu's Browser row (DuoClosedThreadMenu), and no browser made by asking about another thread.
+                let other = FixtureData.ref(FixtureData.dock)
+                let label = MobileBrowsers.shared.portLabel(ref)
+                FixtureCheck.report(label == ":\(BrowserFixture.port)" && MobileBrowsers.shared.portLabel(other) == nil
+                                    && MobileBrowsers.shared.existingTabs(other) == nil
+                    ? "FIXTURE CHECK ok browser-page menu port"
+                    : "FIXTURE CHECK FAILED browser-page menu port \(label ?? "nil")")
             }),
             // Start ran (or a server was picked): its port is tried until it answers.
             FixtureScreen(name: "browser-waiting", hosts: BrowserFixture.hosts(running: false), routes: routes, prepare: { _ in

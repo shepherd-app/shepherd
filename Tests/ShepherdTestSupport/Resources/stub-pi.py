@@ -2197,7 +2197,23 @@ for raw in sys.stdin.buffer:
                 publish_goal()
             if action == "status":
                 publish_goal()
+            if goal and action == "resume" and os.path.exists("goal-resume-run"):
+                # The controller's kickoff: a resumed goal starts a run of its own, with no prompt from the host.
+                goal = dict(goal, state="working", revision=goal.get("revision", 1) + 1)
+                publish_goal()
+                RUN["active"] = True
+                respond(cmd, t)
+                RUN["thread"] = threading.Thread(target=agent_run, args=(("tools:1 resumed", [], now_ms()),), daemon=True)
+                RUN["thread"].start()
+                continue
+            # The cwd file `goal-kickoff` makes a resume start a turn, as the extension's does.
+            kickoff = action == "resume" and os.path.exists("goal-kickoff")
+            if kickoff:
+                emit({"type": "agent_start"})
             respond(cmd, t)
+            if kickoff:
+                emit({"type": "agent_end", "messages": [], "willRetry": False})
+                emit({"type": "agent_settled"})
             continue
         if message.startswith("/session-name"):
             # An extension command, as pi runs one: at once, even while streaming, with no turn and no

@@ -25,6 +25,7 @@ struct ProseLinkTests {
             let window = OffscreenWindow(size: CGSize(width: 400, height: 200), dark: dark,
                 SHAgentProse<LinkProbe>([.paragraph(markdown), .code(LinkProbe.code(for: [link, web, task]), language: nil)])
                 .environment(\.shProseFileRoot, root)
+                .environment(\.shProseTaskLinks, SHProseTaskLinks(links: [:]))
                 .environment(\.openURL, OpenURLAction { url in
                     opened.append(url)
                     return .handled

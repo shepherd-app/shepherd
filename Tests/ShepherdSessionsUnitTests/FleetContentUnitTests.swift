@@ -220,6 +220,29 @@ struct FleetContentUnitTests {
         #expect(repaired.history.first?.summary == "Synced from Mac mini")
     }
 
+    @Test(.timeLimit(.minutes(1))) func anUnreadableInstructionFileIsNeitherSentNorOverwritten() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let receiver = try FleetStore(directory: dir.appendingPathComponent("receiver"), mac: UUID())
+        let materializer = FleetMaterializer(store: receiver, directory: receiver.directory)
+        let instructions = InstructionsStore(directory: dir.appendingPathComponent("instructions"))
+        try instructions.save(.agents, content: "local", now: .init(timeIntervalSince1970: 1))
+        materializer.add(FleetInstructionsSource(instructions))
+        #expect(!materializer.scan(name: "This Mac").isEmpty)
+
+        let url = instructions.directory.appendingPathComponent("AGENTS.md")
+        let bytes = Data([0xFF, 0xFE, 0x61, 0x00])
+        try bytes.write(to: url)
+        #expect(materializer.scan(name: "This Mac").isEmpty, "an unreadable file is not an edit to empty")
+
+        let sender = try Sender(dir: dir)
+        let remote = "from the fleet"
+        _ = receiver.receive(sender.blob(FleetUnit.instruction(.agents), remote))
+        _ = receiver.putBlob(Data(remote.utf8), named: sender.hash(remote))
+        #expect(!materializer.materialize(name: "This Mac").failed, "defers instead of trying a doomed write")
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+
     // MARK: Whole or nothing
 
     /// A Mac as a receiver: its own store and pi home, with the extensions and skills sources.

@@ -20,6 +20,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)]),
             // SuggestBPhone, SuggestBDuo, SuggestBPad: a finished turn's suggested prompt in the empty composer.
             FixtureScreen(name: "thread-suggestion", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.suggesting()), routes: [.thread(preview)]),
+            // On a phone a suggestion arriving puts the composer on two rows, and going puts it back on one: the keyboard stays up.
+            SuggestionKeyboardFixture.screen,
             // Settings, Models ▸ Suggested prompts on hosts that take the change, and stop suggesting at once.
             FixtureScreen(name: "settings-suggestions", hosts: ThreadFixtures.suggestionSwitch(), routes: [.settings(.models)], tab: .settings),
             FixtureScreen(name: "thread-origins-damaged", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.thread().withDamagedOrigins()),
@@ -122,6 +124,9 @@ extension FixtureCatalog {
                                   presentation.editText = "Also cover partial refunds in the tests."
                               }
                           }),
+            // The editor outlives the Up next card: a question takes the card away and the subagent tray rebuilds it.
+            FixtureScreen(name: "queue-edit-kept", hosts: QueueEditFixture.hosts(), routes: [.thread(running)],
+                          prepare: { app in await QueueEditFixture.check(app, ref: running) }),
             // iPadPortrait: "/re" lists the commands that match.
             FixtureScreen(name: "commands", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: { app in app.threads.store(for: preview).draft = "/re" }),
@@ -175,6 +180,103 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-models-kestrel", hosts: ThreadFixtures.harnesses(kestrelThread: true), routes: [.thread(preview)],
                           prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
         ] + ResponseVisibilityFixtures.screens
+    }
+}
+
+/// "thread-suggestion-keyboard": under a focused, empty composer, the turn ends with a suggestion and the next one starts without
+/// it. Each moves the pill between one row and two, which builds a new field (`ThreadComposer.keepKeyboard`).
+@MainActor enum SuggestionKeyboardFixture {
+    static let words = "Start on slash commands"
+
+    /// The preview thread's turn, ended and started again as a host does.
+    private final class Turn: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: NativeThreadSnapshot
+
+        init() {
+            var working = ThreadFixtures.thread()
+            working.running = true
+            value = working
+        }
+
+        var snapshot: NativeThreadSnapshot { lock.withLock { value } }
+
+        func change(running: Bool, suggestion: String?) {
+            lock.withLock {
+                value.running = running
+                value.suggestedPrompt = suggestion
+                value.revision += 1
+            }
+            FixtureHost.running(FixtureData.studio)?.pushThreadChanged(FixtureData.preview)
+        }
+    }
+
+    static var screen: FixtureScreen {
+        let turn = Turn()
+        let preview = FixtureData.preview
+        var hosts = ThreadFixtures.hosts(preview: turn.snapshot)
+        let earlier = hosts[0].reply
+        hosts[0].reply = { request in
+            if case .nativeThread(let id, preview, .snapshot) = request { return .nativeThread(id: id, result: .snapshot(value: turn.snapshot)) }
+            return earlier?(request)
+        }
+        return FixtureScreen(name: "thread-suggestion-keyboard", hosts: hosts, routes: [.thread(FixtureData.ref(preview))],
+                             prepare: { app in await run(app, turn: turn) })
+    }
+
+    private static func check(_ ok: Bool, _ what: String) {
+        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
+    }
+
+    private static func offered() -> Bool {
+        SidebarAutomationsCheck.all.contains { $0.accessibilityLabel == "Use suggestion: \(words)" }
+    }
+
+    private static func run(_ app: MobileApp, turn: Turn) async {
+        SidebarAutomationsCheck.enableAccessibility()
+        let store = app.threads.store(for: FixtureData.ref(FixtureData.preview))
+        await FixtureCheck.wait("the working thread", seconds: 20) {
+            store.isLive && !store.rows.isEmpty && FollowFixture.composerField() != nil
+        }
+        // The composer is built again as the thread arrives.
+        try? await Task.sleep(for: .seconds(2))
+        guard app.navigator.layout == .phone, let window = FollowFixture.composerField()?.window,
+              window.bounds.width < MobileLayout.thinkingPillWidth,
+              !window.traitCollection.preferredContentSizeCategory.isAccessibilityCategory else {
+            return check(true, "not run, this needs an upright iPhone at an ordinary text size")
+        }
+        check(!MobileDictation.shared.enabled, "dictation is off")
+
+        await FixtureCheck.wait("the composer to take the keyboard", seconds: 20) {
+            guard let field = FollowFixture.composerField() else { return false }
+            if !field.isFirstResponder { field.becomeFirstResponder() }
+            return field.isFirstResponder
+        }
+        try? await Task.sleep(for: .seconds(1))
+        guard let oneRow = FollowFixture.composerField() else { return check(false, "the composer has a field") }
+        check(oneRow.isFirstResponder && oneRow.text.isEmpty && !offered(), "working, the empty composer has the keyboard and no suggestion")
+        let narrow = oneRow.bounds.width
+
+        turn.change(running: false, suggestion: words)
+        // Two rows: another field, the pill's whole width.
+        await FixtureCheck.wait("the suggestion on two rows", seconds: 20) {
+            guard let field = FollowFixture.composerField() else { return false }
+            return field !== oneRow && field.bounds.width > narrow && offered()
+        }
+        // Past the time the composer allows the new field to take over (`MobileNavigator.focusReleaseDelay`).
+        try? await Task.sleep(for: .seconds(1))
+        guard let twoRows = FollowFixture.composerField() else { return check(false, "the composer has a field") }
+        check(twoRows.isFirstResponder, "the turn ends with a suggestion, the composer keeps the keyboard")
+        check(offered(), "the suggestion is offered")
+        let wide = twoRows.bounds.width
+
+        turn.change(running: true, suggestion: nil)
+        await FixtureCheck.wait("one row again", seconds: 20) {
+            guard let field = FollowFixture.composerField() else { return false }
+            return field !== twoRows && field.bounds.width < wide && !offered()
+        }
+        try? await Task.sleep(for: .seconds(1))
+        check(FollowFixture.composerField()?.isFirstResponder == true, "the suggestion goes, the composer keeps the keyboard")
     }
 }
 
@@ -718,6 +820,14 @@ enum ThreadFixtures {
         ]))
     }
 
+    /// A question too tall for half a display: long details and five two-line answers, or your own.
+    static func longChoice() -> NativeThreadSnapshot {
+        let details = String(repeating: "Orbit's checkout has edits that are not on GitHub, and one of them is an encrypted secret. ", count: 4)
+        return asking(NativeThreadDialog(id: "d-long", kind: .input, title: "How should I handle Orbit's uncommitted edits?", options: (1...5).map {
+            "Way \($0): compare, keep what is unique, then go through GitHub\nNew branch and PR for anything not merged. Nothing is overwritten."
+        }, message: details))
+    }
+
     /// A Project worker's single native input after the owner normalizes its offered-choice hints.
     static func projectInput() -> NativeThreadSnapshot {
         asking(NativeThreadDialog(id: "d-project-input", kind: .input, title: "Which store should the API use?",
@@ -762,6 +872,57 @@ enum ThreadFixtures {
         UIGraphicsImageRenderer(size: CGSize(width: 120, height: 80)).pngData { context in
             UIColor.systemTeal.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+    }
+}
+
+/// "queue-edit-kept": the queued thread, then, as the screen asks, the same one with a question, then with a subagent.
+enum QueueEditFixture {
+    private static let state = Stage()
+
+    private final class Stage: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var stage: Int {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    static func hosts() -> [FixtureHostData] {
+        var hosts = ThreadFixtures.hosts(running: ThreadFixtures.queued())
+        let other = hosts[0].reply
+        hosts[0].reply = { request in
+            guard case .nativeThread(let id, let agentID, .snapshot) = request, agentID == FixtureData.extensions else { return other?(request) }
+            var snapshot = ThreadFixtures.queued()
+            let stage = state.stage
+            snapshot.revision += UInt64(stage)
+            if stage == 1 { snapshot.dialogs = FixtureData.questionThread().dialogs }
+            if stage == 2 { snapshot.subagents = ThreadFixtures.goalDock().subagents }
+            return .nativeThread(id: id, result: .snapshot(value: snapshot))
+        }
+        return hosts
+    }
+
+    @MainActor
+    static func check(_ app: MobileApp, ref: AgentRef) async {
+        func report(_ condition: Bool, _ name: String) {
+            FixtureCheck.report("FIXTURE CHECK \(condition ? "ok" : "FAILED") queue-edit: \(name)")
+        }
+        let store = app.threads.store(for: ref)
+        await FixtureWindows.wait(seconds: 5) { store.isLive && !store.queue.isEmpty }
+        let presentation = app.navigator.composerPresentation.state(for: ref)
+        guard let message = store.queue.first(where: { $0.id == ThreadFixtures.second }),
+              ComposerStates.shared.state(for: ref).beginQueueEdit(message, presentation: presentation)
+        else { return report(false, "the editor opens") }
+        presentation.editText = "Typed, not saved"
+        try? await Task.sleep(for: .milliseconds(600))
+        for (stage, name) in [(1, "a question"), (2, "the subagent tray")] {
+            state.stage = stage
+            await store.refresh()
+            await FixtureWindows.wait(seconds: 5) { stage == 1 ? !store.dialogs.isEmpty : store.hasTray }
+            try? await Task.sleep(for: .milliseconds(600))
+            report(presentation.editing?.id == message.id && presentation.editText == "Typed, not saved", "the editor outlives \(name)")
         }
     }
 }

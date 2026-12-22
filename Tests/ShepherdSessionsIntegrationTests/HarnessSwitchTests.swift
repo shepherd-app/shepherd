@@ -244,6 +244,27 @@ struct HarnessSwitchEngineTests {
         #expect(try HandOff.kestrelContext(host, thread).count == 6, "Kestrel kept its own and took only what was said on pi")
     }
 
+    /// The level the thread was set to after it started goes with it, both ways.
+    @Test(arguments: [AgentEngine.pi, .kestrel])
+    func theThinkingLevelChangedInAThreadMovesWithIt(from: AgentEngine) async throws {
+        let to: AgentEngine = from == .pi ? .kestrel : .pi
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: from.qualified("fixture/fixture"))
+        _ = try await thread.send("hello", from: try await thread.ready())
+        var s = try await thread.settled("the reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        let changed = try await thread.request(.setThinking(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                            operationID: UUID(), level: "high"))
+        #expect(changed.failureCode == nil, "\(changed)")
+        s = try await thread.settled("the new level") { $0.thinking == "high" }
+
+        #expect(try await HandOff.pick(to.rawValue + ":fixture/fixture", thread, s).failureCode == nil)
+        _ = try await HandOff.snapshot(thread, "the thread moved, at the same level") {
+            $0.messages.contains(where: HandOff.isSwitch) && !$0.running && $0.thinking == "high"
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.thinkingLevel == .high)
+    }
+
     /// Kestrel runs a slow tool; the person moves the thread to pi meanwhile. The tool finishes, Kestrel holds, pi gets the
     /// conversation with that result and finishes the same turn: no new message, the result not run again.
     @Test func aRunMovesFromKestrelToPiAfterTheToolInFlight() async throws {
@@ -262,6 +283,29 @@ struct HarnessSwitchEngineTests {
         #expect(HandOff.roles(done) == ["user", "assistant", "toolResult", "switch", "assistant"], "one continuous turn with a quiet line: \(HandOff.roles(done))")
         #expect(done.messages.last?.blocks.last?.text.contains("handed-over") == true, "pi read the tool's result: \(done.messages.map { $0.blocks.map(\.text) })")
         #expect(done.messages.filter { $0.role == "toolResult" }.count == 1, "the call ran once")
+    }
+
+    /// The person picks another harness mid-turn, then the model the thread is on: the move is called off.
+    @Test func pickingTheModelTheThreadIsOnCallsOffAWaitingMove() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let thread = try await host.startThread(model: "fixture/fixture")
+        let gate = host.project.appendingPathComponent("handoff.fifo").path
+        try #require(mkfifo(gate, 0o600) == 0)
+        let fd = open(gate, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        _ = try await thread.send(#"call bash {"command":"read marker < handoff.fifo; echo $marker"}"#, from: try await thread.ready())
+        let running = try await thread.snapshot("the tool in flight") { s in s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" } }
+
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        #expect(try await HandOff.pick("fixture/fixture", thread, running).failureCode == nil)
+        try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: Data("continued\n".utf8))
+        let done = try await HandOff.snapshot(thread, "pi finishing the turn", timeout: .seconds(90)) { s in
+            !s.running && s.messages.last?.role == "assistant" && s.messages.last?.blocks.last?.text.contains("continued") == true
+        }
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "still pi")
+        #expect(!done.messages.contains(where: HandOff.isSwitch))
     }
 
     /// pi runs a series of tool calls; the person moves the thread to Kestrel meanwhile. pi holds at its next boundary,

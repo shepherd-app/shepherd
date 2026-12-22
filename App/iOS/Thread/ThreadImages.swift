@@ -81,20 +81,29 @@ final class ThreadImageLoad {
         case failed(String)
     }
 
-    /// What a fetch the thread stopped says, with a Retry beside it.
-    static let interrupted = "The connection was interrupted."
-
     private(set) var state: State
+    /// What was last asked for, and in which of the thread's fetch runs (`NativeThreadImages.runs`).
+    @ObservationIgnored private var asked: (id: String, run: Int?)?
+    /// The image whose picture is in `state`; behind `asked` while a new id is on its way.
+    @ObservationIgnored private var drawn: String?
 
     /// A picture already decoded is there from the first frame.
     init(_ ref: NativeImageRef, pixels: Int) {
-        state = ThreadThumbnails.cached(ref.id, pixels: pixels).map(State.picture) ?? .loading
+        let hit = ThreadThumbnails.cached(ref.id, pixels: pixels)
+        state = hit.map(State.picture) ?? .loading
+        if hit != nil { drawn = ref.id }
     }
 
     /// Shows `ref`. A picture already on screen stays until the next one is ready (the host naming a send's pictures after this device's own
-    /// copy: same picture, so nothing blinks), and a cancelled task (the row left the screen) changes nothing.
-    func show(_ ref: NativeImageRef, pixels: Int, images: NativeThreadImages?) async {
-        if let hit = ThreadThumbnails.cached(ref.id, pixels: pixels) { state = .picture(hit); return }
+    /// copy: same picture, so nothing blinks), and a cancelled task (the row left the screen) changes nothing. A new `run` asks again after a
+    /// failure, but not for a picture already drawn (the cache may have let it go, and a failed fetch would take it off the screen) or one
+    /// the host said it does not have.
+    func show(_ ref: NativeImageRef, pixels: Int, images: NativeThreadImages?, run: Int?) async {
+        let before = asked
+        asked = (ref.id, run)
+        if case .picture = state, drawn == ref.id { return }
+        if state == .unavailable, let before, before.id == ref.id, let old = before.run, old != run { return }
+        if let hit = ThreadThumbnails.cached(ref.id, pixels: pixels) { drawn = ref.id; state = .picture(hit); return }
         guard let images else { state = .unavailable; return }
         if case .picture = state {} else { state = .loading }
         let outcome = await images.image(ref)
@@ -105,14 +114,15 @@ final class ThreadImageLoad {
             guard !Task.isCancelled else { return }
             if let decoded {
                 ThreadThumbnails.keep(decoded, ref.id, pixels: pixels)
+                drawn = ref.id
                 state = .picture(decoded)
             } else {
                 state = .unavailable
             }
         case .unavailable: state = .unavailable
         case .failed(let why): state = .failed(why)
-        // The thread stopped the fetch, not this row (which returned above): the image may still be there.
-        case .cancelled: state = .failed(Self.interrupted)
+        // The thread stopped the fetch, not this row (which returned above): it stays loading and is asked for in the next run.
+        case .cancelled: break
         }
     }
 
@@ -142,6 +152,7 @@ struct ThreadImageThumb: View {
     private struct Key: Equatable {
         var id: String
         var attempt: Int
+        var run: Int?
     }
 
     var body: some View {
@@ -158,9 +169,9 @@ struct ThreadImageThumb: View {
                 SHThreadImage(name: name, size: size, content: .loading, radius: radius, fitsWidth: true, open: open)
             }
         }
-        // Starts when the row comes on screen and stops when it leaves; a Retry starts it again.
-        .task(id: Key(id: ref.id, attempt: attempt)) {
-            await load.show(ref, pixels: ThreadThumbnails.pixels(for: size), images: images)
+        // Starts when the row comes on screen and stops when it leaves; a Retry, or the thread fetching again, starts it again.
+        .task(id: Key(id: ref.id, attempt: attempt, run: images?.runs.count)) {
+            await load.show(ref, pixels: ThreadThumbnails.pixels(for: size), images: images, run: images?.runs.count)
         }
     }
 }

@@ -137,12 +137,12 @@ struct AttentionReplies: View {
             ForEach(pickLast ? ordered.reversed() : ordered, id: \.offset) { index, option in
                 Button(option) { Task { await feed.choose(item, option) } }
                     .buttonStyle(.sh(index == 0 ? (ink || pickLast ? .primary : .secondary) : (ink ? .ghost : .secondary), size: size))
-                    .disabled(busy)
+                    .disabled(busy || item.reconnecting)
             }
         case .confirm:
             if pickLast { no(feed) }
             Button("Yes") { Task { await feed.answer(item, .confirm(value: true)) } }
-                .buttonStyle(.sh(ink || pickLast ? .primary : .secondary, size: size)).disabled(busy)
+                .buttonStyle(.sh(ink || pickLast ? .primary : .secondary, size: size)).disabled(busy || item.reconnecting)
             if !pickLast { no(feed) }
         case .open:
             EmptyView()
@@ -151,7 +151,7 @@ struct AttentionReplies: View {
 
     private func no(_ feed: HomeFeed) -> some View {
         Button("No") { Task { await feed.answer(item, .confirm(value: false)) } }
-            .buttonStyle(.sh(ink ? .ghost : .secondary, size: size)).disabled(busy)
+            .buttonStyle(.sh(ink ? .ghost : .secondary, size: size)).disabled(busy || item.reconnecting)
     }
 }
 

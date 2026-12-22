@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
@@ -144,6 +145,144 @@ struct RecoveryStagingTests {
         let saved = try AgentRecoveryStore(directory: h.dir.appendingPathComponent("agent-recovery")).checkpoint(for: pi.agent.id)
         #expect(saved?.attempts == 1)
         pi.release(2)
+    }
+
+    /// Every save slot busy while a thread starts: the opening prompt waits for one instead of being dropped, and what is
+    /// sent meanwhile goes after it.
+    @Test func anOpeningPromptRefusedASaveSlotIsSentOnceOneFrees() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": "release-pi"])
+        let opening = try #require(OpeningPrompt("tools:0 opening", agentID: pi.agent.id))
+        await h.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        try await h.server.enqueue { h.server.recoveryWritesInFlight += 8 }
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("release-pi").path, contents: nil)
+        try await eventually("the opening prompt waits for a slot") { try await pi.thread { $0.awaitingSaveRetry } }
+        #expect(pi.stdin("prompt").isEmpty)
+        let saved = try #require(try AgentRecoveryStore(directory: h.dir.appendingPathComponent("agent-recovery")).checkpoint(for: pi.agent.id))
+        #expect(saved.pending.map(\.entry.id) == [opening.operationID])
+
+        // In one queue turn, so the later send is ahead of the retry.
+        try await h.server.enqueue {
+            h.server.recoveryWritesInFlight -= 8
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.send(id: UUID(), text: "tools:0 later", delivery: .followUp, images: []) { _ in }
+        }
+        _ = try await pi.waitForStdin("prompt", count: 2)
+        #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 opening", "tools:0 later"])
+    }
+
+    @Test func everyHeldMessageGoesAheadOfASendMadeWhileTheFirstWaits() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": "release-pi"])
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.defaultQueueMode = .oneAtATime
+            thread.sendOpeningPrompt("tools:0 first", id: UUID())
+            thread.sendOpeningPrompt("tools:0 second", id: UUID())
+            h.server.recoveryWritesInFlight += 8
+        }
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("release-pi").path, contents: nil)
+        try await eventually("the first held message waits for a slot") { try await pi.thread { $0.awaitingSaveRetry } }
+
+        try await h.server.enqueue {
+            h.server.recoveryWritesInFlight -= 8
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.send(id: UUID(), text: "tools:0 later", delivery: .followUp, images: []) { _ in }
+        }
+        _ = try await pi.waitForStdin("prompt", count: 3)
+        #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 first", "tools:0 second", "tools:0 later"])
+    }
+
+    @Test func anOpeningPromptThatCannotBeSavedWaitsInThePausedQueue() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": "release-pi"])
+        let opening = try #require(OpeningPrompt("tools:0 opening", agentID: pi.agent.id))
+        // A file where the checkpoint directory must be makes every save fail.
+        try Data().write(to: h.dir.appendingPathComponent("agent-recovery"))
+        await h.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent("release-pi").path, contents: nil)
+        // What a client is shown, while the checkpoint still cannot be written.
+        let paused = try await pi.snapshot("the retries to run out", timeout: .seconds(20)) {
+            $0.queue?.paused == true && $0.queue?.notice != nil
+        }
+        #expect(paused.queue?.items.map(\.id) == [opening.operationID])
+        #expect(pi.stdin("prompt").isEmpty)
+    }
+
+    @Test func aQueuedMessageRefusedASaveSlotGoesOnceOneFrees() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let working = try await pi.snapshot { $0.running }
+        #expect(try await pi.send("tools:0 queued", from: working).wasAccepted)
+        try await eventually("checkpoints settled") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 0 } }
+        try await h.server.enqueue { h.server.recoveryWritesInFlight += 8 }
+        pi.release(1)
+        pi.release(2)
+        try await eventually("the delivery waits for a slot") { try await pi.thread { $0.awaitingSaveRetry } }
+        #expect(try await pi.thread { !$0.paused })
+        try await h.server.enqueue { h.server.recoveryWritesInFlight -= 8 }
+        let sent = try await pi.waitForStdin("prompt", count: 2)
+        #expect(sent["message"] as? String == "tools:0 queued")
+    }
+
+    @Test func deletingAQueuedMessageWaitingForASaveSlotLeavesTheAgentDone() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let status = try ExtensionClient(path: h.socketPath)
+        defer { status.closeConnection() }
+        func agentStatus() -> AgentStatus? { h.server.state.agents.first { $0.id == pi.agent.id }?.status }
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let working = try await pi.snapshot { $0.running }
+        try status.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
+        try await eventually("working") { agentStatus() == .working }
+        let queued = UUID()
+        #expect(try await pi.send("tools:0 queued", operationID: queued, from: working).wasAccepted)
+        try await eventually("checkpoints settled") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 0 } }
+        try await h.server.enqueue { h.server.recoveryWritesInFlight += 8 }
+        pi.release(1)
+        pi.release(2)
+        try await eventually("the delivery waits for a slot") { try await pi.thread { $0.awaitingSaveRetry } }
+        try status.send(.setAgentStatus(agentID: pi.agent.id, status: .done))
+        try await eventually("the done to be held") { try await pi.thread { $0.doneHeld } }
+
+        // In one queue turn, so the delete is ahead of the retry.
+        try await h.server.enqueue {
+            h.server.recoveryWritesInFlight -= 8
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            thread.perform(.delete(id: queued), operationID: UUID()) { _ in }
+        }
+        try await eventually("done once nothing is left to send") { agentStatus() == .done }
+        #expect(pi.stdin("prompt").count == 1)
+    }
+
+    @Test func aSaveRetryWaitsForASendStillBeingSaved() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h), ready = try await pi.ready()
+        let gate = DispatchSemaphore(value: 0)
+        h.server.recoveryFiles.async { gate.wait() }
+        defer { gate.signal() }
+        let send = Task { try await pi.send("slow", from: ready) }
+        try await eventually("the send is being saved") { try await h.server.enqueue { h.server.recoveryWritesInFlight == 1 } }
+        let retried = Locked(false), due = Locked(false)
+        try await h.server.enqueue {
+            let thread = try #require(h.server.rpcThread(forAgent: pi.agent.id))
+            let waiting = thread.retryAfterSaveRefusal(attempt: 0, { _ in retried.withValue { $0 = true } })
+            #expect(waiting)
+            // Queued for after the retry's first turn.
+            h.server.queue.asyncAfter(deadline: .now() + 0.5) { due.withValue { $0 = true } }
+        }
+        try await eventually("the retry's first turn to pass") { due.current }
+        #expect(!retried.current)
+        gate.signal()
+        #expect(try await send.value.wasAccepted)
+        try await eventually("the retry runs once the send is saved") { retried.current }
     }
 
     /// #449: slow project file work must not hold back a turn's streamed text behind its checkpoint.

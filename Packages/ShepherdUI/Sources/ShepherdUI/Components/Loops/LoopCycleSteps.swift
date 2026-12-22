@@ -68,6 +68,7 @@ public struct LoopCycleSteps: View {
                     Text(step.title)
                         .font(.sh(.ui, weight: .medium))
                         .foregroundStyle(step.state == .later ? Color.sh.textSecondary : Color.sh.textPrimary)
+                        .lineLimit(1)
                     Text(step.word)
                         .font(.sh(.ui, weight: .regular))
                         .foregroundStyle(wordColor(step))

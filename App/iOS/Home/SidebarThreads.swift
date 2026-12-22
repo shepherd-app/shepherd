@@ -13,6 +13,8 @@ final class SidebarThreads {
     private(set) var state: FleetSidebarState
     @ObservationIgnored let hosts: MobileHosts
     @ObservationIgnored private let defaults: UserDefaults
+    /// Each host's connection as last followed, to tell a new one.
+    @ObservationIgnored private var connections: [UUID: UUID] = [:]
 
     static let pinsKey = "shepherd.ios.sidebar.pinned"
     static let collapsedKey = "shepherd.ios.sidebar.collapsedSections"
@@ -60,6 +62,11 @@ final class SidebarThreads {
             Task { @MainActor [weak self] in self?.track() }
         }
         mutate { $0.reconcile(inputs, sessions: sessions) }
+        // A new connection is told what was seen while there was none.
+        for (host, session) in sessions where connections[host] != session {
+            report(state.unreportedMarks(host: host))
+        }
+        connections = sessions
     }
 
     /// The groups for Home's model, derived once per change of either (as `PadDesigns.recents`), never per redraw.

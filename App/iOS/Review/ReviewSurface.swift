@@ -122,12 +122,25 @@ extension View {
             .frame(minHeight: MobileLayout.touchBarHeight)
             .glassEffect(.regular, in: Capsule())
             .padding(.horizontal, horizontalInset)
-            .padding(.top, MobileLayout.touchBarFade)
             .padding(.bottom, SH.Space.xs)
+            .floatingBarFade()
+    }
+
+    /// What a floating bottom bar stands on: room above it that fades out of the page, then the
+    /// window's color down to the screen's edge. Apply it to the whole width, outside the bar's insets.
+    func floatingBarFade() -> some View {
+        padding(.top, MobileLayout.touchBarFade)
             .background(
                 LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .center)
                     .allowsHitTesting(false)
             )
+            // Under the safe area the bar rides. Filled apart from the gradient, whose end point follows its height.
+            .background(alignment: .bottom) {
+                Color.clear
+                    .frame(height: SH.Space.xxs)
+                    .background(Color.sh.bgWindow, ignoresSafeAreaEdges: .bottom)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -204,6 +217,8 @@ struct ReviewSegmented<Value: Hashable>: View {
         let title: String
         /// "5" or "1 failed".
         var note: String? = nil
+        /// Drawn as a red dot in place of the note, which stays spoken (the boards' "Checks").
+        var failed = false
         var id: Value { value }
     }
 
@@ -221,11 +236,14 @@ struct ReviewSegmented<Value: Hashable>: View {
                             .font(.shSans(MobileLayout.touchDetailFont, .medium))
                             .foregroundStyle(selected ? sh.textPrimary : sh.textSecondary)
                             .lineLimit(1)
-                        if let note = option.note {
+                        if option.failed {
+                            SHStatusDot(.failed)
+                        } else if let note = option.note {
                             Text(note).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(sh.textTertiary).lineLimit(1)
                         }
                     }
                     .minimumScaleFactor(0.8)
+                    .padding(.horizontal, SH.Space.xs)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         Capsule().fill(Color.sh.bgRaised)

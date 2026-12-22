@@ -26,6 +26,8 @@ struct DesignCommentIntegrationTests {
     static func design(_ h: ScratchServer, agentID: AgentID?) async throws -> DesignID {
         let id = DesignID()
         _ = try await h.server.createDesign(Design(id: id, name: "Checkout funnel", agentID: agentID, createdAt: 1_000))
+        // As `startDesignAgent` leaves it: the agent names its design too, so its sends keep no recovery checkpoint.
+        if let agentID { try await h.server.setAgentDesignForTests(agentID, design: id) }
         _ = try await h.server.writeDesignBoard(id, path: Self.board, source: DesignTests.board(root: Self.card))
         _ = try await h.server.updateDesignIndex(id, patch: .object(["boards": .object([Self.board.rawValue: .object([
             "x": .number(0), "y": .number(0), "w": .number(390), "h": .number(844), "title": .string("A · Funnel first"),

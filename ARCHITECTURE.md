@@ -83,8 +83,9 @@ never links ShepherdApp or ShepherdSessions.
 
 **`SessionServer` is the single source of truth** for the persisted `ShepherdState` and every
 live session. One serial queue owns all of it; [rules](docs/rules.md#server-concurrency) says how to
-work with that queue. `onThreadRevision` and `onDesignRevision` are only hints to pull, at most once
-per display frame and only for what is on screen.
+work with that queue. `onThreadRevision`, `onDesignRevision` and `nativeThreadChanged` are only hints
+to pull, only for what is on screen: the callbacks at most once per display frame, the thread hint
+every 33 ms to this Mac's app and 250 ms to a paired device.
 
 **`ShepherdViewModel`** (`ShepherdViewModel+*.swift`) holds only presentation state. It takes the
 host's workspace as its own (`+LocalHost`), keeps user mutations ordered, and re-adopts the host's
@@ -150,7 +151,8 @@ flowchart LR
 ```
 
 - **Handoff.** `SessionServer+HarnessSwitch.swift` holds a running turn at a safe boundary,
-  transfers the conversation through `HarnessHistory` and continues through restart recovery.
+  transfers the conversation through `HarnessHistory` and continues through restart recovery
+  (a move to Muse, which has none, waits for the run to end).
   Tool aliases let the model follow older calls in the transcript.
 - **Tools.** Pi loads extensions. Kestrel registers tools over its control channel, and Muse joins
   through `MuseToolChannel`. `ShepherdSessions/ToolServer/` runs native tool requests off the

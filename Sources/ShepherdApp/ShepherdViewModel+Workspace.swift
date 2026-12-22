@@ -303,7 +303,14 @@ extension ShepherdViewModel {
         if let agent = state.agents.first(where: { $0.id == agentID }),
            let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.cwd,
            !Self.folderExists(cwd) {
-            locateSpaceFromPanel(agent.spaceID)
+            // The space's picker only when the space's folder went and took this one with it: a
+            // worktree lives elsewhere, and moving the space would leave this thread where it is.
+            if let space = state.spaces.first(where: { $0.id == agent.spaceID }), !Self.folderExists(space.path),
+               SessionServer.relocated(cwd, from: space.path, to: space.path) != nil {
+                locateSpaceFromPanel(agent.spaceID)
+            } else {
+                spacePickerTarget = .relocateThread(agentID)
+            }
             return
         }
         threadStores.store(for: agentID).restarting()

@@ -89,18 +89,29 @@ private struct AutomationsPhoneBar: ViewModifier {
 /// ··· : Pause all triggers on each host that takes it.
 struct AutomationsMenu: View {
     let store: AutomationsStore
+    /// The iPad's own bar draws it as a circle; the system sizes the phone's toolbar item.
+    var inPadBar = false
 
     var body: some View {
-        let paused = store.pauseAllHosts
-        Menu("Pause all triggers", systemImage: "ellipsis") {
-            ForEach(paused, id: \.id) { host in
-                Toggle(paused.count > 1 ? "Pause all triggers on \(host.name)" : "Pause all triggers",
-                       isOn: Binding(get: { store.isAllPaused(host.id) }, set: { store.setAllPaused(host: host.id, $0) }))
-                    .disabled(!host.enabled)
-            }
+        if inPadBar {
+            Menu { items } label: { AutomationBarGlyph(systemImage: "ellipsis") }
+                .glassEffect(.regular, in: Circle())
+                .accessibilityLabel("Pause all triggers")
+                .tint(Color.sh.textPrimary)
+        } else {
+            Menu("Pause all triggers", systemImage: "ellipsis") { items }
+                .labelStyle(.iconOnly)
+                .tint(Color.sh.textPrimary)
         }
-        .labelStyle(.iconOnly)
-        .tint(Color.sh.textPrimary)
+    }
+
+    private var items: some View {
+        let paused = store.pauseAllHosts
+        return ForEach(paused, id: \.id) { host in
+            Toggle(paused.count > 1 ? "Pause all triggers on \(host.name)" : "Pause all triggers",
+                   isOn: Binding(get: { store.isAllPaused(host.id) }, set: { store.setAllPaused(host: host.id, $0) }))
+                .disabled(!host.enabled)
+        }
     }
 }
 
@@ -116,9 +127,14 @@ private struct AutomationsSplit: View {
             VStack(spacing: 0) {
                 PadColumnBar(title: "Loops", subtitle: Self.loopsSubtitle(store, model: model)) {
                     HStack(spacing: SH.Space.m) {
-                        if !store.pauseAllHosts.isEmpty { AutomationsMenu(store: store).buttonStyle(.glass) }
+                        if !store.pauseAllHosts.isEmpty { AutomationsMenu(store: store, inPadBar: true) }
                         if !store.editableHosts.isEmpty {
-                            PadBarPrimary(title: "New loop", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                            Button { AutomationsHooks.create(navigator: navigator) } label: {
+                                AutomationBarGlyph(systemImage: "plus", color: Color.sh.textOnPrimary)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.tint(Color.sh.primary).interactive(), in: Circle())
+                            .accessibilityLabel("New loop")
                         }
                     }
                 }

@@ -60,6 +60,13 @@ public protocol DesignFileSource: Sendable {
     func projectFile(_ path: String) async -> Data?
     /// An upload's file name (`<id>.<ext>`, for its type) and bytes, or nil.
     func blob(_ id: String) async -> (name: String, data: Data)?
+    /// Whether an upload `blob` answered nil for may still be had: its fetch failed (a dropped
+    /// connection), rather than the design not having it.
+    func canRetryBlob(_ id: String) -> Bool
+}
+
+extension DesignFileSource {
+    public func canRetryBlob(_ id: String) -> Bool { false }
 }
 
 /// A design as a host's Designs list shows it.

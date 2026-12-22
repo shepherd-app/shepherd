@@ -15,11 +15,19 @@ struct DiffScreen: View {
     /// The file on screen: Next file moves through the review without stacking screens.
     @State private var shown: String?
     @FocusState private var commentFocused: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
+    }
+
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
         let store = ReviewStores.shared.store(for: ref)
         let entry = store.entry(shown) ?? store.entry(matching: path)
         let summary = store.summaries.first { $0.id == entry?.id }
+        let position = entry.flatMap { store.index(of: $0.id) }
+        // Where the bars run down the side (iPhone Duo) the file's name heads the diff's own column.
+        let leading = verticalBars && sizeClass == .regular
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let entry {
@@ -54,13 +62,19 @@ struct DiffScreen: View {
                     .background(LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .center))
             }
         }
-        .toolbar(.hidden, for: .tabBar)
+        .modifier(DuoColumnHead(shown: verticalBars, leading: leading) {
+            DiffTitle(summary: summary, position: position, count: store.entries.count, alignment: leading ? .leading : .center)
+        })
+        .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
         .navigationTitle(summary?.name ?? reviewPathParts(path).name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
-            ToolbarItem(placement: .principal) { Group {
-                DiffTitle(summary: summary, position: entry.flatMap { store.index(of: $0.id) }, count: store.entries.count)
-            }.shBarTitleType() }
+            if !verticalBars {
+                ToolbarItem(placement: .principal) { Group {
+                    DiffTitle(summary: summary, position: position, count: store.entries.count)
+                }.shBarTitleType() }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let entry {
                     let viewed = store.viewed.contains(entry.id)
@@ -102,9 +116,10 @@ private struct DiffTitle: View {
     let summary: ReviewFileSummary?
     let position: Int?
     let count: Int
+    var alignment: HorizontalAlignment = .center
 
     var body: some View {
-        VStack(spacing: SH.Space.xxs) {
+        VStack(alignment: alignment, spacing: SH.Space.xxs) {
             Text(summary?.name ?? "Diff")
                 .font(.shBarMono(MobileLayout.touchBodyFont - 1, .semibold))
                 .foregroundStyle(Color.sh.textPrimary)

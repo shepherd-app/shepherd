@@ -23,7 +23,8 @@ extension FleetDispatch {
         // A thread the person started carries the checkout's edits only when it starts in the checkout; on a base or a branch it starts clean.
         // A move always carries the thread's worktree, whatever Settings ▸ Fleet says about uncommitted changes.
         if record.kind == .move { return record.commitSHA != nil && pins[record.id] != nil && indexService != nil }
-        return (record.kind == .agentDispatch || record.start?.place == .checkout) && record.commitSHA != nil && pins[record.id] != nil && indexService != nil
+        // Whether or not the pin is still known: one that should carry the checkout and has none fails with that, never goes bare.
+        return (record.kind == .agentDispatch || record.start?.place == .checkout) && record.commitSHA != nil && indexService != nil
             && (host.settings()?.fleetUncommitted ?? .sendThem) == .sendThem
     }
 
@@ -122,16 +123,16 @@ extension FleetDispatch {
         done(.success(()))
     }
 
-    /// The snapshot couldn't be made: the dispatch ends with the code and nothing was sent.
+    /// The snapshot couldn't be made: the dispatch ends with the code. One made again after the other Mac took the dispatch leaves a
+    /// record there, so that Mac is told (`endSending`).
     func snapshotFailed(_ id: UUID, _ refusal: FleetDispatchRefusal, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard var record = outbound[id], record.state.isLive else { return completion?(.failure(refusal)) ?? () }
-        record.state = .failed
-        record.failure = refusal.code
-        record.failureDetail = refusal.detail
-        record.updatedAt = now
-        outbound[id] = record
-        releaseSnapshot(id: id)
-        save()
+        // A move ends one way (`failMove`): the thread stays, the other Mac is told and a result it owes is still owed.
+        if record.kind == .move {
+            failMove(id, refusal.code, refusal.detail)
+            return completion?(.failure(refusal)) ?? ()
+        }
+        endSending(&record, refusal.code, refusal.detail)
         completion?(.failure(refusal))
     }
 
@@ -139,8 +140,8 @@ extension FleetDispatch {
     func releaseSnapshot(id: UUID) {
         if let built = snapshots.removeValue(forKey: id), let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
         if let transcript = moveTranscripts.removeValue(forKey: id) { try? FileManager.default.removeItem(at: transcript.url) }
-        pins[id] = nil
         transferring.remove(id)
+        transferStalls[id] = nil
         repoBundles.remove(id)
         incrementalBundles.remove(id)
         awaitingRepository.remove(id)
@@ -284,6 +285,7 @@ extension FleetDispatch {
 
     private func progressed(_ id: UUID, _ sent: UInt64) {
         guard outbound[id]?.state == .preparing, let total = outbound[id]?.snapshotBytes else { return }
+        transferStalls[id] = nil
         outbound[id]?.snapshotProgress = min(sent, total)
         moveProgressed(id, sent)
         if now - progressSavedAt > 500 { progressSavedAt = now; save() } else { onChange?() }
@@ -317,8 +319,16 @@ extension FleetDispatch {
         guard var record = outbound[id], record.state == .preparing else { return }
         var code = FleetDispatchCode.snapshotFailed
         var detail: String?
-        if case RemoteHostClientError.rejected(let rejected, let message) = error {
-            if Self.transportCodes.contains(rejected) {
+        let lostLink = switch error as? RemoteHostClientError {
+        case .rejected(let rejected, _)?: Self.transportCodes.contains(rejected)
+        // What the client throws for a link that went under a request. A move holds its thread stopped for as long as it waits, so
+        // one of these ends it.
+        case .disconnected?, .timeout?, .outcomeUnknown?: record.kind != .move
+        default: false
+        }
+        if lostLink {
+            transferStalls[id, default: 0] += 1
+            if transferStalls[id, default: 0] <= Self.stallLimit {
                 // The link went, not the dispatch: it waits on that Mac and the next create carries on from what arrived.
                 record.state = .waitingWake
                 record.updatedAt = now
@@ -326,6 +336,8 @@ extension FleetDispatch {
                 save()
                 return scheduleEvaluation()
             }
+        }
+        if case RemoteHostClientError.rejected(let rejected, let message) = error {
             // The target stopped waiting for the snapshot because it ended the dispatch itself (a clone that failed, a worktree that
             // didn't check out): its own record says how, and that is what this one takes, never a guess from the refusal.
             if rejected == FleetDispatchProtocol.Code.unknownDispatch, let target = record.targetHostID {
@@ -343,16 +355,26 @@ extension FleetDispatch {
         } else {
             detail = String(describing: error).prefix(160).description
         }
+        if record.kind == .move { return failMove(id, code, detail) }
+        endSending(&record, code, detail)
+    }
+
+    /// The most lost links in a row, with nothing more arriving, a transfer waits out.
+    static let stallLimit = 5
+
+    /// Ends a dispatch whose snapshot won't arrive, and tells the target to stop waiting for the rest (now, or when its link is back).
+    func endSending(_ record: inout FleetDispatchRecord, _ code: String, _ detail: String?) {
+        let id = record.id
         record.state = .failed
         record.failure = code
         record.failureDetail = detail
+        record.cancelPending = record.targetHostID != nil && record.targetHostID != hostID ? true : nil
         record.updatedAt = now
         outbound[id] = record
         releaseSnapshot(id: id)
         save()
-        // The target stops waiting for the rest (when it can be told).
-        if let target = record.targetHostID, target != hostID, let link = client(target) { Task { _ = try? await link.fleetDispatchControl(id, .cancel) } }
-        else if record.targetHostID == hostID { queue.async { [weak self] in self?.control(id, .cancel, from: self?.hostID ?? UUID()) { _ in } } }
+        if record.targetHostID == hostID { queue.async { [weak self] in self?.control(id, .cancel, from: self?.hostID ?? UUID()) { _ in } } }
+        else { sendCancel(id) }
     }
 
     // MARK: Receiver
@@ -380,6 +402,7 @@ extension FleetDispatch {
         case .failure(let refusal): return reply(.failure(refusal))
         case .success(let found): snap = found
         }
+        snap.lastArrival = .now
         if part.index >= 0 {
             guard part.index < snap.header.parts, part.entryCount <= FleetSnapshotTransfer.entriesPerPart * 2 else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That part isn't one of the snapshot's.")))
@@ -480,6 +503,7 @@ extension FleetDispatch {
         guard chunk.isValid, snap.needs?.contains(chunk.hash) == true else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That content isn't one this Mac asked for.")))
         }
+        snap.lastArrival = .now
         let blobs = self.blobs
         Task.detached { [weak self] in
             do {

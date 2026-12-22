@@ -7,8 +7,8 @@ import ShepherdRemote
 /// Images waiting in a composer (a thread's, or the New thread page's) and the rules a send
 /// takes: at most `NativeImage.maxPerSend`, each a raster image of at most `NativeImage.maxBytes`
 /// once resized. Dropped, pasted and picked files are resized on the way in
-/// (`AppImageDrop.resolve`: longest edge 2000px, JPEG stays JPEG, everything else PNG) before
-/// they get here. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
+/// (`AppImageDrop.resolve`: longest edge 2000px, JPEG stays JPEG, HEIC becomes JPEG, everything else
+/// PNG) before they get here. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
 struct ComposerAttachments: Equatable {
     private(set) var items: [ImageAttachment] = []
     /// Why the last add left something out.
@@ -85,6 +85,9 @@ final class ThreadInput {
     var capture: CaptureDraft? {
         didSet { attachments.reserved = capture == nil ? 0 : 1 }
     }
+    /// A capture that left with a send, and how many of that send's first images are its own, until the send settles: a
+    /// refusal puts the chip back (`ThreadSubmissions.restore`).
+    @ObservationIgnored var sentCaptures: [UUID: (draft: CaptureDraft, images: Int)] = [:]
     /// Dropped or pasted images still being read off the main actor: Send and Restore wait for them,
     /// so an image never lands in the draft after the one it was added to.
     private(set) var preparingImages = 0
@@ -95,7 +98,6 @@ final class ThreadInput {
     var landsInQuestion = false
     private(set) var available = false
     @ObservationIgnored private var availableComposers: Set<UUID> = []
-    @ObservationIgnored private var generation = 0
     /// How dropped images are resized and read; a test holds it to see Send wait.
     @ObservationIgnored var prepareImages: ([NSItemProvider]) async -> [(URL, ImageFile?)] = { providers in
         await ImageFile.read(await AppImageDrop.resolve(providers))
@@ -116,13 +118,12 @@ final class ThreadInput {
         wheelIntentUntil = Date().addingTimeInterval(0.35)
     }
 
-    /// One thread can be shown in more than one composer. Invalidate reads only when the last one goes away.
+    /// One thread can be shown in more than one composer: it takes input while any of them does.
     func setAvailable(_ available: Bool, for owner: UUID) {
         if available { availableComposers.insert(owner) } else { availableComposers.remove(owner) }
         let hasComposer = !availableComposers.isEmpty
         guard self.available != hasComposer else { return }
         self.available = hasComposer
-        generation += 1
     }
 
     func focus() {
@@ -134,17 +135,20 @@ final class ThreadInput {
     func attach(_ providers: [NSItemProvider], store: NativeThreadStore, localFiles: Bool, imagesSupported: Bool? = nil) {
         guard available else { return }
         attachments.clearError()
-        let generation = generation
         let session = store.session?.piSessionID
+        let supportsImages = imagesSupported ?? store.supportedActions.contains("sendImages")
         preparingImages += 1
         let prepare = prepareImages
         Task {
             let files = await prepare(providers)
             preparingImages -= 1
             // An initial session does not replace the draft the user already started, and a host that restarted meanwhile (a new
-            // pi process for the same conversation: `generation`) keeps the image; only another conversation does not get it.
-            guard available, self.generation == generation, session == nil || store.session?.piSessionID == session else { return }
-            add(files: files, store: store, localFiles: localFiles, imagesSupported: imagesSupported)
+            // pi process for the same conversation) keeps the image; only another conversation does not get it. Leaving the
+            // thread during the read changes nothing: the draft it goes in is the thread's. A thread whose history was released
+            // meanwhile has no session and no actions until it is pulled again, so it takes what it took at the drop.
+            let released = session != nil && store.session == nil
+            guard released || session == nil || store.session?.piSessionID == session else { return }
+            add(files: files, store: store, localFiles: localFiles, imagesSupported: released ? supportsImages : imagesSupported)
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 
 // Subagent runs as the touch client draws them (MobileSubagents, MobileSubagent, MobileSteer,
@@ -381,11 +382,16 @@ public enum NativeRunControl: String, CaseIterable, Equatable, Sendable {
     }
 }
 
-/// A live run pauses (or continues) and stops; one waiting on its parent only stops (nothing
+/// Only pi's helpers can pause: the run's model names its harness.
+public func nativeRunCanPause(_ run: ChildRun) -> Bool {
+    AgentEngine.parse(run.model ?? "").engine == .pi
+}
+
+/// A live run pauses (where its harness can, or continues) and stops; one waiting on its parent only stops (nothing
 /// runs to pause, and Stop closes its question); a finished run re-runs.
 public func nativeRunControls(_ run: ChildRun) -> [NativeRunControl] {
     switch nativeRunPhase(run) {
-    case .running, .queued: [.pause, .stop]
+    case .running, .queued: nativeRunCanPause(run) ? [.pause, .stop] : [.stop]
     case .paused: [.continue, .stop]
     case .asked: [.stop]
     case .done, .failed: [.rerun]

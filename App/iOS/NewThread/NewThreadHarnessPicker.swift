@@ -301,13 +301,14 @@ struct HarnessModelSheet: View {
                 SHTouchSearchField("Search models", text: $picker.query, focus: $searching)
                 Button("Done") { dismiss() }
             }
-            .padding(SH.Space.l)
+            // More at the top, to clear the sheet's grabber.
+            .padding(EdgeInsets(top: SH.Space.xxl, leading: SH.Space.l, bottom: SH.Space.l, trailing: SH.Space.l))
             if let resetTitle {
                 Button(resetTitle) { choose("") }
                     .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
                     .padding(.horizontal, SH.Space.l)
             }
-            SHHairline()
+            sheetRule
             HStack(spacing: 0) {
                 SHHarnessRail(items: picker.rail, selected: picker.query.isEmpty ? picker.tabID : nil) {
                     picker.choose(tab: $0)
@@ -316,7 +317,7 @@ struct HarnessModelSheet: View {
                 modelList
             }
             if !settings.thinking.isEmpty || !settings.speeds.isEmpty, picker.empty == nil || !picker.query.isEmpty {
-                SHHairline()
+                sheetRule
                 settingsRows
             }
         }
@@ -329,6 +330,11 @@ struct HarnessModelSheet: View {
         .onChange(of: models) { _, models in picker.update(models, current: current) }
     }
 
+    /// A rule across the sheet, on past a trailing safe area (the closed Duo's) that the controls stay inside.
+    private var sheetRule: some View {
+        SHHairline().ignoresSafeArea(.container, edges: .trailing)
+    }
+
     private var modelList: some View {
         VStack(spacing: 0) {
             if picker.query.isEmpty, let selected = picker.rail.first(where: { $0.id == picker.tabID }) {
@@ -336,7 +342,7 @@ struct HarnessModelSheet: View {
                     .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetRowHeight, alignment: .leading)
                     .padding(.horizontal, SH.Space.l)
                     .accessibilityAddTraits(.isHeader)
-                SHHairline()
+                sheetRule
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {

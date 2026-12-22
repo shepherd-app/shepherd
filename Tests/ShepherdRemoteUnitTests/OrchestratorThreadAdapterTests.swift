@@ -12,7 +12,9 @@ struct OrchestratorThreadAdapterTests {
             var entry = OrchestratorEntry(kind: .person, text: raw)
             entry.imageCount = 1
             let snapshot = OrchestratorThreads().snapshot(.init(entries: [entry]), scope: scope, team: nil, older: false)
-            #expect(snapshot.messages.first?.blocks.first?.text == (raw.hasPrefix("Check") ? "Check this\n\n1 image" : "1 image"))
+            let blocks = snapshot.messages.first?.blocks ?? []
+            #expect(blocks.first?.text == (raw.hasPrefix("Check") ? "Check this" : ""))
+            #expect(blocks.map(\.kind) == [.text, .unsupportedImage])
         }
     }
 

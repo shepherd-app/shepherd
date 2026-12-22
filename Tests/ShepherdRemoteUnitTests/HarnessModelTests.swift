@@ -39,4 +39,22 @@ struct HarnessModelTests {
         let alone = ModelListing(models: ["anthropic/claude-opus"], defaultModel: "anthropic/claude-opus", newThreadModels: ["kestrel:openai-codex/gpt-6"])
         #expect(LastNewThreadModel.opening(alone, host: nil, current: "anthropic/claude-opus", defaults: defaults) == "kestrel:openai-codex/gpt-6")
     }
+
+    @Test func aSpacesStartupModelComesBeforeTheHostsDefaultAndTheLastUsed() throws {
+        let defaults = try #require(UserDefaults(suiteName: "harness-model-tests-\(UUID().uuidString)"))
+        let host = UUID()
+        LastNewThreadModel.record("kestrel:anthropic/claude-opus", host: host, defaults: defaults)
+        func starting(_ spaceModel: String?, _ listing: ModelListing?) -> String {
+            LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: "anthropic/claude-opus", listing: listing, host: host, defaults: defaults)
+        }
+        let offered = both.forNewThreads
+        #expect(starting("openai/gpt-6", nil) == "openai/gpt-6", "before the catalog answers")
+        let space = try #require(offered.models.last)
+        #expect(starting(space, offered) == space)
+        #expect(starting("acme/gone", offered) == "kestrel:anthropic/claude-opus", "a model the host no longer offers is passed over")
+        #expect(starting(nil, offered) == "kestrel:anthropic/claude-opus")
+        #expect(starting(nil, nil) == "anthropic/claude-opus")
+        #expect(LastNewThreadModel.starting(spaceModel: nil, hostModel: "anthropic/claude-opus", listing: offered, host: host,
+                                            spaceModelUnread: true, defaults: defaults) == "", "an unread Startup model is the host's to apply")
+    }
 }

@@ -139,6 +139,9 @@ final class ImageViewerState {
     let addToMessage: ((ViewerImage) -> Void)?
     @ObservationIgnored private var images: NativeThreadImages?
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
+    /// The thread's fetch run the slots were last asked in, and those a failed fetch left (`follow`).
+    @ObservationIgnored private var askedRun: Int?
+    @ObservationIgnored private var lost: Set<Int> = []
 
     init(images: [ViewerImage], index: Int = 0, origin: String, addToMessage: ((ViewerImage) -> Void)? = nil) {
         slots = images.map(ViewerSlot.ready)
@@ -154,6 +157,7 @@ final class ImageViewerState {
         origin = set.origin
         self.addToMessage = addToMessage
         self.images = images
+        askedRun = images?.runs.count
         reach()
     }
 
@@ -166,6 +170,21 @@ final class ImageViewerState {
 
     func previous() { if hasPrevious { index -= 1; reach() } }
     func next() { if hasNext { index += 1; reach() } }
+
+    /// The thread's fetch run now; nil for images that are all here.
+    var run: Int? { images?.runs.count }
+
+    /// The thread is fetching again: what was stopped is asked for, and what failed on the way is tried once more.
+    func follow() {
+        guard run != askedRun else { return }
+        askedRun = run
+        close()
+        for position in lost {
+            if case .failed(let name, let ref, _) = slots[position] { slots[position] = .loading(name: name, ref: ref) }
+        }
+        lost.removeAll()
+        reach()
+    }
 
     func retry() {
         guard case .failed(let name, let ref, _)? = slots[safe: index] else { return }
@@ -198,9 +217,11 @@ final class ImageViewerState {
                 case .unavailable:
                     self.slots[position] = .failed(name: name, ref: ref, message: "This image isn't in the thread any more.")
                 case .failed(let why):
+                    self.lost.insert(position)
                     self.slots[position] = .failed(name: name, ref: ref, message: why)
+                // Stays loading until the thread fetches again (`follow`).
                 case .cancelled:
-                    self.slots[position] = .failed(name: name, ref: ref, message: ThreadImageLoad.interrupted)
+                    break
                 }
             }
         }
@@ -268,6 +289,7 @@ struct ImageViewerOverlay: View {
                 .shTransition(.overlay)
             }
         }
+        .onChange(of: vm.imageViewer?.run, initial: true) { vm.imageViewer?.follow() }
         .allowsHitTesting(vm.imageViewer != nil)
         .shAnimation(.overlay, value: vm.imageViewer != nil)
     }

@@ -1333,8 +1333,9 @@ struct ThreadEventTests {
         defer { t.stop() }
         _ = try await t.ready()
         let big = String(repeating: "x", count: 15 * 1024)
+        // Not a shell tool: a running command carries too little output to fill the budget.
         for i in 0..<12 {
-            try await t.feed(#"{"type":"tool_execution_update","toolCallId":"call_\#(i)","toolName":"bash","partialResult":{"content":[{"type":"text","text":"\#(big)"}]}}"#)
+            try await t.feed(#"{"type":"tool_execution_update","toolCallId":"call_\#(i)","toolName":"read","partialResult":{"content":[{"type":"text","text":"\#(big)"}]}}"#)
         }
         let s = try await t.snapshot()
         #expect(s.clips == NativeThreadClips(live: 12 - s.provisional.count) && s.clipped)

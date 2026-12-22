@@ -61,6 +61,9 @@ final class MobileWindows {
         apply(hosts)
     }
 
+    /// Whether any open window is out of the background.
+    var anyInFront: Bool { open.contains { phases[$0.seed.id] != .background } }
+
     private func apply(_ hosts: MobileHosts) {
         let current = open.map { phases[$0.seed.id] ?? .inactive }
         if let foreground = WindowPresence.foreground(current) { hosts.setForeground(foreground) }

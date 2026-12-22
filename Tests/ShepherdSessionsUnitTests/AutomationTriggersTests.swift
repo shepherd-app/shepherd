@@ -646,6 +646,56 @@ struct AutomationTriggersTests {
         #expect(next == ISO8601DateFormatter().date(from: "2026-10-30T14:00:00Z")!.timeIntervalSince1970)
     }
 
+    /// A schedule time that passed while paused doesn't fire on Resume or on Pause all turned off;
+    /// one still ahead stays.
+    @Test(arguments: [false, true]) func resumingDropsTheScheduledRunMissedWhilePaused(pauseAll: Bool) async throws {
+        let world = World()
+        world.now = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let id = AutomationID(rawValue: "s")
+        world.automations = [Automation(id: id, name: "brief", prompt: "brief me", cwd: "/tmp",
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")))]
+        let engine = await Self.engine(world)
+        func pause(_ paused: Bool) async throws {
+            if pauseAll { try await engine.setAllPaused(paused) } else if paused { try await engine.pause(id) } else { try await engine.resume(id) }
+        }
+        await engine.tick()
+        let first = world.now.timeIntervalSince1970 + 3600
+        try await pause(true)
+        world.advance(60)
+        try await pause(false)
+        #expect(await engine.status(of: world.automations[0]).nextRunAt == first, "a run still ahead stays")
+        try await pause(true)
+        world.advance(3 * 3600)
+        await engine.tick()
+        try await pause(false)
+        await engine.tick()
+        #expect(world.started.isEmpty)
+        let next = ISO8601DateFormatter().date(from: "2026-10-30T12:00:00Z")!.timeIntervalSince1970
+        #expect(await engine.status(of: world.automations[0]).nextRunAt == next)
+    }
+
+    /// Ticks that find every slot taken leave one scheduled run waiting, not one each.
+    @Test func blockedScheduleTicksRunOnce() async {
+        let world = World()
+        world.now = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let id = AutomationID(rawValue: "s")
+        world.automations = [Automation(id: id, name: "brief", prompt: "brief me", cwd: "/tmp",
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")))]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.live[id] = ["a", "b"]
+        for _ in 0..<5 {
+            world.advance(3600)
+            await engine.tick()
+        }
+        let waiting = await engine.status(of: world.automations[0]).pending
+        #expect(world.started.isEmpty && waiting.map(\.id) == ["schedule:\(Int(world.now.timeIntervalSince1970))"])
+        world.live = [:]
+        await engine.tick()
+        #expect(world.started.count == 1)
+        #expect(await engine.status(of: world.automations[0]).pending.isEmpty)
+    }
+
     /// A thread destination gets every waiting firing in one message, waits while the thread
     /// works, and pauses when the thread is gone.
     @Test func threadDestination() async {

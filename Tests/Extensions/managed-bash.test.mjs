@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, symlink, unlink, rmdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { managedBash } from "../../Extensions/shepherd-bash.mjs";
 
 const alive = (pid) => {
@@ -60,13 +61,83 @@ test("ending the engine closes its retained groups even without running JS shutd
   } finally { engine.kill("SIGKILL"); }
 });
 
-test("a supervisor that stops without a status does not report success", async () => {
+test("a supervisor that dies on its own does not report success", async () => {
+  const bash = managedBash();
+  try {
+    await assert.rejects(bash.exec("kill -KILL $PPID", process.cwd(), { onData: () => {}, timeout: 5 }), /supervisor.*without.*status/i);
+  } finally { bash.stopAll(); }
+});
+
+// Pi keeps a stopped command's output only for an error reading exactly "aborted".
+test("a command stopped by the host or by its signal fails as pi expects a stop to", async () => {
   const bash = managedBash();
   try {
     await assert.rejects(bash.exec("echo ready; exec /bin/sleep 30", process.cwd(), {
       onData: () => bash.stopAll(), timeout: 5,
-    }), /supervisor.*without.*status/i);
+    }), { message: "aborted" });
+    const controller = new AbortController();
+    await assert.rejects(bash.exec("echo ready; exec /bin/sleep 30", process.cwd(), {
+      onData: () => controller.abort(), signal: controller.signal, timeout: 5,
+    }), { message: "aborted" });
+    await assert.rejects(bash.exec("exit 0", process.cwd(), { onData: () => {}, signal: controller.signal }), { message: "aborted" });
   } finally { bash.stopAll(); }
+});
+
+test("a background job that keeps stdout does not hold the call, and Stop still ends the job", { timeout: 7000 }, async () => {
+  const bash = managedBash();
+  let output = "";
+  try {
+    const reply = await bash.exec("/bin/sleep 60 & echo $!", process.cwd(), { onData: (chunk) => { output += chunk; }, timeout: 30 });
+    assert.equal(reply.exitCode, 0);
+    const pid = Number(output.trim());
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    assert.ok(alive(pid));
+    bash.stopAll();
+    await eventually(() => !alive(pid));
+  } finally { bash.stopAll(); }
+});
+
+test("a job that writes after its call returned is not broken by a closed pipe", { timeout: 15000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "shepherd-bash-"));
+  const go = join(dir, "go"), wrote = join(dir, "wrote");
+  const bash = managedBash();
+  let output = "";
+  try {
+    // The job writes to both inherited pipes only once the call is over, then records that it lived.
+    await bash.exec(`(while [ ! -e '${go}' ]; do /bin/sleep 0.05; done; echo late; echo late >&2; echo ok > '${wrote}') &`,
+      process.cwd(), { onData: (chunk) => { output += chunk; }, timeout: 30 });
+    await writeFile(go, "");
+    await eventually(() => existsSync(wrote));
+    assert.equal(output, "", "what it says after the call belongs to no call");
+  } finally {
+    bash.stopAll();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an ordinary command keeps all of its trailing output", async () => {
+  const bash = managedBash();
+  let length = 0;
+  try {
+    const reply = await bash.exec("/usr/bin/head -c 4000000 /dev/zero", process.cwd(), { onData: (chunk) => { length += chunk.length; } });
+    assert.equal(reply.exitCode, 0);
+    assert.equal(length, 4000000);
+  } finally { bash.stopAll(); }
+});
+
+test("a job holding stdout does not keep the engine alive", { timeout: 7000 }, async () => {
+  const module = new URL("../../Extensions/shepherd-bash.mjs", import.meta.url).href;
+  const script = `import { managedBash } from ${JSON.stringify(module)};
+    await managedBash().exec("/bin/sleep 60 & echo $!", process.cwd(), { onData: (d) => process.stdout.write(d) });`;
+  const engine = spawn(process.execPath, ["--input-type=module", "--eval", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const exit = once(engine, "exit");
+  try {
+    const [output] = await once(engine.stdout, "data");
+    const pid = Number(String(output).trim());
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    assert.deepEqual(await exit, [0, null]);
+    await eventually(() => !alive(pid));
+  } finally { engine.kill("SIGKILL"); }
 });
 
 const supervisorPath = fileURLToPath(new URL("../../Extensions/shepherd-bash.mjs", import.meta.url));
@@ -292,4 +363,21 @@ test("the supervisor outlives a background job until the test releases it, then 
     child.stdin.destroy();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("pi's bash tool keeps what a stopped command had printed", async () => {
+  const pkg = process.env.PI_PACKAGE_DIR;
+  assert.ok(pkg, "Set PI_PACKAGE_DIR");
+  const { createBashTool } = await import(pathToFileURL(join(pkg, "dist/index.js")).href);
+  const bash = managedBash();
+  const controller = new AbortController();
+  try {
+    const tool = createBashTool(process.cwd(), { operations: bash });
+    for (const [signal, stop] of [[controller.signal, () => controller.abort()], [undefined, () => bash.stopAll()]]) {
+      let stopped = false;
+      await assert.rejects(tool.execute("call", { command: "echo two tests failed; exec /bin/sleep 30", timeout: 5 }, signal, (update) => {
+        if (!stopped && JSON.stringify(update.content).includes("two tests failed")) { stopped = true; stop(); }
+      }), /two tests failed[\s\S]*Command aborted/);
+    }
+  } finally { bash.stopAll(); }
 });

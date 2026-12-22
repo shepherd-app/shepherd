@@ -189,9 +189,6 @@ struct ForgeNewIssueSheet: View {
     let store: ForgeStore
     let opened: (ForgeItemKey) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var choice: String
-    @State private var title = ""
-    @State private var text = ""
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var focused: Bool
@@ -199,12 +196,13 @@ struct ForgeNewIssueSheet: View {
     init(store: ForgeStore, opened: @escaping (ForgeItemKey) -> Void) {
         self.store = store
         self.opened = opened
-        _choice = State(initialValue: store.repo?.id ?? store.repos.first { $0.host == store.browseHost?.id }?.id ?? "")
     }
 
     var body: some View {
+        let choice = store.issueDraft.repoID ?? store.repo?.id ?? store.repos.first { $0.host == store.browseHost?.id }?.id
+        let title = store.issueDraft.title, text = store.issueDraft.text
         let picked = store.repos.first { $0.id == choice }
-        let ready = !sending && picked != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let ready = !sending && !store.openingIssue && picked != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         ForgeSheetFrame(title: "New issue", action: "Open issue", ready: ready, problem: problem, fraction: MobileLayout.forgeSheetFraction) {
             guard let picked, store.hostBrowses(picked.host) else {
                 problem = "Update Shepherd on \(picked.map { store.hostName($0.host) } ?? "the Mac") to open issues from here."
@@ -214,6 +212,9 @@ struct ForgeNewIssueSheet: View {
             Task {
                 defer { sending = false }
                 if let key = await store.createIssue(host: picked.host, repo: picked.repo.nameWithOwner, title: title, body: text) {
+                    store.issueDraft = ForgeIssueDraft()
+                    // A sheet built again while this one sent closes too.
+                    store.composingIssue = false
                     dismiss()
                     opened(key)
                 } else if let failure = store.failure {
@@ -225,7 +226,7 @@ struct ForgeNewIssueSheet: View {
             }
         } content: {
             Menu {
-                ForEach(store.repos) { repo in Button(repo.repo.nameWithOwner) { choice = repo.id } }
+                ForEach(store.repos) { repo in Button(repo.repo.nameWithOwner) { store.issueDraft.repoID = repo.id } }
             } label: {
                 HStack {
                     Text(picked?.repo.nameWithOwner ?? "Pick a repository").font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary)
@@ -237,16 +238,22 @@ struct ForgeNewIssueSheet: View {
                 .shCard(radius: MobileLayout.touchCardRadius, lift: true)
             }
             .accessibilityLabel("Repository")
-            TextField("Title", text: $title, prompt: Text("Title").foregroundStyle(Color.sh.textTertiary))
+            TextField("Title", text: Binding(get: { store.issueDraft.title }, set: { store.issueDraft.title = $0 }), prompt: Text("Title").foregroundStyle(Color.sh.textTertiary))
                 .font(.shSans(MobileLayout.touchBodyFont))
                 .tint(Color.sh.textPrimary)
                 .padding(.horizontal, MobileLayout.gutter)
                 .frame(minHeight: SH.Height.touch)
                 .shCard(radius: MobileLayout.touchCardRadius, lift: true)
                 .focused($focused)
-            ForgeTextBox(text: $text, prompt: "Describe it", focused: $focused)
+            ForgeTextBox(text: Binding(get: { store.issueDraft.text }, set: { store.issueDraft.text = $0 }),
+                         prompt: "Describe it", focused: $focused)
         }
+        .onCancel { store.issueDraft = ForgeIssueDraft() }
         .onAppear { focused = true }
+        // As the sheet shows, or once the repositories have been read.
+        .onChange(of: choice, initial: true) { _, choice in
+            if store.issueDraft.repoID == nil { store.issueDraft.repoID = choice }
+        }
     }
 }
 

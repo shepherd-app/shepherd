@@ -203,6 +203,9 @@ final class FleetHooksSource: FleetUnitSource {
         }
         let writer = HookFileWriter(settings: catalog.settingsStore)
         let path = sharedPath
+        // What the hook holds here when it stays off although the fleet says on.
+        var heldOff: Data?
+        var wrote = true
         do {
             // The lookup and the change share one lock, so the hook can't move between them.
             try catalog.settingsStore.withMutation(wait: false) {
@@ -219,10 +222,15 @@ final class FleetHooksSource: FleetUnitSource {
                     if let existing {
                         // A Fleet value can't tell a toggle from a content upsert, so only turning a hook off applies here:
                         // an upsert never removes a hash from `off`. Enabling stays a local toggle on each Mac.
+                        if !existing.on, incoming.on { (heldOff, wrote) = (Self.value(of: existing), false) }
                         if existing.on, !incoming.on { try catalog.settingsStore.changeLocked { HookSettingsStore.switchHash(&$0, existing.hash, false) } }
                     } else {
                         // A disabled hook is recorded off before its file publishes it. Bytes already off land off, even with on: true.
                         try writer.addLocked(incoming.draft, to: path, startsOff: !incoming.on)
+                        if incoming.on {
+                            heldOff = ownEntries(catalog.load()).first { !$0.on && Self.id(event: $0.event, matcher: $0.matcher, handler: $0.handler.raw) == id }
+                                .map { Self.value(of: $0) }
+                        }
                     }
                 } else if let existing {
                     try writer.deleteLocked(existing)
@@ -231,7 +239,11 @@ final class FleetHooksSource: FleetUnitSource {
         } catch let failure as HookFileWriter.Failure {
             throw FleetUnitRefused(description: failure.description)
         }
-        written()
+        if wrote { written() }
+        // Recorded as what it is: published back, this Mac's off would undo the switch where it was turned on.
+        if let heldOff {
+            throw FleetUnitRefused(description: "\(unit) stays off on this Mac", quiet: true, held: FleetSyncProtocol.hash(heldOff))
+        }
     }
 }
 

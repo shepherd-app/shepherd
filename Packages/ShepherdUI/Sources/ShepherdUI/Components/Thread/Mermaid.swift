@@ -1,5 +1,8 @@
 import SwiftUI
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 
 /// Window-owned presentation state; environment updates compare its stable identity.
 @MainActor @Observable public final class SHDiagramPresentation {
@@ -155,6 +158,13 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private var navigation: WKNavigation?
     private var key: String?
     private var timeout: Task<Void, Never>?
+    /// Builds the current document again; nil once it has failed or the renderer stopped.
+    private var make: ((String) -> String?)?
+    /// When the current document was loaded again after its web process ended.
+    private var reloads: [ContinuousClock.Instant] = []
+    #if os(iOS)
+    private var awaitingActive = false
+    #endif
     var onStatus: (SHMermaidStatus, CGFloat?) -> Void = { _, _ in }
 
     /// `passesScroll`: on the Mac, wheel and trackpad scrolls over the view go straight to the scroll view around it
@@ -194,6 +204,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
     func stop() {
         revision = UUID().uuidString
         timeout?.cancel()
+        make = nil
+        stopAwaitingActive()
         navigation = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "diagram")
@@ -209,14 +221,22 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
 
     /// Loads the document `make` builds for a fresh revision, once per `input`; nil fails at once. The document reports
     /// `{revision, state: "ready" | "error", height}` to the `diagram` handler (an agent's HTML block does too, `SHHTMLBlock`).
-    func load(key input: String, _ make: (String) -> String?) {
+    func load(key input: String, _ make: @escaping (String) -> String?) {
         guard key != input else { return }
         key = input
+        self.make = make
+        reloads = []
+        stopAwaitingActive()
         revision = UUID().uuidString
-        let current = revision
         timeout?.cancel()
         publish(.loading, nil)
-        guard let html = make(current) else {
+        start()
+    }
+
+    private func start() {
+        let current = revision
+        guard let html = make?(current) else {
+            make = nil
             webView.loadHTMLString("", baseURL: nil)
             publish(.failed, nil)
             return
@@ -243,6 +263,8 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private func fail() {
         revision = UUID().uuidString
         timeout?.cancel()
+        make = nil
+        stopAwaitingActive()
         navigation = nil
         webView.stopLoading()
         webView.loadHTMLString("", baseURL: nil)
@@ -264,8 +286,45 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
         if (error as NSError).code != NSURLErrorCancelled { fail() }
     }
 
+    /// The system ends web processes (iOS does it to apps in the background), which says nothing about the document: load it
+    /// again. A few times a minute at most, so a page that crashes WebKit still ends as failed.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        fail()
+        guard make != nil else { return }
+        let now = ContinuousClock.now
+        reloads.removeAll { now - $0 >= .seconds(60) }
+        guard reloads.count < 2 else { fail(); return }
+        reloads.append(now)
+        revision = UUID().uuidString
+        timeout?.cancel()
+        navigation = nil
+        publish(.loading, nil)
+        #if os(iOS)
+        // The timeout counts the time an app is suspended, so a load begun in the background would fail on return.
+        if UIApplication.shared.applicationState != .active {
+            guard !awaitingActive else { return }
+            awaitingActive = true
+            NotificationCenter.default.addObserver(self, selector: #selector(becameActive),
+                                                   name: UIApplication.didBecomeActiveNotification, object: nil)
+            return
+        }
+        #endif
+        start()
+    }
+
+    #if os(iOS)
+    @objc private func becameActive() {
+        guard awaitingActive else { return }
+        stopAwaitingActive()
+        start()
+    }
+    #endif
+
+    private func stopAwaitingActive() {
+        #if os(iOS)
+        guard awaitingActive else { return }
+        awaitingActive = false
+        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        #endif
     }
 
     private static let bundleScript: String? = {

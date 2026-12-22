@@ -64,22 +64,29 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The agent's session file and the directory pi runs in; nil for an agent no longer listed.
-    private func sessionSource(_ id: AgentID) -> (sessionID: String, cwd: String, agent: Agent)? {
+    /// The agent's session file and the directory pi runs in, gone or not (its conversation is kept
+    /// under that folder's name); nil for an agent no longer listed.
+    func sessionSource(_ id: AgentID) -> (sessionID: String, cwd: String, agent: Agent)? {
         guard let agent = state.agents.first(where: { $0.id == id }) else { return nil }
-        return (agent.effectivePiSessionID, AgentLaunch.resolvedCwd(agentCwd(agent)), agent)
+        return (agent.effectivePiSessionID, (agentCwd(agent) as NSString).expandingTildeInPath, agent)
     }
 
     /// Fork Thread: the whole conversation so far, copied into a new session of the thread's harness (pi's, or Kestrel's by
-    /// its own `--copy-session`), becomes a new agent beside this one on the same harness ("<name> (fork)", named again by the
+    /// its own `--copy-session`; a Muse thread's goes into pi's), becomes a new agent beside this one on the same harness ("<name> (fork)", named again by the
     /// namer from its next turn). A failure says why and creates nothing.
     func forkAgent(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
+        // A new agent asked to start in a missing folder would run in the home folder.
+        guard Self.folderExists(source.cwd) else { return failMissingFolder("Couldn’t fork “\(source.agent.name)”", source.cwd) }
         Task {
             do {
                 let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
                 let kestrel = source.agent.engine == .kestrel
+                let muse = source.agent.engine == .muse ? MuseSessionFile.home(beside: pi.home) : nil
                 let forked = try await Task.detached(priority: .userInitiated) {
+                    if let muse, let forked = try MuseSessionFile.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root, home: muse) {
+                        return forked
+                    }
                     if kestrel {
                         guard let forked = try KestrelSessionFile.fork(engine: .app, sessionID: sessionID, cwd: cwd) else {
                             throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
@@ -169,8 +176,12 @@ extension ShepherdViewModel {
         Task {
             let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
             let kestrel = source.agent.engine == .kestrel
-            let text = await Task.detached(priority: .userInitiated) {
-                kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
+            let muse = source.agent.engine == .muse ? MuseSessionFile.home(beside: pi.home) : nil
+            let text = await Task.detached(priority: .userInitiated) { () -> String? in
+                if let muse, let said = KestrelSessionFile.transcriptText(file: MuseSessionFile.transcript(sessionID: sessionID, cwd: cwd, home: muse)) {
+                    return said
+                }
+                return kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
                     : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
             }.value
             guard let text else {
@@ -185,6 +196,11 @@ extension ShepherdViewModel {
     /// Open in Finder: the folder the agent works in.
     func openAgentInFinder(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
+        guard Self.folderExists(source.cwd) else { return failMissingFolder("Couldn’t open the folder", source.cwd) }
         NSWorkspace.shared.open(URL(fileURLWithPath: source.cwd, isDirectory: true))
+    }
+
+    private func failMissingFolder(_ title: String, _ folder: String) {
+        actionError = ActionError(title: title, message: "This thread's folder is missing: \(folder)")
     }
 }

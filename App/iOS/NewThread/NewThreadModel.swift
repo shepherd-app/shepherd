@@ -30,7 +30,8 @@ final class NewThreadModel {
     var workspacePath: [Panel] = []
     /// The part of Where it runs to show first: `.worktree` when the worktree line opened it.
     var workspaceAnchor: Panel?
-    var prompt = ""
+    /// Saved as it is typed, so it outlives the app; a form opened later starts with it until a thread takes it.
+    var prompt = "" { didSet { keptPrompt.save(prompt, replacing: oldValue) } }
     private(set) var hostID: UUID?
     private(set) var spaceID: SpaceID?
     private(set) var defaults = NewThreadDefaults()
@@ -43,6 +44,10 @@ final class NewThreadModel {
     private(set) var harnessPicker: HarnessModelPicker?
     /// The model the host starts a thread with when none is chosen (its `creationOptions`).
     private(set) var hostDefaultModel: String?
+    /// The chosen repo's Startup model, as the same answer says it.
+    @ObservationIgnored private var spaceModel: String?
+    /// Another repo was chosen and its Startup model hasn't answered.
+    @ObservationIgnored private var spaceModelUnread = false
     private(set) var repoQuery = ""
     /// The repo list's rows matching `repoQuery`.
     private(set) var repoMatches: [NewThreadRepoRow] = []
@@ -71,6 +76,7 @@ final class NewThreadModel {
     @ObservationIgnored private let context: AgentRef?
     @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID
     @ObservationIgnored private var began = false
+    @ObservationIgnored private var keptPrompt = NewThreadPromptDraft(defaults: .standard)
     /// Each host's connection, so defaults that failed load again only on a new one.
     @ObservationIgnored private var sessions: [UUID: UUID] = [:]
     @ObservationIgnored private var defaultsSession: UUID?
@@ -129,6 +135,7 @@ final class NewThreadModel {
         guard !began else { return }
         began = true
         Self.active = self
+        if prompt.isEmpty { prompt = keptPrompt.restored }
         track()
         chooseInitialTarget()
     }
@@ -166,6 +173,7 @@ final class NewThreadModel {
         if space == nil, !noSpace, pendingSpace == nil || pendingSpace != spaceID, let first = Self.fallbackSpace(host) {
             spaceID = first
             rebuildRows()
+            if defaults.ready { loadSpaceModel() }
         }
         // A host that comes back (or a repo that arrives) gets its defaults once per connection.
         if host.phase.isConnected, !defaults.ready, !defaults.loading, space != nil || noSpace, sessions[host.id] != defaultsSession {
@@ -245,9 +253,10 @@ final class NewThreadModel {
             rebuildRows()
             loadDefaults()
         } else {
+            let changed = spaceID != id.space
             spaceID = id.space
             rebuildRows()
-            if !defaults.ready && !defaults.loading { loadDefaults() }
+            if changed || (!defaults.ready && !defaults.loading) { spaceChanged() }
         }
         refreshBase()
     }
@@ -380,6 +389,8 @@ final class NewThreadModel {
         modelOptions = []
         models = nil
         hostDefaultModel = nil
+        spaceModel = nil
+        spaceModelUnread = false
         guard let client = hosts.host(hostID)?.connectedClient, let spaceID else {
             defaults.fail(requestID: requestID)
             return
@@ -388,8 +399,10 @@ final class NewThreadModel {
             do {
                 let options = try await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil)
                 guard defaults.requestID == requestID, self.hostID == hostID else { return }
-                defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking, serviceTier: options.serviceTier)
+                defaults.apply(requestID: requestID, model: options.spaceModel ?? options.model, thinking: options.thinking,
+                               serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
+                if self.spaceID == spaceID { spaceModel = options.spaceModel } else { loadSpaceModel() }
                 await loadCatalog(client, hostID: hostID, requestID: requestID)
             } catch {
                 guard defaults.requestID == requestID else { return }
@@ -399,6 +412,35 @@ final class NewThreadModel {
         }
     }
 
+    /// Another repo on the same host: while defaults are still to come they start over, keeping edits; loaded ones stay,
+    /// and only the repo's Startup model is read again, so the form never empties.
+    private func spaceChanged() {
+        if defaults.ready { loadSpaceModel() } else { loadDefaults() }
+    }
+
+    private func loadSpaceModel() {
+        guard let hostID, let spaceID else { return }
+        let requestID = defaults.requestID
+        // The last repo's Startup model doesn't go with this one.
+        spaceModel = nil
+        spaceModelUnread = true
+        applyStartingModel(hostID: hostID)
+        guard let client = hosts.host(hostID)?.connectedClient else { return }
+        Task {
+            guard let options = try? await client.creationOptions(spaceID: spaceID, cwd: nil, fetchFirst: nil),
+                  defaults.requestID == requestID, self.spaceID == spaceID else { return }
+            spaceModel = options.spaceModel
+            spaceModelUnread = false
+            applyStartingModel(hostID: hostID)
+        }
+    }
+
+    private func applyStartingModel(hostID: UUID) {
+        guard !defaults.modelEdited else { return }
+        defaults.model = LastNewThreadModel.starting(spaceModel: spaceModel, hostModel: hostDefaultModel, listing: models, host: hostID,
+                                                     spaceModelUnread: spaceModelUnread)
+    }
+
     /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
     private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID) async {
         let catalog = hosts.host(hostID)?.modelCatalogID
@@ -406,7 +448,7 @@ final class NewThreadModel {
               self.hostID == hostID, let host = hosts.host(hostID), host.connectedClient === client, host.modelCatalogID == catalog else { return }
         modelOptions = listing.models
         models = listing
-        if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
+        applyStartingModel(hostID: hostID)
     }
 
     /// Resolves the worktree's base for the current target when it is not resolved for it yet.
@@ -459,6 +501,7 @@ final class NewThreadModel {
         if let modelBlocker { errorText = modelBlocker; return nil }
         starting = true
         errorText = nil
+        keptPrompt.send(prompt)
         if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
@@ -470,6 +513,8 @@ final class NewThreadModel {
             guard opened == nil else { return }
             let ref = AgentRef(host: hostID, agent: agentID)
             opened = ref
+            // Sent: the next form starts empty.
+            keptPrompt.opened()
             // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
             if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
                 threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
@@ -494,6 +539,7 @@ final class NewThreadModel {
             } catch {
                 errorText = Self.message(error)
                 starting = false
+                keptPrompt.failed(prompt)
                 // It opened, then failed to start (its checkout couldn't be made) and went: the form comes back with the draft,
                 // unless the person went elsewhere.
                 if let opened, navigator.selectedThread == opened || navigator.selectedThread == nil, navigator.presented == nil {
@@ -521,7 +567,7 @@ final class NewThreadModel {
             if host?.spaces.contains(where: { $0.id == id }) != true { pendingSpace = id }
             spaceID = id
             rebuildRows()
-            if !defaults.ready && !defaults.loading { loadDefaults() }
+            spaceChanged()
             refreshBase()
             return true
         } catch {

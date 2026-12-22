@@ -10,8 +10,8 @@ public enum SHTouchDiffMetrics {
     /// The code and its numbers, and the line they sit on (the boards' 12 on 20).
     public static let codeSize: CGFloat = 12
     public static let lineHeight: CGFloat = 20
-    /// Extra leading that takes a wrapped line's 12pt face to the board's 20pt line.
-    public static let lineSpacing: CGFloat = 4
+    /// Extra leading that takes the 12pt face's own line to the board's 20pt line.
+    public static let lineSpacing: CGFloat = lineHeight - SHFonts.naturalLineHeight(mono: true, weight: .regular, size: codeSize)
     /// A fold's label size (the boards' 13).
     public static let foldSize: CGFloat = 13
     /// A fold row: its label on a 20pt line with 6pt above and below.
@@ -35,6 +35,8 @@ public struct SHTouchDiffLine: View, Equatable {
     let commented: Bool
     let changeBar: Bool
     let onTap: (() -> Void)?
+    /// The leading grows with the text size, as the face does.
+    @ScaledMetric(relativeTo: .body) private var leading = SHTouchDiffMetrics.lineSpacing
 
     /// `changeBar` marks an added or removed line with a 3pt bar at its leading edge (the
     /// Changes pane's gutter bar, iPadReview), which the selection's bar replaces.
@@ -69,7 +71,7 @@ public struct SHTouchDiffLine: View, Equatable {
                 .frame(width: SHTouchDiffMetrics.signWidth, alignment: .leading)
             Text(line.text)
                 .font(.shMono(SHTouchDiffMetrics.codeSize))
-                .lineSpacing(SHTouchDiffMetrics.lineSpacing)
+                .lineSpacing(leading)
                 .foregroundStyle(sh.textPrimary)
                 .lineLimit(wraps ? nil : 1)
                 .truncationMode(.tail)
@@ -77,8 +79,11 @@ public struct SHTouchDiffLine: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, SH.Space.l)
         }
+        // Half the leading above and below, so every line of a wrapped row is as tall as a single one.
+        .padding(.vertical, leading / 2)
         .frame(minHeight: SHTouchDiffMetrics.lineHeight)
-        .background(background(sh))
+        // Ends where the row does: iPhone Duo's bars run down the side, and no fill goes under them.
+        .background(background(sh), ignoresSafeAreaEdges: [])
         .overlay(alignment: .leading) {
             // The selected line, and one with a comment, take the board's ink bar.
             if selected || commented {
@@ -145,7 +150,7 @@ public struct SHTouchHunkHeader: View {
             .padding(.trailing, SH.Space.xl)
             .padding(.vertical, SH.Space.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tinted ? Color.sh.bgHover : Color.sh.bgSunken)
+            .background(tinted ? Color.sh.bgHover : Color.sh.bgSunken, ignoresSafeAreaEdges: [])
             .accessibilityLabel("Hunk \(header)")
     }
 }

@@ -79,6 +79,7 @@ struct NativeStartPresentationTests {
         let banner = NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: "horizon")
         #expect(banner?.title == "pi has no model muse/muse-ember-1.1.")
         #expect(banner?.message.hasPrefix("horizon has no muse models") == true)
+        #expect(banner?.message.contains("Sign in to it on horizon (Settings ▸ Pi), then Retry. ") == true)
         // No model at all is still a sign-in.
         let none = NativeStartProblem(kind: .notSignedIn, lines: ["No models available."])
         #expect(none.missingModel == nil && none.title == "pi can't reach a model.")
@@ -156,10 +157,10 @@ struct NativeStartPresentationTests {
         #expect(shown.message.hasPrefix("Retry on orbit"))
     }
 
-    @Test func notSignedInOffersNoRetryWhereTheMacShowsItsSignInCardInstead() throws {
+    @Test func notSignedInOffersRetryOnAPhoneWhichCanSignTheHostIn() throws {
         let shown = try #require(banner(NativeStartProblem(kind: .notSignedIn)))
-        #expect(shown.actions.isEmpty)
-        #expect(shown.message == "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then Retry on orbit.")
+        #expect(shown.actions == [.retry])
+        #expect(shown.message == "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then Retry.")
     }
 
     @Test func aMissingFolderHasOnlyGuidance() throws {

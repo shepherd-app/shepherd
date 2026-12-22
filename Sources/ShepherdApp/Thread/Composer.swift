@@ -1533,7 +1533,7 @@ struct Composer: View, Equatable {
     }
 
     /// Dropped or pasted images become attachments through the same resize rules as terminal
-    /// drops (longest edge 2000px, JPEG stays JPEG, everything else PNG).
+    /// drops (longest edge 2000px, JPEG stays JPEG, HEIC becomes JPEG, everything else PNG).
     private func attach(_ providers: [NSItemProvider]) {
         input.attach(providers, store: store, localFiles: allowsLocalFiles, imagesSupported: projectSend?.carriesImages)
     }

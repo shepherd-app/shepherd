@@ -153,6 +153,23 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         return worked ? NativeWorkFold(hidden: hidden) : nil
     }
 
+    /// Whether a closed fold keeps what `message` says or did out of sight, so a jump to it (Find, the context details' Largest)
+    /// opens the fold first. Prose and note items carry no entry id, so they are matched by their words.
+    public func foldHides(_ message: NativeThreadMessage, live: Bool) -> Bool {
+        guard let fold = workFold(live: live) else { return false }
+        let texts = Set(message.blocks.filter { $0.kind == .text }.map(\.text))
+        return items.contains { item in
+            guard fold.hidden.contains(item.id) else { return false }
+            switch item {
+            case .activity(_, let bursts):
+                // A board's line stays in sight.
+                return bursts.contains { burst in !burst.showsBoard && burst.calls.contains { $0.entryID == message.entryID } }
+            case .prose(_, let text, _), .note(_, let text): return texts.contains(text)
+            default: return false
+            }
+        }
+    }
+
     private static func recordAfterReply(_ item: Item) -> Bool {
         switch item {
         case .subagents, .question: true

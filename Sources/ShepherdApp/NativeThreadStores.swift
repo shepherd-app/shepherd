@@ -141,8 +141,10 @@ final class NativeThreadStores<Key: Hashable> {
     var hostReportsStalls: ((Key) -> Bool)?
     /// Sets what the owner's state says about a store when it is made (a coordinator held off on purpose starts held off).
     var configure: ((Key, NativeThreadStore) -> Void)?
-    /// Unsent drafts kept across launches, for keys with a string raw value (an `AgentID`); nil keeps none.
+    /// Unsent drafts kept across launches, for keys `draftID` names; nil keeps none.
     var drafts: ComposerDrafts?
+    /// The name a key's drafts are saved under, or nil to keep none. By default its string raw value (an `AgentID`).
+    var draftID: (Key) -> String? = { ($0 as? any RawRepresentable)?.rawValue as? String }
 
     func store(for key: Key) -> NativeThreadStore {
         if let store = stores[key] { return store }
@@ -151,7 +153,7 @@ final class NativeThreadStores<Key: Hashable> {
         if let hostReportsStalls { store.hostReportsStalls = { hostReportsStalls(key) } }
         configure?(key, store)
         install(store, for: key)
-        if let drafts, let id = Self.draftID(key) {
+        if let drafts, let id = draftID(key) {
             if store.draft.isEmpty, let saved = drafts.restore(id) { store.draft = saved }
             // Sends captured before the last quit or crash: back as of unknown outcome, never sent again.
             store.adoptRecovered(drafts.recovered(id))
@@ -160,8 +162,6 @@ final class NativeThreadStores<Key: Hashable> {
         }
         return store
     }
-
-    private static func draftID(_ key: Key) -> String? { (key as? any RawRepresentable)?.rawValue as? String }
 
     /// Each change of the store's draft is noted (debounced in `drafts`), for as long as the store is this key's.
     private func watchDraft(_ store: NativeThreadStore, key: Key, id: String, drafts: ComposerDrafts) {

@@ -125,6 +125,7 @@ struct PiAuthRowsTests {
         ("Turn failed: OAuth refresh failed for anthropic: invalid_grant", "anthropic"),
         ("OAuth refresh returned a token that expires too soon for openai-codex", "openai-codex"),
         ("429 rate limited", nil),
+        ("OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed", nil),
     ] as [(String, String?)])
     func aFailedRefreshNamesItsProvider(message: String, provider: String?) {
         #expect(PiAuthText.expiredProvider(in: message) == provider)

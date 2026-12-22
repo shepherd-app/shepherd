@@ -21,11 +21,14 @@ struct ForgeDestination: View {
 enum ForgeHooks {
     /// Opens one item: pushed on iPhone; on iPad the list opens with it chosen.
     static func open(_ key: ForgeItemKey, store: ForgeStore, navigator: MobileNavigator) {
+        let page = MobileRoute.forge(key.ref.kind == .pullRequest ? .pullRequest(host: key.host, ref: key.ref) : .issue(host: key.host, ref: key.ref))
         switch navigator.layout {
         case .phone:
-            navigator.open(.forge(key.ref.kind == .pullRequest ? .pullRequest(host: key.host, ref: key.ref) : .issue(host: key.host, ref: key.ref)))
+            navigator.open(page)
         case .pad:
             store.choose(key)
+            // Already in front (pushed by a narrow list, or carried as the Duo opened): a second list would cover it and its sheet.
+            if !navigator.padFolded, navigator.padPath.last == page { return }
             store.reveal = key
             if navigator.padPath.last != .forge(.list) { navigator.open(.forge(.list)) }
         }

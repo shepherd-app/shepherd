@@ -236,6 +236,14 @@ extension ModelListing {
         enabledHarnesses?.map { HarnessModelPicker.Harness(AgentEngine(rawValue: $0)) }
     }
 
+    /// Whether a harness that is on came with no models: signed out, or the host's ask of it failed. A client asks
+    /// again rather than keep such a listing.
+    public var isMissingAHarness: Bool {
+        guard let enabledHarnesses else { return false }
+        let listed = Set((newThreadModels ?? []).map { AgentEngine.parse($0).engine })
+        return enabledHarnesses.contains { !listed.contains(AgentEngine(rawValue: $0)) }
+    }
+
     /// The unrestricted pi catalog is still available to pi-specific callers. A thread picker
     /// must not add its models back when the host turned pi off.
     public var everyHarness: ModelListing { forNewThreads }

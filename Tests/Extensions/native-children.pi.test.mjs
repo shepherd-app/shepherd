@@ -12,7 +12,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // pi's package, named: never a `pi` looked up on PATH.
 const pkg = process.env.PI_PACKAGE_DIR;
@@ -69,13 +69,29 @@ test("LF framing preserves fragmented UTF-8 and Unicode separators; malformed/ov
 });
 
 test("queued helpers stop at time, turn and token bounds without limiting ordinary children", () => {
-  const run = { queueRequestID: "q", state: "running", startedAt: 0, turns: 255, tokens: 999_999 };
+  // `tokens` is the whole run's, cached reads included; only this launch's new ones count.
+  const run = { queueRequestID: "q", state: "running", startedAt: 0, turns: 355, launchCounts: { turns: 100 }, tokens: 9_000_000, launchTokens: 999_999 };
   assert.equal(mod.queuedChildLimit(run, 1_799_999), undefined);
   assert.match(mod.queuedChildLimit(run, 1_800_000), /30-minute/);
-  assert.match(mod.queuedChildLimit({ ...run, turns: 256 }, 0), /256-turn/);
-  assert.match(mod.queuedChildLimit({ ...run, tokens: 1_000_000 }, 0), /token/);
+  assert.match(mod.queuedChildLimit({ ...run, turns: 356 }, 0), /256-turn/);
+  assert.match(mod.queuedChildLimit({ ...run, launchTokens: 1_000_000 }, 0), /token/);
   assert.equal(mod.queuedChildLimit({ ...run, queueRequestID: undefined }, 1_800_000), undefined);
   assert.equal(mod.queuedChildLimit({ ...run, state: "complete" }, 1_800_000), undefined);
+});
+
+test("time asleep is not a helper's silence", () => {
+  const run = { state: "running", proc: {}, startedAt: 0, lastOutputAt: 1000 };
+  mod.excuseSleep([run], 2000, 3000);
+  assert.equal(run.lastOutputAt, 1000, "an ordinary tick changes nothing");
+  mod.excuseSleep([run], 2000, 2000 + 2 * mod.CHILD_STALL_MS);
+  assert.equal(mod.stalledChild(run, 2000 + 2 * mod.CHILD_STALL_MS), undefined);
+  assert.match(mod.stalledChild(run, 2000 + 3 * mod.CHILD_STALL_MS), /No response/);
+});
+
+test("only a pi helper takes Pause", () => {
+  assert.equal(mod.pauseRefusal({ engine: "pi" }), undefined);
+  assert.equal(mod.pauseRefusal({}), undefined);
+  for (const engine of ["kestrel", "muse"]) assert.match(mod.pauseRefusal({ engine }), /can’t pause/);
 });
 
 test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {
@@ -731,7 +747,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
         ticks.tick();
       } finally { Date.now = realNow; }
       const stoppedAtLimit = await h.settled(boundedRun.id);
-      assert.equal(stoppedAtLimit.state, "stopped");
+      assert.equal(stoppedAtLimit.state, "failed", "the host stopped it, so its row says why");
       assert.match(stoppedAtLimit.error, /30-minute limit/);
 
       assert.equal((await childCommand({ runID: pair[0].id, action: "message", text: "card reply", mode: "steer" })).error, undefined);
@@ -780,6 +796,19 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       fs.writeFileSync(path.join(askDir, "control", "steer-requests", "lease.json"), JSON.stringify({ message: "lease must reject" }));
       await until(() => askStatus().controlRequestID === "lease" && askStatus().controlNotice === "control failed: Child session already has a live writer");
       fs.rmSync(leaseDir,{recursive:true});
+      // A crash leaves the lease behind, naming a dead process or, cut off early, nothing: the next resume takes it over.
+      const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+      for (const [request, leave] of [
+        ["after-crash", () => fs.writeFileSync(path.join(leaseDir, "owner.json"), JSON.stringify({ pid: dead, token: "fixture" }))],
+        ["cut-off", () => fs.utimesSync(leaseDir, new Date(0), new Date(0))],
+      ]) {
+        fs.mkdirSync(leaseDir); leave();
+        fs.writeFileSync(path.join(askDir, "control", "steer-requests", `${request}.json`), JSON.stringify({ message: request }));
+        await until(() => askStatus().controlRequestID === request && askStatus().controlNotice === "reply accepted or queued");
+        await h.settled(ask.id);
+        assert(fs.readFileSync(asked.sessionFile, "utf8").includes(request));
+        assert(!fs.existsSync(leaseDir), "the new attempt released its own lease");
+      }
     });
     await stage("files touched by edit and write aggregate per path", async () => {
       // Files touched by edit/write aggregate per path (write counts no lines, the edit adds two).
@@ -1461,7 +1490,8 @@ test("the parent's Bash asks its control socket to sweep only stopped, aborted o
     await assert.rejects(timedOut.done);
     const stopController = new AbortController();
     const stopped = run("stopped", { timeout: 5 }, stopController.signal);
-    const stoppedResult = assert.rejects(stopped.done, /supervisor exited without reporting a status/);
+    // A stop reads as pi's own does, with what the command printed kept above it.
+    const stoppedResult = assert.rejects(stopped.done, /Command aborted/);
     const [, stoppedScope] = await stopped.scope();
     // The host sends this before clear_queue and abort. Bash can settle before the abort arrives.
     sockets.values().next().value.write('{"type":"stopManagedBash"}\n');

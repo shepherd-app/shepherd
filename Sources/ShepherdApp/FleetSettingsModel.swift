@@ -145,6 +145,9 @@ final class FleetSettingsModel {
     /// The code this Mac shows while its Join screen is open.
     var join: Join?
     var joinEnd: JoinEnd?
+    /// Why the Join screen has no code. Its own: `refresh` clears `problem`, and the refusal of a code is followed by a
+    /// push that reads the fleet again.
+    var joinProblem: String?
     /// Add a Mac: the Macs Bonjour found that this Mac doesn't have and isn't.
     var found: [FoundMac] = []
     var pairing: Pairing = .idle
@@ -169,6 +172,8 @@ final class FleetSettingsModel {
     /// The code this Mac shows while its Add a device screen is open.
     var deviceCode: Join?
     var deviceCodeEnd: DeviceCodeEnd?
+    /// Why the Add a device code couldn't be opened, said in its sheet.
+    var deviceCodeProblem: String?
     /// The last thing that failed on the Devices, said under them.
     var deviceProblem: String?
 
@@ -188,9 +193,13 @@ final class FleetSettingsModel {
     @ObservationIgnored private var stopBrowsing: (() -> Void)?
     @ObservationIgnored private var everyFound: [FoundMac] = []
     @ObservationIgnored private var joinBaseline: Set<UUID> = []
-    @ObservationIgnored private var deviceBaseline: Set<UUID> = []
+    /// When each device listed as the code opened had paired: a later time, or a device not listed, is one that used it.
+    @ObservationIgnored private var deviceBaseline: [UUID: Double] = [:]
 
     init() {}
+
+    /// Add a device is offered whether or not this Mac is listening yet: asking for a code opens the listener.
+    var offersDeviceCode: Bool { devicesReady }
 
     // MARK: Reading
 
@@ -226,21 +235,26 @@ final class FleetSettingsModel {
         }
         if deviceCode != nil, result.snapshot.devices?.code == nil {
             // The window is closed: a device paired (it is in the list now) or it ran out.
-            let added = deviceRows.first { !deviceBaseline.contains($0.id) }
+            let added = result.snapshot.devices?.devices.first { device in deviceBaseline[device.id].map { device.pairedAt > $0 } ?? true }
             deviceCode = nil
-            deviceCodeEnd = added.map { .added($0.title) } ?? .closed
+            deviceCodeEnd = added.map { .added($0.name) } ?? .closed
         }
         filterFound()
     }
 
     // MARK: Joining: this Mac shows the code
 
-    /// Opens a code window on the host and shows its code.
+    /// Opens a code window on the host and shows its code. With no host to ask, a code or an ending already shown stays.
     func startJoin() async {
+        joinProblem = nil
         do {
-            guard let client = try host() else { return }
+            guard let client = try host() else {
+                if join == nil, joinEnd == nil { joinProblem = Self.words(RemoteHostClientError.disconnected) }
+                return
+            }
             joinEnd = nil
             join = nil
+            joinProblem = nil
             let result = try await client.fleetAction(.startJoin)
             joinBaseline = Set(result.snapshot.peers.map(\.hostID))
             apply(result)
@@ -248,32 +262,43 @@ final class FleetSettingsModel {
                 join = Join(code: opened.code, expiresAt: Date(timeIntervalSince1970: opened.expiresAt / 1000))
             }
         } catch {
-            problem = Self.words(error)
+            joinEnd = nil
+            join = nil
+            joinProblem = Self.words(error)
         }
     }
 
     /// The Join screen closed: so does the window, and its code stops working.
     func stopJoin() async {
+        joinProblem = nil
         guard let client = try? host() else { return }
         if let result = try? await client.fleetAction(.stopJoin) { apply(result) }
     }
 
     // MARK: Devices: this Mac shows a code a phone or iPad enters
 
-    /// Opens the code window of Add a device on the host and shows its code.
+    /// Opens the code window of Add a device on the host and shows its code. With no host to ask, a code or an ending already shown stays.
     func startDeviceCode() async {
+        deviceCodeProblem = nil
         do {
-            guard let client = try host() else { return }
+            guard let client = try host() else {
+                if deviceCode == nil, deviceCodeEnd == nil { deviceCodeProblem = Self.words(RemoteHostClientError.disconnected) }
+                return
+            }
             deviceCodeEnd = nil
             deviceCode = nil
+            deviceProblem = nil
             let result = try await client.fleetAction(.startDeviceCode)
-            deviceBaseline = Set(FleetDeviceRow.rows(of: result.snapshot).map(\.id))
+            deviceBaseline = Dictionary((result.snapshot.devices?.devices ?? []).map { ($0.id, $0.pairedAt) }, uniquingKeysWith: max)
             apply(result)
             if let opened = result.deviceCode {
                 deviceCode = Join(code: opened.code, expiresAt: Date(timeIntervalSince1970: opened.expiresAt / 1000))
             }
         } catch {
+            deviceCodeEnd = nil
+            deviceCode = nil
             deviceProblem = Self.words(error)
+            deviceCodeProblem = Self.words(error)
         }
     }
 

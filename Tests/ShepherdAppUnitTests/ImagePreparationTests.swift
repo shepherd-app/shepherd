@@ -29,6 +29,57 @@ struct ImagePreparationTests {
         #expect(attachments.items.allSatisfy { $0.thumbnail != nil && $0.pixels == CGSize(width: 1800, height: 1800) })
     }
 
+    @Test func aPictureStoppedOrFailedIsAskedForAgainInTheNextRun() async throws {
+        let data = try ImageViewerStateTests.flat(100)
+        let images = NativeThreadImages()
+        var offline = false, holds = true
+        // The first request is held until the thread stops it.
+        let (held, hold) = AsyncStream<Void>.makeStream()
+        defer { hold.finish() }
+        images.configure(sessionID: "s", fetch: { request in
+            if holds {
+                holds = false
+                for await _ in held {}
+            }
+            guard !offline, case .image(_, let id, let offset) = request else { throw CancellationError() }
+            let end = min(data.count, offset + NativeImage.chunkBytes)
+            return .imageChunk(value: NativeImageChunk(imageID: id, mimeType: "image/png", totalBytes: data.count, offset: offset,
+                                                       data: data[offset..<end]))
+        })
+        let ref = NativeImageRef(id: "a", mimeType: "image/png", width: 100, height: 100, byteCount: data.count)
+        func change(_ load: ThreadImageLoad, _ action: () -> Void) async {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                withObservationTracking { _ = load.state } onChange: { done.resume() }
+                action()
+            }
+        }
+
+        // Stopped by the thread while on its way: still loading, and there in the next run.
+        let stopped = ThreadImageLoad(ref)
+        stopped.load(from: images, run: 1)
+        for _ in 0..<1000 where holds { await Task.yield() }
+        try #require(!holds)
+        images.cancelAll()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(stopped.state == .loading)
+        await change(stopped) { stopped.load(from: images, run: 2) }
+        guard case .picture = stopped.state else { Issue.record("not a picture: \(stopped.state)"); return }
+
+        // A failed fetch keeps its Retry within a run and is tried once more in the next.
+        images.releaseHeld()
+        offline = true
+        let failed = ThreadImageLoad(ref)
+        await change(failed) { failed.load(from: images, run: 2) }
+        #expect(failed.state == .failed(NativeThreadImages.connectionMessage))
+        failed.load(from: images, run: 2)
+        #expect(failed.state == .failed(NativeThreadImages.connectionMessage))
+        offline = false
+        failed.load(from: images, run: 3)
+        #expect(failed.state == .loading)
+        await change(failed) {}
+        guard case .picture = failed.state else { Issue.record("not a picture: \(failed.state)"); return }
+    }
+
     @Test func aTranscriptThumbnailIsDecodedOffMainAtTheThumbnailSize() async throws {
         let data = try ImageViewerStateTests.flat(3000)
         let images = NativeThreadImages()

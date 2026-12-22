@@ -38,6 +38,9 @@ protocol FleetUnitSource: AnyObject {
     /// out). A source of many or large files answers from a cache of what it already hashed, so
     /// nothing is read again that did not change.
     func fingerprints() throws -> [String: String]
+    /// Whether the last `fingerprints()` left `unit` out although it may be here (too big to sync, or unreadable): its
+    /// absence says nothing, so it is neither published as deleted nor written over.
+    func withholds(_ unit: String) -> Bool
     /// One unit's content now, asked only for a unit whose hash changed. Throw to discard the source's pass.
     func value(of unit: String) throws -> Data?
     /// Called before each scan: a source that mirrors a folder outside the store makes its copy current.
@@ -54,12 +57,24 @@ protocol FleetUnitSource: AnyObject {
     var isCredential: Bool { get }
 }
 
+/// The units a source can't vouch for in its last pass (`FleetUnitSource.withholds`).
+struct FleetWithheld {
+    var units: Set<String> = []
+    /// Every unit whose name starts with one of these.
+    var prefixes: [String] = []
+
+    func contains(_ unit: String) -> Bool { units.contains(unit) || prefixes.contains { unit.hasPrefix($0) } }
+}
+
 /// A source can't take a value (one this build doesn't understand): it keeps what it has and the
 /// materializer doesn't try again.
 struct FleetUnitRefused: Error, CustomStringConvertible {
     var description: String
     /// Expected and steady (a synced space with no folder here yet): not worth a log line at every pass.
     var quiet = false
+    /// The hash of what the unit holds here now, where the source knows it isn't what it held before the write: it is
+    /// recorded, so the difference from the fleet is never published as an edit made here.
+    var held: String?
 }
 
 /// A unit can't be written until another is (a skill's state needs the skill's files): the
@@ -76,6 +91,7 @@ extension FleetUnitSource {
     func owns(_ unit: String) -> Bool { units.contains(unit) }
     var watchedTrees: [URL] { [] }
     func fingerprints() throws -> [String: String] { try read().mapValues { FleetSyncProtocol.hash($0) } }
+    func withholds(_ unit: String) -> Bool { false }
     func value(of unit: String) throws -> Data? { try read()[unit] }
     func prepare() {}
     func attach(fleetValue: @escaping (String) -> Data?) {}
@@ -184,7 +200,7 @@ final class FleetMaterializer {
             var sourceChanged = false
             // Buffer values so damage found mid-scan leaves nothing written.
             var toEmit: [(unit: String, value: Data?, seed: Bool)] = []
-            for unit in units(of: source, holding: present) {
+            for unit in units(of: source, holding: present) where !source.withholds(unit) {
                 let hash = present[unit] ?? "-"
                 if let waiting = pending[unit] {
                     if waiting.hash == hash {
@@ -261,6 +277,8 @@ final class FleetMaterializer {
             /// Whether this pass has written something, after which what it read of the source is stale.
             var wroteInPass = false
             func apply(_ unit: String, retrying: Bool) {
+                // What was last seen there is kept, so real edits and deletions are found once it can be read again.
+                if source.withholds(unit) { return }
                 guard let winner = store.winner(of: unit), winner.mac != store.mac || observed[unit] != nil else { return }
                 let wanted = Self.hash(of: winner.change)
                 let current = present[unit] ?? "-"
@@ -312,7 +330,9 @@ final class FleetMaterializer {
                 } catch SkillsStore.StoreError.damagedRecords {
                     damaged = true
                 } catch {
-                    observed[unit] = current
+                    let held = (error as? FleetUnitRefused)?.held
+                    observed[unit] = held ?? current
+                    if held != nil { changed = true }
                     pending[unit] = nil
                     if error is FleetUnitWaiting, !retrying {
                         waiting.append(unit)

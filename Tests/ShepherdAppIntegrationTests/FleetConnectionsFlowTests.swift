@@ -41,6 +41,47 @@ struct FleetConnectionsFlowTests {
         try await eventuallyAsync("the connection to go") { await a.model.refresh(); return store.pairedConnections.isEmpty }
     }
 
+    /// The address the host reports for a Mac may be one the app can't use (the link runs over the other Mac's connection): the app
+    /// tries the others, stays connected when only the address changes, and notices a Mac that stops answering.
+    @Test func theAppReachesAMacByAnyOfItsRoutesStaysConnectedAndNoticesSilence() async throws {
+        let a = try await FleetApp("MacBook Pro"), b = try await FleetApp("Mac mini")
+        defer { a.stop(); b.stop() }
+        let store = RemoteHostStore(defaults: ScratchDefaults(), keepAliveInterval: .milliseconds(100), keepAliveTimeout: 3)
+        defer { for connection in store.allConnections { store.removeHost(id: connection.id) } }
+        let connections = FleetConnections(hosts: store, fleet: a.model)
+        await b.model.startJoin()
+        #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
+        try await eventuallyAsync("both to list each other") {
+            await a.model.refresh()
+            return a.model.snapshot.peers.first?.host != nil
+        }
+        let miniPort = try #require(b.port)
+        var snapshot = a.model.snapshot
+        snapshot.peers[0].port = 1
+        snapshot.members = [FleetViewMember(hostID: snapshot.peers[0].hostID, name: "Mac mini", port: miniPort,
+                                            routes: [FleetReportedRoute(host: "127.0.0.1", kind: .lan)])]
+        let dead = snapshot
+        try await eventuallyAsync("the app to connect by the second route") {
+            await connections.sync(dead)
+            return store.pairedConnections.first?.phase == .connected
+        }
+        let connection = try #require(store.pairedConnections.first)
+        #expect(connection.config.port == 1 && connection.config.routes.map(\.port) == [miniPort])
+
+        let transport = connection.transportID
+        snapshot.peers[0].port = 2
+        snapshot.peers[0].name = "Studio"
+        await connections.sync(snapshot)
+        #expect(connection.phase == .connected && connection.transportID == transport, "nothing is dropped")
+        #expect(connection.config.port == 2 && connection.config.name == "Studio")
+
+        // The Mac stops answering and keeps its socket.
+        let silence = DispatchSemaphore(value: 0)
+        b.server.queue.async { silence.wait() }
+        defer { silence.signal() }
+        try await eventuallyAsync("the silent connection to be dropped") { connection.phase != .connected }
+    }
+
     /// The app's device is revoked while it holds a connection: the Mac refuses its token, and the app gets a new one and connects again
     /// rather than staying failed with the Mac's threads missing from the sidebar.
     @Test func aConnectionWhoseTokenIsRefusedGetsANewTokenAndConnectsAgain() async throws {

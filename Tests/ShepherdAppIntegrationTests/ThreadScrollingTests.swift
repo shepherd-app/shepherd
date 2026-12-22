@@ -775,6 +775,22 @@ struct ThreadScrollingTests {
         #expect(abs(after - before) < 2, "prepending moved the visible turn from \(before) to \(after)")
     }
 
+    @Test(arguments: [false, true])
+    func onlyAThreadTooShortToScrollAsksForHistoryAsItOpens(tall: Bool) async throws {
+        let thread = ThreadHarness(messages: tall ? 24 : 2, paragraphs: tall ? 4 : 1, olderCursor: "m0")
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        if !tall {
+            try await eventuallyOnMain("the short thread to ask for older messages") {
+                thread.window.layout()
+                return thread.olderReply != nil
+            }
+        }
+        try await thread.settle()
+
+        #expect(thread.olderRequests == (tall ? 0 : 1))
+    }
+
     @Test func scrollingTheTopWithNoPageLoadingMovesNoHistoryAnchor() async throws {
         let thread = ThreadHarness(messages: 24, paragraphs: 4)
         defer { thread.close() }
