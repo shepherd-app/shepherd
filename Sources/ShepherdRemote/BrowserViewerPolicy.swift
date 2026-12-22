@@ -20,11 +20,6 @@ public enum BrowserViewerVerdict: Equatable, Sendable {
     /// The thread's host, by its loopback: the viewer forwards `port` to it.
     case host(port: Int)
     case refused(BrowserViewerRefusal)
-
-    public var isAllowed: Bool {
-        if case .refused = self { return false }
-        return true
-    }
 }
 
 public enum BrowserViewerRefusal: Equatable, Sendable {
