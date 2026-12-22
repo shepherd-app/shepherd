@@ -337,4 +337,16 @@ struct ContextEstimateTests {
         // Without Claude's report the estimate stands as it was.
         #expect(RPCThreadState.measured(estimate, by: nil) == estimate)
     }
+
+    /// A turn's result names every model it called; the context is the thread's model's, not the
+    /// small model Claude Code uses for side tasks.
+    @Test func claudeContextWindowIsTheThreadModels() {
+        let usage: [String: [String: Any]] = ["claude-opus-5-6": ["contextWindow": 1_000_000],
+                                              "claude-haiku-5-5": ["contextWindow": 200_000]]
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-opus-5-6") == 1_000_000)
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-opus-5-6[1m]") == 1_000_000)
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-sonnet-5-6") == nil)
+        #expect(ClaudeAdapter.contextWindow(["claude-sonnet-5-6-20261101": ["contextWindow": 400_000]], model: "sonnet") == 400_000)
+        #expect(ClaudeAdapter.contextWindow([:], model: "claude-opus-5-6") == nil)
+    }
 }

@@ -388,8 +388,8 @@ final class ClaudeAdapter: @unchecked Sendable {
             // request instead, including cached input, not that cumulative bill.
             stats["contextUsage"] = nil
             stats["contextModel"] = model
-            if let usage = event["modelUsage"] as? [String: Frame], usage.count == 1,
-               let window = usage.values.first?["contextWindow"] as? Int, window > 0, let contextTokens {
+            // The thread's own model: Claude Code also calls a small model for side tasks in the same turn.
+            if let window = Self.contextWindow(event["modelUsage"] as? [String: Frame], model: model), let contextTokens {
                 stats["contextUsage"] = ["tokens": contextTokens, "contextWindow": window,
                                          "percent": 100 * Double(contextTokens) / Double(window)] as Frame
             }
@@ -412,6 +412,18 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private static let contextRequest = "shepherd-context"
+
+    /// The context window of the model the thread runs, from a result's `modelUsage`. With one
+    /// entry that's the model; with several, the entry named for the thread's model, matched
+    /// without a `[1m]` suffix or a date.
+    static func contextWindow(_ usage: [String: Frame]?, model: String) -> Int? {
+        guard let usage, !usage.isEmpty else { return nil }
+        func window(_ entry: Frame?) -> Int? { (entry?["contextWindow"] as? Int).flatMap { $0 > 0 ? $0 : nil } }
+        if usage.count == 1 { return window(usage.values.first) }
+        let base = model.split(separator: "[").first.map(String.init) ?? model
+        let match = usage.first { key, _ in key == model || key == base || key.hasPrefix(base + "-") || key.hasPrefix(base + "[") }
+        return window(match?.value)
+    }
 
     /// When the Fast switch is on but Claude Code ran the turn at standard speed, say why in the
     /// thread, once per reason, instead of silently running slower.
