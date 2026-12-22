@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdSidebar
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -70,14 +71,28 @@ extension ShepherdViewModel {
         newThread.orchestrator = true
     }
 
-    /// Stop all work, and Resume: the Orchestrator and every thread it dispatched.
-    func setOrchestratorStopped(_ id: AgentID, _ stopped: Bool) {
+    /// The Orchestrator of a thread on this Mac or a paired one; nil for any other thread.
+    func orchestrator(_ row: SidebarRowID) -> OrchestratorLead? {
+        switch row {
+        case .local(let id): state.agents.first { $0.id == id }?.orchestrator
+        case .remote(let ref): remoteHosts.connections.first { $0.id == ref.hostID }?.state.agents.first { $0.id == ref.agentID }?.orchestrator
+        case .design, .remoteDesign, .dispatch: nil
+        }
+    }
+
+    /// Stop all work, and Resume: the Orchestrator and every thread it dispatched, on the Mac it runs on.
+    func setOrchestratorStopped(_ row: SidebarRowID, _ stopped: Bool) {
         Task {
             do {
-                guard let host = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
+                let host: RemoteHostClient?, id: AgentID
+                switch row {
+                case .local(let agent): (host, id) = (try remoteHosts.thisMacHost(), agent)
+                case .remote(let ref): (host, id) = (remoteHosts.connections.first { $0.id == ref.hostID }?.client, ref.agentID)
+                case .design, .remoteDesign, .dispatch: return
+                }
+                guard let host else { throw RemoteHostClientError.disconnected }
                 try await host.orchestrators(stopped ? .stop(id) : .resume(id))
-            }
-            catch { remoteActionError = "Couldn’t \(stopped ? "stop" : "resume") the work: \(error)" }
+            } catch { remoteActionError = "Couldn’t \(stopped ? "stop" : "resume") the work: \(error)" }
         }
     }
 }

@@ -440,7 +440,7 @@ private struct QueueAndThreadSections: View {
             SettingsSection("Child threads") {
                 SettingsCard {
                     SettingsSwitchRow("Threads can start threads",
-                                      note: "Up to three levels. When off, threads can start others only when you ask.",
+                                      note: "When off, threads can start others only when you ask.",
                                       isOn: settings.threadsStartThreads) { store.hostSettings.post(.threadsStartThreads($0), on: host) }
                     SettingsControlRow("Where they work", note: "Default when the parent doesn’t specify.") {
                         SettingsPicker("Where they work", selection: settings.subThreadPlace, options: SpawnPlace.allCases,

@@ -300,7 +300,7 @@ final class OrchestratorDesk {
         guard let current = lead(id), let item = current.work(of: agent) else { return false }
         let now = item.model.map(ProviderLimit.provider)
         guard let next = current.fallbackModels.first(where: { ProviderLimit.provider($0) != now }) else {
-            await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached, and no other model is approved", tellLead: true, at: now) }
+            await note(id) { lead, now in lead.needsPerson(agent, "Its provider's limit was reached. Tell the Orchestrator which other model it may use, or continue it once the limit resets", tellLead: true, at: now) }
             tell(id)
             return true
         }

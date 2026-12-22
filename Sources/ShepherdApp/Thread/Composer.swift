@@ -418,6 +418,7 @@ struct Composer: View, Equatable {
                 .padding(.horizontal, SH.Space.xs)
                 .shTransition(.list, edge: .bottom)
             }
+            OrchestratorStoppedBanner()
             if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
                 SHBanner(.failed, title: problem.title(for: harness), message: problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)) {
                     // Retry opens Locate Folder… while the folder is still gone (`retryAgentStart`).

@@ -113,7 +113,7 @@ struct NewThreadPage: View {
         let _ = slash.update(query: query, commands: menuCommands)
         VStack(spacing: 0) {
             // The boards' toolbar row: 44pt under the window's 8pt padding, its title 28pt in (the page header is 52pt and 24 in).
-            DestinationPageHeader(title: "New thread", chrome: chrome, rule: false)
+            DestinationPageHeader(title: draft.orchestrator ? "New Orchestrator" : "New thread", chrome: chrome, rule: false)
                 .frame(height: SHToolbarMetrics.height)
                 .padding(.leading, chrome.showSidebar == nil ? SHToolbarMetrics.leadingPadding - SHPageMetrics.headerLeading : 0)
             // The boards' `.hero`: the composer and the suggestions under it, centred a little above the middle.

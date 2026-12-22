@@ -624,6 +624,7 @@ struct PaneLeafView: View, Equatable {
                 .environment(\.threadHarness, model.engine ?? .pi)
                 // Dispatches: what this thread sent, or where it came from (nil outside Fleet).
                 .environment(\.fleetThread, model.fleet)
+                .environment(\.orchestratorPage, OrchestratorPage(vm: vm, row: .local(agentID)))
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
                 .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard, agentID: agentID) })
                 // The branch card's column at the thread's right; the transcript keeps its identity.
@@ -1292,6 +1293,7 @@ struct RemoteAgentThreadPane: View {
         // References to the host's own designs, where it takes them.
         .environment(\.designReferences, designReferences)
         .environment(\.fleetThread, fleet)
+        .environment(\.orchestratorPage, OrchestratorPage(vm: vm, row: .remote(ref)))
         .environment(\.threadHarness, engine ?? .pi)
         // The host's every harness, which its thread may switch to.
         .environment(\.threadModelHostID, ref.hostID)

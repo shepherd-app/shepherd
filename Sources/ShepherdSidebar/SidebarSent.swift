@@ -22,6 +22,10 @@ public struct SidebarSentInfo: Equatable {
     public var tone: FleetSentStage.Mark? = nil
     /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
     var spoken = false
+    /// The work's tone, in place of `tone`'s.
+    var workTone: SHSidebarRow.Subtitle.Tone?
+    /// Why, for help and VoiceOver: a row has no room for it.
+    var reason = ""
     var hostName: String?
     var status: String?
 }
@@ -56,8 +60,9 @@ extension SidebarDerivation {
             // An Orchestrator's work says how far it is, not only whether its thread runs.
             if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id), let words = outcome(work) {
                 info.line = words.text
-                info.tone = words.tone
+                info.workTone = words.tone
                 info.spoken = true
+                info.reason = [.needsYou, .failed].contains(work.state) ? work.detail : ""
             }
             return info
         }
@@ -79,36 +84,41 @@ extension SidebarDerivation {
         return info
     }
 
-    /// What an Orchestrator's work has come to; nil while its thread's own state says it all.
-    static func outcome(_ work: OrchestratorWork) -> (text: String, tone: FleetSentStage.Mark?)? {
-        let pull = work.pullRequest.map { " · #\($0.number)" } ?? ""
+    /// What an Orchestrator's work has come to, in the few words a row has room for; nil while its thread's own state says it all.
+    static func outcome(_ work: OrchestratorWork) -> (text: String, tone: SHSidebarRow.Subtitle.Tone)? {
+        let pull = work.pullRequest.map { " · #\($0.number)" }
         switch work.state {
-        case .inReview: return ("In review" + pull, nil)
-        case .merged: return ("Merged" + pull, .done)
-        case .needsYou: return (work.detail.isEmpty ? "Needs you" : work.detail, nil)
-        case .failed: return (work.detail.isEmpty ? "Failed" : work.detail, .failed)
-        case .stopped: return ("Stopped", nil)
-        case .done: return ("Done", .done)
+        case .inReview: return (pull.map { "In review" + $0 } ?? "No pull request", .quiet)
+        case .merged: return ("Merged" + (pull ?? ""), .quiet)
+        case .needsYou: return ("Needs you", .attention)
+        case .failed: return ("Failed", .failed)
+        case .stopped: return ("Stopped", .quiet)
+        case .done: return ("Done", .quiet)
         case .waiting, .working: return nil
         }
     }
 
     static func mark(_ row: inout SidebarListRow, _ lead: OrchestratorLead) {
         row.orchestrator = true
-        guard row.subtitle == nil, let words = summary(lead) else { return }
-        row.subtitle = .init(words)
-        row.accessibilityLabel += ", " + words
+        let parts = summary(lead)
+        guard row.subtitle == nil, let first = parts.first else { return }
+        // A narrow row fits one: what matters most. The rest is in its help and for VoiceOver.
+        row.subtitle = .init(first)
+        let all = parts.joined(separator: ", ")
+        row.accessibilityLabel += ", " + all
+        row.help += " · " + all
     }
 
-    /// The Orchestrator's own line: what is running, waiting and yours. Nil with nothing open.
-    static func summary(_ lead: OrchestratorLead) -> String? {
-        if lead.stopped { return "Stopped" }
+    /// The Orchestrator's own line, most pressing first: what is yours, running, ready and waiting. With nothing open, what was merged,
+    /// since merged threads are closed.
+    static func summary(_ lead: OrchestratorLead) -> [String] {
+        if lead.stopped { return ["Stopped"] }
         func part(_ state: OrchestratorWork.State, _ word: String) -> String? {
             let count = lead.work.count { $0.state == state }
             return count > 0 ? "\(count) \(word)" : nil
         }
-        let parts = [part(.needsYou, "needs you"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting"), part(.failed, "failed")].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+        let open = [part(.needsYou, "needs you"), part(.failed, "failed"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting")]
+        return open.compactMap { $0 } + [part(.merged, "merged")].compactMap { $0 }
     }
 
     /// The row of the thread that started one with `agent_spawn`: on the same host, else wherever it is now (either may have moved to another
@@ -206,11 +216,15 @@ public enum SidebarSent {
         func lined(_ row: SidebarListRow, nested: Bool) -> SidebarListRow {
             guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
-            row.subtitle = .init(line, tone: .init(info.tone))
+            row.subtitle = .init(line, tone: info.workTone ?? .init(info.tone))
             if row.section == .needsYou || info.spoken {
-                row.accessibilityLabel += ", " + line
-                row.help += " · " + line
+                let words = info.reason.isEmpty ? line : line + ": " + info.reason
+                row.accessibilityLabel += ", " + words
+                row.help += " · " + words
             }
+            // The work says how it stands; its last turn's own "failed" beside "Needs you" would contradict it.
+            if info.spoken, case .text = row.accessory { row.accessory = .none }
+            if info.workTone == .attention { row.leading = .dot(.attention) }
             if case .tag = row.accessory { row.accessory = .none }
             return row
         }

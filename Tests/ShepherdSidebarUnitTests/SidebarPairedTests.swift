@@ -202,6 +202,24 @@ struct SidebarPairedTests {
         #expect(result.done.isEmpty && result.recents.isEmpty, "listed once")
     }
 
+    @Test func anOrchestratorsWorkSaysWhatIsYoursAndNeverClaimsAReviewWithoutAPullRequest() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var record = OrchestratorLead()
+        let threads = (0..<3).map { _ in AgentID() }
+        for (index, thread) in threads.enumerated() {
+            try record.add(.init(title: "W", brief: "Do it", spaceID: SpaceID()), at: now)
+            let claimed = record.claim(index + 1, thread: thread, branch: "b", at: now)
+            #expect(claimed)
+        }
+        record.needsPerson(threads[0], "Which address?", tellLead: false, at: now)
+        record.turnEnded(threads[1], text: "Nothing to commit", pullRequest: nil, at: now)
+        #expect(SidebarDerivation.summary(record) == ["1 needs you", "1 working", "1 in review"])
+        #expect(SidebarDerivation.outcome(try #require(record[1]))?.text == "Needs you")
+        #expect(SidebarDerivation.outcome(try #require(record[1]))?.tone == .attention)
+        #expect(SidebarDerivation.outcome(try #require(record[2]))?.text == "No pull request")
+        #expect(SidebarDerivation.outcome(try #require(record[3])) == nil)
+    }
+
     @Test func completionsAreTheOnesFleetStateObserved() {
         let ref = FleetRef(host: studio, agent: AgentID(rawValue: "done"))
         var done = agent("done", .done, at: 9)

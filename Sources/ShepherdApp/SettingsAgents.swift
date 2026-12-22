@@ -83,7 +83,7 @@ struct AgentSettings: View {
                 }
             }
             SettingsGroup(title: "Child threads") {
-                SettingsRow(title: "Threads can start threads", subtitle: "Up to three levels") {
+                SettingsRow(title: "Threads can start threads") {
                     SettingsSwitch(label: "Threads can start threads", isOn: $settings.threadsStartThreads)
                 }
                 SettingsRow(title: "Where they work") {

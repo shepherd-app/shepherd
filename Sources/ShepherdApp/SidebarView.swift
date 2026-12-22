@@ -350,13 +350,7 @@ struct SidebarRowMenu: View {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
-                if let orchestrator = vm.state.agents.first(where: { $0.id == id })?.orchestrator {
-                    if orchestrator.stopped {
-                        Button("Resume Work") { vm.setOrchestratorStopped(id, false) }
-                    } else {
-                        Button("Stop All Work") { vm.setOrchestratorStopped(id, true) }.disabled(!orchestrator.isBusy)
-                    }
-                }
+                OrchestratorMenuItems(vm: vm, row: row.id)
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }
@@ -450,6 +444,7 @@ private struct RemoteRowMenu: View {
 
     var body: some View {
         Button("Rename…") { vm.remoteRenameTarget = ref }
+        OrchestratorMenuItems(vm: vm, row: row.id)
         PinMenuItem(vm: vm, row: row)
         ThreadGroupMenuItems(vm: vm, row: row)
         if !row.worktree, vm.remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.supportsThreadMove == true {

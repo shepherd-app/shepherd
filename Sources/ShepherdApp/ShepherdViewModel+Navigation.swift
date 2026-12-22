@@ -214,6 +214,8 @@ extension ShepherdViewModel {
     /// Shows a page in the main column. The thread it covers stays mounted and hidden, as when
     /// switching agents.
     func openDestination(_ page: MainDestination) {
+        // The page has the keyboard now, so the list's cursor must not keep the thread that was left drawn as the one shown.
+        listFocused = false
         // The Design tool's pages exist only while its experiment is on.
         if page == .designs || page == .newDesign || page == .designSystem, !designToolEnabled { return }
         // New thread opens in the project of the thread on screen, remote ones included.
