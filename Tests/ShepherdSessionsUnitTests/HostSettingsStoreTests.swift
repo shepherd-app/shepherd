@@ -12,24 +12,22 @@ struct HostSettingsStoreTests {
 
     private func file() throws -> URL { try scratch.make("hps").appendingPathComponent("host-preferences.json") }
 
-    /// Mirror lists each stored field; a field added without a default does not build (`Agents()`), and one that is not
-    /// encoded would not survive the file.
+    /// Mirror lists each stored field; one that is not encoded would not survive the file.
+    private func expectEveryFieldEncoded(_ value: some Encodable, _ label: String) throws {
+        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        #expect(Set(Mirror(reflecting: value).children.compactMap(\.label)) == Set(encoded.keys), "\(label) field the file does not carry")
+    }
+
+    /// A field added without a default does not build (`Agents()`).
     @Test func everyFieldHasADefaultAndIsInTheFile() throws {
         var agents = StoredHostPreferences.Agents()
         agents.compactAtPercent = 60 // nil is left out of the file
-        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(agents)) as? [String: Any])
-        let fields = Mirror(reflecting: agents).children.compactMap(\.label)
-        #expect(Set(fields) == Set(encoded.keys), "a stored field the file does not carry")
-        let worktrees = StoredHostPreferences.Worktrees()
-        let worktreesEncoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(worktrees)) as? [String: Any])
-        #expect(Set(Mirror(reflecting: worktrees).children.compactMap(\.label)) == Set(worktreesEncoded.keys), "a Worktrees field the file does not carry")
-        let experiments = StoredHostPreferences.Experiments()
-        let experimentsEncoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(experiments)) as? [String: Any])
-        #expect(Set(Mirror(reflecting: experiments).children.compactMap(\.label)) == Set(experimentsEncoded.keys), "an Experiments field the file does not carry")
+        try expectEveryFieldEncoded(agents, "an Agents")
+        try expectEveryFieldEncoded(StoredHostPreferences.Worktrees(), "a Worktrees")
+        try expectEveryFieldEncoded(StoredHostPreferences.Experiments(), "an Experiments")
         var fleet = StoredHostPreferences.Fleet()
         fleet.autoDispatch = true // nil is left out of the file
-        let fleetEncoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(fleet)) as? [String: Any])
-        #expect(Set(Mirror(reflecting: fleet).children.compactMap(\.label)) == Set(fleetEncoded.keys), "a Fleet field the file does not carry")
+        try expectEveryFieldEncoded(fleet, "a Fleet")
         let groups = Mirror(reflecting: StoredHostPreferences()).children.compactMap(\.label)
         #expect(Set(groups) == ["version", "agents", "worktrees", "fleet", "experiments"], "a group with no check above")
         #expect(try StoredHostPreferences.decode(Data("{}".utf8)) == StoredHostPreferences())
