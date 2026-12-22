@@ -52,7 +52,8 @@ struct MuseAdapterTests {
         #expect(mode["sessionId"] as? String == "native")
         #expect(mode["mode"] as? String == "allowAll")
         #expect(fixture.host.isEmpty)
-        try bridge.receiveServer(["id": 3, "result": ["effectiveMode": ["mode": "allowAll"]]])
+        let requestID = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": requestID, "result": ["effectiveMode": ["mode": "allowAll"]]])
         #expect(fixture.host.first?["id"] as? String == "state")
     }
 
@@ -66,14 +67,15 @@ struct MuseAdapterTests {
         let change = try fixture.params("session/setApprovalMode")
         #expect(change["mode"] as? String == "promptUnmatched")
         #expect(fixture.host.isEmpty)
-        try bridge.receiveServer(["id": 3, "result": ["effectiveMode": ["mode": "promptUnmatched"]]])
+        let requestID = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": requestID, "result": ["effectiveMode": ["mode": "promptUnmatched"]]])
         #expect(fixture.host.first?["id"] as? String == "state")
     }
 
     @Test func restrictedSessionsIgnoreInheritedAccess() throws {
         for restriction in ["SHEPHERD_MUSE_READ_ONLY", "SHEPHERD_MUSE_CHILD_DIR"] {
             let fixture = Fixture()
-            _ = try fixture.open(["SHEPHERD_MUSE_FULL_ACCESS": "1", restriction: "1"])
+            _ = try fixture.open(["SHEPHERD_MUSE_FULL_ACCESS": "1", restriction: restriction == "SHEPHERD_MUSE_CHILD_DIR" ? fixture.directory.path : "1"])
             let start = try fixture.params("session/start")
             #expect(start["permissionProfile"] == nil)
             #expect(start["approvalMode"] as? String == "promptUnmatched")
