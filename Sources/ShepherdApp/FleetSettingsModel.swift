@@ -4,6 +4,22 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 
+/// The dates a row's detail line shows, from epoch milliseconds.
+private struct FleetStamps {
+    let locale: Locale
+    let calendar: Calendar
+
+    private var style: Date.FormatStyle { Date.FormatStyle(locale: locale, calendar: calendar) }
+
+    func date(_ milliseconds: Double) -> String {
+        Date(timeIntervalSince1970: milliseconds / 1000).formatted(style.month(.abbreviated).day())
+    }
+
+    func time(_ milliseconds: Double) -> String {
+        Date(timeIntervalSince1970: milliseconds / 1000).formatted(style.hour().minute())
+    }
+}
+
 /// One row of Settings ▸ Fleet's Macs: This Mac, then each Mac it is paired with. Plain values, derived once per change.
 struct FleetMacRow: Identifiable, Equatable {
     /// "this" for This Mac, else the Mac's host id.
@@ -17,12 +33,7 @@ struct FleetMacRow: Identifiable, Equatable {
 
     /// The rows for `snapshot`. `locale` and `calendar` fix the dates the detail lines show.
     static func rows(of snapshot: FleetSnapshot, locale: Locale = .current, calendar: Calendar = .current) -> [FleetMacRow] {
-        func date(_ milliseconds: Double) -> String {
-            Date(timeIntervalSince1970: milliseconds / 1000).formatted(Date.FormatStyle(locale: locale, calendar: calendar).month(.abbreviated).day())
-        }
-        func time(_ milliseconds: Double) -> String {
-            Date(timeIntervalSince1970: milliseconds / 1000).formatted(Date.FormatStyle(locale: locale, calendar: calendar).hour().minute())
-        }
+        let stamps = FleetStamps(locale: locale, calendar: calendar)
         let this = FleetMacRow(
             id: "this", hostID: nil, title: "This Mac",
             detail: [snapshot.name.isEmpty ? nil : snapshot.name, snapshot.addresses.first, snapshot.port.map { "port \($0)" } ?? "Not serving"]
@@ -33,14 +44,14 @@ struct FleetMacRow: Identifiable, Equatable {
             switch peer.link {
             case .connected:
                 return FleetMacRow(id: peer.hostID.uuidString, hostID: peer.hostID, title: peer.name,
-                                   detail: "\(address) · paired \(date(peer.pairedAt))", state: .connected)
+                                   detail: "\(address) · paired \(stamps.date(peer.pairedAt))", state: .connected)
             case .connecting:
                 return FleetMacRow(id: peer.hostID.uuidString, hostID: peer.hostID, title: peer.name,
                                    detail: "\(address) · connecting…", state: .connecting)
             case .offline:
-                let since = peer.lastSeen.map { "Offline since \(time($0))" } ?? "Not connected yet"
+                let since = peer.lastSeen.map { "Offline since \(stamps.time($0))" } ?? "Not connected yet"
                 return FleetMacRow(id: peer.hostID.uuidString, hostID: peer.hostID, title: peer.name,
-                                   detail: "\(since) · \(address) · paired \(date(peer.pairedAt))", state: .offline)
+                                   detail: "\(since) · \(address) · paired \(stamps.date(peer.pairedAt))", state: .offline)
             }
         }
         return [this] + peers
@@ -71,21 +82,16 @@ struct FleetDeviceRow: Identifiable, Equatable {
     let connected: Bool
 
     static func rows(of snapshot: FleetSnapshot, locale: Locale = .current, calendar: Calendar = .current) -> [FleetDeviceRow] {
-        func date(_ milliseconds: Double) -> String {
-            Date(timeIntervalSince1970: milliseconds / 1000).formatted(Date.FormatStyle(locale: locale, calendar: calendar).month(.abbreviated).day())
-        }
-        func time(_ milliseconds: Double) -> String {
-            Date(timeIntervalSince1970: milliseconds / 1000).formatted(Date.FormatStyle(locale: locale, calendar: calendar).hour().minute())
-        }
+        let stamps = FleetStamps(locale: locale, calendar: calendar)
         return (snapshot.devices?.devices ?? []).map { device in
             let kind = switch device.kind {
             case .iphone: "iPhone"
             case .ipad: "iPad"
             case .macApp: "Mac"
             }
-            let seen = device.connected ? "connected here" : device.lastSeen.map { "last seen \(time($0))" } ?? "not connected yet"
+            let seen = device.connected ? "connected here" : device.lastSeen.map { "last seen \(stamps.time($0))" } ?? "not connected yet"
             return FleetDeviceRow(id: device.deviceID, title: device.name, kind: device.kind,
-                                  detail: "\(kind) · paired \(date(device.pairedAt)) · \(seen)", connected: device.connected)
+                                  detail: "\(kind) · paired \(stamps.date(device.pairedAt)) · \(seen)", connected: device.connected)
         }
     }
 }
@@ -279,13 +285,9 @@ final class FleetSettingsModel {
 
     /// Revokes a device here and on every Mac in the fleet: its connections end and its token is refused.
     func revokeDevice(_ id: UUID) async {
-        await deviceAction(.revokeDevice(id))
-    }
-
-    private func deviceAction(_ action: FleetAction) async {
         do {
             guard let client = try host() else { return }
-            apply(try await client.fleetAction(action))
+            apply(try await client.fleetAction(.revokeDevice(id)))
             deviceProblem = nil
         } catch {
             deviceProblem = Self.words(error)
@@ -458,8 +460,7 @@ final class FleetSettingsModel {
         guard let error = error as? RemoteHostClientError else { return "Couldn't reach Shepherd's background service." }
         switch error {
         case .rejected(_, let message): return message
-        case .timeout, .disconnected: return "Couldn't reach that Mac. Check that Shepherd is open on it and that it is on this network."
-        case .resolveFailed, .system: return "Couldn't reach that Mac. Check that Shepherd is open on it and that it is on this network."
+        case .timeout, .disconnected, .resolveFailed, .system: return "Couldn't reach that Mac. Check that Shepherd is open on it and that it is on this network."
         case .outcomeUnknown(let message): return message
         }
     }

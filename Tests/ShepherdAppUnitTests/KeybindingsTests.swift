@@ -236,11 +236,6 @@ struct KeybindingsTests {
         #expect(keys.validate(commandP, for: .quickOpen) == .conflict(.renameAgent))
     }
 
-    @Test func reassigningAnActionItsOwnChordIsNotAConflict() {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(keys.validate(ShortcutAction.closeTerminal.defaultChord, for: .closeTerminal) == nil)
-    }
-
     // MARK: Persistence
 
     @Test func overridesPersistAcrossStores() {

@@ -256,7 +256,7 @@ private final class AudioRelay: @unchecked Sendable {
         lock.withLock {
             if let engine {
                 engine.append(buffer, at: time)
-            } else if let copy = Self.copy(buffer) {
+            } else if let copy = buffer.ownedCopy() {
                 // The microphone reuses its buffers: keep a copy.
                 held.append((copy, time))
             }
@@ -272,14 +272,6 @@ private final class AudioRelay: @unchecked Sendable {
     }
 
     func detach() { lock.withLock { engine = nil; held = [] } }
-
-    static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength),
-              let from = buffer.floatChannelData, let to = copy.floatChannelData else { return nil }
-        copy.frameLength = buffer.frameLength
-        for channel in 0..<Int(buffer.format.channelCount) { to[channel].update(from: from[channel], count: Int(buffer.frameLength)) }
-        return copy
-    }
 }
 
 /// The engine a setting names, for one session.

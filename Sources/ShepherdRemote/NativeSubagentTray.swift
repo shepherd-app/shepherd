@@ -42,6 +42,16 @@ public struct NativeTrayRow: Equatable, Sendable, Identifiable {
     /// When a finished run ended (ms): its figure is its duration.
     public var until: Double?
 
+    /// The thread details card's second line after the role: what the run is doing or did ("Editing NativeThreadPresentation.swift"),
+    /// or the question it put to its parent.
+    public var detailsLine: String {
+        switch line {
+        case .working(let verb, let subject, _): [verb, subject].compactMap { $0 }.joined(separator: " ")
+        case .waiting(let text), .result(let text), .failed(let text): text
+        case .asked(let question): question.isEmpty ? "Asked its parent" : question
+        }
+    }
+
     /// "worker, Running, Editing NativeThreadPresentation.swift"
     public var accessibilityLabel: String {
         let words: String = switch line {
@@ -73,6 +83,14 @@ public struct NativeSubagentTray: Equatable, Sendable {
 
     /// Every run finished: the tray waits for your next message.
     public var allDone: Bool { !rows.contains { $0.phase.isLive } }
+
+    /// The thread details card's words beside "3 subagents", and its folded form's: what the live runs do first
+    /// ("2 running"), else how they ended, capitalized when it is words alone ("All done").
+    public var detailsSummary: String {
+        guard allDone else { return tally.first?.text ?? "" }
+        let text = tally.map(\.text).joined(separator: " · ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
 
     /// Rows shown before "Show N more" (SubagentTray · 8 subagents).
     public static let shownRows = 4

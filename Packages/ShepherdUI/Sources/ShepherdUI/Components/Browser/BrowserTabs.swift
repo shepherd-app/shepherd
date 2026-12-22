@@ -37,11 +37,8 @@ public enum SHBrowserTabsMetrics {
     /// The note under the strip.
     public static let noteGlyph: CGFloat = 13
     public static let noteDismiss: CGFloat = 24
-    /// The agent's bar over the console, and the chip when it is on another tab.
-    public static let agentBarHeight: CGFloat = SHBrowserMetrics.consoleBarHeight
     /// The Mac's agent line under the page (GXPaneBrowserAgent's `.astat`): 34pt.
     public static let agentStatusHeight: CGFloat = 34
-    public static let agentTakeOverGlyph: CGFloat = 12
 }
 
 /// What fills a tab's tile: the board's four colors (BrowserTabsTwo, -Full). A page on this Mac's own
@@ -162,6 +159,13 @@ public struct SHBrowserTabItem: Identifiable, Equatable, Sendable {
 
 // MARK: The strip
 
+/// Whether the tabs, their list and the note are sized for touch.
+#if os(macOS)
+private let shBrowserTouch = false
+#else
+private let shBrowserTouch = true
+#endif
+
 public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
     public struct Actions {
         public var select: (UUID) -> Void
@@ -183,18 +187,16 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
     let canAdd: Bool
     let listOpen: Bool
     let newShortcut: String?
-    let touch: Bool
     let actions: Actions
     let listButtonModifier: ListButtonModifier
 
     public init(items: [SHBrowserTabItem], selection: UUID?, canAdd: Bool, listOpen: Bool, newShortcut: String? = nil,
-                touch: Bool = false, actions: Actions, listButtonModifier: ListButtonModifier) {
+                actions: Actions, listButtonModifier: ListButtonModifier) {
         self.items = items
         self.selection = selection
         self.canAdd = canAdd
         self.listOpen = listOpen
         self.newShortcut = newShortcut
-        self.touch = touch
         self.actions = actions
         self.listButtonModifier = listButtonModifier
     }
@@ -235,48 +237,42 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
         .frame(height: SHBrowserTabsMetrics.stripHeight)
         .overlay(alignment: .bottom) { SHHairline() }
     }
-    #endif
-
+    #else
     private var touchBody: some View {
         HStack(spacing: SH.Space.xxs) {
-            Group {
-                if touch {
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal) { tabs }
-                            .scrollIndicators(.hidden)
-                            .onChange(of: selection, initial: true) { _, id in
-                                if let id { proxy.scrollTo(id) }
-                            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) { tabs }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: selection, initial: true) { _, id in
+                        if let id { proxy.scrollTo(id) }
                     }
-                } else {
-                    tabs
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Pages in this thread")
             Button(action: actions.new) { Image(systemName: "plus").font(.system(size: SHBrowserTabsMetrics.stripGlyph)) }
-                .buttonStyle(.shIcon(size: touch ? SH.Height.touch : SH.Height.controlS))
+                .buttonStyle(.shIcon(size: SH.Height.touch))
                 .disabled(!canAdd)
                 .shHelp(canAdd ? "New tab" : "This thread has the most tabs it keeps", shortcut: canAdd ? newShortcut : nil)
                 .accessibilityLabel("New tab")
             Button(action: actions.toggleList) { Image(systemName: "chevron.down").font(.system(size: SHBrowserTabsMetrics.stripGlyph)) }
-                .buttonStyle(.shIcon(size: touch ? SH.Height.touch : SH.Height.controlS))
+                .buttonStyle(.shIcon(size: SH.Height.touch))
                 .shHelp("All tabs")
                 .accessibilityLabel("All tabs")
                 .accessibilityValue(listOpen ? "open" : "closed")
                 .modifier(listButtonModifier)
         }
         .padding(.horizontal, SH.Space.m)
-        .frame(height: touch ? SH.Height.touch : SHBrowserTabsMetrics.stripHeight)
+        .frame(height: SH.Height.touch)
         .overlay(alignment: .bottom) { SHHairline() }
     }
+    #endif
 
     private var tabs: some View {
         HStack(spacing: SH.Space.xxs) {
             ForEach(items) { item in
                 Tab(item: item, selected: item.id == selection, showClose: items.count <= SHBrowserTabsMetrics.roomyTabs,
-                    touch: touch, select: { actions.select(item.id) }, close: { actions.close(item.id) })
+                    select: { actions.select(item.id) }, close: { actions.close(item.id) })
             }
         }
     }
@@ -285,7 +281,6 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
         let item: SHBrowserTabItem
         let selected: Bool
         let showClose: Bool
-        let touch: Bool
         let select: () -> Void
         let close: () -> Void
         @State private var hovering = false
@@ -323,8 +318,8 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
                     .padding(.trailing, SH.Space.s)
                     #endif
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(minWidth: touch ? SH.Height.touch : nil)
-                    .frame(height: touch ? SH.Height.touch : SHBrowserTabsMetrics.tabHeight)
+                    .frame(minWidth: shBrowserTouch ? SH.Height.touch : nil)
+                    .frame(height: shBrowserTouch ? SH.Height.touch : SHBrowserTabsMetrics.tabHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -336,8 +331,8 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
                     Button(action: close) {
                         SHBrowserTabClose().font(.system(size: SHBrowserTabsMetrics.closeGlyph, weight: .medium))
                             .foregroundStyle(hovering ? sh.textPrimary : sh.textTertiary)
-                            .frame(width: touch ? SH.Height.touch : SHBrowserTabsMetrics.closeWidth,
-                                   height: touch ? SH.Height.touch : SHBrowserTabsMetrics.tabHeight)
+                            .frame(width: shBrowserTouch ? SH.Height.touch : SHBrowserTabsMetrics.closeWidth,
+                                   height: shBrowserTouch ? SH.Height.touch : SHBrowserTabsMetrics.tabHeight)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -350,7 +345,7 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
             .background {
                 RoundedRectangle(cornerRadius: SH.Radius.s)
                     .fill(selected ? sh.bgSelected : hovering ? sh.bgHover : .clear)
-                    .frame(height: touch ? SH.Height.controlL : SHBrowserTabsMetrics.tabHeight)
+                    .frame(height: shBrowserTouch ? SH.Height.controlL : SHBrowserTabsMetrics.tabHeight)
             }
             .layoutPriority(selected ? 1 : 0)
             .onHover { hovering = $0 }
@@ -379,9 +374,9 @@ public struct SHBrowserTabStrip<ListButtonModifier: ViewModifier>: View {
 
 extension SHBrowserTabStrip where ListButtonModifier == EmptyModifier {
     public init(items: [SHBrowserTabItem], selection: UUID?, canAdd: Bool, listOpen: Bool, newShortcut: String? = nil,
-                touch: Bool = false, actions: Actions) {
+                actions: Actions) {
         self.init(items: items, selection: selection, canAdd: canAdd, listOpen: listOpen, newShortcut: newShortcut,
-                  touch: touch, actions: actions, listButtonModifier: EmptyModifier())
+                  actions: actions, listButtonModifier: EmptyModifier())
     }
 }
 
@@ -414,19 +409,17 @@ public struct SHBrowserTabMenu: View {
     let items: [SHBrowserTabItem]
     let selection: UUID?
     let maxTabs: Int
-    let touch: Bool
     let note: LocalizedStringKey
     let select: (UUID) -> Void
     let closeOthers: () -> Void
     @State private var rowsHeight: CGFloat = 0
 
-    public init(items: [SHBrowserTabItem], selection: UUID?, maxTabs: Int, touch: Bool = false,
+    public init(items: [SHBrowserTabItem], selection: UUID?, maxTabs: Int,
                 note: LocalizedStringKey = "sign-ins shared across the space", select: @escaping (UUID) -> Void,
                 closeOthers: @escaping () -> Void) {
         self.items = items
         self.selection = selection
         self.maxTabs = maxTabs
-        self.touch = touch
         self.note = note
         self.select = select
         self.closeOthers = closeOthers
@@ -434,7 +427,7 @@ public struct SHBrowserTabMenu: View {
 
     public var body: some View {
         Group {
-            if touch {
+            if shBrowserTouch {
                 menuContent
             } else {
                 menuContent.frame(width: SHBrowserTabsMetrics.menuWidth).shPopover()
@@ -524,20 +517,19 @@ public struct SHBrowserTabMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(items) { item in
-                        Row(item: item, checked: item.id == selection,
-                            minHeight: touch ? SH.Height.touch : SHBrowserTabsMetrics.menuRowMinHeight) { select(item.id) }
+                        Row(item: item, checked: item.id == selection, minHeight: SH.Height.touch) { select(item.id) }
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(minHeight: touch ? nil : listHeight, idealHeight: touch ? listHeight : nil, maxHeight: listHeight)
+            .frame(idealHeight: listHeight, maxHeight: listHeight)
             SHChangesMenuDivider()
             Button(action: closeOthers) {
                 Text("Close other tabs").font(.sh(.ui, weight: .regular))
                     .foregroundStyle(items.count > 1 ? sh.textPrimary : sh.textTertiary)
                     .padding(.horizontal, SH.Space.m)
-                    .frame(maxWidth: .infinity, minHeight: touch ? SH.Height.touch : SHBrowserTabsMetrics.menuRowMinHeight, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.shRow())
@@ -609,19 +601,17 @@ public struct SHBrowserTabsNote: View {
     let message: String
     let glyph: String
     let action: Action?
-    let touch: Bool
     let dismiss: () -> Void
 
     /// The glyph the cap warns with; every other note is the globe.
     public static let capGlyph = "exclamationmark.triangle"
     public static let globeGlyph = "globe"
 
-    public init(message: String, glyph: String = SHBrowserTabsNote.globeGlyph, action: Action? = nil, touch: Bool = false,
+    public init(message: String, glyph: String = SHBrowserTabsNote.globeGlyph, action: Action? = nil,
                 dismiss: @escaping () -> Void) {
         self.message = message
         self.glyph = glyph
         self.action = action
-        self.touch = touch
         self.dismiss = dismiss
     }
 
@@ -637,13 +627,13 @@ public struct SHBrowserTabsNote: View {
                 Button(action.title, action: action.run).buttonStyle(.sh(.secondary, size: .s)).fixedSize()
             }
             Button(action: dismiss) { SHBrowserTabClose().font(.system(size: SHBrowserTabsMetrics.closeGlyph, weight: .medium)) }
-                .buttonStyle(.shIcon(size: touch ? SH.Height.touch : SHBrowserTabsMetrics.noteDismiss, tint: sh.textTertiary))
-                .padding(.vertical, touch ? 0 : -SH.Space.xxs)
+                .buttonStyle(.shIcon(size: shBrowserTouch ? SH.Height.touch : SHBrowserTabsMetrics.noteDismiss, tint: sh.textTertiary))
+                .padding(.vertical, shBrowserTouch ? 0 : -SH.Space.xxs)
                 .shHelp("Dismiss")
                 .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, SH.Space.l)
-        .padding(.vertical, touch ? 0 : SH.Space.s)
+        .padding(.vertical, shBrowserTouch ? 0 : SH.Space.s)
         .frame(maxWidth: .infinity)
         .background(sh.bgSunken)
         .overlay(alignment: .bottom) { SHHairline() }
@@ -654,11 +644,10 @@ public struct SHBrowserTabsNote: View {
 
 // MARK: The agent
 
-/// "Agent is filling the checkout form" with Take over, a bar over the console (BrowserTabsAgent):
-/// `runningTint`, a hairline above, the words in `caption`, shimmering.
+/// The agent's line under the page (GXPaneBrowserAgent's `.astat`): 34pt on the pane, "The agent is
+/// typing the test card" in `textSecondary` and Take over in ink, no tint or rule (the page's ring
+/// says the agent is there).
 public struct SHAgentBar: View {
-    public static let glyph = "hand.raised"
-
     let note: String
     let takeOver: () -> Void
 
@@ -668,19 +657,8 @@ public struct SHAgentBar: View {
     }
 
     public var body: some View {
-        #if os(macOS)
-        macBody
-        #else
-        touchBody
-        #endif
-    }
-
-    #if os(macOS)
-    /// GXPaneBrowserAgent's `.astat`: 34pt on the pane, "The agent is typing the test card" in `textSecondary`
-    /// and Take over in ink, no tint or rule (the page's ring says the agent is there).
-    private var macBody: some View {
         let sh = Color.sh
-        return HStack(spacing: SH.Space.m) {
+        HStack(spacing: SH.Space.m) {
             Text("The agent is \(note)").font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -692,28 +670,6 @@ public struct SHAgentBar: View {
         .padding(.leading, SH.Space.l)
         .padding(.horizontal, SH.Space.m)
         .frame(height: SHBrowserTabsMetrics.agentStatusHeight)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Agent is \(note)")
-    }
-    #endif
-
-    private var touchBody: some View {
-        let sh = Color.sh
-        return HStack(spacing: SH.Space.m) {
-            Text("Agent is \(note)").font(.sh(.caption, weight: .regular)).shShimmer(active: true).foregroundStyle(sh.textPrimary)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: takeOver) {
-                Label("Take over", systemImage: Self.glyph)
-            }
-            .buttonStyle(.sh(.secondary, size: .s))
-            .fixedSize()
-        }
-        .padding(.leading, SH.Space.l)
-        .padding(.trailing, SH.Space.s)
-        .frame(height: SHBrowserTabsMetrics.agentBarHeight)
-        .background(sh.runningTint)
-        .overlay(alignment: .top) { SHHairline() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent is \(note)")
     }

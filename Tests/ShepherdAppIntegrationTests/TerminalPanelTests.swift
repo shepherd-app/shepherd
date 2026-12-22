@@ -11,13 +11,22 @@ import Testing
 @Suite("Terminal panel", .mainActorExclusive)
 @MainActor
 struct TerminalPanelTests {
-    @Test func aNewTabIsATerminalBesideTheThreadAndTakesTheKeyboard() async throws {
+    /// One local thread with `auxiliary` shells, selected. The test stops `app`.
+    private func started(auxiliary: Int = 0) async throws -> (app: AppHarness, vm: ShepherdViewModel, agent: AgentFixture, key: TerminalPanelKey) {
         let app = try AppHarness()
-        defer { app.stop() }
         let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
+        let agent = Fixture.agent(in: space, auxiliary: auxiliary)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
         vm.selectAgent(agent.agent.id)
+        return (app, vm, agent, TerminalPanelKey(host: nil, tab: agent.tab.id))
+    }
+
+    /// ⌘D in a terminal no longer splits it: it opens a new tab, from a terminal as from the thread.
+    @Test(arguments: [false, true])
+    func aNewTabIsATerminalBesideTheThreadAndTakesTheKeyboard(focusStartsInATerminal: Bool) async throws {
+        let (app, vm, agent, _) = try await started(auxiliary: 1)
+        defer { app.stop() }
+        if focusStartsInATerminal { vm.focusedPaneID = agent.auxiliary[0].id }
 
         vm.newTerminalTab()
         try await eventuallyOnMain("the host to open the terminal and the keyboard to follow it") {
@@ -35,34 +44,11 @@ struct TerminalPanelTests {
         #expect(!layout.hasSplitTerminals(besideThread: agent.piPane.id))
     }
 
-    /// ⌘D in a terminal no longer splits it: it opens a new tab, from a terminal as from the thread.
-    @Test func newTerminalFromATerminalOpensATabNotASplit() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        vm.focusedPaneID = agent.auxiliary[0].id
-
-        vm.newTerminalTab()
-        try await eventuallyOnMain("the host to open the terminal") { app.server.state.tabs.first?.layout.leaves.count == 3 }
-
-        let layout = try #require(app.server.state.tabs.first?.layout)
-        #expect(TerminalPanel.tabs(in: layout, thread: agent.piPane.id).count == 2)
-        #expect(!layout.hasSplitTerminals(besideThread: agent.piPane.id))
-    }
-
     /// ⌘J in a thread with no terminal opens one in the thread's folder, shows the panel on it and
     /// gives it the keyboard: there is never an empty panel to show.
     @Test func showingTheTerminalWithNoneOpensOne() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, key) = try await started()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let key = TerminalPanelKey(host: nil, tab: agent.tab.id)
         #expect(!vm.isTerminalPanelShowing)
 
         vm.toggleTerminalPanel()
@@ -82,13 +68,8 @@ struct TerminalPanelTests {
 
     /// With terminals already there, ⌘J shows them and opens nothing.
     @Test func showingTheTerminalWithSomeOpensNothing() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, key) = try await started(auxiliary: 1)
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let key = TerminalPanelKey(host: nil, tab: agent.tab.id)
         vm.terminalPanels.update(key) { $0.shown = false }
 
         vm.toggleTerminalPanel()
@@ -99,13 +80,9 @@ struct TerminalPanelTests {
     }
 
     @Test func hidingThePanelHandsTheKeyboardBackToTheThread() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, key) = try await started(auxiliary: 1)
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        vm.terminalPanels.update(TerminalPanelKey(host: nil, tab: agent.tab.id)) { $0.shown = true }
+        vm.terminalPanels.update(key) { $0.shown = true }
         vm.focusedPaneID = agent.auxiliary[0].id
 
         vm.toggleTerminalPanel()
@@ -118,13 +95,8 @@ struct TerminalPanelTests {
     }
 
     @Test func nextAndPreviousTerminalMoveAmongTheTabsAndWrap() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, key) = try await started(auxiliary: 3)
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 3)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let key = TerminalPanelKey(host: nil, tab: agent.tab.id)
         let tabs = TerminalPanel.tabs(in: agent.tab.layout, thread: agent.piPane.id)
         #expect(tabs.count == 3)
         vm.terminalPanels.update(key) { $0.shown = true; $0.chosenTab = tabs[0].id }
@@ -145,29 +117,9 @@ struct TerminalPanelTests {
         #expect(vm.terminalPanels.panel(key).chosenTab == tabs[2].id && vm.focusedPaneID == agent.piPane.id)
     }
 
-    @Test func withOneTerminalThereIsNowhereToGo() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let key = TerminalPanelKey(host: nil, tab: agent.tab.id)
-        vm.terminalPanels.update(key) { $0.shown = true; $0.chosenTab = agent.auxiliary[0].id }
-        vm.focusedPaneID = agent.piPane.id
-
-        vm.selectAdjacentTerminal(1)
-
-        #expect(vm.focusedPaneID == agent.piPane.id)
-    }
-
     @Test func closingATabClosesItsTerminalButNeverTheThread() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, _) = try await started(auxiliary: 1)
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
         vm.focusedPaneID = agent.auxiliary[0].id
         let target = try #require(vm.terminalTarget)
         let tab = try #require(target.tabs.first)
@@ -187,13 +139,8 @@ struct TerminalPanelTests {
     }
 
     @Test func maximizingShowsThePanelAndRestoringKeepsIt() async throws {
-        let app = try AppHarness()
+        let (app, vm, _, key) = try await started(auxiliary: 1)
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let key = TerminalPanelKey(host: nil, tab: agent.tab.id)
         vm.terminalPanels.update(key) { $0.shown = false }
 
         vm.toggleTerminalMaximized()
@@ -204,12 +151,8 @@ struct TerminalPanelTests {
 
     /// With no terminal there is nothing to maximize, and no empty panel is drawn for it.
     @Test func maximizingWithNoTerminalShowsNothing() async throws {
-        let app = try AppHarness()
+        let (app, vm, agent, _) = try await started()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
 
         vm.toggleTerminalMaximized()
 

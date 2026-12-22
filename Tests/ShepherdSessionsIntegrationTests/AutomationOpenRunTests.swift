@@ -10,6 +10,17 @@ import ShepherdTestSupport
 /// never lag the state it adopts: a pi still starting reads live, and a settled run never does.
 @Suite("Automation open runs", .integrationTimeLimit)
 struct AutomationOpenRunTests {
+    /// A ready pi with a "watch" automation linked to it.
+    private func watcher(on h: ScratchServer, deleteAfterRun: Bool = true) async throws
+        -> (pi: PiAgent, idle: NativeThreadSnapshot, automation: Automation) {
+        let pi = try await PiAgent.launch(on: h)
+        let idle = try await pi.ready()
+        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
+                                    agentID: pi.agent.id, deleteAfterRun: deleteAfterRun)
+        try await h.server.addAutomation(automation)
+        return (pi, idle, automation)
+    }
+
     @Test func simultaneousOriginsStayWithTheirAutomationWithoutDuplicatingLinkedRuns() throws {
         let dir = try makeScratchDirectory("automation-index")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -66,11 +77,7 @@ struct AutomationOpenRunTests {
     func deletesOnlyFlaggedWatchersAfterActualSettlement(deleteAfterRun: Bool) async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        let idle = try await pi.ready()
-        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: pi.agent.id, deleteAfterRun: deleteAfterRun)
-        try await h.server.addAutomation(automation)
+        let (pi, idle, automation) = try await watcher(on: h, deleteAfterRun: deleteAfterRun)
         #expect(h.server.state.automations == [automation], "startup idle is not finished")
 
         _ = try await pi.send("tools:1 hold-settle", from: idle)
@@ -119,11 +126,7 @@ struct AutomationOpenRunTests {
     @Test func settledFailureDeletesButCreationAndPromptRefusalDoNot() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        let idle = try await pi.ready()
-        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: pi.agent.id, deleteAfterRun: true)
-        try await h.server.addAutomation(automation)
+        let (pi, idle, automation) = try await watcher(on: h)
         _ = try await pi.send("refuse", from: idle)
         _ = try await pi.waitForStdin("prompt")
         try await h.server.enqueue {}
@@ -151,11 +154,7 @@ struct AutomationOpenRunTests {
     @Test func settledButBlockedWatcherIsNotDeleted() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        _ = try await pi.ready()
-        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: pi.agent.id, deleteAfterRun: true)
-        try await h.server.addAutomation(automation)
+        let (pi, _, automation) = try await watcher(on: h)
         let ext = try ExtensionClient(path: h.socketPath)
         try ext.send(.setAgentStatus(agentID: pi.agent.id, status: .blocked))
         try await eventually("blocked status") { h.server.state.agents.first?.status == .blocked }
@@ -174,11 +173,8 @@ struct AutomationOpenRunTests {
     @Test func oldSettledEventCannotDeleteReplacementRun() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let old = try await PiAgent.launch(on: h)
-        let idle = try await old.ready()
-        var automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: old.agent.id, deleteAfterRun: true)
-        try await h.server.addAutomation(automation)
+        let (old, idle, watching) = try await watcher(on: h)
+        var automation = watching
         _ = try await old.send("tools:1 hold-settle", from: idle)
         _ = try await old.snapshot { $0.running }
         let replacement = try await PiAgent.launch(on: h)
@@ -196,11 +192,7 @@ struct AutomationOpenRunTests {
     func queuedWorkPreventsDeletionUntilItFinishes(held: Bool) async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        let idle = try await pi.ready()
-        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: pi.agent.id, deleteAfterRun: true)
-        try await h.server.addAutomation(automation)
+        let (pi, idle, automation) = try await watcher(on: h)
         _ = try await pi.send(held ? "tools:1 hold-settle" : "provider-error", from: idle)
         let running = try await pi.snapshot { $0.running }
         let followUp = UUID()
@@ -230,11 +222,7 @@ struct AutomationOpenRunTests {
     @Test func explicitStopDoesNotDeleteOneShot() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let pi = try await PiAgent.launch(on: h)
-        let idle = try await pi.ready()
-        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
-                                    agentID: pi.agent.id, deleteAfterRun: true)
-        try await h.server.addAutomation(automation)
+        let (pi, idle, automation) = try await watcher(on: h)
         _ = try await pi.send("tools:1", from: idle)
         let running = try await pi.snapshot { $0.running }
         _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))

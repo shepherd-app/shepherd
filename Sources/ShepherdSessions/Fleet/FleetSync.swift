@@ -391,7 +391,10 @@ final class FleetSync: @unchecked Sendable {
                 return session.peerVector != before || progressed
             }) || progressed
         }
-        guard progressed else { throw RemoteHostClientError.rejected(code: "protocol", message: "The peer took no snapshot.") }
+        // The peer's own hello can state the fold before this reply is read; what matters is that it holds it.
+        if !progressed, await !hop({ session.peerVector.covers(fold.base) }) {
+            throw RemoteHostClientError.rejected(code: "protocol", message: "The peer took no snapshot.")
+        }
     }
 
     // MARK: Renumbered resync for a peer that cannot take a snapshot (server queue)
@@ -681,6 +684,14 @@ final class FleetSync: @unchecked Sendable {
         let now = clock().timeIntervalSince1970 * 1000
         let text = notice.flatMap { now - $0.at < Self.noticeLifetime * 1000 ? $0.text : nil }
         return FleetSyncStatus(peers: rows, notice: text)
+    }
+
+    /// Tests: what each session's `.inSync` answer reads, for a timed-out wait to print.
+    func sessionDiagnostics() -> String {
+        let rows = sessions.values.map {
+            "peer \($0.peer): helloed \($0.helloed), running \($0.running), holds \($0.peerVector.seqs)"
+        }
+        return "store \(store.vector.seqs), missing blobs \(store.missingBlobs().count); " + rows.joined(separator: "; ")
     }
 
     // MARK: Queue hop

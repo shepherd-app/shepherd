@@ -60,24 +60,9 @@ struct DesignGitControlTests {
     private static func open() async throws -> Opened {
         AccessibilityNode.enable()
         let app = try AppHarness()
-        app.settings.designToolEnabled = true
-        let space = Fixture.space(path: app.dir.path)
-        var drawer = try await app.liveAgent("Checkout", in: space, order: 0)
-        let design = Design(name: "Checkout funnel dashboard", agentID: drawer.agent.id, createdAt: 1_000)
-        drawer.agent.designID = design.id
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [drawer]))
-        vm.designNetwork = .none
-        _ = try await app.server.createDesign(design)
-        try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: app.server, perRow: 3)
         try Self.setIdentity()
-        vm.selectAgent(drawer.agent.id)
-        let window = OffscreenWindow(size: CGSize(width: 1400, height: 900), dark: true, WorkspaceView(vm: vm))
-        let screen = vm.designScreen(design.id)
-        try await eventuallyOnMain("the canvas to draw", timeout: .seconds(60)) {
-            window.layout()
-            return screen.isDrawn && !screen.visibleBoards.isEmpty
-        }
-        return Opened(app: app, vm: vm, window: window, design: design)
+        let canvas = try await app.openDesignCanvas(named: "Checkout funnel dashboard")
+        return Opened(app: app, vm: canvas.vm, window: canvas.window, design: canvas.design)
     }
 
     /// Git's identity, in the scratch global config the test isolation made.

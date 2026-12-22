@@ -10,24 +10,20 @@ public enum SHChoiceRowMetrics {
 }
 
 /// One option in a picker list (a repo, a host): a leading icon or status dot, the name over a
-/// detail line and an optional note, and a checkmark when chosen. `trailing` takes an inline
+/// detail line, and a checkmark when chosen. `trailing` takes an inline
 /// action instead (Retry). Draw it as a button's label, inside an `SHGroupCard`.
 public struct SHChoiceRow<Leading: View, Trailing: View>: View {
     let title: String
     let detail: String?
-    let note: String?
-    let mono: Bool
     let selected: Bool
     let dimmed: Bool
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
-    public init(_ title: String, detail: String? = nil, note: String? = nil, mono: Bool = true, selected: Bool = false, dimmed: Bool = false,
+    public init(_ title: String, detail: String? = nil, selected: Bool = false, dimmed: Bool = false,
                 @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.title = title
         self.detail = detail
-        self.note = note
-        self.mono = mono
         self.selected = selected
         self.dimmed = dimmed
         self.leading = leading
@@ -42,17 +38,13 @@ public struct SHChoiceRow<Leading: View, Trailing: View>: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(title)
-                    .font(mono ? .shMono(SHChoiceRowMetrics.titleSize, .medium) : .sh(.ui))
+                    .font(.shMono(SHChoiceRowMetrics.titleSize, .medium))
                     .foregroundStyle(dimmed ? sh.textTertiary : sh.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let detail {
                     Text(detail).shText(.caption).foregroundStyle(dimmed ? sh.textTertiary : sh.textSecondary)
                         .lineLimit(2)
-                }
-                if let note {
-                    Text(note).shText(.caption).foregroundStyle(sh.lanternText)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: SH.Space.m)
@@ -74,9 +66,9 @@ public struct SHChoiceRow<Leading: View, Trailing: View>: View {
 }
 
 extension SHChoiceRow where Trailing == EmptyView {
-    public init(_ title: String, detail: String? = nil, note: String? = nil, mono: Bool = true, selected: Bool = false, dimmed: Bool = false,
+    public init(_ title: String, detail: String? = nil, selected: Bool = false, dimmed: Bool = false,
                 @ViewBuilder leading: @escaping () -> Leading) {
-        self.init(title, detail: detail, note: note, mono: mono, selected: selected, dimmed: dimmed, leading: leading, trailing: { EmptyView() })
+        self.init(title, detail: detail, selected: selected, dimmed: dimmed, leading: leading, trailing: { EmptyView() })
     }
 }
 
@@ -95,7 +87,7 @@ extension SHChoiceRow where Trailing == EmptyView {
                 SHChoiceRow("Studio", detail: "connected · 2 threads running", selected: true) {
                     SHStatusDot(.done, size: SHChoiceRowMetrics.statusDot)
                 }
-                SHChoiceRow("build-01", detail: "connected", note: "Update Shepherd on build-01 to send images.") {
+                SHChoiceRow("build-01", detail: "connected") {
                     SHStatusDot(.done, size: SHChoiceRowMetrics.statusDot)
                 }
                 SHChoiceRow("orbit", detail: "unreachable", dimmed: true) {

@@ -26,12 +26,6 @@ extension ShepherdViewModel {
         return DesignReference(designID: designID, board: board, element: element)
     }
 
-    /// The threads a reference can go to: every local agent that draws no design, most recently
-    /// active first (Export's Attach to a thread lists the same).
-    var designReferenceTargets: [AgentID] {
-        designAttachTargets.map(\.id)
-    }
-
     /// Pins `reference` for Copy reference, the @ picker or the Implement sheet: checked against
     /// the design (another Mac's design, a design, board or element that is gone is refused), at
     /// its revision when a pin kept that version, else now. Answers the pinned, labelled
@@ -118,9 +112,6 @@ extension ShepherdViewModel {
             throw DesignReferenceFailure(store.notice ?? "The thread isn't taking messages right now. Nothing was sent. Try again in a moment.")
         }
     }
-
-    /// How long a send waits for a thread's pi to serve (one just started boots in seconds).
-    static let referenceSendWait: Duration = NativeReferenceSend.wait
 
     /// Sends a message carrying `references` to a thread nothing on screen is showing: asks the
     /// host for the thread's session (waiting while its pi starts), then sends at it. While pi

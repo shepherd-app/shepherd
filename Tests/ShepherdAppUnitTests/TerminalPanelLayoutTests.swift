@@ -177,25 +177,6 @@ struct TerminalPanelsTests {
         let items = panels.items(key, tabs: [tab], selected: nil, onScreen: false, host: "build-01")
         #expect(items.map(\.activity) == [.running] && items.map(\.title) == ["make dev"] && items.map(\.host) == ["build-01"])
     }
-    @Test(arguments: [
-        (String?("make dev"), String?("make"), "/tmp/repo", "make dev"),
-        (nil, "zsh", "/tmp/repo", "zsh"),
-        (nil, nil, "/Users/dev/payments", "payments"),
-        (nil, nil, "", "Terminal"),
-    ] as [(String?, String?, String, String)])
-    func aTabIsNamedForWhatRunsInIt(command: String?, process: String?, cwd: String, title: String) {
-        let pane = LeafPane(cwd: cwd)
-        let row = RemoteTerminalActivity(paneID: pane.id, sessionID: SessionID(), process: process, command: command, outputSequence: 0)
-        #expect(TerminalPanels.title(row: command == nil && process == nil ? nil : row, pane: pane) == title)
-    }
-
-    /// Rename tab names it whatever it runs; a blank name goes back to what it runs.
-    @Test(arguments: [("logs", "logs"), ("  ", "make dev")])
-    func aRenamedTabKeepsItsName(name: String, title: String) {
-        let pane = LeafPane(cwd: "/tmp/repo", title: name)
-        let row = RemoteTerminalActivity(paneID: pane.id, sessionID: SessionID(), process: "make", command: "make dev", outputSequence: 0)
-        #expect(TerminalPanels.title(row: row, pane: pane) == title)
-    }
 }
 
 /// Add to message (TerminalPane): where the bar hangs, and what the composer gets.

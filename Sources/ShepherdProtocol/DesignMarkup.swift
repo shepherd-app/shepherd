@@ -101,26 +101,19 @@ public enum DesignMarkupFence {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(markup)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(preamble)\n<design-markup nonce=\"\(nonce)\">\n\(json)\n</design-markup nonce=\"\(nonce)\">\n\n"
+        return "\(preamble)\n" + NonceFence.wrap(json, tag: "design-markup", nonce: nonce) + "\n"
     }
 
     /// `text` starts with a markup fence.
     public static func opens(_ text: String) -> Bool {
-        text.hasPrefix(preamble + "\n<design-markup nonce=\"")
+        NonceFence.opens(text, preamble: preamble, tag: "design-markup")
     }
 
     /// The record a message starts with, and the words after it; nil when it starts with none.
     public static func parse(_ message: String) -> (markup: DesignMarkup, text: Substring)? {
-        let head = preamble + "\n<design-markup nonce=\""
-        guard message.hasPrefix(head) else { return nil }
-        let rest = message.dropFirst(head.count)
-        let nonce = rest.prefix { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
-        guard nonce.count == 12, rest.dropFirst(12).hasPrefix("\">\n") else { return nil }
-        let body = rest.dropFirst(15)
-        let close = "\n</design-markup nonce=\"\(nonce)\">\n\n"
-        guard let end = body.range(of: close),
-              let markup = try? JSONDecoder().decode(DesignMarkup.self, from: Data(body[..<end.lowerBound].utf8)) else { return nil }
-        return (markup, body[end.upperBound...])
+        guard let found = NonceFence.parseOne(message, preamble: preamble, tag: "design-markup"),
+              let markup = try? JSONDecoder().decode(DesignMarkup.self, from: Data(found.body.utf8)) else { return nil }
+        return (markup, found.rest)
     }
 }
 

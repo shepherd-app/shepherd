@@ -470,6 +470,25 @@ struct QueueTests {
         #expect(done.messages[(index + 1)...].map(\.role) == ["assistant"], "one reply: one turn")
     }
 
+    /// Sends `text` as a follow-up over `client` and waits for the host to accept it.
+    private func send(_ text: String, id: Int, from client: RawRemote, to pi: PiAgent, running: NativeThreadSnapshot) async throws {
+        try client.send(.nativeThread(id: id, agentID: pi.agent.id, request: .send(
+            expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID(), text: text, delivery: .followUp)))
+        let reply = try await client.frames { frame in
+            if case .nativeThread(id, _) = frame { true } else { false }
+        }.last
+        guard case .nativeThread(_, .accepted)? = reply else { throw WireError("send refused: \(String(describing: reply))") }
+    }
+
+    /// The older client's messages reached pi one per turn, the current one's together.
+    private func expectOldAloneThenNewTogether(_ pi: PiAgent) async throws {
+        _ = try await pi.snapshot("the last message to be answered") { s in
+            !s.running && s.queue?.items.isEmpty == true && s.messages.last?.role == "assistant"
+                && s.messages.contains { $0.origin?.parts?.contains { $0.text == "tools:0 new two" } == true }
+        }
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 old one", "tools:0 old two", "tools:0 new one\n\ntools:0 new two"])
+    }
+
     @Test func oneAtATimeSendsTheHeadEachTimePiSettles() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -497,30 +516,15 @@ struct QueueTests {
         let older = try await remote.raw()
         let current = try RawRemote(port: remote.port)
         try await current.hello(token: remote.token, capabilities: RemoteProtocol.clientCapabilities)
-        var nextID = 0
-        func send(_ text: String, from client: RawRemote) async throws {
-            nextID += 1
-            let id = nextID
-            try client.send(.nativeThread(id: id, agentID: pi.agent.id, request: .send(
-                expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID(), text: text, delivery: .followUp)))
-            let reply = try await client.frames { frame in
-                if case .nativeThread(id, _) = frame { true } else { false }
-            }.last
-            guard case .nativeThread(_, .accepted)? = reply else { throw WireError("send refused: \(String(describing: reply))") }
-        }
-        try await send("tools:0 old one", from: older)
-        try await send("tools:0 old two", from: older)
-        try await send("tools:0 new one", from: current)
-        try await send("tools:0 new two", from: current)
+        try await send("tools:0 old one", id: 1, from: older, to: pi, running: running)
+        try await send("tools:0 old two", id: 2, from: older, to: pi, running: running)
+        try await send("tools:0 new one", id: 3, from: current, to: pi, running: running)
+        try await send("tools:0 new two", id: 4, from: current, to: pi, running: running)
         let queued = try await pi.snapshot { $0.queue?.items.count == 4 }
         #expect(queued.queue?.mode == .all)
 
         pi.finishTool(1)
-        _ = try await pi.snapshot("the last message to be answered") { s in
-            !s.running && s.queue?.items.isEmpty == true && s.messages.last?.role == "assistant"
-                && s.messages.contains { $0.origin?.parts?.contains { $0.text == "tools:0 new two" } == true }
-        }
-        #expect(prompts(pi) == ["tools:1 build", "tools:0 old one", "tools:0 old two", "tools:0 new one\n\ntools:0 new two"])
+        try await expectOldAloneThenNewTogether(pi)
     }
 
     /// Clients that connected while the server queue was busy waited in the listener's backlog
@@ -542,29 +546,14 @@ struct QueueTests {
         for (index, client) in clients.enumerated() {
             try await client.hello(token: remote.token, capabilities: index % 2 == 0 ? nil : RemoteProtocol.clientCapabilities)
         }
-        var nextID = 0
-        func send(_ text: String, from client: RawRemote) async throws {
-            nextID += 1
-            let id = nextID
-            try client.send(.nativeThread(id: id, agentID: pi.agent.id, request: .send(
-                expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID(), text: text, delivery: .followUp)))
-            let reply = try await client.frames { frame in
-                if case .nativeThread(id, _) = frame { true } else { false }
-            }.last
-            guard case .nativeThread(_, .accepted)? = reply else { throw WireError("send refused: \(String(describing: reply))") }
-        }
-        try await send("tools:0 old one", from: clients[0])
-        try await send("tools:0 old two", from: clients[2])
-        try await send("tools:0 new one", from: clients[1])
-        try await send("tools:0 new two", from: clients[3])
+        try await send("tools:0 old one", id: 1, from: clients[0], to: pi, running: running)
+        try await send("tools:0 old two", id: 2, from: clients[2], to: pi, running: running)
+        try await send("tools:0 new one", id: 3, from: clients[1], to: pi, running: running)
+        try await send("tools:0 new two", id: 4, from: clients[3], to: pi, running: running)
         _ = try await pi.snapshot { $0.queue?.items.count == 4 }
 
         pi.finishTool(1)
-        _ = try await pi.snapshot("the last message to be answered") { s in
-            !s.running && s.queue?.items.isEmpty == true && s.messages.last?.role == "assistant"
-                && s.messages.contains { $0.origin?.parts?.contains { $0.text == "tools:0 new two" } == true }
-        }
-        #expect(prompts(pi) == ["tools:1 build", "tools:0 old one", "tools:0 old two", "tools:0 new one\n\ntools:0 new two"])
+        try await expectOldAloneThenNewTogether(pi)
     }
 
     /// pi runs a command or expands a template only at the start of a message: such an item
@@ -1027,6 +1016,8 @@ struct QueueTests {
         func counting() async throws -> Bool { try await h.server.enqueue { h.server.rpcThread(forAgent: pi.agent.id)?.runDisagreement.since != nil } }
 
         _ = try await startRun(pi)
+        // The count is sampled as a snapshot request arrives, and the poll's last one can predate the run.
+        _ = try await pi.request(.snapshot())
         #expect(try await counting(), "the run is caught before its Working report")
         try status.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
         try await eventually("working") { agentStatus() == .working }
@@ -1039,6 +1030,7 @@ struct QueueTests {
         try await eventually("done") { agentStatus() == .done }
         _ = try await pi.send("tools:1 again", from: try await pi.ready())
         _ = try await pi.snapshot("the second run's tool") { $0.running && $0.provisional.contains { $0.status == "running" } }
+        _ = try await pi.request(.snapshot())
         #expect(try await counting())
         pi.finishTool(2)
         _ = try await pi.snapshot("the second run to settle") { !$0.running }

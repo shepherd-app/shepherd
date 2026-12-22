@@ -76,7 +76,6 @@ PRESENTED = [
     ("ctx.project_agents", "Instructions: the project's AGENTS.md", "context"),
 ]
 LABELS = {key: label for key, label, _ in PRESENTED}
-KINDS = {key: kind for key, _, kind in PRESENTED}
 
 
 def tokens(chars: int) -> int:
@@ -322,8 +321,6 @@ def scenarios_table(measured: dict) -> str:
     return "\n".join(lines)
 
 
-# MARK: the ceilings
-
 # MARK: a long thread
 
 AUTO_COMPACT_AT = WINDOW - 16_384
@@ -389,6 +386,8 @@ def deferral_table(result: dict) -> str:
         lines.append(f"| {label} | " + " | ".join(cell(r) for _, r in columns) + " |")
     return "\n".join(lines)
 
+
+# MARK: the ceilings
 
 def ceilings_document(measured: dict) -> dict:
     rows = measured["scenarios"]["thread"]["rows"]

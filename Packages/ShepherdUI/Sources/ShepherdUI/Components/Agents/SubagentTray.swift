@@ -31,8 +31,6 @@ public struct SHSubagentTrayMetrics: Sendable {
     public var rowSpacing: CGFloat
     public var rowLeading: CGFloat
     public var rowTrailing: CGFloat
-    /// The state's slot: a 7pt dot, or the finished glyph.
-    public var stateSlot: CGFloat
     public var nameWidth: CGFloat
     public var nameSize: CGFloat
     public var textSize: CGFloat
@@ -48,7 +46,7 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 36, headerLeading: 14, headerTrailing: 10, headerGlyph: 12, titleSize: 13,
         headerButton: SH.Height.controlS, rowHeight: 46, rowSpacing: 10, rowLeading: SH.Space.m, rowTrailing: SH.Space.m,
-        stateSlot: 13, nameWidth: 72, nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
+        nameWidth: 72, nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.xl)
     /// A row's inset from the card, its radius, and the card's padding above the header and under the rows.
     public static let macRowMargin: CGFloat = SH.Space.s
@@ -58,25 +56,24 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 32, headerLeading: SH.Space.l, headerTrailing: SH.Space.s, headerGlyph: 12, titleSize: 12,
         headerButton: SH.Height.controlS, rowHeight: 36, rowSpacing: 9, rowLeading: SH.Space.l, rowTrailing: SH.Space.s,
-        stateSlot: 13, nameWidth: 72, nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
+        nameWidth: 72, nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.m)
     #endif
     public static let pad = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        stateSlot: 14, nameWidth: 80, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameWidth: 80, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: true, cardRadius: SHTouchQueueMetrics.cardRadius)
     public static let phone = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        stateSlot: 14, nameWidth: 68, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameWidth: 68, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: false, cardRadius: SHTouchQueueMetrics.cardRadius)
 
     /// The state cells in the header.
     public static let cellSize: CGFloat = 6
     public static let cellRadius: CGFloat = 2
     public static let cellSpacing: CGFloat = 2
-    public static let dotSize: CGFloat = 7
     /// A finished row's chevron.
     public static let chevron: CGFloat = 10
     /// "Show N more" starts under the names.
@@ -496,39 +493,6 @@ public struct SHSubagentTrayRow: View {
                 sh.running.frame(width: SHSubagentTrayMetrics.selectionRule)
             }
         }
-    }
-}
-
-/// A run's state in its slot: a 7pt dot, or a `done` checkmark or a `failed` cross once finished
-/// (the tray's rows and the Subagents tab's).
-struct SHSubagentStateMark: View {
-    let state: AgentState
-    let slot: CGFloat
-    /// The mark's own width, where a design gives it one narrower than the slot (the list's 7pt dot).
-    let width: CGFloat
-    /// The finished glyphs' base size, where a design draws them larger than the tray's (the list's).
-    let glyph: CGFloat?
-
-    init(_ state: AgentState, slot: CGFloat, width: CGFloat? = nil, glyph: CGFloat? = nil) {
-        self.state = state
-        self.slot = slot
-        self.width = width ?? slot
-        self.glyph = glyph
-    }
-
-    var body: some View {
-        Group {
-            switch state {
-            case .done:
-                Image(systemName: "checkmark").font(.system(size: glyph ?? slot - 4, weight: .semibold)).foregroundStyle(Color.sh.done)
-            case .failed:
-                Image(systemName: "xmark").font(.system(size: glyph ?? slot - 5, weight: .semibold)).foregroundStyle(Color.sh.failed)
-            default:
-                SHStatusDot(state, size: SHSubagentTrayMetrics.dotSize)
-            }
-        }
-        .frame(width: width)
-        .accessibilityHidden(true)
     }
 }
 

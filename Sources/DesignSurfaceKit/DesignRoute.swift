@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// What a `shepherd-design://<design>/…` request asks for. Only these three things are served;
 /// anything else is refused before a file is touched.
@@ -29,7 +30,7 @@ enum DesignRoute: Equatable, Sendable {
         switch segments.first {
         case "project":
             let rest = Array(segments.dropFirst())
-            guard !rest.isEmpty, rest.allSatisfy(Self.isSegment) else { self = .refused; return }
+            guard !rest.isEmpty, rest.allSatisfy(DesignImport.isSegment) else { self = .refused; return }
             self = rest.last == "support.js" ? .runtime : .project(rest)
         case "_blob":
             guard segments.count == 2, Self.isBlobID(segments[1]) else { self = .refused; return }
@@ -51,20 +52,9 @@ enum DesignRoute: Equatable, Sendable {
         return segments.joined(separator: "/")
     }
 
-    /// A project path segment, by the canvas's file grammar: `[A-Za-z0-9_][A-Za-z0-9_.-]*`, and
-    /// never `..`.
-    static func isSegment(_ segment: String) -> Bool {
-        guard let first = segment.utf8.first, isWordByte(first), !segment.contains("..") else { return false }
-        return segment.utf8.allSatisfy { isWordByte($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
-    }
-
     /// An upload's id: `[A-Za-z0-9_-]`, up to 128.
     static func isBlobID(_ id: String) -> Bool {
-        (1...128).contains(id.utf8.count) && id.utf8.allSatisfy { isWordByte($0) || $0 == UInt8(ascii: "-") }
-    }
-
-    private static func isWordByte(_ b: UInt8) -> Bool {
-        (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || b == UInt8(ascii: "_")
+        (1...128).contains(id.utf8.count) && id.utf8.allSatisfy { DesignImport.isWordByte($0) || $0 == UInt8(ascii: "-") }
     }
 }
 

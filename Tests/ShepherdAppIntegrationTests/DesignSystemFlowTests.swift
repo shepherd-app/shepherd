@@ -17,18 +17,7 @@ import Testing
 @Suite("Design systems in the app", .mainActorExclusive)
 @MainActor
 struct DesignSystemFlowTests {
-    static let stylesheet = """
-        :root {
-          --bg: #f8fafc;
-          --surface: #ffffff;
-          --border: #e2e8f0;
-
-          --accent: #4f46e5;
-          --space-4: 16px;
-          --radius-md: 8px;
-        }
-
-        """
+    static let stylesheet = DesignFixtures.acmeStylesheet
 
     static let repoFiles = [
         "web/static/tokens.css": stylesheet,

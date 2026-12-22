@@ -215,8 +215,7 @@ public final class DesignTweakModel {
     }
 
     private func elementName(_ target: DesignTweakTarget, in source: String) -> String? {
-        guard let tid = target.element?.tid else { return nil }
-        return DesignStyleEdit.attribute("data-el", of: tid, in: source).flatMap { $0.contains("{{") || $0.isEmpty ? nil : $0 }
+        target.element.flatMap { DesignReferenceReading.elementName($0, in: source) }
     }
 
     private func tokens(for source: String) -> (all: DesignTokens, board: DesignTokens) {
@@ -447,8 +446,9 @@ public final class DesignTweakModel {
               let element = template.element(for: id) ?? template.elements.first(where: { $0.path == id.path }) else {
             throw DesignTweakProblem.elementChanged
         }
-        if scope == .every, let name = DesignStyleEdit.attribute("data-el", of: element.tid, in: source.source),
-           !name.isEmpty, !name.contains("{{") {
+        var found = id
+        found.tid = element.tid
+        if scope == .every, let name = DesignReferenceReading.elementName(found, in: source.source) {
             try await loadNamed(name)
             return named
         }

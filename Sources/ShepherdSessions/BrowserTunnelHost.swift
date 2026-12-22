@@ -319,31 +319,9 @@ final class LoopbackConnector {
         var one: Int32 = 1
         _ = setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         // The result and the errno it left, read at once (nothing runs between them).
-        let result: (status: Int32, error: Int32)
-        if family == AF_INET {
-            var address = sockaddr_in()
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_port = port.bigEndian
-            address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
-            result = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    let status = connect(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    return (status, errno)
-                }
-            }
-        } else {
-            var address = sockaddr_in6()
-            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-            address.sin6_family = sa_family_t(AF_INET6)
-            address.sin6_port = port.bigEndian
-            address.sin6_addr = in6addr_loopback
-            result = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    let status = connect(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
-                    return (status, errno)
-                }
-            }
+        let result = BrowserPortForwarder.withLoopback(port: Int(port), family: family) { address, length -> (status: Int32, error: Int32) in
+            let status = connect(socketFD, address, length)
+            return (status, errno)
         }
         if result.status == 0 {
             finish(.success(socketFD))

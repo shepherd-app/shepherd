@@ -33,16 +33,11 @@ struct ComposerAttachmentSendTests {
         window.show(ThreadView(store: store, active: true, isFocused: false, request: { _ in
             .snapshot(value: snapshot)
         }, listModels: { .empty }, retainedInput: input).environment(\.projectComposerSend, project))
-        func monitor(_ view: NSView) -> ComposerKeyMonitor? {
-            if let reader = view as? ComposerWindowReader.Reader,
-               reader.monitor?.chord() == KeybindingsStore.shared.chord(for: .alternateSend) { return reader.monitor }
-            return view.subviews.lazy.compactMap(monitor).first
-        }
         try await eventuallyOnMain("project composer to accept a send") {
             window.layout()
-            return store.ready && input.available && monitor(window.host)?.accepts() == true
+            return store.ready && input.available && composerKeyMonitor(in: window.host)?.accepts() == true
         }
-        let keyMonitor = try #require(monitor(window.host))
+        let keyMonitor = try #require(composerKeyMonitor(in: window.host))
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.window.windowNumber, context: nil, characters: "\r",
             charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
@@ -84,16 +79,11 @@ struct ComposerAttachmentSendTests {
             }
             return .snapshot(value: snapshot)
         }, listModels: { .empty }, retainedInput: input))
-        func monitor(_ view: NSView) -> ComposerKeyMonitor? {
-            if let reader = view as? ComposerWindowReader.Reader,
-               reader.monitor?.chord() == KeybindingsStore.shared.chord(for: .alternateSend) { return reader.monitor }
-            return view.subviews.lazy.compactMap(monitor).first
-        }
         try await eventuallyOnMain("composer to accept a send") {
             window.layout()
-            return store.ready && input.available && monitor(window.host)?.accepts() == true
+            return store.ready && input.available && composerKeyMonitor(in: window.host)?.accepts() == true
         }
-        let keyMonitor = try #require(monitor(window.host))
+        let keyMonitor = try #require(composerKeyMonitor(in: window.host))
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.window.windowNumber, context: nil, characters: "\r",
             charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
