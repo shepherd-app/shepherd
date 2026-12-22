@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import ShepherdApp
 import ShepherdSessions
+import ShepherdTestKit
 
 /// Shepherd seeds pi's session file so `--session-id` finds a session instead of printing
 /// "No project session found" into every never-prompted agent. Pi owns the format; these pin
@@ -14,8 +15,8 @@ struct PiSessionFileTests {
         let root: URL
 
         init() throws {
-            cwd = try Fixture.scratchDirectory("pi-cwd")
-            root = try Fixture.scratchDirectory("pi-sessions")
+            cwd = try makeScratchDirectory("pi-cwd")
+            root = try makeScratchDirectory("pi-sessions")
         }
 
         func remove() {
@@ -319,10 +320,10 @@ struct PiSessionAdoptionTests {
         let id = "0b8e2c3a-adopt"
 
         init() throws {
-            cwd = try Fixture.scratchDirectory("adopt-cwd")
-            ours = try Fixture.scratchDirectory("adopt-ours")
-            theirs = try Fixture.scratchDirectory("adopt-theirs")
-            outside = try Fixture.scratchDirectory("adopt-outside")
+            cwd = try makeScratchDirectory("adopt-cwd")
+            ours = try makeScratchDirectory("adopt-ours")
+            theirs = try makeScratchDirectory("adopt-theirs")
+            outside = try makeScratchDirectory("adopt-outside")
         }
 
         func remove() { for dir in [cwd, ours, theirs, outside] { try? FileManager.default.removeItem(at: dir) } }

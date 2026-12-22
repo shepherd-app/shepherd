@@ -62,27 +62,15 @@ struct ProjectExecutionWorktreeTests {
         try await host.server.addSpace(Space(name: "acme-web", path: checkout.path, worktreeBase: "origin/nightly"))
         let server = host.server
         let space = try #require(server.state.spaces.first { $0.name == "acme-web" })
-        guard case .project(let created) = try await server.logicalProjects(.create(projectID: ProjectID(), name: "Acme", goal: "Fix it",
-                                                                                     linkedSpaceIDs: [space.id])) else {
-            Issue.record("no Project"); return
-        }
-        func project() -> Project? { server.state.projects.first { $0.id == created.id } }
-        func perform(_ request: ProjectRuntimeRequest) async throws {
-            try await eventuallyAsync("revision-fenced owner action") {
-                do {
-                    _ = try await runtime.coordinator.perform(projectID: created.id, expectedRevision: project()?.revision ?? 0, request: request)
-                    return true
-                } catch let error as LogicalProjectsError where ["stale_project", "project_busy"].contains(error.code) { return false }
-            }
-        }
-        try await perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the checkout", prompt: "tools:0"))
-        try await perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the checkout", prompt: "tools:0"))
+        let project = try await LocalProject(server, runtime.coordinator, space: space)
+        try await project.perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the checkout", prompt: "tools:0"))
+        try await project.perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the checkout", prompt: "tools:0"))
         try await eventuallyOnMain("both local tasks settle", timeout: .seconds(60)) {
-            project()?.tasks.count == 2 && project()?.tasks.allSatisfy { $0.phase == .settled } == true
+            project.tasks.count == 2 && project.tasks.allSatisfy { $0.phase == .settled }
         }
 
         var paths: [String] = []
-        for task in project()?.tasks ?? [] {
+        for task in project.tasks {
             let worker = try #require(server.state.agents.first { $0.id == task.workerAgentID })
             let path = try #require(worker.worktreePath, "the worker runs in a worktree")
             paths.append(path)
@@ -101,18 +89,18 @@ struct ProjectExecutionWorktreeTests {
         #expect(try git(["status", "--porcelain"], in: checkout).isEmpty, "and its files are untouched")
 
         // The host restarts (an update, a login) before the follow-up: the worker's thread starts again, in its own worktree.
-        let first = try #require(project()?.tasks.first)
+        let first = try #require(project.tasks.first)
         let worktrees = try git(["worktree", "list"], in: checkout)
         host.stop(keepFiles: true)
         let restarted = try ScratchServer(dir: host.dir)
         defer { restarted.stop() }
         let again = Self.serve(restarted.server)
         defer { _ = again }
-        func reopened() -> Project? { restarted.server.state.projects.first { $0.id == created.id } }
+        func reopened() -> Project? { restarted.server.state.projects.first { $0.id == project.id } }
         let follow = UUID()
         try await eventuallyAsync("the follow-up is accepted") {
             do {
-                _ = try await again.coordinator.perform(projectID: created.id, expectedRevision: reopened()?.revision ?? 0,
+                _ = try await again.coordinator.perform(projectID: project.id, expectedRevision: reopened()?.revision ?? 0,
                                                         request: .followUp(taskID: first.id, operationID: follow, text: "tools:0"))
                 return true
             } catch let error as LogicalProjectsError where ["stale_project", "project_busy"].contains(error.code) { return false }

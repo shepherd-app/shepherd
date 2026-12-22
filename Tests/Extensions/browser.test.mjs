@@ -4,11 +4,11 @@
 // error replies; a cancelled call and a late reply; a closed connection and the reconnect; and that
 // neither its socket nor its timers keep pi alive. No model provider, only temporary files.
 import "./hermetic-env.mjs";
+import { fakePi, fakeShepherd, withEnv as swapEnv } from "./fixtures/fake-shepherd.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
@@ -37,25 +37,7 @@ const TOOLS = [
 const WITH_NOTE = ["browser_new_tab", "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_eval",
   "browser_back", "browser_forward", "browser_reload"];
 
-function withEnv(values, body) {
-  const saved = KEYS.map((key) => process.env[key]);
-  for (const key of KEYS) {
-    if (values[key] === undefined) delete process.env[key]; else process.env[key] = values[key];
-  }
-  const restore = () => KEYS.forEach((key, index) => {
-    if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index];
-  });
-  let result;
-  try {
-    result = body();
-  } catch (error) {
-    restore();
-    throw error;
-  }
-  if (result && typeof result.then === "function") return result.finally(restore);
-  restore();
-  return result;
-}
+const withEnv = (values, body) => swapEnv(KEYS, values, body);
 
 async function eventually(what, check, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -69,53 +51,17 @@ async function eventually(what, check, timeoutMs = 10_000) {
 
 const settle = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function fakePi() {
-  const handlers = {};
-  const tools = new Map();
-  return {
-    handlers, tools,
-    api: { on: (name, handler) => { (handlers[name] ??= []).push(handler); }, registerTool: (tool) => tools.set(tool.name, tool) },
-  };
-}
-
 /**
  * A stand-in Shepherd on a unix socket: `frames` holds every frame in arrival order with the
  * connection it came on, and `answer(frame, socket)` returns the reply to a browser request (its id
  * is added), or nothing to leave it unanswered.
  */
 async function startShepherd(answer) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-"));
-  const socketPath = path.join(dir, "s");
-  const frames = [];
-  const sockets = [];
-  const server = net.createServer((socket) => {
-    const conn = sockets.push(socket) - 1;
-    let buffer = "";
-    socket.setEncoding("utf8");
-    socket.on("error", () => {});
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      let index = buffer.indexOf("\n");
-      while (index >= 0) {
-        const frame = JSON.parse(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
-        frames.push({ conn, frame });
-        if (frame.type === "browser") {
-          const reply = answer(frame, socket, conn);
-          if (reply) socket.write(JSON.stringify({ id: frame.id, ...reply }) + "\n");
-        }
-        index = buffer.indexOf("\n");
-      }
-    });
-  });
-  await new Promise((resolve) => server.listen(socketPath, resolve));
-  const requests = () => frames.filter((entry) => entry.frame.type === "browser");
-  const stop = async () => {
-    for (const socket of sockets) socket.destroy();
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  };
-  return { dir, socketPath, frames, sockets, requests, stop };
+  const shepherd = await fakeShepherd("sb-",
+    (frame, { socket, conn }) => frame.type === "browser" ? answer(frame, socket, conn) : null,
+    (frame, conn) => ({ conn, frame }));
+  const requests = () => shepherd.frames.filter((entry) => entry.frame.type === "browser");
+  return { ...shepherd, requests };
 }
 
 /** The extension installed against a stand-in Shepherd; `body({ pi, shepherd, run })`. */
@@ -130,7 +76,7 @@ async function withBrowser(answer, body, env = {}) {
     });
   } finally {
     for (const handler of pi.handlers.session_shutdown ?? []) handler({});
-    await shepherd.stop();
+    await shepherd.close();
   }
 }
 
@@ -184,7 +130,7 @@ test("without its environment, in a native subagent or in a design's agent, the 
       assert.equal(pi.tools.size, TOOLS.length);
     });
   } finally {
-    await shepherd.stop();
+    await shepherd.close();
   }
 });
 
@@ -573,6 +519,6 @@ test("neither its socket nor its timers keep pi alive, even with a request nobod
     assert.equal(stdout.trim(), "first answer");
     assert.equal(shepherd.requests().length, 2, "the unanswered request was sent");
   } finally {
-    await shepherd.stop();
+    await shepherd.close();
   }
 });

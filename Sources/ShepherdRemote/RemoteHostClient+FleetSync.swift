@@ -9,8 +9,7 @@ extension RemoteHostClient {
         let reply = try await self.request { .fleetSync(id: $0, request: request) }
         switch reply {
         case .fleetSyncReply(_, let answer): return answer
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 

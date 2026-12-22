@@ -11,9 +11,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as http from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { providerServer, scratchHome } from "./fixtures/children-harness.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const extension = path.join(root, "Extensions/shepherd-children.ts");
@@ -33,7 +33,7 @@ function scripted(body) {
   const system = messages.filter((m) => m.role === "system" || m.role === "developer").map(textOf).join("\n");
   const last = messages.at(-1) ?? {};
   const lastText = textOf(last);
-  const call = (name, args) => ({ tool: name, args });
+  const call = (name, args) => ({ toolCalls: [{ id: `call_${messages.length}`, name, args }] });
   if (system.includes("You are a Shepherd child")) {
     const user = messages.filter((m) => m.role === "user").map(textOf);
     const task = user[0] ?? "";
@@ -61,35 +61,13 @@ function scripted(body) {
 }
 
 async function startProvider() {
-  const requests = [];
-  const server = http.createServer(async (req, res) => {
-    let raw = ""; for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw);
-    requests.push(body);
-    const step = scripted(body);
-    const chunk = (delta, finish) => `data: ${JSON.stringify({ id: "p", object: "chat.completion.chunk", created: 1, model: "fixture", choices: [{ index: 0, delta, finish_reason: finish ?? null }],
-      ...(finish ? { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } } : {}) })}\n\n`;
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    if (step.tool) {
-      res.write(chunk({ tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }));
-      res.end(chunk({}, "tool_calls") + "data: [DONE]\n\n");
-    } else {
-      res.write(chunk({ content: step.text }));
-      res.end(chunk({}, "stop") + "data: [DONE]\n\n");
-    }
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { requests, server };
+  const provider = providerServer(({ body }) => scripted(body));
+  return { ...provider, port: await provider.listen() };
 }
 
 async function startParent(dir, provider) {
-  const config = path.join(dir, "config");
-  fs.mkdirSync(config);
+  const config = scratchHome(dir, { port: provider.port });
   fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify({ retry: { enabled: false }, compaction: { enabled: false } }));
-  fs.writeFileSync(path.join(config, "models.json"), JSON.stringify({ providers: { fixture: {
-    baseUrl: `http://127.0.0.1:${provider.server.address().port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret",
-    models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
-  } } }));
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
     SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "parent", SHEPHERD_SOCKET: path.join(dir, "absent.sock"), SHEPHERD_EXT_CHILDREN: extension };
   const migrationHost = await projectConfigHost(env.SHEPHERD_SOCKET);
@@ -114,7 +92,8 @@ async function startParent(dir, provider) {
 }
 
 // Every parent request that carried the question's notice, and the tool calls the parent made.
-const parentRequests = (provider) => provider.requests.filter((r) => !JSON.stringify(r.messages).includes("You are a Shepherd child"));
+const bodies = (provider) => provider.requests.map((r) => r.body);
+const parentRequests = (provider) => bodies(provider).filter((r) => !JSON.stringify(r.messages).includes("You are a Shepherd child"));
 const resumeCalls = (provider) => {
   const calls = new Map();
   for (const request of parentRequests(provider)) for (const message of request.messages) for (const c of message.tool_calls ?? []) {
@@ -144,10 +123,10 @@ test("a real parent answers a child's question itself, from the notice, with the
     assert(notice.includes(`questionID: ${answer.questionID}`));
     assert.equal(notice.split("Answer it yourself if you can").length - 1, 1, "the instructions come once");
     // The child went on from its parent's answer, as its own next turn, and its result came back.
-    await until("the child to receive the parent's answer as its next message", () => provider.requests.some((r) => JSON.stringify(r.messages).includes("You are a Shepherd child")
+    await until("the child to receive the parent's answer as its next message", () => bodies(provider).some((r) => JSON.stringify(r.messages).includes("You are a Shepherd child")
       && textOf(r.messages.at(-1)).startsWith("Postgres.")));
     await until("the child's result to reach the parent", () => parentRequests(provider).some((r) => textOf(r.messages.at(-1)).includes("Used: Postgres.")));
-  } finally { await parent.stop(); provider.server.closeAllConnections(); provider.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await parent.stop(); await provider.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a real parent that cannot answer asks the user in its own reply, and passes the user's answer down in a later turn", { timeout: 120000 }, async () => {
@@ -170,5 +149,5 @@ test("a real parent that cannot answer asks the user in its own reply, and passe
     assert.equal(answer.message, "Acme Corp");
     assert.match(answer.questionID, /^[\w-]+\/\w+$/);
     await until("the child to continue with the user's answer", () => parentRequests(provider).some((r) => textOf(r.messages.at(-1)).includes("Used: Acme Corp")));
-  } finally { await parent.stop(); provider.server.closeAllConnections(); provider.server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await parent.stop(); await provider.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

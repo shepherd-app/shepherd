@@ -123,7 +123,10 @@ enum BrowserFixture {
                 let body = Data((found ? html : "Not found").utf8)
                 let head = "HTTP/1.1 \(found ? "200 OK" : "404 Not Found")\r\nContent-Type: \(found ? "text/html" : "text/plain"); charset=utf-8\r\n"
                     + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                frames += BrowserTunnelChunks.split(Data(head.utf8) + body).map { .data(tunnel: tunnel, bytes: $0) }
+                let response = Data(head.utf8) + body
+                frames += stride(from: 0, to: response.count, by: BrowserTunnelLimits.chunkBytes).map {
+                    .data(tunnel: tunnel, bytes: response.subdata(in: $0..<min($0 + BrowserTunnelLimits.chunkBytes, response.count)))
+                }
                 frames.append(.finish(tunnel: tunnel))
                 return frames
             case .finish, .close:

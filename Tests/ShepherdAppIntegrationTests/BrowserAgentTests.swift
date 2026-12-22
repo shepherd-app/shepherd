@@ -91,15 +91,6 @@ struct BrowserAgentTests {
         return text
     }
 
-    /// The ref of the first snapshot line containing `needle`.
-    private func ref(in snapshot: String, _ needle: String, sourceLocation: SourceLocation = #_sourceLocation) throws -> String {
-        let line = try #require(snapshot.split(separator: "\n").first { $0.contains(needle) && $0.contains("[e") },
-                                "no ref line for \(needle) in\n\(snapshot)", sourceLocation: sourceLocation)
-        let start = try #require(line.range(of: "[e"), sourceLocation: sourceLocation)
-        let end = try #require(line[start.upperBound...].firstIndex(of: "]"), sourceLocation: sourceLocation)
-        return String(line[line.index(after: start.lowerBound)..<end])
-    }
-
     private func failure(_ outcome: BrowserOutcome) -> (code: String, message: String)? {
         if case .failure(let code, let message) = outcome { return (code, message) }
         return nil
@@ -108,6 +99,25 @@ struct BrowserAgentTests {
     private func opened(_ session: BrowserSession, _ server: TinyWebServer, _ path: String) async throws {
         let outcome = await session.perform(.open(url: server.url(path).absoluteString, note: nil))
         _ = try text(outcome)
+    }
+
+    private func read(_ session: BrowserSession) async throws -> String {
+        try text(await session.perform(.read(selector: nil, maxChars: nil)))
+    }
+
+    /// `/checkout` open, and its first snapshot.
+    private func openCheckout() async throws -> (BrowserSession, TinyWebServer, String) {
+        let (session, server) = try await start()
+        try await opened(session, server, "/checkout")
+        return (session, server, try await read(session))
+    }
+
+    /// The rich page open.
+    private func openRich() async throws -> (BrowserSession, TinyWebServer) {
+        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
+        let server = try await richServer()
+        try await opened(session, server, "/rich")
+        return (session, server)
     }
 
     // MARK: Open and read
@@ -119,7 +129,7 @@ struct BrowserAgentTests {
         #expect(opened.hasPrefix(BrowserReport.notice + "\n" + "Page: Checkout — \(server.origin)/checkout"))
         #expect(opened.contains("Opened \(server.origin)/checkout."))
 
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let snapshot = try await read(session)
         #expect(snapshot.hasPrefix(BrowserReport.notice))
         #expect(snapshot.contains("- heading \"Checkout\" [level=1]"))
         #expect(snapshot.contains("textbox \"Email\" [e1] empty placeholder=\"you@example.com\""))
@@ -150,14 +160,12 @@ struct BrowserAgentTests {
     // MARK: Acting
 
     @Test func aClickChangesThePageAndNamesWhatItClicked() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         let clicked = try text(await session.perform(.click(ref: apply, double: false, note: nil)))
         #expect(clicked.contains("Clicked button \"Apply promo\"."))
-        let after = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let after = try await read(session)
         #expect(after.contains("text \"1\""), "the page's own click handler ran:\n\(after)")
         let logged = try text(await session.perform(.console(clear: false)))
         #expect(logged.contains("promo applied"))
@@ -166,71 +174,61 @@ struct BrowserAgentTests {
     }
 
     @Test func typingFiresInputAndChangeLikeAControlledField() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let email = try ref(in: snapshot, "textbox \"Email\"")
+        let email = try browserRef(in: snapshot, "textbox \"Email\"")
         let typed = try text(await session.perform(.type(ref: email, text: "alex@acme.dev", clear: false, submit: false, note: nil)))
         #expect(typed.contains("Typed 13 characters into textbox \"Email\"."))
-        let after = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let after = try await read(session)
         #expect(after.contains("value=\"alex@acme.dev\""))
         #expect(after.contains("text \"typed: alex@acme.dev\""), "the page heard the input event:\n\(after)")
         // Clearing replaces what is there; without it the text is added.
         _ = try text(await session.perform(.type(ref: email, text: "!", clear: false, submit: false, note: nil)))
         _ = try text(await session.perform(.type(ref: email, text: "x@y.z", clear: true, submit: false, note: nil)))
-        let end = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let end = try await read(session)
         #expect(end.contains("value=\"x@y.z\""))
         let events = try text(await session.perform(.eval(expression: "window.__inputs", note: nil)))
         #expect(events.contains("Result: 3"))
     }
 
     @Test func enterSubmitsTheForm() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let email = try ref(in: snapshot, "textbox \"Email\"")
+        let email = try browserRef(in: snapshot, "textbox \"Email\"")
         let typed = try text(await session.perform(.type(ref: email, text: "a@b.co", clear: true, submit: true, note: nil)))
         #expect(typed.contains("Pressed Enter. The page navigated."))
         #expect(typed.contains("Page: Done — \(server.origin)/done?email=a%40b.co"))
     }
 
     @Test func aSelectTakesAnOptionByItsText() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let country = try ref(in: snapshot, "combobox \"Country\"")
+        let country = try browserRef(in: snapshot, "combobox \"Country\"")
         _ = try text(await session.perform(.type(ref: country, text: "Canada", clear: false, submit: false, note: nil)))
-        let after = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let after = try await read(session)
         #expect(after.contains("text \"country: ca\""))
         let bad = await session.perform(.type(ref: country, text: "Narnia", clear: false, submit: false, note: nil))
         #expect(failure(bad)?.code == "invalid")
     }
 
     @Test func aCheckboxToggles() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let terms = try ref(in: snapshot, "checkbox")
+        let terms = try browserRef(in: snapshot, "checkbox")
         _ = try text(await session.perform(.click(ref: terms, double: false, note: nil)))
-        let after = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let after = try await read(session)
         #expect(after.contains("checkbox \"I accept the terms\" [\(terms)] checked"))
         let wrong = await session.perform(.type(ref: terms, text: "x", clear: false, submit: false, note: nil))
         #expect(failure(wrong)?.code == "invalid")
     }
 
     @Test func aDisabledOrCoveredElementIsRefusedWithWhy() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let off = try ref(in: snapshot, "Unavailable")
+        let off = try browserRef(in: snapshot, "Unavailable")
         #expect(failure(await session.perform(.click(ref: off, double: false, note: nil)))?.code == "disabled")
         _ = try text(await session.perform(.eval(expression: "document.body.insertAdjacentHTML('beforeend', '<div id=\"modal\" class=\"modal-backdrop\" style=\"position:fixed;inset:0;background:#0003\"></div>'), 1", note: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         let covered = try #require(failure(await session.perform(.click(ref: apply, double: false, note: nil))))
         #expect(covered.code == "covered")
         #expect(covered.message.contains("is covered by div#modal"), "\(covered.message)")
@@ -238,12 +236,10 @@ struct BrowserAgentTests {
     }
 
     @Test func aStaleRefSaysSoAfterANavigation() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let link = try ref(in: snapshot, "Terms of sale")
-        let apply = try ref(in: snapshot, "Apply promo")
+        let link = try browserRef(in: snapshot, "Terms of sale")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         let clicked = try text(await session.perform(.click(ref: link, double: false, note: nil)))
         #expect(clicked.contains("The page navigated."))
         #expect(clicked.contains("Page: Terms — \(server.origin)/terms"))
@@ -312,14 +308,12 @@ struct BrowserAgentTests {
     }
 
     @Test func readingFollowsShadowRootsAndSameOriginFramesButNotAnotherOrigins() async throws {
-        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
-        let server = try await richServer()
+        let (session, server) = try await openRich()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/rich")
         // The frames load after the page does: read until the same-origin one has its button.
         var snapshot = ""
         try await eventuallyAsync("the frame's button in a read") {
-            snapshot = try self.text(await session.perform(.read(selector: nil, maxChars: nil)))
+            snapshot = try await self.read(session)
             return snapshot.contains("Frame button")
         }
         #expect(snapshot.contains("button \"Shadow button\"") && snapshot.contains("text \"shadow text\""), "\(snapshot)")
@@ -327,37 +321,33 @@ struct BrowserAgentTests {
         #expect(snapshot.contains("iframe \"Other origin\" (another origin: its content is not shown)"), "\(snapshot)")
         #expect(snapshot.contains("textbox \"Notes\""))
 
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "Shadow button"), double: false, note: nil)))
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Shadow button"), double: false, note: nil)))
         #expect(session.pageTitle == "shadow clicked")
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "Frame button"), double: false, note: nil)))
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Frame button"), double: false, note: nil)))
         #expect(session.pageTitle == "frame clicked")
     }
 
     @Test func aContenteditableTakesTextAndADoubleClickIsTwo() async throws {
-        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
-        let server = try await richServer()
+        let (session, server) = try await openRich()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/rich")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let editor = try ref(in: snapshot, "textbox \"Notes\"")
+        let snapshot = try await read(session)
+        let editor = try browserRef(in: snapshot, "textbox \"Notes\"")
         _ = try text(await session.perform(.type(ref: editor, text: "hello", clear: false, submit: false, note: nil)))
         _ = try text(await session.perform(.type(ref: editor, text: " world", clear: false, submit: false, note: nil)))
         #expect(try text(await session.perform(.eval(expression: "document.getElementById('editor').textContent", note: nil))).contains("Result: \"hello world\""))
         _ = try text(await session.perform(.type(ref: editor, text: "fresh", clear: true, submit: false, note: nil)))
         #expect(try text(await session.perform(.eval(expression: "document.getElementById('editor').textContent", note: nil))).contains("Result: \"fresh\""))
 
-        let clicked = try text(await session.perform(.click(ref: try ref(in: snapshot, "Double"), double: true, note: nil)))
+        let clicked = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Double"), double: true, note: nil)))
         #expect(clicked.contains("Double-clicked button \"Double\"."))
         #expect(try text(await session.perform(.eval(expression: "document.getElementById('dcount').textContent", note: nil))).contains("Result: \"1\""))
     }
 
     @Test func keysMoveFocusTypeAndActivate() async throws {
-        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
-        let server = try await richServer()
+        let (session, server) = try await openRich()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/rich")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "textbox \"First\""), double: false, note: nil)))
+        let snapshot = try await read(session)
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "textbox \"First\""), double: false, note: nil)))
         let tab = try text(await session.perform(.press(key: "Tab", note: nil)))
         #expect(tab.contains("Pressed Tab.") && tab.contains("Focus is on textbox \"Second\"."), "\(tab)")
         _ = try text(await session.perform(.press(key: "h", note: nil)))
@@ -381,8 +371,8 @@ struct BrowserAgentTests {
         try await opened(session, server, "/checkout")
         let none = await session.perform(.back(note: nil))
         #expect(failure(none)?.code == "invalid" && failure(none)?.message.contains("no earlier page") == true)
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "Terms of sale"), double: false, note: nil)))
+        let snapshot = try await read(session)
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Terms of sale"), double: false, note: nil)))
         let back = try text(await session.perform(.back(note: nil)))
         #expect(back.contains("Went back to \(server.origin)/checkout.") && back.contains("Page: Checkout"))
         let forward = try text(await session.perform(.forward(note: nil)))
@@ -440,7 +430,7 @@ struct BrowserAgentTests {
         let (session, server) = try await start()
         defer { server.stop(); session.close() }
         try await opened(session, server, "/secrets")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let snapshot = try await read(session)
         #expect(snapshot.contains("textbox \"Password\" [e1] value=[hidden]"), "\(snapshot)")
         #expect(snapshot.contains("textbox \"Card number\" [e2] value=[hidden]"), "\(snapshot)")
         #expect(snapshot.contains("value=\"Alex\""))
@@ -488,8 +478,8 @@ struct BrowserAgentTests {
         ])
         defer { server.stop(); session.close() }
         try await opened(session, server, "/code")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let code = try ref(in: snapshot, "\"Code\"")
+        let snapshot = try await read(session)
+        let code = try browserRef(in: snapshot, "\"Code\"")
         // The whole page: the red heading shows, the red code and the revealed password do not.
         guard case .result(_, let page?) = await session.perform(.screenshot(ref: nil)) else {
             Issue.record("expected a screenshot")
@@ -545,21 +535,19 @@ struct BrowserAgentTests {
         defer { server.stop(); session.close() }
         let opened = try text(await session.perform(.open(url: server.url("/signin").absoluteString, note: nil)))
         #expect(!opened.contains(BrowserReport.credentialHandOff), "\(opened)")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let button = try ref(in: snapshot, "Sign in with a passkey")
+        let snapshot = try await read(session)
+        let button = try browserRef(in: snapshot, "Sign in with a passkey")
         let clicked = try text(await session.perform(.click(ref: button, double: false, note: nil)))
         try await eventuallyOnMain("the request") { session.pageTitle == "asked" }
         // The click's own result says it, or the next one when the page asked a little later; once.
-        let next = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let next = try await read(session)
         #expect([clicked, next].filter { $0.contains(BrowserReport.credentialHandOff) }.count == 1, "\(clicked)\n\(next)")
     }
 
     @Test func backspaceEditsAnEmailFieldThatHasNoCaret() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "textbox \"Email\""), double: false, note: nil)))
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "textbox \"Email\""), double: false, note: nil)))
         for key in ["x", "y", "Backspace"] { _ = try text(await session.perform(.press(key: key, note: nil))) }
         #expect(try text(await session.perform(.eval(expression: "document.getElementById('email').value", note: nil))).contains("Result: \"x\""))
     }
@@ -578,8 +566,8 @@ struct BrowserAgentTests {
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         defer { server.stop(); session.close() }
         try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let snapshot = try await read(session)
+        let apply = try browserRef(in: snapshot, "Apply promo")
         _ = try text(await session.perform(.eval(expression: "setTimeout(() => { location.href = '/slow' }, 0); 1", note: nil)))
         try await eventuallyOnMain("the slow page to start loading") { session.loadState == .loading }
         let acting = Task { await session.perform(.click(ref: apply, double: false, note: nil)) }
@@ -591,11 +579,9 @@ struct BrowserAgentTests {
 
     /// Stop closes the agent's connection: what it had queued behind a long request never runs.
     @Test func whenTheAgentIsStoppedWhatItQueuedNeverRuns() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         let waiting = Task { await session.perform(.wait(text: "never appears", ref: nil, gone: false, ms: nil, timeout: 20)) }
         try await eventuallyOnMain("the wait to run") { session.agentOverlay?.note == "waiting for “never appears”" }
         let before = session.tabs.operationTail
@@ -730,8 +716,7 @@ struct BrowserAgentTests {
         let data = try #require(Data(base64Encoded: image.data))
         #expect(data.count <= BrowserImageClamp.maxBytes)
         #expect(image.data.utf8.count <= BrowserOutcome.maxImageBase64Bytes)
-        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
-        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let decoded = try Self.decode(image)
         #expect(max(decoded.width, decoded.height) <= BrowserImageClamp.maxEdge)
         #expect(decoded.width > 100 && decoded.height > 100)
         #expect(Self.distinctColors(decoded) > 8, "the page drew something")
@@ -740,19 +725,15 @@ struct BrowserAgentTests {
     }
 
     @Test func anElementScreenshotIsCroppedToIt() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let pay = try ref(in: snapshot, "Pay $148.00")
+        let pay = try browserRef(in: snapshot, "Pay $148.00")
         guard case .result(let body, let image?) = await session.perform(.screenshot(ref: pay)) else {
             Issue.record("expected an element screenshot")
             return
         }
         #expect(body.contains("button \"Pay $148.00\""))
-        let data = try #require(Data(base64Encoded: image.data))
-        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
-        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let decoded = try Self.decode(image)
         #expect(decoded.width < 400 && decoded.height < 100, "\(decoded.width)×\(decoded.height)")
     }
 
@@ -777,8 +758,7 @@ struct BrowserAgentTests {
             "/log": "<html><head><title>Log</title></head><body><script>console.log('hello', {a:1}); console.warn('careful'); console.error('bad thing'); setTimeout(() => { throw new Error('later'); }, 0);</script></body></html>",
         ])
         defer { server.stop(); session.close() }
-        let opened = try text(await session.perform(.open(url: server.url("/log").absoluteString, note: nil)))
-        _ = opened
+        _ = try text(await session.perform(.open(url: server.url("/log").absoluteString, note: nil)))
         try await eventuallyOnMain("the errors") { session.console.errorTotal >= 2 }
         let logged = try text(await session.perform(.console(clear: false)))
         #expect(logged.contains("log hello {\"a\":1}"))
@@ -811,16 +791,16 @@ struct BrowserAgentTests {
         ])
         defer { server.stop(); session.close() }
         try await opened(session, server, "/dialogs")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let alert = try text(await session.perform(.click(ref: try ref(in: snapshot, "Save"), double: false, note: nil)))
+        let snapshot = try await read(session)
+        let alert = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Save"), double: false, note: nil)))
         #expect(alert.contains("A dialog appeared: alert “Saved!” (accepted)"), "\(alert)")
         #expect(alert.contains("Page: after alert"))
-        let confirm = try text(await session.perform(.click(ref: try ref(in: snapshot, "Delete"), double: false, note: nil)))
+        let confirm = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Delete"), double: false, note: nil)))
         #expect(confirm.contains("A dialog appeared: confirm “Delete everything?” (dismissed)"))
         #expect(confirm.contains("Page: no"))
-        let prompt = try text(await session.perform(.click(ref: try ref(in: snapshot, "Name"), double: false, note: nil)))
+        let prompt = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Name"), double: false, note: nil)))
         #expect(prompt.contains("prompt “Name?” (dismissed)"))
-        let quiet = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let quiet = try await read(session)
         #expect(!quiet.contains("A dialog appeared"), "each dialog is told once")
     }
 
@@ -837,8 +817,8 @@ struct BrowserAgentTests {
         }
         defer { server.stop(); session.close() }
         try await opened(session, server, "/files")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let clicked = try text(await session.perform(.click(ref: try ref(in: snapshot, "Download the report"), double: false, note: nil)))
+        let snapshot = try await read(session)
+        let clicked = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Download the report"), double: false, note: nil)))
         #expect(clicked.contains("A download was blocked: report.csv"), "\(clicked)")
         #expect(clicked.contains("Page: Files"), "the page stays")
         let direct = await session.perform(.open(url: server.url("/file.bin").absoluteString, note: nil))
@@ -857,13 +837,13 @@ struct BrowserAgentTests {
         }
         #expect(session.webView == nil, "nothing was loaded")
         try await opened(session, server, "/links")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        _ = try text(await session.perform(.click(ref: try ref(in: snapshot, "Local file"), double: false, note: nil)))
-        let go = try text(await session.perform(.click(ref: try ref(in: snapshot, "Go"), double: false, note: nil)))
+        let snapshot = try await read(session)
+        _ = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Local file"), double: false, note: nil)))
+        let go = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Go"), double: false, note: nil)))
         #expect(go.contains("Page: Links — \(server.origin)/links"), "the page stays: \(go)")
         #expect(session.pageURLString == server.origin + "/links")
         // A scheme WebKit would hand to the system is cancelled by the session's own policy.
-        let custom = try text(await session.perform(.click(ref: try ref(in: snapshot, "Custom scheme"), double: false, note: nil)))
+        let custom = try text(await session.perform(.click(ref: try browserRef(in: snapshot, "Custom scheme"), double: false, note: nil)))
         #expect(custom.contains("Page: Links — \(server.origin)/links"), "\(custom)")
         let logged = try text(await session.perform(.console(clear: false)))
         #expect(logged.contains("Blocked a navigation to x-shepherd-test: URL."), "\(logged)")
@@ -898,11 +878,9 @@ struct BrowserAgentTests {
     // MARK: Taking over
 
     @Test func takingOverRefusesActionsButNotReading() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         session.takeOver()
         #expect(session.userHasControl)
         #expect(session.agentOverlay == nil, "the ring and card go")
@@ -919,7 +897,7 @@ struct BrowserAgentTests {
         }
         #expect(session.pageURLString == server.origin + "/checkout", "nothing was done")
         // Reading, waiting, screenshots and the console still work, and do not show the card.
-        _ = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        _ = try await read(session)
         _ = try text(await session.perform(.console(clear: false)))
         _ = try text(await session.perform(.wait(text: "Checkout", ref: nil, gone: false, ms: nil, timeout: 2)))
         guard case .result(_, let image?) = await session.perform(.screenshot(ref: nil)) else {
@@ -934,11 +912,9 @@ struct BrowserAgentTests {
     }
 
     @Test func theUsersOwnInputInThePageTakesItOverButTheAgentsDoesNot() async throws {
-        let (session, server) = try await start()
+        let (session, server, snapshot) = try await openCheckout()
         defer { server.stop(); session.close() }
-        try await opened(session, server, "/checkout")
-        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot, "Apply promo")
+        let apply = try browserRef(in: snapshot, "Apply promo")
         // While an action's card is up, the agent's own dispatched click is untrusted and changes nothing.
         session.agentBegan(note: "clicking through checkout")
         #expect(session.agentOverlay?.note == "clicking through checkout")

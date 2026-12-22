@@ -2,10 +2,10 @@
 // stand-in Shepherd socket, the skill pi discovers, and design_check against a scratch project's
 // tokens. No model provider, only temporary files.
 import "./hermetic-env.mjs";
+import { fakePi, fakeShepherd, withEnv as swapEnv } from "./fixtures/fake-shepherd.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
@@ -25,34 +25,7 @@ const { loadSkillsFromDir } = await import(path.join(pkg, "dist/core/skills.js")
 
 const KEYS = ["SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_DESIGN_ID", "SHEPHERD_DESIGN_SKILL_DIR", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_DEFER_TOOLS"];
 
-function withEnv(values, body) {
-  const saved = KEYS.map((key) => process.env[key]);
-  for (const key of KEYS) {
-    if (values[key] === undefined) delete process.env[key]; else process.env[key] = values[key];
-  }
-  const restore = () => KEYS.forEach((key, index) => {
-    if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index];
-  });
-  try {
-    const result = body();
-    if (result?.then) return result.finally(restore);
-    restore();
-    return result;
-  } catch (error) {
-    restore();
-    throw error;
-  }
-}
-
-/** A pi stand-in: the handlers and tools the extension registers. */
-function fakePi() {
-  const handlers = {};
-  const tools = new Map();
-  return {
-    handlers, tools,
-    api: { on: (name, handler) => { (handlers[name] ??= []).push(handler); }, registerTool: (tool) => tools.set(tool.name, tool) },
-  };
-}
+const withEnv = (values, body) => swapEnv(KEYS, values, body);
 
 const SNAPSHOT = {
   designID: "d1",
@@ -76,26 +49,7 @@ function boardSource(body) {
  * frame with `answer(frame)` (null: no answer).
  */
 async function withDesign(answer, body, { skillDirectory, ordinary = false, deferred = false } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-design-"));
-  const socketPath = path.join(dir, "s");
-  const frames = [];
-  const server = net.createServer((socket) => {
-    let buffer = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      let index = buffer.indexOf("\n");
-      while (index >= 0) {
-        const frame = JSON.parse(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
-        frames.push(frame);
-        const reply = answer(frame);
-        if (reply) socket.write(JSON.stringify({ id: frame.id, ...reply }) + "\n");
-        index = buffer.indexOf("\n");
-      }
-    });
-  });
-  await new Promise((resolve) => server.listen(socketPath, resolve));
+  const { dir, socketPath, frames, close } = await fakeShepherd("sh-design-", answer);
   const pi = fakePi();
   try {
     await withEnv({
@@ -109,8 +63,7 @@ async function withDesign(answer, body, { skillDirectory, ordinary = false, defe
     });
   } finally {
     for (const handler of pi.handlers.session_shutdown ?? []) handler({});
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
+    await close();
   }
 }
 

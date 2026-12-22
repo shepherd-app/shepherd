@@ -37,6 +37,12 @@ struct HostModeSettingsTests {
         return (socket, token, phone)
     }
 
+    /// Drops the app's hosts and its scratch directory.
+    private static func close(_ hosts: RemoteHostStore, _ clientDir: URL) {
+        for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
+        try? FileManager.default.removeItem(at: clientDir)
+    }
+
     @Test func retiredHostKeepsItsOwnOptInAcrossRestarts() async throws {
         let defaults = ScratchDefaults()
         defaults.set(true, forKey: AppSettings.Key.projectsEnabled)
@@ -140,10 +146,7 @@ struct HostModeSettingsTests {
         let appSettings = AppSettings(store: try #require(UserDefaults(suiteName: defaults.name)))
         appSettings.followOtherProcesses(notice: notice)
         let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host, settings: appSettings)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        defer { Self.close(hosts, clientDir) }
 
         vm.settings.goalsEnabled = true
         vm.settings.projectsEnabled = true
@@ -220,10 +223,7 @@ struct HostModeSettingsTests {
         let appSettings = AppSettings(store: try #require(UserDefaults(suiteName: defaults.name)))
         appSettings.followOtherProcesses(notice: notice)
         let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host, settings: appSettings)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        defer { Self.close(hosts, clientDir) }
 
         vm.setRemoteListenerEnabled(true)
         try await eventuallyOnMain("the page to show the host's port") { vm.remoteListenerBoundPort != nil }
@@ -252,10 +252,7 @@ struct HostModeSettingsTests {
         let (socket, token, phone) = try await Self.listen(host)
         defer { phone.disconnect() }
         let (vm, hosts, idle, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        defer { Self.close(hosts, clientDir) }
 
         // Settings ▸ Instructions saves the host's file, as This Mac's own.
         await vm.instructions.refresh()
@@ -303,10 +300,7 @@ struct HostModeSettingsTests {
         defer { phone.disconnect() }
         let (vm, hosts, idle, _, clientDir, _) = try await LocalClientTests.app(
             socket: socket, token: token, host: host, hooks: HooksModel(catalog: host.server.hooks))
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        defer { Self.close(hosts, clientDir) }
 
         // Slash commands: the host's catalog, and each command it lists after.
         try await eventuallyOnMain("the host's slash commands") { vm.slashCommands.catalog.map(\.name) == ["acme-deploy"] }

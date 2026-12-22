@@ -59,9 +59,6 @@ extension SH {
             }
         }
 
-        /// Whether the motion loops (and so stops entirely under Reduce Motion).
-        public var isContinuous: Bool { self == .glow || self == .shimmer || self == .pulse }
-
         /// The spring behind a one-shot motion; nil for the continuous ones. Anything that moves
         /// layout or slides in from an edge is critically damped (`.smooth`, no overshoot, so a
         /// pane never pulls away from the window's edge); overlays get `.snappy`'s slight bounce
@@ -196,25 +193,17 @@ private extension UnitPoint {
 // MARK: Content transitions
 
 extension SH {
-    /// How a view's content changes in place. Under Reduce Motion the ones that move (rolling
-    /// digits, symbol replacement) become a cross-fade.
+    /// How a view's content changes in place. Under Reduce Motion the one that moves (rolling
+    /// digits) becomes a cross-fade.
     public enum ContentMotion: Equatable, Sendable {
         /// Digits roll to the new value (counts, stats, durations that change by the minute).
         case numeric(countsDown: Bool = false)
-        /// Text interpolates weight and color (a row turning semibold as it is selected).
-        case interpolate
-        /// SF Symbols' own replace effect. It draws through RenderBox, which loads about 258 MB of
-        /// accelerated drawing pool each time it runs: swap glyphs by stacking two images and
-        /// fading them by opacity instead (`DesignRulesTests` fails a renamed symbol under this).
-        case symbol
         /// The old content fades out as the new fades in.
         case crossFade
 
         public func contentTransition(reduceMotion: Bool) -> ContentTransition {
             switch self {
             case .numeric(let countsDown): reduceMotion ? .opacity : .numericText(countsDown: countsDown)
-            case .interpolate: .interpolate
-            case .symbol: reduceMotion ? .opacity : .symbolEffect(.replace)
             case .crossFade: .opacity
             }
         }
@@ -406,10 +395,6 @@ enum SHPhase {
     /// to one past it (`shimmerStart` … `shimmerEnd`), linear over 1.8s. The highlight fades to
     /// tertiary one width either side (`shimmerReach`), so the text is plain tertiary at both
     /// ends of a pass and the loop has no seam.
-    static func shimmerCenter(_ date: Date) -> Double {
-        shimmerStart + (shimmerEnd - shimmerStart) * fraction(date, .shimmer)
-    }
-
     static let shimmerStart = -1.0
     static let shimmerEnd = 2.0
     static let shimmerReach = 1.0

@@ -137,35 +137,20 @@ final class FleetHostSettingsSource: FleetUnitSource {
     }
 
     func write(_ unit: String, _ value: Data?, origin: String) throws {
+        // `deleted` is what a removed unit goes back to: the default.
+        func json(deleted: String) -> String { value.map { String(decoding: $0, as: UTF8.self) } ?? deleted }
+        let change: HostSettingChange?
         if let id = FleetWeightSetting.hostID(unit: unit) {
-            // A deletion is back to the default.
-            let json = value.map { String(decoding: $0, as: UTF8.self) } ?? "\"\(FleetSendWeight.normal.rawValue)\""
-            guard let change = FleetWeightSetting.change(hostID: id, fromJSON: json) else {
-                throw FleetUnitRefused(description: "\(unit) holds a value this version doesn't know")
-            }
-            return apply(change)
+            change = FleetWeightSetting.change(hostID: id, fromJSON: json(deleted: "\"\(FleetSendWeight.normal.rawValue)\""))
+        } else if let id = FleetSnapshotExcludeSetting.spaceID(unit: unit) {
+            change = FleetSnapshotExcludeSetting.change(spaceID: id, fromJSON: json(deleted: "{}"))
+        } else if let id = FleetCheckIgnoreSetting.hostID(unit: unit) {
+            change = FleetCheckIgnoreSetting.change(hostID: id, fromJSON: json(deleted: "[]"))
+        } else {
+            guard let value else { return }
+            change = FleetHostSetting.named(unit: unit)?.change(fromJSON: String(decoding: value, as: UTF8.self))
         }
-        if let id = FleetSnapshotExcludeSetting.spaceID(unit: unit) {
-            // A deletion is back to the defaults.
-            let json = value.map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            guard let change = FleetSnapshotExcludeSetting.change(spaceID: id, fromJSON: json) else {
-                throw FleetUnitRefused(description: "\(unit) holds a value this version doesn't know")
-            }
-            return apply(change)
-        }
-        if let id = FleetCheckIgnoreSetting.hostID(unit: unit) {
-            // A deletion is nothing set aside.
-            let json = value.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
-            guard let change = FleetCheckIgnoreSetting.change(hostID: id, fromJSON: json) else {
-                throw FleetUnitRefused(description: "\(unit) holds a value this version doesn't know")
-            }
-            return apply(change)
-        }
-        guard let value else { return }
-        guard let setting = FleetHostSetting.named(unit: unit),
-              let change = setting.change(fromJSON: String(decoding: value, as: UTF8.self)) else {
-            throw FleetUnitRefused(description: "\(unit) holds a value this version doesn't know")
-        }
+        guard let change else { throw FleetUnitRefused(description: "\(unit) holds a value this version doesn't know") }
         apply(change)
     }
 }

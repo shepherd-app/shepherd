@@ -93,8 +93,20 @@ class WorkflowShapeTests(unittest.TestCase):
         for script in set(re.findall(r"scripts/(\w+\.py)", WORKFLOW)):
             self.assertTrue(os.path.exists(os.path.join(ROOT, "scripts", script)), script)
 
+    def run_plan(self, changed_path, **env):
+        """The plan step's script over one changed file: the fields it writes to $GITHUB_OUTPUT."""
+        fixture = ('python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\n'
+                   f'git() {{ printf "{changed_path}\\n"; }}\n')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            result = subprocess.run(["bash", "-e", "-c", fixture + run_script(JOBS["plan"])], cwd=directory,
+                                    env={**os.environ, **env, "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
+                                         "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
     def test_the_plan_step_picks_the_tier_from_the_event_and_the_branch_it_targets(self):
-        script = run_script(JOBS["plan"])
         tiers = re.search(r"TIER: \$\{\{ (.*) \}\}", JOBS["plan"]).group(1)
         self.assertNotIn("nightly", re.search(r"pull_request:\n    branches: \[(.*)\]", WORKFLOW).group(1))
         for event, base, labels, tier, larger in (("pull_request", "master", [], "full", ""),
@@ -108,19 +120,12 @@ class WorkflowShapeTests(unittest.TestCase):
                           .replace("contains(github.event.pull_request.labels.*.name, 'full-ci')", repr("full-ci" in labels)))
             actual = eval(expression.replace("&&", " and ").replace("||", " or ").replace("!", " not "), {"__builtins__": {}})
             self.assertEqual(actual, tier, (event, base, labels))
-        fixture = 'python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\ngit() { printf "Sources/ShepherdCore/Models.swift\\n"; }\n'
         for event, tier, canary, lanes in (("pull_request", "fast", "", ["selected"]),
                                            ("pull_request", "full", "", list(ci_plan.FULL_LANES)),
                                            ("workflow_dispatch", "full", "true", list(ci_plan.FULL_LANES))):
-            with self.subTest(event=event, tier=tier), tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / "output"
-                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=directory,
-                                        env={**os.environ, "EVENT": event, "DIAGNOSTICS": "none", "CANARY": canary, "TIER": tier,
-                                             "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
-                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            with self.subTest(event=event, tier=tier):
+                fields = self.run_plan("Sources/ShepherdCore/Models.swift",
+                                       EVENT=event, DIAGNOSTICS="none", CANARY=canary, TIER=tier)
                 self.assertEqual((fields["tier"], json.loads(fields["lanes"])), (tier, lanes))
                 self.assertEqual(fields["canary"], "true" if canary else "false")
                 self.assertEqual(bool(json.loads(fields["filters"])), tier == "fast")
@@ -133,19 +138,10 @@ class WorkflowShapeTests(unittest.TestCase):
                 expression = name.replace("github.event_name", repr(event)).replace("github.event.inputs.diagnostics", repr(diagnostic))
                 actual = eval(expression.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
                 self.assertEqual(actual, "UI diagnostics" if event == "workflow_dispatch" and diagnostic == "ui" else "CI")
-        script = run_script(JOBS["plan"])
-        fixture = 'python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\ngit() { printf "Package.swift\\n"; }\n'
         for event, diagnostic, expected in (("workflow_dispatch", "ui", ci_plan.UI_DIAGNOSTICS),
                                             ("workflow_dispatch", "none", []), ("pull_request", "ui", [])):
-            with self.subTest(event=event, diagnostic=diagnostic), tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / "output"
-                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=directory,
-                                        env={**os.environ, "EVENT": event, "DIAGNOSTICS": diagnostic, "CANARY": "", "TIER": "full",
-                                             "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
-                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            with self.subTest(event=event, diagnostic=diagnostic):
+                fields = self.run_plan("Package.swift", EVENT=event, DIAGNOSTICS=diagnostic, CANARY="", TIER="full")
                 self.assertEqual(json.loads(fields["filters"]), expected)
                 self.assertEqual(json.loads(fields["lanes"]), ["selected"] if expected else list(ci_plan.FULL_LANES))
 
@@ -178,13 +174,16 @@ class SwiftRunTests(unittest.TestCase):
     }
     '''
 
+    def run_swift(self, directory, fixture, **env):
+        base = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
+                "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "", "RETRY_FAILS": "",
+                "FIRST_CRASH": "", "RETRY_CRASH": ""}
+        return subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT, env={**base, **env},
+                              capture_output=True, text=True, timeout=20)
+
     def run_step(self, **env):
         with tempfile.TemporaryDirectory() as directory:
-            base = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
-                    "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "", "RETRY_FAILS": "",
-                    "FIRST_CRASH": "", "RETRY_CRASH": ""}
-            result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env={**base, **env},
-                                    capture_output=True, text=True, timeout=20)
+            result = self.run_swift(directory, self.FIXTURE, **env)
             files = {path.name: path.read_text() for path in Path(directory).rglob("*") if path.is_file()}
             return result, files
 
@@ -237,10 +236,7 @@ class SwiftRunTests(unittest.TestCase):
             history = Path(directory) / "flaky-history"
             history.mkdir()
             (history / "selected.json").write_text(json.dumps({"runs": [["Module.Suite/a()"]]}))
-            env = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
-                   "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "Module.Suite/a()", "RETRY_FAILS": "", "FIRST_CRASH": "", "RETRY_CRASH": ""}
-            result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env=env,
-                                    capture_output=True, text=True, timeout=20)
+            result = self.run_swift(directory, self.FIXTURE, FIRST_FAILS="Module.Suite/a()")
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertEqual(json.loads((history / "selected.json").read_text()), {"runs": [["Module.Suite/a()"]]})
 
@@ -257,10 +253,7 @@ class SwiftRunTests(unittest.TestCase):
         }\n'''
         for status in (0, 1, 23, 134):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
-                                        env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "STATUS": str(status),
-                                             "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
-                                        capture_output=True, text=True, timeout=20)
+                result = self.run_swift(directory, fixture, STATUS=str(status))
                 # No results and a non-zero exit is a crash: the module runs again, and fails the run when it crashes again.
                 self.assertEqual(result.returncode, 0 if status == 0 else 1, result.stderr)
                 self.assertIn("Test run with 5 tests failed", result.stdout)
@@ -293,10 +286,8 @@ class SwiftRunTests(unittest.TestCase):
             for filters in ([], [r"^(?!NewTarget\.)"]):
                 matches = [name for name in selected if not filters or re.search(filters[0], name)]
                 with self.subTest(lane=lane, filters=filters), tempfile.TemporaryDirectory() as directory:
-                    result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
-                                            env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
-                                                 "TEST_IDS": "\n".join(ids), "SWIFT_FILTERS": json.dumps(filters), "SWIFT_LANE": lane},
-                                            capture_output=True, text=True, timeout=20)
+                    result = self.run_swift(directory, fixture, TEST_IDS="\n".join(ids),
+                                            SWIFT_FILTERS=json.dumps(filters), SWIFT_LANE=lane)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     root = Path(directory)
                     self.assertEqual((root / "swift-selected-tests.txt").read_text().splitlines(), matches)
@@ -308,10 +299,7 @@ class SwiftRunTests(unittest.TestCase):
     def test_a_failed_log_writer_cannot_turn_a_successful_native_run_green(self):
         fixture = 'swift() { echo "Module.Suite/a()"; }; tee() { command tee "$@"; return 7; };\n'
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
-                                    env={**os.environ, "RUNNER_TEMP": directory,
-                                         "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
-                                    capture_output=True, text=True, timeout=20)
+            result = self.run_swift(directory, fixture)
             self.assertNotEqual(result.returncode, 0, result.stderr)
             self.assertEqual((Path(directory) / "swift-test.log").read_text(), "Module.Suite/a()\n")
 

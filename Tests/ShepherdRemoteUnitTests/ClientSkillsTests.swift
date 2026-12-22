@@ -282,8 +282,7 @@ struct ClientSkillsTests {
         #expect(install.state == .installed && SkillsPresentation.installLine(install) == "Installed")
     }
 
-    @Test(arguments: [false, true])
-    func aReplacedOrDismissedDirectoryLookupCannotStartAnInstall(replace: Bool) async {
+    @Test func aReplacedDirectoryLookupCannotStartAnInstall() async {
         let client = FakeSkillsClient()
         client.repo = RepoSkills(repo: "acme/skills", branch: "main", commit: "old",
                                  skills: [RepoSkill(path: "skills/pdf", name: "pdf", summary: "PDF")])
@@ -295,18 +294,11 @@ struct ClientSkillsTests {
         }
         let lookingUp = Task { await model.install("same-key", source: "acme/skills", skill: "pdf", invocation: nil, in: hosts) }
         await gate.waitUntilHeld()
-        model.dismissInstall("same-key")
-        if replace {
-            await model.install("same-key", repo: "acme/skills", paths: ["skills/pdf"], commit: "new", invocation: nil, in: hosts)
-        }
+        await model.install("same-key", repo: "acme/skills", paths: ["skills/pdf"], commit: "new", invocation: nil, in: hosts)
         await gate.release()
         await lookingUp.value
-        #expect(client.requests.filter { $0 == "install" }.count == (replace ? 1 : 0))
-        if replace {
-            #expect(client.skills.skill("pdf")?.source?.commit == "new")
-        } else {
-            #expect(model.installs["same-key"] == nil)
-        }
+        #expect(client.requests.filter { $0 == "install" }.count == 1)
+        #expect(client.skills.skill("pdf")?.source?.commit == "new")
     }
 
     /// A skill on skills.sh reads as the host has it: Install, Installed, or Update while a newer

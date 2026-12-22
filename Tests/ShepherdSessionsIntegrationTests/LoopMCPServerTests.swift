@@ -53,10 +53,7 @@ struct LoopMCPServerTests {
         settings.childEnvironment = ["STUB_PI_LOG": log.path]
         let hosting = h.server.headlessAutomationHosting(launch: { settings }, mcp: { _, _, _, _, _ in
             MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:])
-        }, defaults: {
-            AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeFetchBeforeCreate: false, projectsEnabled: false)
-        })
+        }, defaults: { .stub })
         h.server.serveAutomations(hosting)
     }
 
@@ -92,16 +89,6 @@ struct LoopMCPServerTests {
     func inbox(_ automation: Automation, on h: ScratchServer) async -> [String] {
         // Each signal's first line says where it came from.
         await h.server.enqueueValue { @Sendable in h.server.loopStore.inbox(automation.id).map { String($0.text.prefix { $0 != "\n" }) } }
-    }
-
-    func ask(_ message: ExtensionMessage, on h: ScratchServer) async throws -> ExtensionReply {
-        let path = h.socketPath
-        return try await Task.detached {
-            let client = try ExtensionClient(path: path)
-            defer { client.closeConnection() }
-            try client.send(message)
-            return try client.readReply()
-        }.value
     }
 
     func launch(of id: AgentID) -> StubPi.Launch? {
@@ -174,7 +161,7 @@ struct LoopMCPServerTests {
         #expect(triagePrompt.contains("team-chat search_messages item 1002.1:\n{"), "fenced, with where it came from")
         #expect(triagePrompt.components(separatedBy: "</loop-signal>").count == 2)
         #expect(triagePrompt.contains("Only read through them in this step"))
-        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: triage.id, suggestions: []), on: h) else {
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: triage.id, suggestions: []), socket: h.socketPath) else {
             Issue.record("Suggest's report was refused"); return
         }
         #expect(try await cycles(automation, on: h).first?.phase == .nothingToDo)
@@ -191,13 +178,13 @@ struct LoopMCPServerTests {
         try await eventually("cycle 2's Suggest prompt") { @Sendable in Self.prompts(log).contains { $0.contains("Checkout crashes on Safari") } }
         _ = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: [
             LoopSuggestion(id: "x", title: "Checkout crashes on Safari with an empty cart", evidence: ["team-chat 1003.1"], impact: "A crash on checkout"),
-        ]), on: h)
+        ]), socket: h.socketPath)
         try await eventuallyOnMain("Solutions") { !steps(.solutions, of: automation, on: h).isEmpty }
         let solutions = try #require(steps(.solutions, of: automation, on: h).first)
         _ = try await ask(.loopOptions(id: 3, agentID: solutions.id, options: [
             LoopOption(id: "1", suggestionID: "", letter: "", title: "Guard the empty cart in checkout", recommended: true),
             LoopOption(id: "2", suggestionID: "", letter: "", title: "Disable checkout for empty carts"),
-        ]), on: h)
+        ]), socket: h.socketPath)
         let picking = try #require(try await cycles(automation, on: h).last)
         #expect(picking.number == 2 && picking.phase == .picking, "it waits for a person's pick")
         #expect(steps(.build, of: automation, on: h).isEmpty)

@@ -9,14 +9,6 @@ import Testing
 @Suite("Files viewer", .mainActorExclusive)
 @MainActor
 struct FilesViewerTests {
-    private func editor(in view: NSView) -> NSTextView? {
-        if let text = view as? NSTextView, text.usesFindBar, text.isSelectable { return text }
-        for child in view.subviews {
-            if let found = editor(in: child) { return found }
-        }
-        return nil
-    }
-
     private func colorCount(_ text: NSTextView) -> Int {
         guard let storage = text.textStorage else { return 0 }
         var colors: Set<String> = []
@@ -27,14 +19,10 @@ struct FilesViewerTests {
     }
 
     @Test func sourceIsHighlightedSelectableAndSearchableAndRefreshes() async throws {
-        let root = try makeScratchDirectory()
+        let first = "// A real file\nlet title = \"Hello\"\nprint(title)\n"
+        let (root, model) = try await scratchFileTree(["Example.swift": first], selecting: "Example.swift")
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("Example.swift")
-        let first = "// A real file\nlet title = \"Hello\"\nprint(title)\n"
-        try first.write(to: file, atomically: true, encoding: .utf8)
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
         let window = OffscreenWindow(size: CGSize(width: 820, height: 600), dark: true, FilesTab(model: model))
         defer { window.close() }
         try await eventuallyOnMain("source text and tree-sitter colors") {
@@ -81,13 +69,9 @@ struct FilesViewerTests {
 
     /// Typing reaches the model, the tab shows it unsaved, and the Save chord in the editor writes the file.
     @Test func typingMarksTheFileUnsavedAndTheSaveChordWritesIt() async throws {
-        let root = try makeScratchDirectory()
+        let (root, model) = try await scratchFileTree(["Example.swift": "let a = 1\n"], selecting: "Example.swift")
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("Example.swift")
-        try "let a = 1\n".write(to: file, atomically: true, encoding: .utf8)
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
         let window = OffscreenWindow(size: CGSize(width: 820, height: 600), dark: true, FilesTab(model: model))
         defer { window.close() }
         try await eventuallyOnMain("the editor shows the file") {

@@ -408,16 +408,11 @@ struct ProjectHistoryTests {
     @Test func remoteExactResultSurvivesBothRestartsAndRevokedBindingNeverFallsBack() async throws {
         let rig = try ProjectExecutionTests.Rig(); defer { rig.stop() }
         var assignment = try await rig.assignment("tools:0 long:14000")
-        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
-        assignment.key.ownerID = project.ownerID
+        let project = try await rig.ownerProject(for: &assignment)
         rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
         let hostID = UUID(), binding = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let exact = assignment
-        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
-            owner.settings.allowedHosts = [binding]; owner.linkedSpaces = [.init(spaceID: exact.executorSpaceID, linkedAt: 0, host: binding)]
-            var task = ProjectTask(id: exact.taskID, operationID: exact.key.operationID, workerAgentID: exact.reservedWorkerID, spaceID: exact.executorSpaceID, title: exact.title, prompt: exact.prompt, phase: .running, host: binding)
-            task.executionAssignment = exact; owner.tasks = [task]
-        }
+        try await rig.seedRemoteTask(project, exact, on: binding, phase: .running)
         rig.owner.server.setProjectExecutionSpaces([binding: rig.host.server.state.spaces])
         let client = try await rig.remote.typed(); defer { client.disconnect() }
         let routes = Locked<[ProjectHostReference]>([])

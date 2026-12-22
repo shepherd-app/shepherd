@@ -170,11 +170,6 @@ extension FleetCheckReport {
     public var lacks: [FleetPlacement.Lack] {
         items.filter { $0.kind == .provider && $0.state == .warn }.flatMap(\.subjects).map { FleetPlacement.Lack.provider($0) }
     }
-
-    /// What `ignored` leaves of the items that need attention.
-    public func attention(ignoring ignored: Set<String> = []) -> [FleetCheckItem] {
-        items.filter { $0.needsAttention && !ignored.contains($0.id) }
-    }
 }
 
 /// `setting:fleet.checkIgnore.<hostID>`: the Check items a person set aside for a Mac (their ids), the same on every Mac of the fleet.

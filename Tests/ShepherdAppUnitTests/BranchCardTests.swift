@@ -60,7 +60,7 @@ struct BranchCardTests {
         ]), threads: ["/tmp/payments-refund": "Add refund events"])
         let rows = list.rows(now: now)
         #expect(rows.map(\.name) == ["agent/refund-events", "main", "baily/ledger-refactor", "origin/sam/payout-ui"])
-        #expect(rows.map(\.detail) == ["in use · Add refund events", "1d", "3d", "remote · 1d"])
+        #expect(rows.map(\.word) == ["In use by Add refund events", "HEAD", "3d", "Remote"])
         #expect(rows.map(\.inUse) == [true, false, false, false] && rows[1].current)
         #expect(list.rows(query: "LEDGER", now: now).map(\.name) == ["baily/ledger-refactor"])
     }
@@ -77,15 +77,15 @@ struct BranchCardTests {
         ]), threads: ["/tmp/acme-web-payout": "Payout screen"], mainCheckout: "/tmp/acme-web")
         let moving = list.rows(now: now, moves: true)
         #expect(moving.map(\.pick) == [.checkout, .move("/tmp/acme-web"), .move("/tmp/acme-web-payout"), .checkout])
-        #expect(moving.map(\.detail) == ["now", "in use · main checkout · move here", "in use · Payout screen · move here", "1d"])
+        #expect(moving.map(\.word) == ["HEAD", "In use by main checkout · move here", "In use by Payout screen · move here", "1d"])
         // Change base and a new thread's Branch list them but never move anything.
         #expect(list.rows(now: now).map(\.pick) == [.checkout, .none, .none, .checkout])
-        #expect(list.rows(now: now)[2].detail == "in use · Payout screen")
+        #expect(list.rows(now: now)[2].word == "In use by Payout screen")
 
         list.busy = "running"
         let busy = list.rows(now: now, moves: true)
         #expect(busy.map(\.pick) == [.checkout, .none, .none, .checkout])
-        #expect(busy[2].detail == "in use · Payout screen · can’t move while running")
+        #expect(busy[2].word == "In use by Payout screen · can’t move while running")
     }
 
     @Test(arguments: [(AgentStatus.idle, nil as String?, nil as String?), (.done, nil, nil), (.working, nil, "running"),
