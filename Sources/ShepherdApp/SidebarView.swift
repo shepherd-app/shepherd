@@ -186,12 +186,14 @@ private struct SidebarItemView: View, Equatable {
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,
                              accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember,
-                             badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.subtitle,
+                             badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.displayedSubtitle,
                              fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
-                             unseen: row.section == .done)
+                             unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
+                             childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
                     .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                     .modifier(SentFoldAction(vm: vm, fold: row.fold))
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
@@ -309,6 +311,7 @@ private extension SidebarItemView {
     /// A working thread shows nothing after its title (its section says it works), but for the
     /// ⌘-digit while ⌘ is held. Reading nothing live, its row never redraws as the agent works.
     func accessory(_ row: SidebarListRow) -> SHSidebarRow.Accessory {
+        if row.fleetNested, case .reason = row.accessory { return .reason("asks you") }
         // Under its group a thread's section isn't said, so a working one keeps its activity.
         if row.section == .working, !row.fleetNested, !row.groupMember, case .local = row.id {
             if case .shortcut = row.accessory { return row.accessory }

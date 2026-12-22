@@ -101,6 +101,7 @@ struct SidebarItem: View, Equatable {
     var phone = false
     /// The row the hardware keyboard's list keys draw (SidebarContent); nil off the pad.
     var cursor: SidebarRowID? = nil
+    var listFocus: FocusState<Bool>.Binding?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
@@ -159,14 +160,21 @@ struct SidebarItem: View, Equatable {
         let sidebar = SidebarThreads.of(hosts)
         let fold = row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { sidebar.toggleFold(fold.key) } }
         // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
-        return Button { navigator.engagePadList(row.id); open(row) } label: {
+        return Button {
+            navigator.engagePadList(row.id)
+            open(row)
+            // A repeat tap can leave the engagement flag unchanged after the composer took focus.
+            if row.selected, !phone { listFocus?.wrappedValue = true }
+        } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
                          hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
-                         subtitle: row.subtitle, fold: fold, unseen: row.section == .done)
+                         subtitle: row.displayedSubtitle, fold: fold, unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
+                         childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                 .equatable()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
         .modifier(SentFoldAction(fold: row.fold))
         .contextMenu { PadSidebarRowMenu(row: row) }

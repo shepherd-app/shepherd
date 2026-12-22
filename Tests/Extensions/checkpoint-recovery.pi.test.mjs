@@ -1,4 +1,4 @@
-// FAKE loopback provider only. Run with PI_PACKAGE_DIR pointing at the verified patched SDK.
+// FAKE loopback provider only. Run with PI_PACKAGE_DIR pointing at the stock pinned SDK.
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";

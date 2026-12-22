@@ -1,4 +1,5 @@
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import { projectConfigHost } from "./fixtures/project-config-host.mjs";
 // A subagent asks its parent, and the parent answers it or asks the user, with a REAL parent pi (`pi --mode rpc`)
 // that loads the children extension and a real child pi, both on one scripted local provider.
@@ -92,7 +93,7 @@ async function startParent(dir, provider) {
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
     SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "parent", SHEPHERD_SOCKET: path.join(dir, "absent.sock"), SHEPHERD_EXT_CHILDREN: extension };
   const migrationHost = await projectConfigHost(env.SHEPHERD_SOCKET);
-  const pi = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const pi = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", "-e", extension, "--model", "fixture/fixture"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "";

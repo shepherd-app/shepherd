@@ -3,6 +3,7 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/question-reason.pi.test.mjs
 // Everything runs in a temporary HOME against a local fake provider.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -156,7 +157,7 @@ test("real Pi RPC: a strict asking tool's call carries short to the host and not
         } });
     }`);
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath };
-  const pi = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--no-session", "-ne", "-ns", "-np",
+  const pi = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--no-session", "-ne", "-ns", "-np",
     "--model", "fixture/fixture", "-e", statusSource, "-e", asker], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "";

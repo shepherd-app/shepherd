@@ -33,7 +33,7 @@ struct OrchestratorAuthTests {
             const events = createAssistantMessageEventStream();
             let ok = chosen.id === model.id && !leaked && options.apiKey === "fixture-current";
             if (process.env.UNRELATED_API_KEY) ok = false;
-            for (const name of ["auth.json", "models.json", "mcp-auth.json"]) {
+            for (const name of ["auth.json", "models.json", "mcp-auth.json", ".shepherd-models/fixture/models.json"]) {
               for (const flag of ["r", "r+"]) {
                 try { fs.closeSync(fs.openSync(path.join(home, name), flag)); ok = false; }
                 catch (error) { if (error.code !== "EPERM") ok = false; }
@@ -70,6 +70,9 @@ struct OrchestratorAuthTests {
         try Data(#"{"providers":{"other":{"baseUrl":"https://other.invalid","api":"openai-completions","apiKey":"unrelated","models":[{"id":"other"}]}}}"#.utf8)
             .write(to: home.appendingPathComponent("models.json"))
         try Data("{}".utf8).write(to: home.appendingPathComponent("mcp-auth.json"))
+        let snapshots = home.appendingPathComponent(".shepherd-models/fixture")
+        try FileManager.default.createDirectory(at: snapshots, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: snapshots.appendingPathComponent("models.json"))
         @Sendable func turn(lead: Bool, reader: Bool = false) async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {

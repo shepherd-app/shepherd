@@ -24,6 +24,26 @@ struct SidebarPairedTests {
                                 seen: SidebarPaired.seen(state))
     }
 
+    @Test func threadContextUsesTheOwningMacAndNeverNamesReservedFolders() {
+        var first = agent("First")
+        first.engine = .kestrel
+        var other = agent("Other")
+        other.spaceID = first.spaceID
+        let standalone = agent("Standalone")
+        let rows = lists([
+            .init(id: studio, name: "Studio", state: ShepherdState(spaces: [
+                Space(id: first.spaceID, name: "Atlas", path: "/atlas"),
+                Space(id: standalone.spaceID, name: "Internal", path: "/hidden", hidden: true, holdsThreads: true)
+            ], agents: [first, standalone])),
+            .init(id: build, name: "Build", state: ShepherdState(spaces: [
+                Space(id: other.spaceID, name: "Payments", path: "/payments")
+            ], agents: [other]))
+        ]).recents
+        #expect(rows.first { $0.title == "First" }?.context?.accessibilityValue == "Atlas, Kestrel")
+        #expect(rows.first { $0.title == "Other" }?.context?.accessibilityValue == "Payments, Pi")
+        #expect(rows.first { $0.title == "Standalone" }?.context?.accessibilityValue == "Pi")
+    }
+
     @Test func groupsFollowTheMacsOrderAndRules() {
         var asking = agent("asks", .blocked, at: 5)
         asking.waitingOn = "Which database?"

@@ -202,6 +202,7 @@ jobs:
         run: python3 scripts/release_runner.py verify --directory "$PACKAGE_DIR"
       - name: Publish release
         env:
+          SEED_ARCHIVE: ${{ runner.environment == 'self-hosted' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           test -f "$PACKAGE_DIR/$DMG"
@@ -235,6 +236,16 @@ jobs:
           fi
           # Publish last: nobody may consume a partly uploaded release.
           gh release edit "$TAG" --draft=false
+          # Avoid downloading the just-uploaded DMG. The publisher still takes a fresh snapshot
+          # and checks eligibility and asset identity; a failed seed costs only a cache miss.
+          if [[ "${SEED_ARCHIVE:-}" == true && "$CHANNEL" == nightly ]]; then
+            if gh release view "$TAG" --json tagName,assets,isDraft | \
+                python3 scripts/release.py seed-archive .build/appcast-archives "$TAG" "$PACKAGE_DIR/$DMG"; then
+              echo "Cached published Nightly archive for appcast generation."
+            else
+              echo "::notice::Could not verify the local DMG against GitHub; appcasts will fetch it as usual."
+            fi
+          fi
       # Only after the release is public: a failed publish keeps its package for a re-run of the failed job.
       - name: Remove the published package
         if: runner.environment == 'self-hosted'
@@ -268,7 +279,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          # The release Mac keeps the archives it downloaded (public release assets, never the key) in its
+          # The release Mac keeps verified archives (public release assets, never the key) in its
           # persistent workspace, and uses one again only while it is still the exact release asset
           # (release.py cached-archive). A hosted VM starts empty, so it has no cache and downloads as ever.
           APPCAST_ARCHIVE_CACHE: ${{ runner.environment == 'self-hosted' && format('{0}/.build/appcast-archives', github.workspace) || '' }}

@@ -6,6 +6,7 @@ import ShepherdSessions
 
 /// Expose the shared MCP entry point to the launcher, which links ShepherdApp.
 public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
+public typealias ThreadMCP = ShepherdSessions.ThreadMCP
 
 public enum ShepherdMuse {
     public static func main() -> Never {

@@ -325,6 +325,14 @@ public struct SHSidebarAutomationRow: View, Equatable {
         // shows while the pointer is over it.
         HStack(spacing: density.sidebarRowGap) {
             if let symbol {
+                // A group is itself the disclosure button; loops have a separate trailing control.
+                if let expanded {
+                    SHTurningChevron(isOpen: expanded)
+                        .font(.sh(.micro, weight: .semibold))
+                        .foregroundStyle(sh.textSecondary)
+                        .frame(width: SH.Space.xl)
+                        .accessibilityHidden(true)
+                }
                 Image(systemName: symbol)
                     .font(.sh(.caption))
                     .foregroundStyle(sh.textTertiary)
@@ -347,7 +355,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
                         .foregroundStyle(sh.textSecondary)
                         .shContentTransition(.numeric())
                 }
-                if let expanded, hovering || expanded || SHPlatform.showsHoverDetails {
+                if symbol == nil, let expanded, hovering || expanded || SHPlatform.showsHoverDetails {
                     Button(action: toggle) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: SHProjectMetrics.chevron, weight: .semibold))
@@ -366,7 +374,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
             .fixedSize()
         }
         .padding(.leading, density.sidebarRowPadding(card: card))
-        .padding(.trailing, expanded == nil || !(hovering || expanded == true) ? density.sidebarRowPadding(card: card) : 0)
+        .padding(.trailing, symbol != nil || expanded == nil || !(hovering || expanded == true) ? density.sidebarRowPadding(card: card) : 0)
         .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
@@ -377,7 +385,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
     /// The boards' `.ac`: `textTertiary`, `textSecondary` when it asks you, red when it failed.
     private var color: Color {
         switch tone {
-        case .attention?: .sh.textSecondary
+        case .attention?: symbol == nil ? .sh.textSecondary : .sh.lanternText
         case .failed?, .stuck?: .sh.failed
         default: .sh.textTertiary
         }

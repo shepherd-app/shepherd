@@ -1,27 +1,20 @@
-// Preloaded (`--import`) into a pi under test: records every file the process loads as code, through Node's
-// loader (ESM and require) and through jiti, which reads an extension's modules itself. Writes the list as JSON to
-// `MODULE_LOADS_OUT` after each new file. Only the pi itself records; the processes it starts inherit the preload
-// and do nothing.
+// Observe the scripts V8 compiles (including jiti's transpiled extensions), without modifying
+// resolution, source or filesystem APIs. Ignore child processes that inherited NODE_OPTIONS.
 import fs from "node:fs";
-import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { Session } from "node:inspector";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const out = process.env.MODULE_LOADS_OUT;
-if (out && /dist[\\/]bundle[\\/]cli\.js$/.test(process.argv[1] ?? "")) {
+if (out && process.argv[1] === fileURLToPath(new URL("./pi-cli.mjs", import.meta.url))) {
   const seen = new Set();
-  const write = fs.writeFileSync;
-  const note = (file) => {
-    const text = String(file);
-    const filePath = text.startsWith("file:") ? fileURLToPath(text) : text;
-    if (!/\.[cm]?[jt]s$/.test(filePath) || seen.has(filePath)) return;
-    seen.add(filePath);
-    write(out, JSON.stringify([...seen]));
-  };
-  registerHooks({ load(url, context, next) { note(url); return next(url, context); } });
-  const read = fs.readFileSync;
-  fs.readFileSync = function (file, ...rest) {
-    if (typeof file === "string" || file instanceof URL) note(file);
-    return read.call(this, file, ...rest);
-  };
-  syncBuiltinESMExports();
+  const session = new Session();
+  session.connect();
+  session.on("Debugger.scriptParsed", ({ params: { url } }) => {
+    const file = url.startsWith("file:") ? fileURLToPath(url) : url;
+    if (!path.isAbsolute(file) || !/\.[cm]?[jt]s$/.test(file) || seen.has(file)) return;
+    seen.add(file);
+    fs.appendFileSync(out, JSON.stringify(file) + "\n");
+  });
+  session.post("Debugger.enable");
 }
