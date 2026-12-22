@@ -45,7 +45,7 @@ struct ThreadMotionTests {
         let column = CGRect(x: Self.columnRight - 12, y: 0, width: 1, height: 560)
 
         let recording = await MotionProbe.record(thread.window, region: column) {
-            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [Fixtures.user("u2", text)], revision: 2))
+            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [ThreadFixture.user("u2", text)], revision: 2))
         }
 
         // The sent bubble's middle row: its fill, between its top and bottom lines (the rows that
@@ -167,8 +167,8 @@ struct ThreadMotionTests {
     /// Text streaming into a reply appears at once: no row, part, or line animates per chunk.
     @Test func streamedTextAppearsAtOnce() async throws {
         let first = "Streaming a reply that keeps growing."
-        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2) + [Fixtures.user("u2", "Go")],
-                                                    provisional: [Fixtures.streaming(first)], running: true))
+        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2) + [ThreadFixture.user("u2", "Go")],
+                                                    provisional: [ThreadFixture.streaming(first)], running: true))
         defer { thread.close() }
         try await thread.waitUntilReady()
         // Through the prose.
@@ -176,8 +176,8 @@ struct ThreadMotionTests {
 
         let recording = await MotionProbe.record(thread.window, region: column) {
             let longer = first + " " + Array(repeating: "More words arrive in the next chunk of the stream.", count: 8).joined(separator: " ")
-            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [Fixtures.user("u2", "Go")],
-                                           provisional: [Fixtures.streaming(longer)], running: true, revision: 2))
+            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [ThreadFixture.user("u2", "Go")],
+                                           provisional: [ThreadFixture.streaming(longer)], running: true, revision: 2))
         }
 
         #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the text grew")
@@ -194,7 +194,7 @@ struct ThreadMotionTests {
                                          truncated: false, timestamp: asked)
         let text = "Here is the answer, streamed in full before the turn ends."
         let turn = Fixtures.history(2) + [prompt]
-        let thread = MotionThread(Fixtures.snapshot(turn, provisional: [Fixtures.streaming(text)], running: true))
+        let thread = MotionThread(Fixtures.snapshot(turn, provisional: [ThreadFixture.streaming(text)], running: true))
         defer { thread.close() }
         try await thread.waitUntilReady()
         // From the bottom: the reply's one line of prose, the thread's live indicator while it
@@ -236,7 +236,7 @@ struct ThreadMotionTests {
         defer { thread.close() }
         try await thread.waitUntilReady()
         try await eventuallyOnMain("the thread to catch up") { thread.store.catchUp != nil }
-        thread.serve(Fixtures.snapshot(history + [prompt], provisional: [Fixtures.streaming(text)], running: true, revision: 2))
+        thread.serve(Fixtures.snapshot(history + [prompt], provisional: [ThreadFixture.streaming(text)], running: true, revision: 2))
         try await eventuallyOnMain("the reply to begin") { thread.store.liveRow != nil }
         // Its entrance has played out.
         try await thread.settle()
@@ -266,13 +266,13 @@ struct ThreadMotionTests {
                 "nothing shows beneath it until the turn is hovered")
     }
 
-    private static let asked = Fixtures.history(2) + [Fixtures.user("u2", "Build it")]
+    private static let asked = Fixtures.history(2) + [ThreadFixture.user("u2", "Build it")]
 
     /// What an agent did while hidden: the reply it was streaming finished, new turns, and a
     /// question waiting in the composer.
     private static let caughtUp = Fixtures.snapshot(
-        asked + [Fixtures.assistant("a2", "Building now, and done."), Fixtures.user("u3", "And then?"),
-                 Fixtures.assistant("a3", "Done while hidden, with a reply long enough to read.")],
+        asked + [ThreadFixture.assistant("a2", "Building now, and done."), ThreadFixture.user("u3", "And then?"),
+                 ThreadFixture.assistant("a3", "Done while hidden, with a reply long enough to read.")],
         dialogs: [NativeThreadDialog(id: "d1", kind: .confirm, title: "Deploy to production?", message: "This pushes main to the fleet.")],
         revision: 2)
 
@@ -281,7 +281,7 @@ struct ThreadMotionTests {
     /// old turns) is simply there once its thread catches up, while the same changes on screen
     /// make their entrances.
     @Test func anAgentSwitchedBackToCatchesUpAtOnce() async throws {
-        let thread = MotionThread(Fixtures.snapshot(Self.asked, provisional: [Fixtures.streaming("Building now")], running: true))
+        let thread = MotionThread(Fixtures.snapshot(Self.asked, provisional: [ThreadFixture.streaming("Building now")], running: true))
         defer { thread.close() }
         try await thread.waitUntilReady()
         thread.visibility.active = false
@@ -301,7 +301,7 @@ struct ThreadMotionTests {
     /// A paused queue of one above the composer, and the same queue with two more messages.
     private static let queued = QueueFixture.messages(["Then run the tests"])
     private static func queueSnapshot(_ items: [NativeQueuedMessage], revision: UInt64) -> NativeThreadSnapshot {
-        var snapshot = Fixtures.snapshot(Self.asked + [Fixtures.assistant("a2", "Stopped before the build.")], revision: revision)
+        var snapshot = Fixtures.snapshot(Self.asked + [ThreadFixture.assistant("a2", "Stopped before the build.")], revision: revision)
         snapshot.queue = NativeQueue(items: items, mode: .all, paused: true)
         snapshot.supportedActions.append("queue")
         return snapshot
@@ -591,19 +591,6 @@ private enum Fixtures {
     static let models = [("anthropic/claude-opus-4-5", "200K"), ("anthropic/claude-haiku-4-5", "200K"), ("openai/gpt-5", "400K")]
         .map { PiModelCatalog.Entry(id: $0.0, context: $0.1) }
 
-    static func user(_ id: String, _ text: String) -> NativeThreadMessage {
-        NativeThreadMessage(entryID: id, role: "user", blocks: [NativeThreadBlock(kind: .text, text: text)], truncated: false)
-    }
-
-    static func assistant(_ id: String, _ text: String) -> NativeThreadMessage {
-        NativeThreadMessage(entryID: id, role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: text)], truncated: false)
-    }
-
-    static func streaming(_ text: String) -> NativeThreadMessage {
-        NativeThreadMessage(entryID: "provisional:assistant:1", role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: text)],
-                            status: "streaming", truncated: false)
-    }
-
     /// A build with three output lines; untimed, so no elapsed clock ticks while recording.
     static func bash(status: String) -> NativeThreadMessage {
         NativeThreadMessage(entryID: "t-b1", role: "toolResult", blocks: [NativeThreadBlock(kind: .text, text: "Compiling A\nCompiling B\nLinking")],
@@ -611,7 +598,7 @@ private enum Fixtures {
     }
 
     static func history(_ count: Int) -> [NativeThreadMessage] {
-        (0..<count).map { i in i % 2 == 0 ? user("m\(i)", "Question \(i)") : assistant("m\(i)", "Answer \(i).") }
+        (0..<count).map { i in i % 2 == 0 ? ThreadFixture.user("m\(i)", "Question \(i)") : ThreadFixture.assistant("m\(i)", "Answer \(i).") }
     }
 
     static func snapshot(_ messages: [NativeThreadMessage], provisional: [NativeThreadMessage] = [], running: Bool = false,
