@@ -188,12 +188,13 @@ struct ControlMotionTests {
     // MARK: Toast
 
     private struct ToastHost: View {
+        static let header: CGFloat = 60
         let model: Model
 
         var body: some View {
             Color.sh.bgWindow
                 .frame(width: 420, height: 140)
-                .shToast(item: Binding(get: { model.toast }, set: { model.toast = $0 }))
+                .shToast(item: Binding(get: { model.toast }, set: { model.toast = $0 }), headerHeight: Self.header)
         }
     }
 
@@ -202,7 +203,8 @@ struct ControlMotionTests {
     @Test(arguments: [false, true])
     func aToastDropsFromTheTopUnlessReduceMotion(reduceMotion: Bool) async throws {
         let model = Model()
-        let window = OffscreenWindow(size: CGSize(width: 420, height: 140), dark: false,
+        // Dark: a raised card stands out from the window about twice as much as white on near-white does.
+        let window = OffscreenWindow(size: CGSize(width: 420, height: 140), dark: true,
                                      ToastHost(model: model).environment(\._accessibilityReduceMotion, reduceMotion))
         defer { window.close() }
         // A column through the centered toast, between the text and the close button.
@@ -212,7 +214,7 @@ struct ControlMotionTests {
         }
 
         let rest = try #require(recording.settled.centroid(differingFrom: recording.before))
-        #expect(rest < 70, "the toast rests in the top half")
+        #expect(rest > ToastHost.header, "the toast rests below the header")
         let centroids = recording.inBetween.compactMap { $0.centroid(differingFrom: recording.before, minimumMass: 0.5) }
         #expect(!centroids.isEmpty, "caught arriving in \(recording.frames.count) frames")
         if reduceMotion {
