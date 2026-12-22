@@ -114,7 +114,22 @@ struct ThreadFilesContent: View {
         }
     }
 
-    @ViewBuilder private var tree: some View {
+    private var tree: some View {
+        ThreadFilesTree(model: model, horizontalPadding: SH.Space.m, verticalPadding: SH.Space.xs) { row, tap in
+            ThreadFileRow(row: row, selected: row.id == model.selectedPath, tap: tap)
+        }
+    }
+}
+
+/// The tree by the model's phase: loading, the failure and its retry, else its rows as `row` draws them. A tap toggles a
+/// folder or opens a file.
+struct ThreadFilesTree<RowView: View>: View {
+    let model: ThreadFilesModel
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    @ViewBuilder let row: (ThreadFilesModel.Row, @escaping () -> Void) -> RowView
+
+    var body: some View {
         switch model.phase {
         case .loading:
             ThreadFilesMessage(text: "Loading files…")
@@ -125,16 +140,16 @@ struct ThreadFilesContent: View {
         case .loaded:
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(model.rows) { row in
-                        ThreadFileRow(row: row, selected: row.id == model.selectedPath) {
+                    ForEach(model.rows) { item in
+                        row(item) {
                             Task {
-                                if case .folder = row.kind { await model.toggle(row.id) } else if row.kind == .file { await model.open(row.id) }
+                                if case .folder = item.kind { await model.toggle(item.id) } else if item.kind == .file { await model.open(item.id) }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, SH.Space.m)
-                .padding(.vertical, SH.Space.xs)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, verticalPadding)
             }
         }
     }
