@@ -1,5 +1,5 @@
 {
-  "originHash" : "86f5569a6eb9f6df319f39aeaa6ad1bdc8a6b87740f32a69992a47754e0ca13b",
+  "originHash" : "5a1cbfae0476f091c131d2daa2ab0a45f95bb89c9b0117db8c51391d9d84a301",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -26,15 +26,6 @@
       "state" : {
         "revision" : "87eb0af130744c8cbe2e31b6e1a5bcd659f1c220",
         "version" : "2.2.0"
-      }
-    },
-    {
-      "identity" : "sentry-cocoa",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/getsentry/sentry-cocoa",
-      "state" : {
-        "revision" : "4f135c52afeeb1d6937eb93824c7ec1cddcaa372",
-        "version" : "9.30.1"
       }
     },
     {
