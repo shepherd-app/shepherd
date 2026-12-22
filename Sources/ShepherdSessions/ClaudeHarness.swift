@@ -103,18 +103,23 @@ public struct ClaudeHarness: AgentHarness {
 
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
+        let account = ClaudeAccount(executable: executable, root: home)
+        guard account.isSignedIn() else {
+            throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
+        }
+        // Do not put a key into SessionCommand: that also feeds the host's tool environment.
+        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: account.isolatedEnvironment())
+    }
+
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch, executable: URL,
+                 environment: [String: String]) throws -> SessionCommand {
         let model = launch.model ?? "anthropic/default"
         try check(model: model)
         let session = agent.effectivePiSessionID
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
             throw AgentStartFailure(message: "Could not start this Claude Code thread.")
         }
-        let account = ClaudeAccount(executable: executable, root: home)
-        guard account.isSignedIn() else {
-            throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
-        }
-        // Do not put a key into SessionCommand: that also feeds the host's tool environment.
-        var env = try account.isolatedEnvironment()
+        var env = environment
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil
         let instructions = folder.appendingPathComponent("instructions.md")
@@ -156,7 +161,21 @@ public struct ClaudeHarness: AgentHarness {
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
         env[SessionServer.harnessSessionKey] = session
+        let servers = try ClaudeMCP.servers(agent: agent, cwd: cwd, launch: launch)
+        try Self.writeMCP(servers, folder: folder, app: app, environment: &env)
         return SessionCommand(argv: args, env: env)
+    }
+
+    private static func writeMCP(_ external: [String: Any], folder: URL, app: String, environment: inout [String: String]) throws {
+        var servers = external
+        if environment[KestrelLaunch.hostToolsKey] == "1" {
+            let id = UUID()
+            environment[ClaudeToolRelay.idKey] = id.uuidString
+            servers["shepherd"] = ["command": app, "args": [proxy, ClaudeToolRelay.directory(for: id) + "/tools"],
+                                   "env": ["ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""]] as [String: Any]
+        }
+        try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]),
+                         to: folder.appendingPathComponent("mcp.json"), mode: 0o600)
     }
 
     static let helperTools = ["read": "Read", "edit": "Edit", "write": "Write", "bash": "Bash",
@@ -200,6 +219,8 @@ public struct ClaudeHarness: AgentHarness {
         if let seed = run.seed { argv += ["--seed-history", seed.path] }
         let effort = run.thinking == "minimal" ? "low" : run.thinking
         if ClaudeAdapter.effortLevels.contains(effort) { argv += ["--thinking", effort] }
+        // Helpers (including read-only profiles) only get the parent relay, never external servers.
+        try Self.writeMCP([:], folder: run.dir, app: app, environment: &env)
         return .init(argv: argv, environment: env)
     }
 
@@ -215,8 +236,7 @@ public struct ClaudeHarness: AgentHarness {
                 try ClaudeToolRelay.proxy(path: args[0])
                 exit(0)
             }
-            guard let index = args.firstIndex(of: "--session"), index + 1 < args.count,
-                  let app = Bundle.main.executablePath else { exit(64) }
+            guard let index = args.firstIndex(of: "--session"), index + 1 < args.count else { exit(64) }
             let folder = URL(fileURLWithPath: args[index + 1]).deletingLastPathComponent()
             guard let root = ProcessInfo.processInfo.environment["HOME"],
                   let runtime = args.firstIndex(of: "--executable"), runtime + 1 < args.count else { exit(64) }
@@ -235,9 +255,6 @@ public struct ClaudeHarness: AgentHarness {
             let config = folder.appendingPathComponent("mcp.json")
             let relay = ProcessInfo.processInfo.environment[KestrelLaunch.hostToolsKey] == "1" ? ClaudeToolRelay.shared : nil
             try relay?.start()
-            var servers: [String: Any] = [:]
-            if let relay { servers["shepherd"] = ["command": app, "args": [proxy, relay.path]] as [String: Any] }
-            try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]), to: config, mode: 0o600)
             args += ["--mcp-config", config.path]
             try ClaudeAdapter.run(arguments: args, account: account)
             relay?.stop()

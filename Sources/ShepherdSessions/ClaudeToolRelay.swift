@@ -4,12 +4,16 @@ import Foundation
 /// A CLI-launched stdio peer is not Shepherd's agent. It gets neither the extension socket
 /// nor authority to choose an agent. Only the adapter can send RPC to its own host session.
 final class ClaudeToolRelay: @unchecked Sendable {
-    static let shared = ClaudeToolRelay()
+    // The host writes the thread's MCP config before the adapter starts. Share only a UUID, never a path.
+    static let idKey = "SHEPHERD_CLAUDE_RELAY_ID"
+    static let shared = ClaudeToolRelay(id: ProcessInfo.processInfo.environment[idKey].flatMap(UUID.init(uuidString:)) ?? UUID())
+    static func directory(for id: UUID) -> String { "/tmp/sh-claude-\(id.uuidString)" }
     private let lock = NSLock()
     private let output = NSLock()
     private let sink: @Sendable (Data) -> Void
 
-    init(sink: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) }) {
+    init(id: UUID = UUID(), sink: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) }) {
+        directory = Self.directory(for: id)
         self.sink = sink
     }
     private var tools = [[String: Any]]()
@@ -22,7 +26,8 @@ final class ClaudeToolRelay: @unchecked Sendable {
     private var calls = [String: Any]()
     private var peer: FileHandle?
     private var listener: Int32 = -1
-    private let directory = "/tmp/sh-claude-\(UUID().uuidString)"
+    private var ownsDirectory = false
+    private let directory: String
     var path: String { directory + "/tools" }
 
     // Pipes and sockets are interactive: consume the first available bytes instead of
@@ -39,6 +44,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
 
     func start() throws {
         guard mkdir(directory, 0o700) == 0 else { throw POSIXError(.EACCES) }
+        ownsDirectory = true
         listener = socket(AF_UNIX, SOCK_STREAM, 0)
         let fd = listener
         var address = try SessionServer.socketAddress(for: path)
@@ -88,6 +94,8 @@ final class ClaudeToolRelay: @unchecked Sendable {
 
     func stop() {
         if listener >= 0 { shutdown(listener, SHUT_RDWR); close(listener); listener = -1 }
+        guard ownsDirectory else { return }
+        ownsDirectory = false
         unlink(path)
         rmdir(directory)
     }

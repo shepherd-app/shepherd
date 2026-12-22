@@ -31,6 +31,73 @@ struct ClaudeHarnessTests {
         #expect(harness.transcript(sessionID: "../other", cwd: root.path) == nil)
     }
 
+    @Test func privateMCPConfigRespectsThreadAndServerAccess() throws {
+        let root = try makeScratchDirectory("claude-mcp")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let harness = ClaudeHarness(support: root)
+        var agent = Agent(name: "Review", spaceID: SpaceID(), tabID: TabID())
+        var launch = AgentHarnessLaunch(model: "anthropic/sonnet", thinking: nil, userHome: root.path,
+                                        socketPath: "fixture", instructionsDirectory: root)
+        let secret = MCPPiConfig.secretPrefix + "1"
+        launch.mcp.environment = [secret: "local-value", MCPPiConfig.secretPrefix + "2": "unused-value",
+                                  "HOST": "example.test", "TOKEN": "remote-value"]
+        launch.mcp.arguments = [
+            #"{"name":"docs","url":"https://${HOST}/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}"#,
+            #"{"name":"local","command":["tool","${\#(secret)}","; echo bad"],"cwd":"dir with spaces","env":{"BASE":"${HOME}","SHEPHERD_PRIVATE":"bad","ANTHROPIC_API_KEY":"bad","CLAUDE_CODE_OAUTH_TOKEN":"bad"}}"#,
+            #"{"name":"shepherd","command":["duplicate"]}"#,
+            #"{"name":"Shepherd","command":["duplicate"]}"#,
+            #"{"name":"filtered","url":"https://example.test","tools":["search"]}"#,
+            #"{"name":"excluded","command":["tool"],"exclude":["write"]}"#,
+            #"{"name":"loop","command":["tool"],"readOnly":"no writes"}"#,
+            #"{"name":"provider","url":"https://example.test","headers":{"Authorization":"${ANTHROPIC_API_KEY}"}}"#,
+        ]
+        let config = root.appendingPathComponent("ClaudeCode/threads/\(agent.effectivePiSessionID)/mcp.json")
+        func build() throws -> [String: [String: Any]] {
+            let command = try harness.command(for: agent, cwd: project.path, launch: launch,
+                                              executable: root.appendingPathComponent("fixture"), environment: [:])
+            #expect(command.env[secret] == nil)
+            #expect(!command.argv.joined().contains("local-value"))
+            let data = try Data(contentsOf: config)
+            #expect(!String(decoding: data, as: UTF8.self).contains("unused-value"))
+            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let servers = try #require(object["mcpServers"] as? [String: [String: Any]])
+            if let relay = servers["shepherd"] {
+                let raw = try #require(command.env[ClaudeToolRelay.idKey])
+                let id = try #require(UUID(uuidString: raw))
+                #expect(relay["command"] as? String == Bundle.main.executablePath)
+                #expect(relay["args"] as? [String] == ["--claude-tools", ClaudeToolRelay(id: id).path])
+            }
+            return servers
+        }
+        let servers = try build()
+        #expect(servers.keys.sorted() == ["docs", "local", "shepherd"])
+        let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(!FileManager.default.fileExists(atPath: project.appendingPathComponent("mcp.json").path))
+        let http = try #require(servers["docs"])
+        #expect(http["type"] as? String == "http")
+        #expect(http["url"] as? String == "https://example.test/mcp")
+        #expect(http["headers"] as? [String: String] == ["Authorization": "Bearer remote-value"])
+        let local = try #require(servers["local"])
+        #expect(local["type"] as? String == "stdio")
+        #expect(local["command"] as? String == "/bin/sh")
+        let wrapper = "unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN; cd -- \"$1\" || exit 1; shift; exec \"$@\""
+        let directory = project.appendingPathComponent("dir with spaces").standardizedFileURL.path
+        #expect(local["args"] as? [String] == ["-c", wrapper, "mcp", directory, "tool", "${\(secret)}", "; echo bad"])
+        #expect(local["env"] as? [String: String] == [secret: "local-value", "BASE": root.path,
+                                                      "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""])
+        agent.sideChatOf = AgentID()
+        #expect(try build().isEmpty)
+        agent.sideChatOf = nil
+        agent.coordinatorFor = ProjectID()
+        #expect(try build().keys.sorted() == ["shepherd"])
+        agent.coordinatorFor = nil
+        launch.context.readOnly = true
+        #expect(try build().keys.sorted() == ["shepherd"])
+    }
+
     @Test func portableHistorySurvivesAChangeOfWorkspaceAndHarness() throws {
         let root = try makeScratchDirectory("claude-handoff")
         defer { try? FileManager.default.removeItem(at: root) }

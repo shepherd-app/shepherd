@@ -299,10 +299,8 @@ extension SessionServer {
                     launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
                 }
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
-                if engine != .claude {
-                    launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
-                        .split(separator: ":").dropFirst(2).first.map(String.init))
-                }
+                launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
+                    .split(separator: ":").dropFirst(2).first.map(String.init))
                 kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
                 if engine == .claude {
                     // Keychain and instruction IO must not hold up the main actor.
