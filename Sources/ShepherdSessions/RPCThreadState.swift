@@ -51,7 +51,7 @@ final class RPCThreadState {
     /// One row of the run pi is streaming, in the order pi produced it: its assistant messages,
     /// tool calls, the user messages it read, and prompts it has not read yet (pending).
     struct LiveItem {
-        enum Kind: Equatable {
+        enum Kind: Equatable, Codable {
             case assistant(Int)
             case tool(String)
             case user
@@ -81,10 +81,10 @@ final class RPCThreadState {
     }
 
     private final class Operation {
-        let fingerprint: SHA256.Digest
+        let fingerprint: Data
         var result: NativeThreadResult?
         var waiters: [(NativeThreadResult) -> Void] = []
-        init(fingerprint: SHA256.Digest) { self.fingerprint = fingerprint }
+        init(fingerprint: Data) { self.fingerprint = fingerprint }
     }
 
     let session: RPCSession
@@ -753,8 +753,9 @@ final class RPCThreadState {
 
     /// pi may not read stdin until startup finishes. Bound readiness, not its lifetime: keep
     /// late answers so a slow pi can still serve and take its opening prompt, without retries.
-    func bootstrap(timeout: TimeInterval = 60) {
-        if session.hasGoalController { setGoalsEnabled(goalsEnabled) }
+    /// `adopted`: an engine a previous build started, which already has its goal policy.
+    func bootstrap(timeout: TimeInterval = 60, adopted: Bool = false) {
+        if !adopted, session.hasGoalController { setGoalsEnabled(goalsEnabled) }
         refreshState(timeout: timeout, acceptLateResponse: true)
         refreshMessages(timeout: timeout, bootstrap: true)
         refreshStats(timeout: timeout, acceptLateResponse: true, verifiesHistory: true)
@@ -1357,7 +1358,7 @@ final class RPCThreadState {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
                 return
             }
-            let fingerprint: SHA256.Digest
+            let fingerprint: Data
             do { fingerprint = try Self.operationFingerprint(request) }
             catch {
                 completion(.failure(code: "invalid", message: "The request could not be encoded."))
@@ -1403,7 +1404,7 @@ final class RPCThreadState {
 
     /// Retain only 32 bytes per operation, not its text and image payloads. Request strings use
     /// Swift's canonical Unicode equality; the only floating-point request fields also equate ±0.
-    static func operationFingerprint(_ request: NativeThreadRequest) throws -> SHA256.Digest {
+    static func operationFingerprint(_ request: NativeThreadRequest) throws -> Data {
         var normalized = request.withDesignReferences(request.designReferences?.map { reference in
             var reference = reference
             if reference.width == 0 { reference.width = 0 }
@@ -1419,7 +1420,7 @@ final class RPCThreadState {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(normalized)
         let text = String(decoding: data, as: UTF8.self).precomposedStringWithCanonicalMapping
-        return SHA256.hash(data: Data(text.utf8))
+        return Data(SHA256.hash(data: Data(text.utf8)))
     }
 
     static func dispatchFailure(_ result: Result<RPCResponse, RPCError>) -> NativeThreadResult? {
@@ -3375,6 +3376,18 @@ final class RPCThreadState {
         commit()
     }
 
+    /// pi auto-resolves a timed dialog on its side; we only stop showing it, and the thread says it went unanswered.
+    private func expireDialog(_ id: String, after delay: DispatchTimeInterval) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, let index = self.dialogs.firstIndex(where: { $0.id == id }) else { return }
+            self.recordQuestion(self.dialogs.remove(at: index), answer: nil)
+            self.commit()
+            // pi may already have settled and its fold beaten this timer.
+            // Place the record in history even when no later turn will fold.
+            self.requestFold()
+        }
+    }
+
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {
         switch request.method {
         case "select", "confirm", "input", "editor":
@@ -3432,18 +3445,7 @@ final class RPCThreadState {
                     self?.queue.async { self?.questionPicturesDrawn(dialogID, drawing: drawing, drawn) }
                 }
             }
-            if let delay = Self.dialogTimeout(request.timeout) {
-                // pi auto-resolves on its side; we only stop showing it, and the thread says it
-                // went unanswered.
-                queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self, let index = self.dialogs.firstIndex(where: { $0.id == request.id }) else { return }
-                    self.recordQuestion(self.dialogs.remove(at: index), answer: nil)
-                    self.commit()
-                    // pi may already have settled and its fold beaten this timer.
-                    // Place the record in history even when no later turn will fold.
-                    self.requestFold()
-                }
-            }
+            if let delay = Self.dialogTimeout(request.timeout) { expireDialog(request.id, after: delay) }
         case "setWidget":
             guard let key = request.widgetKey else { return }
             let text = request.widgetLines.map { $0.map(Self.stripANSI).joined(separator: "\n") }
@@ -4146,6 +4148,295 @@ final class RPCThreadState {
 
     private static func json(_ value: JSONValue) -> String {
         (try? argumentEncoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+}
+
+// MARK: - Handing over to another build
+
+/// What an update carries of a live thread to the next build of the host (`HostHandoff`): what the engine is in the middle of
+/// saying and what this host holds for it. The conversation itself is not here: the next build reads it from the engine, which
+/// never stopped, exactly as a bootstrap does. Every field is optional, so a build that adds one still takes an older build's
+/// threads.
+extension RPCThreadState {
+    struct Handoff: Codable {
+        struct Row: Codable {
+            var kind: LiveItem.Kind
+            var value: NativeThreadMessage
+            var raw: RPCMessage?
+            var ended: Bool
+        }
+        struct Span: Codable { var start: Double; var end: Double? }
+        struct Asking: Codable { var id: String; var reason: String? }
+        struct Widget: Codable { var id: String; var value: NativeThreadWidget }
+        struct Deleted: Codable { var item: QueueItem; var index: Int }
+        struct Input: Codable { var id: UUID; var input: NativeProjectInput }
+        /// A send this host already took: the same operation asked again after the update still answers the same.
+        struct Taken: Codable { var id: String; var fingerprint: Data; var result: NativeThreadResult }
+
+        // The run.
+        var running: Bool?
+        var hookStatus: String?
+        var retry: NativeThreadRetry?
+        var compactingRun: NativeCompactionRun?
+        var compactionNotes: [CompactionNote]?
+        var runFailed: Bool?
+        var runError: String?
+        var turnDiskFailure: String?
+        var stopRequested: Bool?
+        var stoppedCalls: Set<String>?
+        var stoppedReplies: Set<Double>?
+        var stalledReplies: [Double: String]?
+        var stallMessage: String?
+        var fileCalls: Set<String>?
+        var runningTools: Set<String>?
+        var runningCommands: Set<String>?
+        var turnSequence: Int?
+        var actualTurnSettled: Bool?
+        var doneHeld: Bool?
+        // What it is writing now.
+        var live: [Row]?
+        var liveLeftOut: Int?
+        var sequence: Int?
+        var currentAssistant: Int?
+        var streamingThinking: [Int: StreamingThinking]?
+        var streamingCalls: [String: StreamingToolArguments]?
+        var toolStarts: [String: Double]?
+        var toolParents: [String: String]?
+        var thinkingSpans: [Int: Span]?
+        var thinkingByTimestamp: [Double: Double]?
+        var timingByTimestamp: [Double: NativeResponseTiming]?
+        var request: NativeResponseTiming?
+        var requestSeq: Int?
+        var requestKey: Int?
+        // What it asks and shows.
+        var dialogs: [NativeThreadDialog]?
+        var dialogReasons: [String: String]?
+        var questionPictureData: [String: [String: Data]]?
+        var askingCalls: [Asking]?
+        var askedAt: [String: Double]?
+        var widgets: [Widget]?
+        var goal: NativeGoal?
+        var goalsAvailable: Bool?
+        var goalYields: Bool?
+        var subagents: [NativeSubagent]?
+        var commandNotices: [CommandNotice]?
+        // What waits for it.
+        var items: [QueueItem]?
+        var deleted: [Deleted]?
+        var paused: Bool?
+        var queueNotice: String?
+        var mode: NativeQueueMode?
+        var unboundSteers: [UUID]?
+        var piSteering: [String]?
+        var piFollowUp: [String]?
+        var unknownQueueChildren: Set<UUID>?
+        var operations: [Taken]?
+        var operationsByEntry: [String: UUID]?
+        var projectInputMark: String?
+        var projectInputs: [Input]?
+        var projectResultDeliveryID: UUID?
+        var parentInputWaiting: Bool?
+        var lastInputFromPerson: Bool?
+        var pushRunArmed: Bool?
+        var pushAwaitingStart: Bool?
+        var pushQuestion: String?
+        var inputOutcomeUnknown: Bool?
+        // A turn an earlier restart is still recovering.
+        var recoveryAttempts: Int?
+        var recoveryDispatchID: UUID?
+        var recoveryToken: String?
+        var recoveryFence: String?
+        var recoveryResumePending: Bool?
+        var serviceTier: ServiceTier?
+    }
+
+    /// Why this thread can't be handed over right now, nil when it can: a message on its way to the engine, a stop being
+    /// answered, a turn being captured. Each settles in moments. A question left open, a queue, a steer the engine has not
+    /// read, a running tool or helper is no blocker: those are carried. Must run under the session's queue hierarchy.
+    var handoffBlocker: String? {
+        // An engine that never became ready is handed over as it is, and asked again by the next build.
+        guard bootstrapFailure == nil else { return nil }
+        if !isServable || !openingPrompts.isEmpty || !stagingOpenings.isEmpty { return "starting" }
+        if restoringRecovery, recoveryAtLaunch != nil { return "resuming after a restart" }
+        if inputActive || !waitingInputs.isEmpty || !dispatches.isEmpty || !preparingPrompts.isEmpty || steersInFlight > 0
+            || settleAwaitingSteers || !sendingDesignPayloads.isEmpty || startingQueueChild != nil || !commandWindows.isEmpty {
+            return "taking a message"
+        }
+        if retryDispatch != nil || recoveryPending != nil || !recoveryPreparations.isEmpty || recoveryWritePending { return "continuing" }
+        if interrupting != nil || interruptAbortPending { return "stopping its turn" }
+        if settleCapture != nil || sendAfterCapture != nil { return "recording its turn" }
+        if goalCommand != nil || pendingGoalPolicy != nil || pendingGoalDisable { return "changing its goal" }
+        return pendingOriginChanges.isEmpty ? nil : "saving where its messages came from"
+    }
+
+    /// Must run under the session's queue hierarchy, in the queue turn that ends in `execve`.
+    var handoff: Handoff {
+        var out = Handoff()
+        out.projectInputMark = projectInputMark
+        guard bootstrapFailure == nil else { return out }
+        out.running = running
+        out.hookStatus = hookStatus
+        out.retry = retry
+        out.compactingRun = compactingRun
+        out.compactionNotes = compactionNotes
+        out.runFailed = runFailed
+        out.runError = runError
+        out.turnDiskFailure = turnDiskFailure
+        out.stopRequested = stopRequested
+        out.stoppedCalls = stoppedCalls
+        out.stoppedReplies = stoppedReplies
+        out.stalledReplies = stalledReplies
+        out.stallMessage = stallMessage
+        out.fileCalls = fileCalls
+        out.runningTools = runningTools
+        out.runningCommands = runningCommands
+        out.turnSequence = turnSequence
+        out.actualTurnSettled = actualTurnSettled
+        out.doneHeld = doneHeld
+        out.live = live.map { Handoff.Row(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
+        out.liveLeftOut = liveLeftOut
+        out.sequence = sequence
+        out.currentAssistant = currentAssistant
+        out.streamingThinking = streamingThinking
+        out.streamingCalls = streamingCalls
+        out.toolStarts = toolStarts
+        out.toolParents = toolParents
+        out.thinkingSpans = thinkingSpans.mapValues { Handoff.Span(start: $0.start, end: $0.end) }
+        out.thinkingByTimestamp = thinkingByTimestamp
+        out.timingByTimestamp = timingByTimestamp
+        out.request = request
+        out.requestSeq = requestSeq
+        out.requestKey = requestKey
+        out.dialogs = dialogs
+        out.dialogReasons = dialogReasons
+        out.questionPictureData = questionPictureData
+        out.askingCalls = askingCalls.map { Handoff.Asking(id: $0.id, reason: $0.reason) }
+        out.askedAt = askedAt
+        out.widgets = widgets.map { Handoff.Widget(id: $0.id, value: $0.value) }
+        out.goal = goal
+        out.goalsAvailable = goalsAvailable
+        out.goalYields = goalYieldGeneration == generation
+        out.subagents = subagents
+        out.commandNotices = commandNotices
+        out.items = items
+        out.deleted = deleted.map { Handoff.Deleted(item: $0.item, index: $0.index) }
+        out.paused = paused
+        out.queueNotice = queueNotice
+        out.mode = modeOverride
+        out.unboundSteers = unboundSteers
+        out.piSteering = piSteering
+        out.piFollowUp = piFollowUp
+        out.unknownQueueChildren = unknownQueueChildren
+        out.operations = operations.compactMap { entry in
+            entry.operation.result.map { Handoff.Taken(id: entry.id, fingerprint: entry.operation.fingerprint, result: $0) }
+        }
+        out.operationsByEntry = operationsByEntry
+        out.projectInputs = projectInputs.map { Handoff.Input(id: $0.id, input: $0.input) }
+        out.projectResultDeliveryID = projectResultDeliveryID
+        out.parentInputWaiting = parentInputWaiting
+        out.lastInputFromPerson = lastInputFromPerson
+        out.pushRunArmed = pushRunArmed
+        out.pushAwaitingStart = pushAwaitingStart
+        out.pushQuestion = pushQuestion
+        out.inputOutcomeUnknown = inputOutcomeUnknown
+        out.recoveryAttempts = recoveryAttempts
+        out.recoveryDispatchID = recoveryDispatchID
+        out.recoveryToken = recoveryToken
+        out.recoveryFence = recoveryFence
+        out.recoveryResumePending = recoveryResumePending
+        out.serviceTier = serviceTier
+        return out
+    }
+
+    /// Takes up where the previous build stood, before the bootstrap reads the conversation: the engine's next event continues
+    /// the reply it was writing. Must run before the session is read (`RPCSession.start`).
+    func adopt(_ saved: Handoff) {
+        // Nothing here is a restart: no turn is resumed and no message sent again.
+        restoringRecovery = false
+        recoveryAtLaunch = nil
+        projectInputMark = saved.projectInputMark
+        running = saved.running ?? false
+        hookStatus = saved.hookStatus
+        retry = saved.retry
+        compactingRun = saved.compactingRun
+        compactionNotes = saved.compactionNotes ?? []
+        runFailed = saved.runFailed ?? false
+        runError = saved.runError
+        turnDiskFailure = saved.turnDiskFailure
+        stopRequested = saved.stopRequested ?? false
+        stoppedCalls = saved.stoppedCalls ?? []
+        stoppedReplies = saved.stoppedReplies ?? []
+        stalledReplies = saved.stalledReplies ?? [:]
+        stallMessage = saved.stallMessage
+        fileCalls = saved.fileCalls ?? []
+        runningTools = saved.runningTools ?? []
+        runningCommands = saved.runningCommands ?? []
+        turnSequence = saved.turnSequence ?? 0
+        actualTurnSettled = saved.actualTurnSettled ?? false
+        doneHeld = saved.doneHeld ?? false
+        live = (saved.live ?? []).map { LiveItem(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
+        liveLeftOut = saved.liveLeftOut ?? 0
+        sequence = saved.sequence ?? 0
+        currentAssistant = saved.currentAssistant
+        streamingThinking = saved.streamingThinking ?? [:]
+        streamingCalls = saved.streamingCalls ?? [:]
+        toolStarts = saved.toolStarts ?? [:]
+        toolParents = saved.toolParents ?? [:]
+        toolParentOrder = Array(toolParents.keys)
+        thinkingSpans = (saved.thinkingSpans ?? [:]).mapValues { ($0.start, $0.end) }
+        thinkingByTimestamp = saved.thinkingByTimestamp ?? [:]
+        timingByTimestamp = saved.timingByTimestamp ?? [:]
+        request = saved.request
+        requestSeq = saved.requestSeq
+        requestKey = saved.requestKey
+        askingCalls = (saved.askingCalls ?? []).map { ($0.id, $0.reason) }
+        askedAt = saved.askedAt ?? [:]
+        // Set ahead of the dialogs they belong to, which prune what no open dialog has.
+        questionPictureData = saved.questionPictureData ?? [:]
+        dialogReasons = saved.dialogReasons ?? [:]
+        dialogs = saved.dialogs ?? []
+        for dialog in dialogs {
+            guard case .milliseconds(let bound)? = Self.dialogTimeout(dialog.timeout) else { continue }
+            let waited = Date().timeIntervalSince1970 * 1000 - (askedAt[dialog.id] ?? 0)
+            expireDialog(dialog.id, after: .milliseconds(max(0, bound - (Int(reportedCount: waited) ?? 0))))
+        }
+        widgets = (saved.widgets ?? []).map { ($0.id, $0.value) }
+        goal = saved.goal
+        goalsAvailable = saved.goalsAvailable ?? false
+        goalYieldGeneration = saved.goalYields == true ? generation : nil
+        subagents = saved.subagents ?? []
+        commandNotices = saved.commandNotices ?? []
+        items = saved.items ?? []
+        deleted = (saved.deleted ?? []).map { ($0.item, $0.index) }
+        paused = saved.paused ?? false
+        queueNotice = saved.queueNotice
+        modeOverride = saved.mode
+        unboundSteers = saved.unboundSteers ?? []
+        piSteering = saved.piSteering ?? []
+        piFollowUp = saved.piFollowUp ?? []
+        unknownQueueChildren = saved.unknownQueueChildren ?? []
+        operations = (saved.operations ?? []).map { taken in
+            let operation = Operation(fingerprint: taken.fingerprint)
+            operation.result = taken.result
+            return (taken.id, operation)
+        }
+        operationsByEntry = saved.operationsByEntry ?? [:]
+        projectInputs = (saved.projectInputs ?? []).map { ($0.id, $0.input) }
+        projectResultDeliveryID = saved.projectResultDeliveryID
+        parentInputWaiting = saved.parentInputWaiting
+        lastInputFromPerson = saved.lastInputFromPerson
+        pushRunArmed = saved.pushRunArmed ?? false
+        pushAwaitingStart = saved.pushAwaitingStart ?? false
+        pushQuestion = saved.pushQuestion
+        inputOutcomeUnknown = saved.inputOutcomeUnknown ?? false
+        recoveryAttempts = saved.recoveryAttempts ?? 0
+        recoveryDispatchID = saved.recoveryDispatchID
+        recoveryToken = saved.recoveryToken
+        recoveryFence = saved.recoveryFence
+        recoveryResumePending = saved.recoveryResumePending ?? false
+        serviceTier = saved.serviceTier ?? .standard
+        if !runningCommands.isEmpty { onCommandActivity?(true) }
+        if running { watchForStall() }
     }
 }
 
