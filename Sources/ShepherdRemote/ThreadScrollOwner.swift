@@ -8,7 +8,7 @@ import Foundation
 /// top of the viewport and its distance from the viewport's top (`Anchor`), so a layout change above the reader is put back (`hold`)
 /// instead of fought by a gate. `jumping`: an animated move to a row the reader asked for.
 ///
-/// Rules, in the order the plan (`docs/plans/thread-scroll.md`, 4.1) gives them:
+/// Rules (`docs/plans/thread-scroll.md`, 4.1, adds how a driver is wired to them):
 /// - Only the reader's motion changes the mode (`touching` or `coasting` moving it up with the layout unchanged detaches; coming
 ///   back inside `threshold` re-attaches). Layout never does.
 /// - No automatic decision (`land`, `hold`, `reveal`) unless the intent is `idle`: not while the reader moves (`touching`,
