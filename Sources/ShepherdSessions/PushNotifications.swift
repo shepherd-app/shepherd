@@ -11,7 +11,8 @@ final class PushNotifications: @unchecked Sendable {
     typealias Transport = (URLRequest, @escaping @Sendable (Int?) -> Void) -> (() -> Void)
     enum Kind: String, Codable { case done, error, needsAnswer }
     private struct Event: Encodable {
-        let eventID = UUID()
+        /// A question's names it (`NotificationAnswer.eventID`); any other is random. The relay sends it on to the phone.
+        var eventID = UUID()
         let agentID: AgentID
         var kind: Kind
         let title: String?
@@ -351,7 +352,7 @@ final class PushNotifications: @unchecked Sendable {
     /// `group` stacks the alert with its thread's others; `subtitle` names the kind.
     func send(agentID: AgentID, kind: Kind, title: String? = nil, preview: String? = nil,
               group: String? = nil, subtitle: String? = nil,
-              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil) {
+              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil, eventID: UUID = UUID()) {
         let topic = topic ?? Self.topic(kind)
         let skip = { (why: String) in ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) skipped: \(why)") }
         do { try refreshAndExpire() }
@@ -376,8 +377,8 @@ final class PushNotifications: @unchecked Sendable {
         eventCount += 1
         let (level, relevance) = Self.presentation(kind)
         let detail = detail?.mapText { Self.notificationText($0, limit: 240) ?? "" }
-        let event = Event(agentID: agentID, kind: kind,
-            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: 240),
+        let event = Event(eventID: eventID, agentID: agentID, kind: kind,
+            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: NotificationAnswer.wordsLimit),
             group: group ?? "thread:\(agentID.rawValue)", subtitle: Self.notificationText(subtitle, limit: 60),
             level: level, relevance: relevance,
             detail: detail == PushDetail() ? nil : detail)

@@ -26,7 +26,7 @@ xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sd
     "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdUI.o" \
     "$products/SwiftTerm.o" "$products/DesignSurfaceKit.o" \
     "$products/ShepherdSpeech.o" "$products/FluidAudio.o" "$products/FastClusterWrapper.o" "$products/MachTaskSelfWrapper.o" -lc++ \
-    "${sources[@]}" Tests/ShepherdIOSChecks/PushTests.swift -o "$work/PushChecks"
+    "${sources[@]}" Tests/ShepherdIOSChecks/FakeFleetMacs.swift Tests/ShepherdIOSChecks/PushTests.swift -o "$work/PushChecks"
 codesign --force --sign - "$work/PushChecks"
 simctl=(xcrun simctl)
 [[ -n "${SHEPHERD_SIMULATOR_SET:-}" ]] && simctl+=(--set "$SHEPHERD_SIMULATOR_SET")

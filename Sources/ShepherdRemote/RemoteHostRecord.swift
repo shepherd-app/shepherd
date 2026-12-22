@@ -90,6 +90,23 @@ public struct RemoteHostRecord: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+extension RemoteHostRecord {
+    /// Runs `connect` over the host's routes in order (its index and the route) and answers with the first that
+    /// succeeds. A refused token or another protocol fails the same way on every route, so it ends the round; any
+    /// other failure goes on to the next. Throws the last route's failure, or `CancellationError` once cancelled.
+    public func firstRoute<T>(isolation: isolated (any Actor)? = #isolation,
+                              _ connect: (Int, RemoteHostRoute) async throws -> T) async throws -> T {
+        var failure: any Error = RemoteHostClientError.timeout
+        for (index, route) in routes.enumerated() {
+            try Task.checkCancellation()
+            do { return try await connect(index, route) } catch { failure = error }
+            try Task.checkCancellation()
+            guard RemoteHostFailure(failure).retries else { break }
+        }
+        throw failure
+    }
+}
+
 /// What someone typed into a host form, trimmed and checked.
 public struct RemoteHostEntry: Equatable, Sendable {
     public enum Problem: Error, Equatable, Sendable, CustomStringConvertible {
