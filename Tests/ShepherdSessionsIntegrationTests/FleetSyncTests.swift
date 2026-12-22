@@ -366,8 +366,17 @@ struct FleetSyncTests {
         // The mini's replaced copy is in its history, and the sync line says so.
         let kept = try await b.local.instructions(.fetch).history.filter { $0.file == .agents }
         #expect(kept.contains { $0.summary == "Synced from MacBook Pro" } && kept.count >= 2, "the mini's own save is still in its Settings history beside the synced one")
-        try await eventually("the notice on the mini's sync line") {
-            try await b.syncStatus().notice == "Replaced AGENTS.md with MacBook Pro's. The old copy is in its history."
+        do {
+            try await eventually("the notice on the mini's sync line") {
+                try await b.syncStatus().notice == "Replaced AGENTS.md with MacBook Pro's. The old copy is in its history."
+            }
+        } catch {
+            let units = b.server.fleetSyncUnits().sorted().map { unit in
+                "\(unit): \(b.server.fleetSyncHistory(unit).map { "\($0.reason) \($0.macName) seq \($0.seq)" })"
+            }
+            let notice = try? await b.syncStatus().notice
+            Issue.record("notice: \(notice ?? "none"); history: \(units)")
+            throw error
         }
         #expect(try await a.syncStatus().notice == nil, "the reference replaced nothing")
         let replaced = b.server.fleetSyncHistory(Self.agents)

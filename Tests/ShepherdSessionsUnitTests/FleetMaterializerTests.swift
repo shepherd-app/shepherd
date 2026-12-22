@@ -115,6 +115,38 @@ struct FleetMaterializerTests {
         #expect(reference.apply().notices.isEmpty && reference.text(Self.file) == "reference text", "the reference keeps its text")
     }
 
+    @Test func theReplacedCopyIsStillNamedWhenCompactionDroppedTheSeedBeforeTheContentArrived() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reference = try Mac(Self.macA, dir: dir, values: [Self.file: "reference text"])
+        let joiner = try Mac(Self.macB, dir: dir, values: [Self.file: "joiner's own text"])
+        reference.scan()
+        joiner.clock.now = joiner.clock.now.addingTimeInterval(60)
+        joiner.scan()
+
+        // The winning op arrives ahead of its blob, and the fold runs in between.
+        let winner = try #require(reference.store.winner(of: Self.file))
+        _ = joiner.store.receive(winner)
+        #expect(joiner.apply().notices.isEmpty && joiner.text(Self.file) == "joiner's own text")
+        joiner.store.setKnownPeers([Self.macA])
+        joiner.store.noteAck(Self.macA, joiner.store.vector)
+        joiner.store.compact(now: joiner.clock.now)
+        #expect(joiner.store.lastOwnOp(of: Self.file) == nil, "the seed op is folded away")
+
+        let hash = try #require(winner.blobHash)
+        #expect(joiner.store.putBlob(try #require(reference.store.blob(hash)), named: hash))
+        #expect(joiner.apply().notices == [FleetMaterializer.Notice(unit: Self.file, from: "Mac A")])
+        #expect(joiner.text(Self.file) == "reference text")
+    }
+
+    @Test func aHistoryEntryWrittenBeforeSeedWasKeptStillDecodes() throws {
+        let entry = FleetHistoryEntry(unit: Self.file, mac: Self.macA, macName: "Mac A", seq: 1, hlc: FleetHLC(wallMs: 1),
+                                      change: .value("old"), recordedAt: 1, reason: "superseded")
+        let data = try JSONEncoder().encode(entry)
+        #expect(!String(decoding: data, as: UTF8.self).contains("seed"))
+        #expect(try JSONDecoder().decode(FleetHistoryEntry.self, from: data) == entry)
+    }
+
     @Test func aMacWithNothingToShareJustTakesTheFleetsCopyAndSaysNothing() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
