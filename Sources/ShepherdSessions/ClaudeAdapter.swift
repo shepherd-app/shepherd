@@ -75,7 +75,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = [],
-         gateTimeout: TimeInterval = 90) throws {
+         gateTimeout: TimeInterval = TimeInterval(KestrelLaunch.hostToolTimeout)) throws {
         self.gateTimeout = gateTimeout
         self.account = account
         self.relay = relay
@@ -292,7 +292,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                 }
             }
             if type == "prompt", inputGate {
-                ask("input_gate", ["text": command["message"] as? String ?? "", "isStreaming": false], resume: start)
+                ask("input_gate", ["text": command["message"] as? String ?? "", "isStreaming": false]) { [self] answer in
+                    // The prompt still runs, as the person sent it, and the thread says its hooks added nothing.
+                    start(answer["timedOut"] as? Bool == true ? ["messages": [timeoutNote("before this message ran")]] : answer)
+                }
             } else { start([:]) }
         default: if command["id"] != nil { reply(error: "Claude Code does not support this command.") }
         }
@@ -451,7 +454,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
                 if settleGate, aborted || failed || !finished {
                     ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
-                        try? appendRows(answer["messages"] as? [Frame] ?? [])
+                        try? appendRows(answer["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : answer["messages"] as? [Frame] ?? [])
                         endTurn()
                     }
                 } else { endTurn() }
@@ -640,14 +643,27 @@ final class ClaudeAdapter: @unchecked Sendable {
         relay.emit(fields.merging(["type": kind + "_request", "id": id]) { $1 })
         DispatchQueue.global().asyncAfter(deadline: .now() + gateTimeout) { [weak self] in
             guard let self else { return }
-            self.lock.withLock { self.gates.removeValue(forKey: id)?.resume([:]) }
+            // No answer is never a decision: each gate says what it does without one (`timedOut`).
+            self.lock.withLock { self.gates.removeValue(forKey: id)?.resume(["timedOut": true]) }
         }
+    }
+
+    /// A thread note for a hook that never answered, so its silence isn't mistaken for a decision.
+    private func timeoutNote(_ what: String) -> Frame {
+        let minutes = max(1, Int((gateTimeout / 60).rounded()))
+        return ["customType": "shepherd.hook.timeout", "context": false, "display": true,
+                "content": "Shepherd's hooks didn't answer \(what) within \(minutes) minute\(minutes == 1 ? "" : "s")."]
     }
 
     private func hookMatchers() -> Frame {
         var hooks = Frame()
+        // Claude Code's own limit is past Shepherd's, so the host's answer (or its timeout decision) always arrives
+        // first. If Claude Code's limit hits anyway, it blocks a PreToolUse call itself; `onFailure: block` also blocks
+        // the call when the callback fails rather than letting it through.
         func register(_ name: String) {
-            hooks[name] = [["hookCallbackIds": [name], "timeout": ceil(gateTimeout) + 5] as Frame]
+            var matcher: Frame = ["hookCallbackIds": [name], "timeout": ceil(gateTimeout) + 60]
+            if name == "PreToolUse" { matcher["onFailure"] = "block" }
+            hooks[name] = [matcher]
         }
         if toolGate { register("PreToolUse") }
         if toolResults { register("PostToolUse") }
@@ -687,7 +703,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         if name == "Stop", settleGate {
             let active = hook["stop_hook_active"] as? Bool == true
             ask("settle_gate", ["outcome": "completed"]) { [self] result in
-                let rows = result["messages"] as? [Frame] ?? []
+                // Without an answer the turn ends as it would have, and the thread says a goal or hook may not have run.
+                let rows = result["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
                 do { try appendRows(rows) } catch { stop(); return }
                 let reason = Self.contextText(rows)
                 // A goal has its own progress and deadline limits. Don't let an ordinary Stop
@@ -705,9 +722,14 @@ final class ClaudeAdapter: @unchecked Sendable {
         var fields: Frame = ["toolName": agent, "toolCallId": call, "arguments": hook["tool_input"] as? Frame ?? [:]]
         switch name {
         case "PreToolUse" where toolGate:
-            ask("tool_gate", fields) { result in
+            ask("tool_gate", fields) { [self] result in
                 var output: Frame = ["hookEventName": name]
-                if result["action"] as? String == "deny" {
+                if result["timedOut"] as? Bool == true {
+                    // A permission hook that can't answer must not read as permission.
+                    let minutes = max(1, Int((gateTimeout / 60).rounded()))
+                    output["permissionDecision"] = "deny"
+                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(minutes) minute\(minutes == 1 ? "" : "s"), so this call was blocked. Try again."
+                } else if result["action"] as? String == "deny" {
                     output["permissionDecision"] = "deny"
                     output["permissionDecisionReason"] = result["reason"] as? String ?? "A hook denied this call."
                 } else if let args = result["arguments"] as? Frame {
@@ -721,7 +743,13 @@ final class ClaudeAdapter: @unchecked Sendable {
             let json = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
             fields["content"] = value as? String ?? json.map { String(decoding: $0, as: UTF8.self) } ?? ""
             fields["isError"] = (value as? Frame)?["isError"] as? Bool ?? false
-            ask("tool_result", fields) { result in
+            ask("tool_result", fields) { [self] result in
+                if result["timedOut"] as? Bool == true {
+                    // Unreviewed output must not pass as reviewed: say so in what Claude reads.
+                    let note = timeoutNote("about this tool's result")["content"] as? String ?? ""
+                    let original = fields["content"] as? String ?? ""
+                    return answer(["hookSpecificOutput": ["hookEventName": name, "updatedToolOutput": note + " It wasn't reviewed.\n\n" + original]])
+                }
                 guard let text = result["content"] as? String else { return answer() }
                 answer(["hookSpecificOutput": ["hookEventName": name, "updatedToolOutput": text]])
             }

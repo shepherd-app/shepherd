@@ -364,24 +364,39 @@ struct ClaudeAdapterTests {
         try await f.event("agent_settled")
     }
 
-    @Test func missingHostAnswerAllowsToolAndLateDenyIsIgnored() async throws {
+    @Test func missingHostAnswerDeniesToolAndLateAnswerIsIgnored() async throws {
         let f = try GateFixture(scratch.make(), timeout: 0.1, script: #"""
         record
         record
         echo '{"type":"control_request","request_id":"slow","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{},"tool_use_id":"one"}}}'
         record
+        echo '{"type":"control_request","request_id":"post","request":{"subtype":"hook_callback","callback_id":"PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{},"tool_response":"secret","tool_use_id":"one"}}}'
+        record
         echo '{"type":"result","is_error":false}'
         """#)
-        try f.adapter.receive(["type": "set_tool_gate", "enabled": true])
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true, "results": true])
         try f.adapter.receive(["type": "set_input_gate", "enabled": true])
         try f.adapter.receive(["type": "prompt", "message": "go"])
         try await f.event("agent_settled")
-        let response = try #require(try f.read("received").last?["response"] as? Frame)
-        #expect(response["request_id"] as? String == "slow")
-        #expect((response["response"] as? Frame)?.isEmpty == true)
+        let received = try f.read("received")
+        // Claude Code is told to block a PreToolUse call itself if its callback fails.
+        let hooks = try #require((received.first?["request"] as? Frame)?["hooks"] as? Frame)
+        #expect(((hooks["PreToolUse"] as? [Frame])?.first)?["onFailure"] as? String == "block")
+        let replies = received.compactMap { $0["response"] as? Frame }
+        let pre = try #require((replies.first { $0["request_id"] as? String == "slow" }?["response"] as? Frame)?["hookSpecificOutput"] as? Frame)
+        #expect(pre["permissionDecision"] as? String == "deny")
+        #expect((pre["permissionDecisionReason"] as? String)?.contains("didn't answer") == true)
+        let post = try #require((replies.first { $0["request_id"] as? String == "post" }?["response"] as? Frame)?["hookSpecificOutput"] as? Frame)
+        #expect((post["updatedToolOutput"] as? String)?.contains("wasn't reviewed") == true)
+        #expect((post["updatedToolOutput"] as? String)?.hasSuffix("secret") == true)
+        // The prompt still ran, and the thread says the input hook added nothing.
+        #expect(try f.read("messages.jsonl").contains { $0["customType"] as? String == "shepherd.hook.timeout" })
+        // A late allow or deny has no owner and sends nothing to Claude Code.
         let count = f.frames.withValue { $0.count }
-        try await f.answer(f.event("tool_gate_request"), ["action": "deny"])
+        try await f.answer(f.event("tool_gate_request"), ["action": "allow", "arguments": ["path": "x"]])
+        try await f.answer(f.event("tool_result_request"), ["content": "reviewed"])
         #expect(f.frames.withValue { $0.count } == count)
+        #expect(try f.read("received").count == received.count)
     }
 
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
