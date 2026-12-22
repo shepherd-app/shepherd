@@ -138,7 +138,7 @@ final class RPCThreadState {
     private var verifyingStats = 0
     private(set) var historyFoldCount = 0, historyFoldedMessageCount = 0, historyReadMessageCount = 0
     /// Tests: a fold or read is due or in flight, or a verifying stats answer is outstanding.
-    var historyWorkPending: Bool { foldDue || foldToken != nil || verifyingStats > 0 || readCouldInstall }
+    var historyWorkPending: Bool { foldDue || foldToken != nil || foldAfterFold || verifyingStats > 0 || readCouldInstall }
     static let signposter = OSSignposter(subsystem: "com.shepherd.sessions", category: "Thread work")
     private static let historySlots = DispatchSemaphore(value: 4)
     private var activeHistoryJobs = 0
@@ -551,6 +551,24 @@ final class RPCThreadState {
     /// Replies Shepherd stopped because the run stalled, by pi's timestamp: failed, with this message.
     var stalledReplies: [Double: String] = [:]
 
+    // Suggested prompts (RPCThreadState+Suggestion.swift).
+    /// Settings ▸ Models ▸ Suggested prompts, for a thread a person types in.
+    var suggests = false {
+        didSet {
+            guard suggests != oldValue else { return }
+            if !suggests { dropSuggestion() }
+            commit()
+        }
+    }
+    /// A person types in this thread (`SessionServer.suggestsPrompts`).
+    var takesSuggestions = false
+    var suggestedPrompt: String?
+    /// The turn a suggestion was last asked for.
+    var suggestedTurn = 0
+    var suggestionAsk: UUID?
+    /// Installed by SessionServer: one reply from the text generation model, outside the conversation.
+    var onSuggest: ((String, @escaping (String?) -> Void) -> Void)?
+
     // Queue state (RPCThreadState+Queue.swift).
     /// Server-queue admission fence while an explicitly authorized host update is installing.
     var workAdmission: () -> Bool = { true }
@@ -650,7 +668,7 @@ final class RPCThreadState {
     var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
-    private var turnSequence = 0
+    private(set) var turnSequence = 0
     var discardPreparedTurn: (() -> Void)?
     var settleCapture: UUID?
     var preparingPrompts: [UUID: (NativeThreadResult) -> Void] = [:]
@@ -921,6 +939,7 @@ final class RPCThreadState {
             onBoundaryHeld?()
         case .agentStart:
             turnSequence += 1
+            dropSuggestion()
             actualTurnSettled = false
             diagnosticTimings.removeAll(keepingCapacity: true)
             beginDiagnostic("agent.turn", operation: "agent.turn")
@@ -2772,6 +2791,9 @@ final class RPCThreadState {
         stagingOpenings = []
         historyPending = true
         generation = UUID().uuidString
+        // The turn that finished was the last conversation's.
+        dropSuggestion()
+        suggestedTurn = turnSequence
         diagnosticTimings.removeAll(keepingCapacity: true)
         // The first caller lives in its operation's completion; drain duplicate callers when
         // discarding the old generation. Clear them before invoking reentrant completions.
@@ -3618,6 +3640,7 @@ final class RPCThreadState {
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
         hasher.combine(parkedForUpdate)
+        hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
         #if DEBUG
         bytesHashedByLastCommit = bytesHashedSinceCommit
@@ -3628,6 +3651,7 @@ final class RPCThreadState {
             signature = next
             bumpRevision()
         }
+        suggestIfReady()
     }
 
     private func bumpRevision() {
@@ -3693,6 +3717,7 @@ final class RPCThreadState {
         )
         base.hookStatus = running ? hookStatus : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
+        base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
         // The rest encodes without the queue, which adds `,"queue":` and its cached size.
         let queue = queueValue
@@ -4192,6 +4217,9 @@ extension RPCThreadState {
         var runningCommands: Set<String>?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
+        /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
+        var suggestedPrompt: String?
+        var suggestedTurn: Int?
         var doneHeld: Bool?
         // What it is writing now.
         var live: [Row]?
@@ -4292,6 +4320,9 @@ extension RPCThreadState {
         out.runningCommands = runningCommands
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
+        out.suggestedPrompt = suggestedPrompt
+        // An answer still on its way ends with this build: the next asks again.
+        out.suggestedTurn = suggestionAsk == nil ? suggestedTurn : nil
         out.doneHeld = doneHeld
         out.live = live.map { Handoff.Row(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
         out.liveLeftOut = liveLeftOut
@@ -4373,6 +4404,8 @@ extension RPCThreadState {
         runningCommands = saved.runningCommands ?? []
         turnSequence = saved.turnSequence ?? 0
         actualTurnSettled = saved.actualTurnSettled ?? false
+        suggestedPrompt = saved.suggestedPrompt
+        suggestedTurn = saved.suggestedTurn ?? 0
         doneHeld = saved.doneHeld ?? false
         live = (saved.live ?? []).map { LiveItem(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
         liveLeftOut = saved.liveLeftOut ?? 0

@@ -206,7 +206,6 @@ struct FleetCapsuleWord: View {
     let title: String
     var systemImage: String?
     let action: () -> Void
-    @State private var hovering = false
 
     init(_ title: String, systemImage: String? = nil, action: @escaping () -> Void) {
         self.title = title
@@ -221,14 +220,8 @@ struct FleetCapsuleWord: View {
                 Text(title).font(.sh(.caption, weight: .regular))
             }
             .foregroundStyle(Color.sh.textPrimary)
-            .padding(.horizontal, SH.Space.l - SH.Space.xxs)
-            .frame(height: SH.Height.controlM)
-            .background(hovering ? Color.sh.bgHover : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .shAnimation(.hover, value: hovering)
+        .buttonStyle(.shBar)
     }
 }
 

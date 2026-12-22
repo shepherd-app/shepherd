@@ -67,12 +67,3 @@ extension NativeGoal {
         return cardState.spokenText(time: timeLabel(at: date))
     }
 }
-
-/// Keep the clock's observation out of the toolbar's other controls.
-struct ThreadGoalHeader: View {
-    let store: NativeThreadStore
-
-    var body: some View {
-        if let goal = store.goal, goal.isActive { SHGoalHeaderPill(time: goal.timeLabel, clockStart: goal.clockStart) }
-    }
-}

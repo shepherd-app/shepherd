@@ -41,12 +41,16 @@ struct ModelDefaultsSections: View {
                 SettingsSection("Small jobs") {
                     SHListCard {
                         if host.serves(RemoteProtocol.hostSettingsTextGenerationModelCapability) {
-                            SettingsControlRow("Titles and commit messages") {
+                            SettingsControlRow("Short text", note: "Titles, commit messages and suggested prompts") {
                                 HarnessModelField(title: "Text generation model", selection: Binding(
                                     get: { settings.textGenerationModel ?? "" },
                                     set: { store.hostSettings.post(.textGenerationModel($0.isEmpty ? nil : $0), on: host) }),
                                     resetTitle: "Automatic", listing: listing, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
                             }
+                        }
+                        if host.serves(RemoteProtocol.hostSettingsPromptSuggestionsCapability) {
+                            SettingsSwitchRow("Suggested prompts", note: "Shows a next prompt in the empty composer when a turn ends",
+                                              isOn: settings.promptSuggestions) { store.hostSettings.post(.promptSuggestions($0), on: host) }
                         }
                         if host.serves(RemoteProtocol.hostSettingsVisionModelCapability) {
                             SettingsControlRow("Image descriptions") {

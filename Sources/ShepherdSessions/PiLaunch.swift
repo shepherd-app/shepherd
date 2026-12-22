@@ -121,9 +121,18 @@ public enum PiLaunch {
     /// A one-shot draft (PR descriptions, commit messages from review): the prompt alone on
     /// `model`, with no session, tools, extensions, skills, templates, themes or context files.
     public static func draft(home: PiHome, model: String, prompt: String) -> Line {
-        Line(script: "exec \(quoted(home.launcher.path)) --print --no-session --no-tools --no-extensions --no-skills "
+        Line(script: draftScript(home: home, model: model) + " -- \(quoted(prompt))")
+    }
+
+    /// The same, with the prompt read from a file: a conversation's words never show in the process list.
+    static func draft(home: PiHome, model: String, promptFile: URL) -> Line {
+        Line(script: draftScript(home: home, model: model) + " < \(quoted(promptFile.path))")
+    }
+
+    private static func draftScript(home: PiHome, model: String) -> String {
+        "exec \(quoted(home.launcher.path)) --print --no-session --no-tools --no-extensions --no-skills "
             + "--no-prompt-templates --no-themes --no-context-files --no-approve --thinking low "
-            + "--model \(quoted(model)) -- \(quoted(prompt))")
+            + "--model \(quoted(model))"
     }
 
     /// A line that starts no pi and says why (`PiHomeProblem`), exiting `refusedExitCode`, so the

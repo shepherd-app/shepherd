@@ -7,7 +7,7 @@ import ShepherdCore
 /// same on every Mac (`fleet.designs.v2`), and so is the tool that shows them. The settings of
 /// skills, extensions, MCP, hooks and subagents move with their units.
 public enum FleetHostSetting: String, CaseIterable, Sendable {
-    case defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, visionModel, compactAtPercent, queueDelivery
+    case defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, compactAtPercent, queueDelivery
     case worktreeBase, fetchBeforeCreating, generatePRDescriptions, closeOnMerge, worktreeDeleteAction
     /// Fleet policy: the same on every Mac (`HostSettings.fleetThreadsCanSend`, `fleetThreadCap`, `fleetAutoDispatch`,
     /// `fleetBatteryCountsHalf`).
@@ -32,6 +32,7 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .defaultThinking: Self.encode(settings.defaultThinking)
         case .defaultServiceTier: Self.encode(settings.defaultServiceTier)
         case .textGenerationModel: Self.encode(settings.textGenerationModel)
+        case .promptSuggestions: Self.encode(settings.promptSuggestions)
         case .visionModel: Self.encode(settings.visionModel)
         case .compactAtPercent: Self.encode(settings.compactAtPercent)
         case .queueDelivery: Self.encode(settings.queueDelivery)
@@ -60,6 +61,7 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .defaultThinking: return decode(ThinkingLevel.self).map { .defaultThinking($0) }
         case .defaultServiceTier: return decode(ServiceTier.self).map { .defaultServiceTier($0) }
         case .textGenerationModel: return try? .textGenerationModel(decodeOptional(String.self).get())
+        case .promptSuggestions: return decode(Bool.self).map { .promptSuggestions($0) }
         case .visionModel: return try? .visionModel(decodeOptional(String.self).get())
         case .compactAtPercent: return try? .compactAtPercent(decodeOptional(Int.self).get())
         case .queueDelivery: return decode(NativeQueueMode.self).map { .queueDelivery($0) }
