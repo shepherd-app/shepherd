@@ -74,11 +74,19 @@ final class ClaudeAccountStore {
             let task = Task { @MainActor [weak run] in
                 defer { pending = false; answers.finish() }
                 do {
-                    try await account.login(answers: stream) { [weak run] url in
+                    try await account.login(answers: stream) { [weak run] url, local in
                         guard let run, run.isLive, !Task.isCancelled else { return false }
+                        guard run.progress.message == nil else { return true }
+                        run.progress.localAuthorizationURL = local?.absoluteString
                         run.progress.phase = .waiting
+                        guard let url, run.progress.prompt == nil else { return true }
                         run.progress.authorizationURL = url.absoluteString
                         run.progress.wantsCode = true
+                        let promptID = UUID().uuidString
+                        run.promptID = promptID
+                        run.progress.prompt = .init(id: promptID, kind: .manualCode,
+                            message: "Approve Claude Code in your browser. If it shows a code, paste it here. Claude Code may ask to save this sign-in in the Mac’s Keychain.",
+                            placeholder: "Claude sign-in code")
                         return true
                     }
                     didChange()
@@ -86,14 +94,25 @@ final class ClaudeAccountStore {
                     run.progress = .init(id: run.progress.id, phase: .done, name: name)
                 } catch {
                     guard let run, !Task.isCancelled else { return }
-                    run.progress = .init(id: run.progress.id, phase: .failed, name: name,
-                                         message: "Couldn’t sign in to Claude Code. Try again.")
+                    let message: String
+                    switch error as? ClaudeAccount.LoginFailure {
+                    case .keychain: message = "Claude Code couldn’t access the Mac’s Keychain. Check that the login keychain is unlocked, then try again."
+                    case .rejected: message = "Claude Code couldn’t finish authorization. Try again with a new sign-in link and code."
+                    case .verification: message = "Claude Code finished authorization, but couldn’t confirm the saved sign-in. Check the Mac’s Keychain and try again."
+                    case nil: message = "Couldn’t sign in to Claude Code. Try again."
+                    }
+                    run.progress = .init(id: run.progress.id, phase: .failed, name: name, message: message)
                 }
             }
             run.complete = { [weak run] answer in
-                guard run?.progress.wantsCode == true, !answer.isEmpty, !answer.contains(where: \.isWhitespace) else {
+                let answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let run, run.progress.wantsCode, !answer.isEmpty, !answer.contains(where: \.isWhitespace),
+                      !answer.contains("://") else {
                     throw RemoteCreateAgentError("Enter the code from this Claude sign-in.")
                 }
+                run.promptID = nil
+                run.progress = .init(id: run.progress.id, phase: .waiting, name: name,
+                                     message: "Claude Code is confirming the sign-in. Check the Mac for a Keychain prompt.")
                 answers.yield(answer)
             }
             run.cancel = { task.cancel(); answers.finish() }

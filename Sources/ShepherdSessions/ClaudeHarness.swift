@@ -2,14 +2,16 @@ import Darwin
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import Synchronization
 
 /// Shepherd starts the RPC adapter, never a `claude` found on the user's PATH. The adapter
 /// owns the MCP endpoint so the host's existing thread/PID check still applies to every call.
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    static let aliases = ["sonnet", "opus", "haiku"]
-    private static let models = aliases.map { "anthropic/" + $0 }
+    /// Used only when Claude Code can't report its own list.
+    static let fallback = ["default", "opus", "sonnet", "haiku"].map { ClaudeAccount.Model(id: $0, effortLevels: ClaudeAdapter.effortLevels) }
+    private static let cache = Mutex<(key: String, at: Date, models: [ClaudeAccount.Model])?>(nil)
     private let support: URL
     private let runtimes: HarnessRuntimeStore
     private var home: URL { support.appendingPathComponent("ClaudeCode", isDirectory: true) }
@@ -28,14 +30,33 @@ public struct ClaudeHarness: AgentHarness {
         guard let executable, ClaudeAccount(executable: executable, root: home).isSignedIn() else {
             return ModelListing(models: [], defaultModel: nil)
         }
-        let levels = ["low", "medium", "high"]
-        return ModelListing(models: Self.models, defaultModel: Self.models.first, withoutThinking: ["anthropic/haiku"],
-                            thinkingLevels: ["anthropic/sonnet": levels, "anthropic/opus": levels], withoutImages: [])
+        let models = available(executable)
+        let ids = models.map { "anthropic/" + $0.id }
+        return ModelListing(models: ids, defaultModel: ids.first,
+                            withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
+                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, $0.effortLevels) },
+                                                       uniquingKeysWith: { first, _ in first }),
+                            withoutImages: [])
     }
 
+    /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
+    /// models, and later ones) instead of keeping a list here. Cached per runtime for ten minutes.
+    private func available(_ executable: URL) -> [ClaudeAccount.Model] {
+        let key = executable.path
+        if let hit = Self.cache.withLock({ $0 }), hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
+        guard let reported = try? ClaudeAccount(executable: executable, root: home).availableModels(), !reported.isEmpty else {
+            return Self.fallback
+        }
+        Self.cache.withLock { $0 = (key, Date(), reported) }
+        return reported
+    }
+
+    /// Sign-in, sign-out and key changes can change which models the account offers.
+    static func invalidateModels() { cache.withLock { $0 = nil } }
+
     public func check(model: String) throws {
-        guard Self.models.contains(model) else {
-            throw AgentStartFailure(message: "Choose Sonnet, Opus or Haiku for Claude Code.")
+        guard model.hasPrefix("anthropic/"), ClaudeAccount.validModel(String(model.dropFirst("anthropic/".count))) else {
+            throw AgentStartFailure(message: "Choose a Claude Code model.")
         }
     }
 
@@ -66,7 +87,7 @@ public struct ClaudeHarness: AgentHarness {
 
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
-        let model = launch.model ?? Self.models[0]
+        let model = launch.model ?? "anthropic/default"
         try check(model: model)
         let session = agent.effectivePiSessionID
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
@@ -99,8 +120,8 @@ public struct ClaudeHarness: AgentHarness {
         var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
                     "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
                     "--workspace", cwd, "--tools", tools]
-        if let level = launch.thinking, model != "anthropic/haiku", level != .off {
-            args += ["--thinking", level == .minimal ? "low" : level == .max || level == .xhigh ? "high" : level.rawValue]
+        if let level = launch.thinking, level != .off {
+            args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }
         if !readOnly {
@@ -147,7 +168,7 @@ public struct ClaudeHarness: AgentHarness {
                     "--model", String(run.model.dropFirst("anthropic/".count)), "--instructions", path.path,
                     "--workspace", run.cwd, "--tools", native, "--helper", selected.joined(separator: ",")]
         if let seed = run.seed { argv += ["--seed-history", seed.path] }
-        if run.model != "anthropic/haiku", ["low", "medium", "high"].contains(run.thinking) { argv += ["--thinking", run.thinking] }
+        if ["low", "medium", "high", "xhigh", "max"].contains(run.thinking) { argv += ["--thinking", run.thinking] }
         return .init(argv: argv, environment: env)
     }
 

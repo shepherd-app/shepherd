@@ -4,6 +4,7 @@ import Foundation
 /// One adapter per thread. Each turn resumes its own native session, never `--continue`
 /// (the most recent session on the Mac). The reader stays live for abort and tool replies.
 final class ClaudeAdapter: @unchecked Sendable {
+    static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
     typealias Frame = [String: Any]
     private let options: [String: String]
     private let skillRoots: [URL]
@@ -149,17 +150,18 @@ final class ClaudeAdapter: @unchecked Sendable {
             reply(["sessionId": session, "sessionFile": file.path, "isStreaming": process != nil,
                    "isCompacting": false, "pendingMessageCount": pending.count,
                    "model": ["provider": "anthropic", "id": model], "thinkingLevel": effort ?? "off"])
-        case "get_available_models": reply(["models": ClaudeHarness.aliases.map { ["provider": "anthropic", "id": $0] }])
+        case "get_available_models": reply(["models": [["provider": "anthropic", "id": model]]])
         case "get_messages": reply(try page(command))
         case "get_session_stats": reply(stats)
         case "get_commands": reply(["commands": ClaudeSkills(skillRoots).commands])
         case "refresh_skills": reply(["changed": true])
-        case "get_available_thinking_levels": reply(["levels": model == "haiku" ? ["off"] : ["low", "medium", "high"]])
+        case "get_available_thinking_levels": reply(["levels": ["off"] + Self.effortLevels])
         case "set_thinking_level":
-            guard let value = command["level"] as? String, ["low", "medium", "high"].contains(value), model != "haiku" else {
+            guard let value = command["level"] as? String, value == "off" || Self.effortLevels.contains(value) else {
                 return reply(error: "Choose a supported Claude Code effort level.")
             }
-            effort = value; reply()
+            // Off leaves the effort to Claude Code's model default.
+            effort = value == "off" ? nil : value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name", "register_commands": reply()
         case "clear_queue":

@@ -223,7 +223,9 @@ public final class ClientHostConfig {
     /// Asks about the host's sign-in until it ends (or `pollLimit` asks), then reads the page it
     /// changes again. Cancelled with the task that runs it.
     public func follow(signInOn host: SettingsHost, page: Page) async {
-        for _ in 0..<Self.pollLimit {
+        // Leave time to cancel Claude before the host expires the challenge at 330s.
+        let limit = page == .claude ? 180 : Self.pollLimit
+        for _ in 0..<limit {
             guard let progress = progress(on: host, page: page), progress.phase == .starting || progress.phase == .waiting else { break }
             try? await Task.sleep(for: pollInterval)
             guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
@@ -232,11 +234,11 @@ public final class ClientHostConfig {
                 return
             }
         }
-        if page == .muse, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
+        if page == .muse || page == .claude, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
             // The device approval expired before the host reported a result. Release its
             // pending login and let the client dismiss the system authentication sheet.
             await cancelSignIn(on: host)
-            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = "Muse Code sign-in timed out. Try again." }
+            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = page == .claude ? "Claude Code sign-in timed out. Try again." : "Muse Code sign-in timed out. Try again." }
         } else if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 

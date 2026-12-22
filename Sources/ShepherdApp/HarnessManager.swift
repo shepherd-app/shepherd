@@ -49,6 +49,7 @@ struct HarnessInstallState: Equatable {
     }
     private var states: [String: HarnessInstallState] = [:]
     private var releases: [String: HarnessRelease] = [:]
+    private var claude: ClaudeRelease?
     private var checking = false
     private let configured: Bool
     let directMuse: Bool
@@ -86,8 +87,9 @@ struct HarnessInstallState: Equatable {
             return candidate
         }
         if id == "claude" {
-            next.available = ClaudeRelease.version
-            next.bytes = ClaudeRelease.bytes
+            // Filled by `check` from Anthropic's latest channel; an update stays a click.
+            next.available = claude?.version
+            next.bytes = claude?.bytes
             next.automatic = false
         } else {
             next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
@@ -107,7 +109,7 @@ struct HarnessInstallState: Equatable {
     var checksMuseUpdates: Bool { directMuse && state("muse").version != nil }
 
     func canInstall(_ id: String) -> Bool {
-        (id == "muse" && directMuse) || state(id).available != nil
+        (id == "muse" && directMuse) || (id == "claude" && runtimeIDs.contains(id)) || state(id).available != nil
     }
 
     func start() {
@@ -127,6 +129,14 @@ struct HarnessInstallState: Equatable {
         checking = true
         Task {
             defer { checking = false }
+            // Like Muse: no request to Anthropic until Claude Code is installed.
+            if runtimeIDs.contains("claude"), state("claude").version != nil {
+                do {
+                    claude = try await ClaudeRelease.latest()
+                    readInstallation("claude")
+                    states["claude"]?.error = nil
+                } catch { states["claude"]?.error = "Couldn’t check Anthropic for Claude Code releases. \(error.localizedDescription)" }
+            }
             if checksMuseUpdates {
                 do {
                     let release = try await installer.museRelease()
@@ -175,6 +185,11 @@ struct HarnessInstallState: Equatable {
             }
             return
         }
+        if id == "claude", state(id).version == nil {
+            if !installOrder.contains(id) { installOrder.append(id) }
+            perform(id) { try await self.installLatestClaude() }
+            return
+        }
         guard let version = state(id).available else { refresh(); return }
         if let current = state(id).version, current.compare(version, options: .numeric) == .orderedDescending {
             states[id]?.error = "Only an older version is available. Use Roll back instead."
@@ -183,10 +198,17 @@ struct HarnessInstallState: Equatable {
         // Requests can finish in a different order from the clicks.
         if state(id).version == nil, !installOrder.contains(id) { installOrder.append(id) }
         if id == "claude" {
-            perform(id) { try await self.installer.installClaude() }
+            perform(id) { try await self.installLatestClaude() }
         } else if let release = releases[id] {
             perform(id) { try await self.installer.install(release) }
         }
+    }
+
+    /// Re-read the channel so a click installs what Anthropic publishes now.
+    private func installLatestClaude() async throws {
+        let release = try await ClaudeRelease.latest()
+        claude = release
+        try await installer.installClaude(release)
     }
 
     func rollback(_ id: String) {

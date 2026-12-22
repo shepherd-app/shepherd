@@ -37,20 +37,31 @@ struct HarnessCatalogTests {
         }
     }
 
-    @Test func claudeUsesOnlyPinnedAnthropicRelease() throws {
-        var release = entry(ClaudeRelease.version)
-        release["id"] = "claude"
-        let data = try signed([release])
+    /// Claude Code comes from Anthropic's manifest, never the private catalog.
+    @Test func claudeReleaseComesOnlyFromAnthropicsManifest() throws {
+        var entry = entry("2.1.354")
+        entry["id"] = "claude"
+        let data = try signed([entry])
         #expect(throws: HarnessFailure.manifest) { try HarnessCatalog.verify(data, key: key.publicKey.rawRepresentation) }
-        #expect(ClaudeRelease.url.absoluteString == "https://downloads.claude.ai/claude-code-releases/2.1.352/\(ClaudeRelease.platform)/claude")
+
+        let digest = String(repeating: "ab", count: 32)
+        func manifest(_ version: String, checksum: String = digest, size: Int = 339_628_400) -> Data {
+            Data(#"{"version":"\#(version)","platforms":{"\#(ClaudeRelease.platform)":{"checksum":"\#(checksum)","size":\#(size)}}}"#.utf8)
+        }
+        let release = try ClaudeRelease.release(version: "2.1.354", manifest: manifest("2.1.354"))
+        #expect(release == ClaudeRelease(version: "2.1.354", bytes: 339_628_400, sha256: digest))
+        #expect(release.url.absoluteString == "https://downloads.claude.ai/claude-code-releases/2.1.354/\(ClaudeRelease.platform)/claude")
         #if arch(arm64)
         #expect(ClaudeRelease.platform == "darwin-arm64")
-        #expect(ClaudeRelease.bytes == 332_306_800)
         #else
         #expect(ClaudeRelease.platform == "darwin-x64")
-        #expect(ClaudeRelease.bytes == 311_676_112)
         #endif
-        #expect(ClaudeRelease.sha256.wholeMatch(of: #/[a-f0-9]{64}/#) != nil)
+        // A pointer that isn't a version, a manifest for another version, or a bad digest
+        // or size never becomes a download.
+        #expect(throws: HarnessFailure.manifest) { try ClaudeRelease.release(version: "../2.1.354", manifest: manifest("../2.1.354")) }
+        #expect(throws: HarnessFailure.manifest) { try ClaudeRelease.release(version: "2.1.354", manifest: manifest("2.1.353")) }
+        #expect(throws: HarnessFailure.manifest) { try ClaudeRelease.release(version: "2.1.354", manifest: manifest("2.1.354", checksum: "xyz")) }
+        #expect(throws: HarnessFailure.manifest) { try ClaudeRelease.release(version: "2.1.354", manifest: manifest("2.1.354", size: 0)) }
     }
 
     @Test func claudeRequiresRootExecutableAndLeavesOtherFilesAlone() async throws {
@@ -64,7 +75,7 @@ struct HarnessCatalogTests {
         let store = HarnessRuntimeStore(root: root)
         try Data("fixture".utf8).write(to: file)
         #expect(store.active("claude") == nil)
-        #expect(throws: HarnessFailure.claudeDigest) { try ClaudeRelease.verify(file) }
+        #expect(throws: HarnessFailure.claudeDigest) { try ClaudeRelease(version: "2.1.0", bytes: 7, sha256: String(repeating: "0", count: 64)).verify(file) }
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         #expect(store.active("claude")?.path == tree.path)
         let other = root.appendingPathComponent("other")

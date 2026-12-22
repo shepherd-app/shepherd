@@ -16,8 +16,10 @@ struct HarnessManagerTests {
         manager.refresh()
         #expect((manager.state("pi").error == nil) == claudeOnly)
         let state = manager.state("claude")
-        #expect(state.available != nil)
-        #expect(state.bytes != nil)
+        // Nothing asks Anthropic before an install: the version comes from the click.
+        #expect(manager.canInstall("claude"))
+        #expect(state.detail(for: "claude") == "Download the latest release directly from Anthropic")
+        #expect(state.available == nil)
         #expect(state.version == nil)
         #expect(state.error == nil)
         #expect(!state.automatic)

@@ -5,6 +5,7 @@ import SwiftUI
 extension HarnessInstallState {
     func detail(for id: String) -> String {
         if id == "muse", version == nil, !busy { return "Download directly from Meta" }
+        if id == "claude", version == nil, !busy { return "Download the latest release directly from Anthropic" }
         return downloadDetail
     }
 

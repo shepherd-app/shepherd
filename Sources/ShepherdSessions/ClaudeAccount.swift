@@ -57,7 +57,7 @@ public struct ClaudeAccount: Sendable {
     }
 
     package func hasKey() throws -> Bool { try keys.read() != nil }
-    package func saveKey(_ value: String?) throws { try keys.write(value) }
+    package func saveKey(_ value: String?) throws { try keys.write(value); ClaudeHarness.invalidateModels() }
 
     func isolatedEnvironment() throws -> [String: String] {
         let config = root.appendingPathComponent("config", isDirectory: true)
@@ -70,10 +70,27 @@ public struct ClaudeAccount: Sendable {
             guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
                   info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { throw Failure.unavailable }
         }
+        if managed { try linkKeychains() }
         return ["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "DISABLE_UPDATES": "1",
                 "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]
+    }
+
+    /// macOS finds the login keychain under $HOME/Library/Keychains. The isolated HOME has
+    /// none, so Claude's subscription save failed with "A keychain cannot be found". Link only
+    /// that directory; the item stays scoped to CLAUDE_CONFIG_DIR, apart from a personal install.
+    private func linkKeychains() throws {
+        guard let entry = getpwuid(geteuid()), let home = entry.pointee.pw_dir else { throw Failure.unavailable }
+        let target = URL(fileURLWithPath: String(cString: home)).appendingPathComponent("Library/Keychains", isDirectory: true)
+        let library = root.appendingPathComponent("Library", isDirectory: true)
+        let link = library.appendingPathComponent("Keychains")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let existing = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path) {
+            if existing == target.path { return }
+            try FileManager.default.removeItem(at: link)
+        }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
     }
 
     private enum Failure: Error { case unavailable, invalidResponse }
@@ -130,7 +147,87 @@ public struct ClaudeAccount: Sendable {
         return true
     }
 
+    package struct Model: Equatable, Sendable {
+        package let id: String
+        package let effortLevels: [String]
+    }
+
+    /// The models this account can use, as Claude Code reports them to the Agent SDK's
+    /// `initialize` request. That request sends no prompt and uses no tokens.
+    package func availableModels() throws -> [Model] {
+        try checkRuntime()
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                             "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands"]
+        var env = try environment()
+        env["NO_COLOR"] = "1"
+        process.environment = env
+        process.currentDirectoryURL = root
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { try? input.fileHandleForWriting.close(); Self.stop(process) }
+        let request = #"{"type":"control_request","request_id":"shepherd-models","request":{"subtype":"initialize"}}"# + "\n"
+        try input.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+        let reader = output.fileHandleForReading
+        let deadline = Date().addingTimeInterval(10)
+        var buffer = Data()
+        while Date() < deadline {
+            var source = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&source, 1, Int32(max(1, deadline.timeIntervalSinceNow * 1000)))
+            if ready < 0, errno == EINTR { continue }
+            guard ready > 0, let chunk = try ClaudeToolRelay.chunk(reader) else { break }
+            buffer.append(chunk)
+            if buffer.count > 1_048_576 { throw Failure.invalidResponse }
+            while let end = buffer.firstIndex(of: 10) {
+                let line = buffer[..<end]
+                buffer.removeSubrange(...end)
+                guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      frame["type"] as? String == "control_response",
+                      let response = (frame["response"] as? [String: Any])?["response"] as? [String: Any],
+                      let models = response["models"] as? [[String: Any]] else { continue }
+                return Self.models(from: models)
+            }
+        }
+        throw Failure.unavailable
+    }
+
+    /// Name each row by the model it runs, as T3 Code does: Claude Code's `opus` row becomes
+    /// `claude-opus-5-6`, so the picker shows versions. `default` is only a pointer; the model it
+    /// resolves to moves first and becomes the picker's default. A context variant such as
+    /// `opus[1m]` keeps its own value, since its resolved ID drops the suffix.
+    static func models(from reported: [[String: Any]]) -> [Model] {
+        var seen = Set<String>(), result = [Model](), first: Model?
+        for row in reported {
+            guard let value = row["value"] as? String, validModel(value) else { continue }
+            let resolved = (row["resolvedModel"] as? String).flatMap { validModel($0) ? $0 : nil }
+            let id = value.contains("[") ? value : resolved ?? value
+            let levels = row["supportsEffort"] as? Bool == false ? [] : row["supportedEffortLevels"] as? [String] ?? []
+            let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains))
+            if value == "default" {
+                if resolved != nil { first = model }
+                continue
+            }
+            if seen.insert(id).inserted { result.append(model) }
+        }
+        if let first {
+            result.removeAll { $0.id == first.id }
+            result.insert(first, at: 0)
+        }
+        return result
+    }
+
+    /// Model values go on the CLI's argv. Accept Claude's alias and ID shapes only.
+    static func validModel(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 80 && !id.hasPrefix("-")
+            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._[]".contains($0)) }
+    }
+
     package func logout() throws {
+        ClaudeHarness.invalidateModels()
         guard try command("logout").0 == 0 else { throw Failure.unavailable }
         try ClaudeUsage.clear(home: root)
     }
@@ -146,8 +243,63 @@ public struct ClaudeAccount: Sendable {
         return nil
     }
 
-    package func login(answers: AsyncStream<String>, open: @escaping @MainActor @Sendable (URL) -> Bool) async throws {
+    package enum LoginFailure: Error {
+        case keychain, rejected, verification
+    }
+
+    // Claude passes a loopback flow to BROWSER but prints a different, manual flow.
+    // Keep the native URL in a private pipe; neither URL nor the code belongs on disk.
+    private final class BrowserLink: Sendable {
+        let directory: URL
+        let reader: FileHandle
+        init() throws {
+            let directory = URL(fileURLWithPath: "/tmp/shepherd-claude-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            self.directory = directory
+            let pipe = directory.appendingPathComponent("link")
+            do {
+                guard mkfifo(pipe.path, 0o600) == 0 else { throw Failure.unavailable }
+                let fd = Darwin.open(pipe.path, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { throw Failure.unavailable }
+                reader = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                try PiHome.write(Data("#!/bin/sh\nprintf '%s\\n' \"$1\" > '\(pipe.path)'\n".utf8),
+                                 to: directory.appendingPathComponent("browser"), mode: 0o700)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw error
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func read(into buffer: inout Data, source: inout pollfd) -> URL? {
+            // A nonblocking FIFO may return just part of the URL. Leave it in
+            // the poll set until the newline, even if the first read was interrupted.
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            let count = Darwin.read(reader.fileDescriptor, &bytes, bytes.count)
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { return nil }
+            guard count > 0 else { source.fd = -1; return nil }
+            buffer.append(contentsOf: bytes.prefix(count))
+            guard buffer.count <= 8192 else { source.fd = -1; return nil }
+            guard let end = buffer.firstIndex(of: 10) else { return nil }
+            source.fd = -1
+            guard let line = String(data: buffer[..<end], encoding: .utf8),
+                  let parts = URLComponents(string: line),
+                  parts.scheme == "https", parts.host == "claude.com", parts.path == "/cai/oauth/authorize",
+                  parts.port == nil, parts.user == nil, parts.password == nil, parts.fragment == nil,
+                  let redirects = parts.queryItems?.filter({ $0.name == "redirect_uri" }), redirects.count == 1,
+                  let redirect = redirects.first?.value, let callback = URLComponents(string: redirect),
+                  callback.scheme == "http", callback.host == "localhost", callback.port != nil,
+                  callback.user == nil, callback.password == nil, callback.path == "/callback" else { return nil }
+            return parts.url
+        }
+    }
+
+    package func login(answers: AsyncStream<String>, open: @escaping @MainActor @Sendable (URL?, URL?) -> Bool) async throws {
         let process = try auth("login")
+        let browser = try BrowserLink()
+        process.environment?["BROWSER"] = browser.directory.appendingPathComponent("browser").path
         try ClaudeUsage.clear(home: root)
         let input = Pipe(), output = Pipe()
         process.standardInput = input
@@ -174,35 +326,63 @@ public struct ClaudeAccount: Sendable {
             defer { relay.cancel() }
             // Drain the pipe independently of Swift concurrency. The CLI can wait
             // for stdin while the client is still processing its login link.
-            let (links, challenges) = AsyncThrowingStream<URL, Error>.makeStream()
+            let (links, challenges) = AsyncThrowingStream<(URL?, URL?), Error>.makeStream()
+            let (issues, issue) = AsyncStream<LoginFailure>.makeStream(bufferingPolicy: .bufferingNewest(1))
             Thread.detachNewThread {
-                defer { challenges.finish() }
+                defer { issue.finish(); challenges.finish() }
                 do {
                     var buffer = Data()
-                    var presented = false
-                    while let bytes = try ClaudeToolRelay.chunk(output.fileHandleForReading) {
-                        if presented { continue }
-                        buffer.append(bytes)
+                    var browserBytes = Data()
+                    var manual: URL?, local: URL?
+                    var sources = [pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0),
+                                   pollfd(fd: browser.reader.fileDescriptor, events: Int16(POLLIN), revents: 0)]
+                    // The CLI can invoke BROWSER before or after it prints the manual link.
+                    // Don't block draining diagnostics on either one, or depend on both.
+                    while true {
+                        guard poll(&sources, 2, -1) >= 0 else {
+                            if errno == EINTR { continue }
+                            throw Failure.unavailable
+                        }
+                        if sources[1].revents != 0 {
+                            if let url = browser.read(into: &browserBytes, source: &sources[1]) {
+                                local = url
+                                challenges.yield((manual, local))
+                            }
+                        }
+                        guard sources[0].revents != 0 else { continue }
+                        let bytes = try ClaudeToolRelay.chunk(output.fileHandleForReading)
+                        if let bytes { buffer.append(bytes) } else { buffer.append(10) }
                         while let end = buffer.firstIndex(of: 10) {
                             let line = String(decoding: buffer[..<end], as: UTF8.self)
                             buffer.removeSubrange(...end)
-                            if let url = Self.authorizationURL(line) {
-                                challenges.yield(url)
-                                presented = true
-                                break
+                            if manual == nil, let url = Self.authorizationURL(line) {
+                                manual = url
+                                challenges.yield((manual, local))
+                            } else {
+                                // Classify locally. Never forward raw CLI output or credentials.
+                                let detail = line.lowercased()
+                                if detail.contains("keychain"), ["denied", "locked", "failed", "unable", "error", "rejected"].contains(where: detail.contains) {
+                                    issue.yield(.keychain)
+                                } else if detail.contains("invalid_grant") || detail.contains("invalid code") {
+                                    issue.yield(.rejected)
+                                }
                             }
                         }
+                        if bytes == nil { break }
                         if buffer.count > 65_536 { throw Failure.invalidResponse }
                     }
                 } catch { challenges.finish(throwing: error) }
             }
-            for try await url in links {
+            for try await (manual, local) in links {
                 try Task.checkCancellation()
-                guard await open(url) else { throw CancellationError() }
+                guard await open(manual, local) else { throw CancellationError() }
             }
             let succeeded = await exits.first(where: { _ in true })
             try Task.checkCancellation()
-            guard succeeded == true, try subscriptionSignedIn() else { throw Failure.unavailable }
+            let problem = await issues.first(where: { _ in true })
+            guard succeeded == true else { throw problem ?? Failure.unavailable }
+            guard (try? subscriptionSignedIn()) == true else { throw problem ?? LoginFailure.verification }
+            ClaudeHarness.invalidateModels()
             try ClaudeUsage.clear(home: root)
         } onCancel: { Self.stop(process) }
     }

@@ -181,18 +181,18 @@ public actor HarnessInstaller {
     }
 
     /// Explicit user action only. No shell installer, PATH writes, or private catalog access.
-    public func installClaude() async throws {
+    public func installClaude(_ release: ClaudeRelease) async throws {
         let location = try store.lock("claude")
         defer { location.unlock() }
         let staging = try makeStaging(in: location)
         defer { try? FileManager.default.removeItem(at: staging) }
         let executable = staging.appendingPathComponent("claude", isDirectory: false)
-        try await ClaudeRelease.download(to: executable)
+        try await release.download(to: executable)
         try Task.checkCancellation()
-        try ClaudeRelease.verify(executable)
+        try release.verify(executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         try Task.checkCancellation()
-        try location.activate(staging, version: ClaudeRelease.version)
+        try location.activate(staging, version: release.version)
     }
 
     private func makeStaging(in location: HarnessLocation) throws -> URL {

@@ -4,13 +4,13 @@ import Foundation
 import Security
 
 extension ClaudeRelease {
-    static func verify(_ executable: URL) throws {
+    func verify(_ executable: URL) throws {
         let data = try Data(contentsOf: executable, options: .mappedIfSafe)
         guard data.count == bytes,
               SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else {
             throw HarnessFailure.claudeDigest
         }
-        try verifySigner(executable)
+        try Self.verifySigner(executable)
     }
 
     /// Developer ID Application, Anthropic's team *and* CLI identifier (not Claude Desktop).

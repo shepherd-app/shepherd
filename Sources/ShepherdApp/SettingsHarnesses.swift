@@ -234,6 +234,11 @@ struct HarnessLoginSheet: View {
     private var url: URL? {
         // A paired host can send an address to open automatically. Never dispatch app or file URLs.
         if engine == .muse { return MuseAccount.verificationURL(progress?.authorizationURL) }
+        if engine == .claude, remoteName == nil, let address = progress?.localAuthorizationURL,
+           let local = URL(string: address), local.scheme == "https", local.host == "claude.com",
+           local.path == "/cai/oauth/authorize", local.user == nil, local.password == nil, local.port == nil {
+            return local
+        }
         guard let address = progress?.authorizationURL, let url = URL(string: address), url.host != nil,
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
         return url
@@ -260,7 +265,9 @@ struct HarnessLoginSheet: View {
                         Text(deviceCode).font(.sh(.mono, weight: .semibold)).textSelection(.enabled).privacySensitive()
                         Text("Enter this code on the sign-in page.")
                     }
-                    if engine != .muse, let prompt = progress?.prompt {
+                    if engine == .claude, progress?.prompt == nil {
+                        Text(progress?.message ?? (done ? "Signed in." : url == nil ? "Starting Claude Code sign-in…" : "Approve Claude Code in your browser."))
+                    } else if engine != .muse, let prompt = progress?.prompt {
                         Text(prompt.message)
                         if prompt.kind == .select {
                             Menu("Choose…") {
@@ -297,7 +304,9 @@ struct HarnessLoginSheet: View {
             .padding(.horizontal, SHPiSignInMetrics.sheetInset)
             .padding(.bottom, SHPiSignInMetrics.bodyBottom)
             SHSheetFooter {
-                if let url, progress?.phase == .waiting {
+                if engine == .claude, let url, progress?.phase == .waiting {
+                    Button("Open browser") { openSignIn(url) }.buttonStyle(.sh(.ghost))
+                } else if let url, progress?.phase == .waiting {
                     Button("Copy link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.absoluteString, forType: .string) }
                         .buttonStyle(.sh(.ghost))
                 }
@@ -311,7 +320,7 @@ struct HarnessLoginSheet: View {
                             .disabled(input.isEmpty || saving)
                     } else if failure != nil {
                         Button("Try again") { attempt += 1 }.buttonStyle(.sh(.primary))
-                    } else if let url {
+                    } else if let url, engine != .claude {
                         Button("Open browser again") { openSignIn(url) }.buttonStyle(.sh(.secondary))
                     }
                 }
@@ -321,7 +330,13 @@ struct HarnessLoginSheet: View {
         .background(Color.sh.bgRaised)
         .interactiveDismissDisabled(saving)
         .onChange(of: progress?.prompt?.id) { _, _ in input = "" }
-        .onChange(of: url) { _, newURL in if let newURL, progress?.phase == .waiting { openSignIn(newURL) } }
+        .onChange(of: url) { _, newURL in
+            guard let newURL, progress?.phase == .waiting else { return }
+            // The CLI may print its manual fallback first. Don't open two tabs or
+            // send a local user down the code path before BROWSER has run.
+            if engine == .claude, remoteName == nil, progress?.localAuthorizationURL == nil { return }
+            openSignIn(newURL)
+        }
         .task(id: attempt) {
             verification?.session.cancel()
             verification = nil

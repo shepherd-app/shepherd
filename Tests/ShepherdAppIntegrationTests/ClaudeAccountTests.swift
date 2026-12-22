@@ -23,17 +23,28 @@ struct ClaudeAccountTests {
     test "$1" = auth
     test "$PWD" -ef "$HOME"
     test "$CLAUDE_CONFIG_DIR" = "$HOME/config"
-    test "$BROWSER" = /usr/bin/true
+    if test "$2" != login; then test "$BROWSER" = /usr/bin/true; fi
     test "$DISABLE_UPDATES" = 1
     test -z "${ANTHROPIC_API_KEY-}${CLAUDE_CODE_OAUTH_TOKEN-}${ANTHROPIC_BASE_URL-}"
     case "$2" in
         login)
             echo 'private-diagnostic https://claude.ai.example.invalid/oauth/authorize?bad=1' >&2
             echo 'Open https://claude.ai/oauth/authorize?state=fixture' >&2
+            if test -f "$HOME/approved-in-browser"; then
+                "$BROWSER" 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A43321%2Fcallback'
+            else
+                printf '%s' 'https://claude.com/cai/oauth/authorize?' > "${BROWSER%/*}/link"
+                printf '%s\n' 'redirect_uri=http%3A%2F%2Flocalhost%3A43321%2Fcallback' > "${BROWSER%/*}/link"
+            fi
             # Fill more than a pipe buffer before accepting stdin. The host has to
             # keep draining diagnostics while it forwards the client's code.
             /usr/bin/yes private-diagnostic | /usr/bin/head -n 12000 >&2
+            if test -f "$HOME/approved-in-browser"; then
+                touch "$CLAUDE_CONFIG_DIR/session"
+                exit 0
+            fi
             read -r answer
+            if test "$answer" = denied; then printf 'Keychain denied private-diagnostic' >&2; exit 1; fi
             test "$answer" = fixture-code
             touch "$CLAUDE_CONFIG_DIR/session"
             ;;
@@ -54,6 +65,7 @@ struct ClaudeAccountTests {
         try await eventually("Claude browser challenge") {
             guard case .signIn(let progress) = try await client.hostConfig(.signIn(id: id, action: .poll)) else { return false }
             return progress.authorizationURL == "https://claude.ai/oauth/authorize?state=fixture" && progress.wantsCode
+                && progress.prompt?.kind == .manualCode && progress.localAuthorizationURL?.contains("localhost%3A43321") == true
         }
     }
 
@@ -98,8 +110,20 @@ struct ClaudeAccountTests {
             Issue.record("Invalid key accepted")
         } catch RemoteHostClientError.rejected(_, let message) { #expect(!message.contains("fixture-invalid")) }
         #expect(try account.environment()["ANTHROPIC_API_KEY"] == "fixture-good")
+        let denied = try await begin()
+        _ = try await client.hostConfig(.signIn(id: denied, action: .complete("denied")))
+        try await eventuallyOnMain("Denied Keychain request settled") { !store.pending }
+        guard case .signIn(let failure) = try await client.hostConfig(.signIn(id: denied, action: .poll)) else {
+            Issue.record("Expected Claude failure"); return
+        }
+        #expect(failure.phase == .failed && failure.message?.contains("Keychain") == true)
+        #expect(failure.message?.contains("private-diagnostic") == false && failure.localAuthorizationURL == nil)
         let id = try await begin()
-        _ = try await client.hostConfig(.signIn(id: id, action: .complete("fixture-code")))
+        guard case .signIn(let challenge) = try await client.hostConfig(.signIn(id: id, action: .poll)) else {
+            Issue.record("Expected sign-in code prompt"); return
+        }
+        let promptID = try #require(challenge.prompt?.id)
+        _ = try await client.hostConfig(.signIn(id: id, action: .complete("  fixture-code\n", promptID: promptID)))
         try await eventuallyOnMain("Claude login finished") { !store.pending }
         guard case .signIn(let done) = try await client.hostConfig(.signIn(id: id, action: .poll)),
               case .providers(let rows) = try await client.hostInventory(.harnessAccounts(harness: "claude")) else {
@@ -113,5 +137,17 @@ struct ClaudeAccountTests {
         #expect(await Task.detached { account.isSignedIn() }.value)
         _ = try await change("subscription", .signOut)
         #expect(await Task.detached { !account.isSignedIn() }.value)
+
+        // The CLI's local callback can finish without a code or a client .complete request.
+        try Data().write(to: host.dir.appendingPathComponent("ClaudeCode/approved-in-browser"))
+        guard case .signIn(let automatic) = try await change("subscription", .signIn) else {
+            Issue.record("Expected automatic browser approval"); return
+        }
+        try await eventuallyOnMain("Browser callback finished without manual input") { !store.pending }
+        guard case .signIn(let approved) = try await client.hostConfig(.signIn(id: automatic.id, action: .poll)) else {
+            Issue.record("Missing browser approval"); return
+        }
+        #expect(approved.phase == .done && approved.prompt == nil)
+        #expect(approved.authorizationURL == nil && approved.localAuthorizationURL == nil)
     }
 }

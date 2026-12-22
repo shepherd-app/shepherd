@@ -1,22 +1,46 @@
 import CryptoKit
 import Foundation
 
-/// Anthropic's standalone native executable, never distributed through the private ZIP feed.
-/// Pins: https://downloads.claude.ai/claude-code-releases/2.1.352/manifest.json
-public enum ClaudeRelease {
-    public static let version = "2.1.352"
+/// Anthropic's standalone native executable from its own release bucket, never the private ZIP
+/// feed. Follows the `latest` channel, so new models (Opus 5.6 needs 2.1.354) arrive with
+/// Anthropic's release. The manifest supplies the digest and size, and the Developer ID
+/// check (`verifySigner`) still requires Anthropic's team and CLI identifier.
+/// https://code.claude.com/docs/en/setup#install-a-specific-version
+public struct ClaudeRelease: Sendable, Equatable {
+    public let version: String
+    public let bytes: Int
+    let sha256: String
+
     #if arch(arm64)
     static let platform = "darwin-arm64"
-    public static let bytes = 332_306_800
-    static let sha256 = "366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5148"
     #elseif arch(x86_64)
     static let platform = "darwin-x64"
-    public static let bytes = 311_676_112
-    static let sha256 = "172c1ec0299008064dc4247800cdfa93099a24d820832b159ca30295f8e4bdc0"
     #endif
-    static let url = URL(string: "https://downloads.claude.ai/claude-code-releases/\(version)/\(platform)/claude")!
+    static let base = URL(string: "https://downloads.claude.ai/claude-code-releases/")!
+    var url: URL { Self.base.appendingPathComponent("\(version)/\(Self.platform)/claude") }
 
-    static func download(to file: URL) async throws {
+    /// Anthropic's current `latest` release for this Mac.
+    public static func latest() async throws -> ClaudeRelease {
+        let pointer = try await HarnessDownload.fetch(base.appendingPathComponent("latest"), limit: 64, output: nil)
+        let version = String(decoding: pointer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifest = try await HarnessDownload.fetch(base.appendingPathComponent("\(version)/manifest.json"), limit: 64 << 10, output: nil)
+        return try release(version: version, manifest: manifest)
+    }
+
+    static func release(version: String, manifest: Data) throws -> ClaudeRelease {
+        struct Manifest: Decodable {
+            struct Platform: Decodable { let checksum: String; let size: Int }
+            let version: String
+            let platforms: [String: Platform]
+        }
+        guard HarnessRelease.versionNumbers(version) != nil,
+              let decoded = try? JSONDecoder().decode(Manifest.self, from: manifest), decoded.version == version,
+              let entry = decoded.platforms[platform], (1...(1 << 30)).contains(entry.size),
+              entry.checksum.wholeMatch(of: #/[a-f0-9]{64}/#) != nil else { throw HarnessFailure.manifest }
+        return ClaudeRelease(version: version, bytes: entry.size, sha256: entry.checksum)
+    }
+
+    func download(to file: URL) async throws {
         try Data().write(to: file, options: .withoutOverwriting)
         let handle = try FileHandle(forWritingTo: file)
         _ = try await HarnessDownload.fetch(url, limit: bytes, output: handle)
