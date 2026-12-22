@@ -228,6 +228,7 @@ struct DesignChatPane: View {
                         workingDirectory: pane.cwd,
                         restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                         designChat: true)
+                    .environment(\.threadHarness, thread.engine ?? .pi)
                     .environment(\.designCommentCards, screen.commentCards)
                     .shComposerSize(.compact)
                     // The Git merge's card after the last turn (GitDesignMerge); the agent's own
