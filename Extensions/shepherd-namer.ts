@@ -116,6 +116,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
 
   let done = false;
   let sessionID = "";
+  let sessionContext: ExtensionContext | undefined;
   let generation = 0;
   // Session ids this process already titled (or started titling), so a run of
   // /resume back and forth never repeats an LLM call.
@@ -339,17 +340,30 @@ export default function shepherdNamer(pi: ExtensionAPI) {
     return calls.slice(-MAX_WORK_CALLS);
   }
 
-  // The first user message is the durable objective of a resumed
+  function sessionEntries(ctx: ExtensionContext) {
+    // Summarized entries are skeletons in memory; a resumed session's opening prompt may be one of them.
+    return (ctx.sessionManager as any).getHydratedEntries?.(ctx.sessionManager.getEntries()) ?? ctx.sessionManager.getEntries();
+  }
+
+  // What the conversation opened with: its first user message, or the objective
+  // of an inline goal, which leaves only its "Goal set" row.
+  function openingText(entries): string | undefined {
+    for (const entry of entries) {
+      const text = entry.type === "message" && entry.message?.role === "user" ? messageText(entry.message)
+        : entry.type === "custom_message" && entry.customType === "shepherd.goal.set" && typeof entry.details?.text === "string"
+          ? entry.details.text.trim() : "";
+      if (text) return text;
+    }
+    return undefined;
+  }
+
+  // The opening text is the durable objective of a resumed
   // conversation, exactly like the opening prompt of a fresh one; its last
   // reply says what the work turned out to be.
   function resumedConversation(ctx: ExtensionContext): { prompt?: string; reply?: string } {
     try {
-      // Summarized entries are skeletons in memory; a resumed session's opening prompt may be one of them.
-      const messages = ((ctx.sessionManager as any).getHydratedEntries?.(ctx.sessionManager.getEntries()) ?? ctx.sessionManager.getEntries())
-        .filter((entry) => entry.type === "message")
-        .map((entry) => entry.message);
-      const prompt = messages.filter((m) => m?.role === "user").map(messageText).find((t) => t);
-      return { prompt, reply: lastAssistantText(messages) };
+      const prompt = openingText(sessionEntries(ctx));
+      return { prompt, reply: lastAssistantText(sessionMessages(ctx)) };
     } catch {
       // Swallow; an untitled resume is never worth disturbing the session.
       return {};
@@ -368,6 +382,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
     }
 
     sessionID = sessionId;
+    sessionContext = ctx;
     const epoch = ++generation;
     try {
       const existing = sanitize(ctx.sessionManager.getSessionName());
@@ -384,10 +399,9 @@ export default function shepherdNamer(pi: ExtensionAPI) {
 
     if (event.reason !== "resume") return;
     if (namedSessions.has(sessionId)) return;
-    namedSessions.add(sessionId);
-
     const { prompt, reply } = resumedConversation(ctx);
     if (!prompt) return;
+    namedSessions.add(sessionId);
 
     // Detached on purpose: naming must never delay the resumed session.
     void (async () => {
@@ -400,7 +414,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
     })();
   });
 
-  pi.on("session_shutdown", () => { sessionID = ""; generation++; });
+  pi.on("session_shutdown", () => { sessionID = ""; sessionContext = undefined; generation++; });
 
   // A /name in this very session retitles the agent immediately, for free.
   pi.on("session_info_changed", (event) => {
@@ -418,22 +432,34 @@ export default function shepherdNamer(pi: ExtensionAPI) {
   let turns = 0;
 
   function sessionMessages(ctx: ExtensionContext) {
-    return ((ctx.sessionManager as any).getHydratedEntries?.(ctx.sessionManager.getEntries()) ?? ctx.sessionManager.getEntries())
+    return sessionEntries(ctx)
       .filter((entry) => entry.type === "message")
       .map((entry) => entry.message);
   }
 
+  // Inline goals have no user message. Ready → objective uses the ordinary
+  // user path; both share the same one-shot and session fencing.
+  pi.events?.on("shepherd:goal-set:v1", (text) => {
+    if (sessionContext && typeof text === "string" && !namedSessions.has(sessionID)) begin(text, sessionContext);
+  });
+
   pi.on("before_agent_start", (event, ctx) => {
+    if (event.messageType === "custom" || /^\/(?:shepherd-)?goal(?:\s|$)/.test(event.prompt ?? "")) return;
+    begin(event.prompt ?? "", ctx);
+  });
+
+  function begin(text: string, ctx: ExtensionContext) {
     if (!wanted || done) return;
-    const prompt = (event.prompt ?? "").trim();
+    const prompt = text.trim();
     if (!prompt) return;
     done = true;
+    namedSessions.add(sessionID);
     // A relaunched pi whose thread was already named once from its opening
     // message: a follow-up ("continue") is no objective. Use the first message
     // for the second title and keep the first title as it is.
     let first: string | undefined;
     try {
-      first = sessionMessages(ctx).filter((m) => m?.role === "user").map(messageText).find((t) => t);
+      first = openingText(sessionEntries(ctx));
     } catch {
       // Swallow; the prompt is the objective.
     }
@@ -450,7 +476,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
         // Swallow.
       }
     })();
-  });
+  }
 
   // The second title: from the opening prompt, the tools the agent has called
   // and its latest reply.
