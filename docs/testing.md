@@ -152,10 +152,11 @@ installed runtime with a scratch home; it does not sign in or contact a model pr
 
 ## Simulator renders
 
-`bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> --set <dir> -o <dir> <screen>...`
+`bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> -o <dir> <screen>...`
 renders fixture screens headless and saves light and dark PNGs (`--list` prints the screens).
-Devices are created in a custom simulator set (`--set <dir>` or `SHEPHERD_SIMULATOR_SET`)
-and deleted afterwards; `-d <udid>` reuses a device you own instead. Each platform renders on the newest
+It reuses one `Shepherd Verify` device per platform, as the motion flows and `verify.py` do, because a new simulator's first
+boot is its most expensive. Add `--set <dir>` (or `SHEPHERD_SIMULATOR_SET`) only when a run needs a clean device: it is created there
+and deleted afterwards. `-d <udid>` uses another device that exists. Each platform renders on the newest
 installed runtime that has its device, and Duo poses (`-f`) need Xcode 27.1 or newer (`DEVELOPER_DIR=…`,
 SwiftUI 8.0.85+). A platform whose device cannot be created prints `not run` and is skipped.
 

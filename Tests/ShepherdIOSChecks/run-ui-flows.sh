@@ -18,8 +18,8 @@
 #   -o <dir>         where recordings, event logs, reports and contact sheets go (default: a fresh folder under $TMPDIR)
 #   -D <1|3>         the Duo display to record (default: the pose it starts in: closed 1, else 3); a flow that changes the pose is run once per
 #                    display, as one recording runs per device, and analyzes the steps that end on that display
-#   -d <udid>        use this simulator (only with one -c config); it is shut down afterwards when this run booted it. Default: devices created for the run and
-#                    deleted afterwards ("Shepherd UI Flows <platform>"); not run when one cannot be created
+#   -d <udid>        use this simulator (only with one -c config); default: the Mac's reusable device for each platform
+#                    (scripts/simulator_device.py); not run when no installed runtime has it. Shut down afterwards when this run booted it
 #   --report         print findings but exit 0
 #
 # Needs Xcode 27.1 or newer (DEVELOPER_DIR=…): the iPhone Duo simulator and its poses are in its runtimes. Builds and the simulator wait
@@ -28,7 +28,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
 
-force_display="" configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" app="" booted_udid="" report=false
+force_display="" configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" app="" report=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c) configs=$2; shift 2 ;;
@@ -53,18 +53,14 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-ui-flows-work.XXXXXX")
 derived=${SHEPHERD_UI_FLOWS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ui-flows-dd}
 
-declare -a created=()
+declare -a booted_here=()
 recorder="" recorder2="" poser=""
 cleanup() {
     set +e
     [[ -n "$poser" ]] && kill "$poser" 2>/dev/null
     [[ -n "$recorder2" ]] && kill -INT "$recorder2" 2>/dev/null
     [[ -n "$recorder" ]] && kill -INT "$recorder" 2>/dev/null
-    [[ -n "$booted_udid" ]] && xcrun simctl shutdown "$booted_udid" >/dev/null 2>&1
-    for device in ${created[@]+"${created[@]}"}; do
-        xcrun simctl shutdown "$device" >/dev/null 2>&1
-        xcrun simctl delete "$device" >/dev/null 2>&1
-    done
+    for device in ${booted_here[@]+"${booted_here[@]}"}; do xcrun simctl shutdown "$device" >/dev/null 2>&1; done
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -115,18 +111,10 @@ if [[ "$flows" != all ]]; then
     done
 fi
 
-declare -a devices_for=() # platform=udid
-device_for() { # platform → udid, created on first use
-    local platform=$1 existing=""
+device_for() { # platform → udid: the reusable device
+    local platform=$1
     if [[ -n "$udid" ]]; then echo "$udid"; return 0; fi
-    for pair in ${devices_for[@]+"${devices_for[@]}"}; do [[ "${pair%%=*}" == "$platform" ]] && existing=${pair#*=}; done
-    if [[ -n "$existing" ]]; then echo "$existing"; return 0; fi
-    local type runtime
-    read -r type runtime < <(python3 scripts/simulator_device.py pick "$platform" 2>"$work/create.log") || return 1
-    local device
-    device=$(xcrun simctl create "Shepherd UI Flows $platform $$" "$type" "$runtime" 2>"$work/create.log") || return 1
-    created+=("$device"); devices_for+=("$platform=$device")
-    echo "$device"
+    python3 scripts/simulator_device.py ensure "$platform" 2>"$work/create.log"
 }
 
 # A flow changes the Duo's pose mid-run by writing "<closed|book|open> <seconds>" to <run>/pose-request (it cannot spawn duopose from
@@ -163,9 +151,9 @@ for config in "${configs[@]}"; do
         continue
     fi
     state=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
-    [[ -n "$udid" && "$state" != Booted ]] && booted_udid=$udid
+    if [[ "$state" != Booted ]]; then booted_here+=("$device"); fi
     # One simulator at a time: the run's other devices are shut down before this one boots.
-    for other in ${created[@]+"${created[@]}"}; do [[ "$other" == "$device" ]] || xcrun simctl shutdown "$other" >/dev/null 2>&1 || true; done
+    for other in ${booted_here[@]+"${booted_here[@]}"}; do [[ "$other" == "$device" ]] || xcrun simctl shutdown "$other" >/dev/null 2>&1 || true; done
     booted=false
     for attempt in 1 2 3; do
         # A busy machine can take minutes to boot a simulator: wait up to 10, then try again.
@@ -248,11 +236,19 @@ PY
                 echo "not analyzed: steps ending on the ${width}pt-wide display (recording display $display; run with -D to record the other)"
                 n=$((n + 1)); continue
             fi
-            "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
-                --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" </dev/null | tee -a "$run/report.txt" || true
+            # The analyzer always ends with a verdict. Without one it crashed (AVFoundation can, on a busy machine): once more, then it is
+            # a failure, never an "ok".
+            for _ in 1 2; do
+                "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
+                    --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" </dev/null >"$run/analysis.txt" 2>&1 || true
+                grep -qE "^(OK|FINDINGS): " "$run/analysis.txt" && break
+                echo "NOT ANALYZED: the analyzer gave no verdict" >>"$run/analysis.txt"
+            done
+            tee -a "$run/report.txt" <"$run/analysis.txt"
             n=$((n + 1))
         done <<<"$shapes"
-        if grep -q "^FINDINGS" "$run/report.txt"; then status=1; summary+=("$config $scheme: $(grep '^FINDINGS' "$run/report.txt")"); else summary+=("$config $scheme: ok"); fi
+        if grep -q "^NOT ANALYZED" "$run/report.txt"; then status=1; summary+=("$config $scheme: not analyzed, the analyzer crashed")
+        elif grep -q "^FINDINGS" "$run/report.txt"; then status=1; summary+=("$config $scheme: $(grep '^FINDINGS' "$run/report.txt")"); else summary+=("$config $scheme: ok"); fi
     done
 done
 echo
