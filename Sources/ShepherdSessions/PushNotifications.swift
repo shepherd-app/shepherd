@@ -66,7 +66,7 @@ final class PushNotifications: @unchecked Sendable {
     private var deliveries: [UUID: Delivery] = [:]
     private var window = Date.distantPast
     private var eventCount = 0
-    /// The newest shape the relay took; a 400 steps down one shape, and from then on that's all it gets.
+    /// The newest shape the relay took; a 400 to a thread's push steps down one shape, and from then on that's all it gets.
     /// ponytail: remembered until the host restarts, so a relay upgrade is picked up on the next launch.
     private(set) var relay = Relay.detail
     var transport: Transport
