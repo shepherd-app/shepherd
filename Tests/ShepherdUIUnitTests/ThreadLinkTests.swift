@@ -19,6 +19,31 @@ struct ThreadLinkTests {
         ], open: open)
     }
 
+    @Test func peekKeepsItsGapButFlipsAboveTheComposerAndClearsTheRightEdge() {
+        let viewport = CGSize(width: 540, height: 500)
+        let card = CGSize(width: 360, height: 210)
+        let gap = SHThreadLinkMetrics.peekGap
+        var chip = CGRect(x: 60, y: 80, width: 140, height: 24)
+        let middle = SHThreadPeekLayout(chip: chip, bottomInset: 120).origin(for: card, in: viewport)
+        #expect(middle == CGPoint(x: 60, y: chip.maxY + gap))
+
+        chip.origin = CGPoint(x: 360, y: 260)
+        let edge = SHThreadPeekLayout(chip: chip, bottomInset: 120).origin(for: card, in: viewport)
+        #expect(edge.y + card.height == chip.minY - gap, "Below would fit the window but cover the composer")
+        #expect(edge.x + card.width <= viewport.width)
+        #expect((edge.x ... edge.x + card.width).contains(chip.midX), "The pointer can cross directly to the card")
+    }
+
+    @Test func peekStaysInAShortPaneWhenNeitherSideFits() {
+        let viewport = CGSize(width: 320, height: 300)
+        let chip = CGRect(x: 170, y: 124, width: 140, height: 24)
+        let layout = SHThreadPeekLayout(chip: chip, bottomInset: 100)
+        let card = CGSize(width: 310, height: 230)
+        let frame = CGRect(origin: layout.origin(for: card, in: viewport), size: card)
+        #expect(CGRect(origin: .zero, size: viewport).contains(frame))
+        #expect(frame.intersects(chip), "No dead space between the chip and the overlapping fallback")
+    }
+
     @Test func aWellFormedLinkNamesItsAgent() throws {
         #expect(SHThreadLinks.id(in: try #require(URL(string: "shepherd-thread://\(Self.known)"))) == Self.known)
         #expect(SHThreadLinks.id(in: try #require(URL(string: "SHEPHERD-THREAD://\(Self.known)"))) == Self.known, "the scheme ignores case")
