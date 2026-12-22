@@ -94,6 +94,8 @@ struct MuseHarness: AgentHarness {
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath
         env[SessionServer.harnessSessionKey] = session
+        // Only interactive, unscoped threads opt in. Never inherit this grant from a parent.
+        env["SHEPHERD_MUSE_FULL_ACCESS"] = Self.fullAccess(for: agent, environment: env) ? "1" : nil
         env["SHEPHERD_MUSE_BINARY"] = binary.path
         env["SHEPHERD_MUSE_HOME"] = home.path
         env["SHEPHERD_MUSE_SESSION"] = session
@@ -161,6 +163,13 @@ struct MuseHarness: AgentHarness {
             })
         guard let listing else { throw Problem(description: "Muse Code didn't return its models.") }
         return listing
+    }
+
+    static func fullAccess(for agent: Agent, environment: [String: String]) -> Bool {
+        agent.sideChatOf == nil && agent.coordinatorFor == nil && agent.projectWorkerFor == nil
+            && agent.executionFor == nil && agent.automationOrigin == nil && agent.startedBy == nil
+            && agent.dispatchedFrom == nil && agent.designID == nil
+            && environment["SHEPHERD_AUTOMATION"] == nil && environment["SHEPHERD_LOOP_STEP"] == nil
     }
 
     static func listing(_ rows: [[String: Any]]) -> ModelListing {

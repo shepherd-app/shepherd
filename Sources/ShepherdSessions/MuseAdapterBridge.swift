@@ -133,13 +133,17 @@ final class MuseBridge {
             config["mcpServers"] = servers
         }
         var params: MuseFrame = ["commandId": Self.commandID(), "config": config, "modelId": model]
+        // Approval mode alone cannot remove a saved session's filesystem and network grants.
+        if configuration.fullAccess || resume {
+            params["permissionProfile"] = configuration.fullAccess ? ":unrestricted" : ":auto-review"
+        }
         if resume {
             params["sessionId"] = destination.nativeID
             params["history"] = "snapshot"
         } else {
             params["providerId"] = "meta"
             params["workspaceRoot"] = configuration.cwd
-            params["approvalMode"] = "promptUnmatched"
+            params["approvalMode"] = configuration.fullAccess ? "allowAll" : "promptUnmatched"
         }
         try request(resume ? "session/resume" : "session/start", params) { bridge, result, error in
             guard error == nil, let session = result["session"] as? MuseFrame,
@@ -171,17 +175,32 @@ final class MuseBridge {
                     }
                 }
             }
-            if let replacing { try bridge.respond(replacing, ["cancelled": false]) }
-            bridge.ready = true
-            for frame in bridge.waiting { try bridge.receiveHost(frame) }
-            bridge.waiting.removeAll()
-            if let requests = result["pendingRequests"] as? [MuseFrame], !requests.isEmpty {
-                try bridge.request("approval/listPending", ["sessionId": id]) { bridge, result, error in
-                    if error != nil { throw MuseFailure("Could not restore Muse Code questions.") }
-                    for key in ["approvals", "userInputs"] {
-                        for question in result[key] as? [MuseFrame] ?? [] { try bridge.present(question) }
+            func finishOpening(_ bridge: MuseBridge) throws {
+                if let replacing { try bridge.respond(replacing, ["cancelled": false]) }
+                bridge.ready = true
+                for frame in bridge.waiting { try bridge.receiveHost(frame) }
+                bridge.waiting.removeAll()
+                if let requests = result["pendingRequests"] as? [MuseFrame], !requests.isEmpty {
+                    try bridge.request("approval/listPending", ["sessionId": id]) { bridge, result, error in
+                        if error != nil { throw MuseFailure("Could not restore Muse Code questions.") }
+                        for key in ["approvals", "userInputs"] {
+                            for question in result[key] as? [MuseFrame] ?? [] { try bridge.present(question) }
+                        }
                     }
                 }
+            }
+            // Muse replays the saved approval mode even when resume selects a new profile.
+            let savedMode = (session["approvalMode"] as? MuseFrame)?["mode"] as? String
+            let desired = bridge.configuration.fullAccess ? "allowAll" : "promptUnmatched"
+            if resume && savedMode != desired && (bridge.configuration.fullAccess || savedMode == "allowAll") {
+                try bridge.command("session/setApprovalMode", ["mode": desired]) { bridge, reply, error in
+                    guard error == nil, (reply["effectiveMode"] as? MuseFrame)?["mode"] as? String == desired else {
+                        throw MuseFailure("Could not restore the Muse Code permission mode.")
+                    }
+                    try finishOpening(bridge)
+                }
+            } else {
+                try finishOpening(bridge)
             }
         }
     }

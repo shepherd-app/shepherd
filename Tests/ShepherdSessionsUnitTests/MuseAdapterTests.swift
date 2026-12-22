@@ -18,7 +18,7 @@ struct MuseAdapterTests {
         }
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        func open(_ extra: [String: String] = [:]) throws -> MuseBridge {
+        func open(_ extra: [String: String] = [:], savedMode: String? = nil) throws -> MuseBridge {
             let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
             let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
                                         server: { [unowned self] in server.append($0) })
@@ -26,12 +26,59 @@ struct MuseAdapterTests {
             try bridge.receiveHost(["id": "state", "type": "get_state"])
             try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                           "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
-            try bridge.receiveServer(["id": 2, "result": ["session": ["sessionId": "native", "modelId": "spark"]]])
+            var session: MuseFrame = ["sessionId": "native", "modelId": "spark"]
+            if let savedMode { session["approvalMode"] = ["mode": savedMode] }
+            try bridge.receiveServer(["id": 2, "result": ["session": session]])
             return bridge
         }
 
         func params(_ method: String) throws -> MuseFrame {
             try #require(server.last { $0["method"] as? String == method }?["params"] as? MuseFrame)
+        }
+    }
+
+    @Test func interactiveResumeWaitsForApprovalModeBeforeDispatch() throws {
+        let fixture = Fixture()
+        let grant = ["SHEPHERD_MUSE_FULL_ACCESS": "1"]
+        _ = try fixture.open(grant)
+        let start = try fixture.params("session/start")
+        #expect(start["permissionProfile"] as? String == ":unrestricted")
+        #expect(start["approvalMode"] as? String == "allowAll")
+        fixture.host.removeAll()
+        let bridge = try fixture.open(grant)
+        let resume = try fixture.params("session/resume")
+        #expect(resume["permissionProfile"] as? String == ":unrestricted")
+        let mode = try fixture.params("session/setApprovalMode")
+        #expect(mode["sessionId"] as? String == "native")
+        #expect(mode["mode"] as? String == "allowAll")
+        #expect(fixture.host.isEmpty)
+        let requestID = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": requestID, "result": ["effectiveMode": ["mode": "allowAll"]]])
+        #expect(fixture.host.first?["id"] as? String == "state")
+    }
+
+    @Test func restrictedResumeClearsBothSavedGrantsBeforeDispatch() throws {
+        let fixture = Fixture()
+        _ = try fixture.open(["SHEPHERD_MUSE_FULL_ACCESS": "1"])
+        fixture.host.removeAll()
+        let bridge = try fixture.open(["SHEPHERD_MUSE_READ_ONLY": "1"], savedMode: "allowAll")
+        let resume = try fixture.params("session/resume")
+        #expect(resume["permissionProfile"] as? String == ":auto-review")
+        let change = try fixture.params("session/setApprovalMode")
+        #expect(change["mode"] as? String == "promptUnmatched")
+        #expect(fixture.host.isEmpty)
+        let requestID = try #require(fixture.server.last?["id"] as? Int)
+        try bridge.receiveServer(["id": requestID, "result": ["effectiveMode": ["mode": "promptUnmatched"]]])
+        #expect(fixture.host.first?["id"] as? String == "state")
+    }
+
+    @Test func restrictedSessionsIgnoreInheritedAccess() throws {
+        for restriction in ["SHEPHERD_MUSE_READ_ONLY", "SHEPHERD_MUSE_CHILD_DIR"] {
+            let fixture = Fixture()
+            _ = try fixture.open(["SHEPHERD_MUSE_FULL_ACCESS": "1", restriction: restriction == "SHEPHERD_MUSE_CHILD_DIR" ? fixture.directory.path : "1"])
+            let start = try fixture.params("session/start")
+            #expect(start["permissionProfile"] == nil)
+            #expect(start["approvalMode"] as? String == "promptUnmatched")
         }
     }
 
