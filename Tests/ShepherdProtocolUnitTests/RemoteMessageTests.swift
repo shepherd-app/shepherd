@@ -613,7 +613,7 @@ struct RemoteRequestTests {
         switch request {
         case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
              .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
+             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
              .logicalProjectRuntime, .orchestrators, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
              .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
              .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
@@ -622,7 +622,7 @@ struct RemoteRequestTests {
             return Wire.caseName(request)
         }
     }
-    static let caseCount = 80
+    static let caseCount = 81
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -831,6 +831,9 @@ struct RemoteRequestTests {
         .suggestions(id: 25, request: .add(id: S.op, line: "- Ask for join keys first.", file: nil)),
         .dictation(id: 26, request: .fetch),
         .dictation(id: 27, request: .setWords(["Shepherd", "webhook_retry", "payments-api"])),
+        .usage(id: 28, request: .dashboard(UsageDashboardQuery(period: .month, timeZone: "Europe/Lisbon", secondsFromGMT: 3600))),
+        .usage(id: 29, request: .setPrice(model: "ollama/qwen3-coder", price: UsagePrice(input: 0.4, output: 1.6))),
+        .usage(id: 30, request: .setPrice(model: "ollama/qwen3-coder", price: nil)),
         .hostSettings(id: 27, request: .change(.bundledExtension(id: "review", on: true))),
         .hostInventory(id: 28, request: .mcp),
         .hostConfig(id: 28, request: .mcpRefresh),
@@ -1049,12 +1052,12 @@ struct RemoteReplyTests {
         switch reply {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
-             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
+             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
              .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 72
+    static let caseCount = 73
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1141,6 +1144,16 @@ struct RemoteReplyTests {
         .suggestions(id: 26, snapshot: S.suggestions),
         .dictation(id: 27, vocabulary: DictationVocabulary(words: ["Shepherd", "webhook_retry"], revision: 3)),
         .dictation(id: 28, vocabulary: DictationVocabulary()),
+        .usage(id: 29, result: .dashboard(UsageDashboard(
+            period: .day, measuredAt: 1_800_000_000_000,
+            buckets: [.init(start: 1_799_996_400_000, parts: [.init(harness: "pi", amount: UsageAmount(input: 10, output: 5, cacheRead: 90, reported: 0.25, saved: 0.01))])],
+            harnesses: [.init(harness: "pi", threads: 2, amount: UsageAmount(input: 10, output: 5, cacheRead: 90, reported: 0.25))],
+            models: [.init(model: "anthropic/claude-sonnet-5", harness: "pi", amount: UsageAmount(input: 10, output: 5, reported: 0.25)),
+                     .init(model: "ollama/qwen3-coder", harness: "pi", amount: UsageAmount(input: 7, unpricedTokens: 7))],
+            spaces: [.init(name: "acme-web", harness: "pi", threads: 1, amount: UsageAmount(estimated: 0.5)),
+                     .init(name: nil, harness: "muse", threads: 1, amount: UsageAmount())],
+            prices: ["ollama/qwen3-coder": UsagePrice(input: 0.4, output: 1.6, cacheRead: 0.1)]))),
+        .usage(id: 30, result: .prices([:])),
         .hostSettings(id: 28, settings: S.hostSettings),
         .hostInventory(id: 29, result: .mcp(S.mcpInventory)),
         .hostConfig(id: 29, result: .mcp(S.mcpInventory)),
@@ -1690,7 +1703,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.changesCapability,
             RemoteProtocol.nativeContextCapability,
             RemoteProtocol.createAgentImagesCapability, RemoteProtocol.createAgentNoSpaceCapability,
-            RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability, RemoteProtocol.dictationVocabularyCapability,
+            RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability, RemoteProtocol.dictationVocabularyCapability, RemoteProtocol.usageDashboardCapability,
             RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability,
             RemoteProtocol.hostInventoryCapability, RemoteProtocol.changesRevertCapability, RemoteProtocol.changesCwdCapability,
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,

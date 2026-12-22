@@ -55,7 +55,7 @@ struct ProjectScreen: View {
                         Button("Files", systemImage: "doc") { navigator.open(.projects(.files(ref, path: ""))) }
                     }
                     if projects.host(ref)?.supports(RemoteProtocol.projectUsageCapability) == true {
-                        Button("Usage", systemImage: "chart.bar") { navigator.open(.projects(.usage(ref))) }
+                        Button("Usage", systemImage: SHGlyph.usage.symbolName) { navigator.open(.projects(.usage(ref))) }
                     }
                     // The person's Pause or Resume (ProjectLead-PausedV2), as on the Mac's Project settings.
                     let paused = project.paused && project.pausedByPerson

@@ -204,7 +204,7 @@ struct OrchestratorEntryView: View {
         case .evidence, .file:
             card(symbol: entry.kind == .file ? SHGlyph.document.symbolName : "checkmark.seal")
         default:
-            linked(symbol: entry.kind == .usage ? "chart.bar" : "person", label: engineer, emphasis: false)
+            linked(symbol: entry.kind == .usage ? SHGlyph.usage.symbolName : "person", label: engineer, emphasis: false)
         }
     }
 

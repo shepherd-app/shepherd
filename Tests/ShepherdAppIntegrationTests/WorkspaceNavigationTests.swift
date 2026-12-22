@@ -95,6 +95,11 @@ struct WorkspaceNavigationTests {
         let fleet = try #require(vm.paletteItems.first { $0.title == "Open Fleet" })
         vm.runPaletteItem(fleet)
         #expect(vm.shownDestination == .fleet)
+        // Usage has its row and the palette's Open Usage, with its chord.
+        let usage = try #require(vm.paletteItems.first { $0.title == "Open Usage" })
+        #expect(usage.shortcut == "⌘U")
+        vm.runPaletteItem(usage)
+        #expect(vm.shownDestination == .usage)
         let extensions = try #require(vm.paletteItems.first { $0.title == "Open Extensions" })
         vm.runPaletteItem(extensions)
         #expect(vm.showSettings && vm.settingsSection == .tools)

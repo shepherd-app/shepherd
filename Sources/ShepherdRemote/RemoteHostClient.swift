@@ -1256,6 +1256,20 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Reads the host's usage or sets a model's price there (`usageDashboardCapability`). An older host has none to give: this
+    /// throws `update_required` before sending anything.
+    public func usage(_ request: RemoteUsageRequest) async throws -> RemoteUsageResult {
+        guard supports(.usageDashboard) else {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to see its usage.")
+        }
+        let reply = try await self.request { .usage(id: $0, request: request) }
+        switch reply {
+        case .usage(_, let result): return result
+        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
+        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected usage reply")
+        }
+    }
+
     public func registerPush(_ registration: RemotePushRegistration) async throws {
         guard supports(.pushNotifications) else {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Update Shepherd on this Mac to enable push notifications.")
@@ -1968,7 +1982,7 @@ public final class RemoteHostClient: @unchecked Sendable {
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .orchestrators(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .orchestrators(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)

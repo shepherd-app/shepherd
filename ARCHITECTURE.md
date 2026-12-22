@@ -164,6 +164,7 @@ Start at these files, then follow the code. There is no per-feature doc.
 | Remote listener and iOS client | `ShepherdSessions/Remote*.swift`, `ShepherdRemote/RemoteHostClient.swift`, `App/iOS/`, [remote protocol](docs/remote-protocol.md) |
 | Terminals | `ShepherdSessions/PTYSession.swift`, `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
 | Issues & PRs | `ShepherdSessions/Forge/`, `ShepherdApp/Forge/`; threads' pull request links and close on merge in `ShepherdSessions/PullRequestLinks.swift` |
+| Usage page | `ShepherdSessions/SessionServer+Usage.swift`, `UsageDashboardReader.swift`, `ProjectUsageReader.swift`; `ShepherdRemote/UsageDashboardModel.swift`, `UsagePresentation.swift`; `ShepherdApp/Pages/UsagePage.swift`, `App/iOS/Usage/` |
 | Pi engine, launch, home | `PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`, [pi engine](docs/pi-engine.md) |
 | Harness choice, launch and handoff | `AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see below |
 | Private runtime installation | `ShepherdApp/HarnessManager.swift`, `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift` |

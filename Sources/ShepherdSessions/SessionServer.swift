@@ -755,6 +755,11 @@ public final class SessionServer: @unchecked Sendable {
     public let instructions: InstructionsStore
     /// Dictation's vocabulary, shared with every client of this host (`RemoteRequest.dictation`).
     public let dictationVocabulary: DictationVocabularyStore
+    /// The prices the Usage page estimates with, set by the person (`RemoteUsageRequest.setPrice`).
+    public let usagePrices: UsagePriceStore
+    /// The models' list prices, as pi's catalog gives them (`PiModelCatalog.Entry.price`). Blocking; called off the server queue.
+    /// Tests pass their own.
+    var usageListPrices: @Sendable () -> [String: UsagePrice]
     /// Settings ▸ Experiments ▸ Suggested instructions on this host (`instructions/suggestions.json`):
     /// agents suggest through the extension socket, remote clients act through the server, and
     /// the Mac's Settings page through this store directly.
@@ -1730,6 +1735,11 @@ public final class SessionServer: @unchecked Sendable {
         let instructions = InstructionsStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("instructions", isDirectory: true))
         self.instructions = instructions
         self.dictationVocabulary = DictationVocabularyStore(url: stateURL.deletingLastPathComponent().appendingPathComponent("dictation-vocabulary.json"))
+        self.usagePrices = UsagePriceStore(url: stateURL.deletingLastPathComponent().appendingPathComponent("usage-prices.json"))
+        let piCatalog = pi.catalog
+        self.usageListPrices = {
+            Dictionary(piCatalog.entries().compactMap { entry in entry.price.map { (entry.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
         self.suggestions = SuggestionsStore(url: instructions.directory.appendingPathComponent("suggestions.json"), instructions: instructions)
         let skillsState = stateURL.deletingLastPathComponent().appendingPathComponent("skills", isDirectory: true)
         let imports = YourPiImport(home: pi.files, userHome: pi.userHome,
@@ -4192,6 +4202,7 @@ public final class SessionServer: @unchecked Sendable {
         .hooks: { _, input in switch input.request { case .hooks(let id, let request): input.remoteHooks(id, request); default: break } },
         .apps: { _, input in switch input.request { case .apps(let id, let request): input.remoteApps(id, request); default: break } },
         .dictation: { $0.remoteDictation($1) },
+        .usage: { $0.remoteUsage($1) },
         // Add new families above this line.
     ]
 
@@ -4229,6 +4240,7 @@ public final class SessionServer: @unchecked Sendable {
             , .hooks
             , .apps
             , .dictation
+            , .usage
             // Add new families above this line.
             : missingRoute()
         case .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,

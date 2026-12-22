@@ -21,8 +21,12 @@ public final class PiModelCatalog: @unchecked Sendable {
         public var thinkingLevels: [String]?
         /// Whether the model's catalog input kinds include images; nil when pi did not say.
         public var images: Bool?
+        /// The model's list price, per million tokens, as pi prices each call (`calculateCost`); nil when pi gave none.
+        public var price: UsagePrice?
 
-        public init(id: String, context: String? = nil, contextWindow: Int? = nil, reasoning: Bool = true, api: String? = nil, thinkingLevels: [String]? = nil, images: Bool? = nil) {
+        public init(id: String, context: String? = nil, contextWindow: Int? = nil, reasoning: Bool = true, api: String? = nil, thinkingLevels: [String]? = nil, images: Bool? = nil,
+                    price: UsagePrice? = nil) {
+            self.price = price
             self.id = id
             self.context = context
             self.contextWindow = contextWindow
@@ -190,6 +194,8 @@ public final class PiModelCatalog: @unchecked Sendable {
         var api: String?
         var thinkingLevelMap: [String: String?]?
         var input: [String]?
+        var cost: Cost?
+        struct Cost: Decodable { var input: Double?; var output: Double?; var cacheRead: Double?; var cacheWrite: Double? }
     }
     private struct Response: Decodable {
         struct Payload: Decodable { var models: [Model]?; var model: Model? }
@@ -226,7 +232,11 @@ public final class PiModelCatalog: @unchecked Sendable {
                 }
                 return Entry(id: id, context: context, contextWindow: model.contextWindow, reasoning: model.reasoning, api: model.api,
                              thinkingLevels: ThinkingLevel.supported(reasoning: model.reasoning, levelMap: model.thinkingLevelMap).map(\.rawValue),
-                             images: model.input.map { $0.contains("image") })
+                             images: model.input.map { $0.contains("image") },
+                             price: model.cost.flatMap { cost in
+                                 cost.input.map { UsagePrice(input: $0, output: cost.output ?? 0, cacheRead: cost.cacheRead ?? 0,
+                                                             cacheWrite: cost.cacheWrite ?? 0) }
+                             })
             }
         }
         // Keep accepting the older table format from alternate/debug engines.

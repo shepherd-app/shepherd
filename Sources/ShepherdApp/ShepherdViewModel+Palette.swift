@@ -78,6 +78,8 @@ extension ShepherdViewModel {
                                  title: "Open Loops", icon: SHGlyph.loops.symbolName))
         items.append(PaletteItem(id: "action.openForge", kind: .action("openForge"), section: .commands,
                                  title: "Open Issues & PRs", icon: "arrow.triangle.pull"))
+        items.append(PaletteItem(id: "action.openUsage", kind: .action("openUsage"), section: .commands,
+                                 title: "Open Usage", shortcut: keys.display(.openUsage), icon: SHGlyph.usage.symbolName))
         if designToolEnabled {
             items.append(PaletteItem(id: "action.openDesigns", kind: .action("openDesigns"), section: .commands,
                                      title: "Open Designs", icon: "rectangle.on.rectangle"))
@@ -428,6 +430,7 @@ extension ShepherdViewModel {
             case "toggleSidebar": toggleSidebar()
             case "settings": showSettings = true
             case "openFleet": openDestination(.fleet)
+            case "openUsage": openDestination(.usage)
             case "openDesignSystems": openDesignSystems()
             case "openExtensions":
                 settingsSection = .pi

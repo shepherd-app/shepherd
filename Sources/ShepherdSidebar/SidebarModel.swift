@@ -32,6 +32,8 @@ public enum MainDestination: Hashable, CaseIterable, Sendable {
     /// A Project (ProjectLead boards): its Overview and conversation page, in the main column. Which
     /// project is `ShepherdViewModel.selectedLogicalProject`.
     case project
+    /// Usage (UsageA2): what every Mac's threads spent, by harness, model and space.
+    case usage
 }
 
 /// What a Needs you, Pinned or Recents row opens: an agent's thread, or a design (its canvas and
@@ -1033,8 +1035,8 @@ public enum SidebarDerivation {
         }
     }
 
-    /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Loops
-    /// and Issues & PRs (with its Needs you count),
+    /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Loops,
+    /// Issues & PRs (with its Needs you count) and Usage,
     /// as every ProjectLead board draws them. Hosts, Design systems and Extensions have no sidebar row: the command palette
     /// opens them ("Open Hosts", "Open Design systems", "Open Extensions"), Settings ▸ Remote and Settings ▸ Extensions hold the
     /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown. The Mac and the touch sidebars
@@ -1054,6 +1056,9 @@ public enum SidebarDerivation {
         // PRSidebarPinned: what needs you across the repositories this host knows.
         rows.append(Destination(target: .page(.forge), title: "Issues & PRs", icon: .symbol(ForgeSymbol.pullRequest),
                                 selected: shown == .forge, child: false, trailing: forge > 0 ? .count(forge) : .none))
+        // UsageA2: what every Mac's threads spent.
+        rows.append(Destination(target: .page(.usage), title: "Usage", icon: .symbol(SHGlyph.usage.symbolName),
+                                selected: shown == .usage, child: false, trailing: .none))
         return rows
     }
 

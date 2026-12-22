@@ -164,7 +164,7 @@ struct OrchestratorLineView: View {
         case .file:
             card(symbol: "doc", title: line.engineer.map { "\($0) · File" } ?? "File", state: .idle)
         case .usage:
-            card(symbol: "chart.bar", title: line.engineer.map { "\($0) · Usage" } ?? "Usage", state: .idle)
+            card(symbol: SHGlyph.usage.symbolName, title: line.engineer.map { "\($0) · Usage" } ?? "Usage", state: .idle)
         case .failure:
             card(symbol: "exclamationmark.triangle", title: line.engineer.map { "\($0) · Failed" } ?? "Failed", state: .failed)
         }

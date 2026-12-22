@@ -10,6 +10,7 @@ struct HomeDestination: View {
         case .automations: AutomationsScreen()
         // Hosts became Fleet: the Macs this device is paired with, as one fleet.
         case .more: FleetScreen()
+        case .usage: UsageScreen()
         }
     }
 }

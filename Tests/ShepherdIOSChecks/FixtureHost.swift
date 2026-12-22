@@ -325,6 +325,11 @@ final class FixtureHost: @unchecked Sendable {
             if command == .fetch { return nil }
             mutation("dictation.setWords")
             return [.error(id: id, code: "fixture", message: refused)]
+        case .usage(let id, let command):
+            // Reading the host's usage changes nothing; setting a price writes.
+            if case .dashboard = command { return nil }
+            mutation("usage.setPrice")
+            return [.error(id: id, code: "fixture", message: refused)]
         case .hostSettings(let id, let command):
             // Reading the host's settings changes nothing; a change writes them.
             if command == .fetch { return nil }

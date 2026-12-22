@@ -106,6 +106,7 @@ struct ActionRegistryTests {
         == Window ==
         Show or Hide Sidebar — ⇧⌘S
         Show or Hide Side Pane — ⇧⌘B (When a thread is on screen)
+        Open Usage — ⌘U
         Settings — ⌘,
         Side Pane Tabs — ⌃1–7 (When a thread is on screen)
         == Terminal ==

@@ -75,6 +75,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// and each connected host, stops through its own Stop (`StopAllWorking`). The per-thread
     /// ⌘. Stop stays as it is.
     case stopAllWorking
+    /// View ▸ Open Usage (UsageA2): the Usage page in the main column.
+    case openUsage
 
     var id: String { rawValue }
 

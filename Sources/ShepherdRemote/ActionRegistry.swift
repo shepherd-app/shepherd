@@ -310,6 +310,8 @@ public enum ActionRegistry {
               mac: c("s", [.command, .shift]), ios: c("s", [.command, .shift])),
         .init(id: "toggleRightPane", title: "Show or Hide Side Pane", group: .window, platforms: [.macOS, .iOS],
               availability: .visibleThread, mac: c("b", [.command, .shift]), ios: c("b", [.command, .shift])),
+        // UsageA2: the Usage page in the main column.
+        .init(id: "openUsage", title: "Open Usage", group: .window, platforms: [.macOS], mac: c("u")),
         .init(id: "settingsCommand", title: "Settings", group: .window, platforms: [.macOS],
               fixedDisplay: "⌘,", inSettings: false),
         .init(id: "sidePaneTabs", title: "Side Pane Tabs", group: .window, platforms: [.macOS],

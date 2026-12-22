@@ -54,7 +54,7 @@ struct SidebarContent: View {
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
             triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
         let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) ? .automations
-            : pushed?.isForge == true ? .forge : nil
+            : pushed?.isForge == true ? .forge : pushed == .home(.usage) ? .usage : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
@@ -228,6 +228,7 @@ struct SidebarContent: View {
         case .designs: PadDesignHooks.openList(navigator: navigator)
         case .automations: navigator.open(.home(.automations))
         case .forge: navigator.open(.forge(.list))
+        case .usage: navigator.open(.home(.usage))
         default: break
         }
     }
