@@ -287,21 +287,34 @@ final class GlanceBridge {
 }
 
 extension MobileHosts {
-    /// Runs `body` on the host's own connection while the app is in front, else over one made for
-    /// it and closed after (a glance button, a notification action). `GlanceFailure` names why not.
+    /// Runs `body` on the host's own connection while the app is in front, else over one made for it, by the first of
+    /// its routes that answers as the app connects, and closed after (a glance button, a notification action).
+    /// `GlanceFailure` names why not.
     func withClient<T>(_ id: UUID, _ body: (RemoteHostClient) async throws -> T) async throws -> T {
         guard let mobile = host(id) else { throw GlanceFailure("That host is no longer on this device.") }
         if let connected = mobile.connectedClient { return try await body(connected) }
         guard let token = try token(for: id), !token.isEmpty else {
             throw GlanceFailure("Open Shepherd to reconnect to \(mobile.name).")
         }
-        let client = RemoteHostClient()
-        defer { client.disconnect() }
+        let expecting = expectedFleetID(mobile, token: token)
+        let client: RemoteHostClient
         do {
-            _ = try await client.connect(host: mobile.record.address, port: mobile.record.port, token: token, clientName: "Shepherd iOS")
+            client = try await mobile.record.firstRoute { _, route in
+                let client = RemoteHostClient()
+                do {
+                    _ = try await client.connect(host: route.host, port: route.port, token: token, clientName: "Shepherd iOS",
+                                                 expectingHostID: expecting)
+                    return client
+                } catch {
+                    client.disconnect()
+                    throw error
+                }
+            }
         } catch {
-            throw GlanceFailure("\(mobile.name) is unreachable.")
+            // A Mac that refused this device answered: trying later won't help.
+            throw GlanceFailure(RemoteHostFailure(error).retries ? "\(mobile.name) is unreachable." : "Open Shepherd to reconnect to \(mobile.name).")
         }
+        defer { client.disconnect() }
         return try await body(client)
     }
 }
