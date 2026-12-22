@@ -18,6 +18,8 @@ final class ChildProcess: @unchecked Sendable {
     private let reading = NSLock()
     /// The frame being read, and whether an oversized one is being skipped. Under `reading`.
     private var parts = Data(), skipping = false, failed = false
+    /// The helper ended but something it started still holds its output: the reader stops. Under `lock`.
+    private var abandoned = false
     private let lock = NSLock()
     private var stderrTail = ""
     private var stdinClosed = false
@@ -132,7 +134,7 @@ final class ChildProcess: @unchecked Sendable {
         // Drain buffered protocol bytes before closing; don't wait forever for a command that left inherited stdio open.
         DispatchQueue.global().async {
             if self.readerDone.wait(timeout: .now() + 0.5) == .timedOut {
-                try? self.output.close()
+                self.lock.withLock { self.abandoned = true }
                 _ = self.readerDone.wait(timeout: .now() + 1)
             }
             self.closeOnce()
@@ -221,13 +223,17 @@ final class ChildProcess: @unchecked Sendable {
     }
 
     private func readFrames() {
-        defer { readerDone.signal() }
+        // Closed here and nowhere else: a number closed under this loop could be another file's by its next read.
+        defer { try? output.close(); readerDone.signal() }
         let fd = output.fileDescriptor
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             // Wait outside `reading`, so a hand-over never waits on a quiet helper.
             var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&ready, 1, -1) > 0 else { if errno == EINTR { continue }; break }
+            let count = poll(&ready, 1, 500)
+            if lock.withLock({ abandoned }) { break }
+            if count == 0 || count < 0 && errno == EINTR { continue }
+            guard count > 0 else { break }
             reading.lock()
             defer { reading.unlock() }
             let n = Darwin.read(fd, &chunk, chunk.count)
