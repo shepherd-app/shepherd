@@ -122,7 +122,7 @@ test("workflow calls drain as replies arrive, not on the safety tick", async () 
   assert(Date.now() - start < 2000, "forty chained calls settle in well under forty safety ticks");
 });
 
-test("worker deadlines cover synchronous, async and microtask loops and stalled dispatch; admission is bounded", async () => {
+test("worker deadlines cover synchronous, async and microtask loops and stalled dispatch, however many calls are waiting", async () => {
   for (const script of ['while(true) {}', 'await Promise.resolve(); while(true) {}', 'await new Promise(() => {});', 'await new Promise(() => { function spin() { Promise.resolve().then(spin); } spin(); });']) {
     const start = Date.now();
     await assert.rejects(executeWorkflow(script, () => {}, { timeoutMs: 200 }), /deadline|synchronous/);
@@ -130,7 +130,7 @@ test("worker deadlines cover synchronous, async and microtask loops and stalled 
   }
   let count = 0;
   await assert.rejects(executeWorkflow('for(let i=0;i<10000;i++) runs.run("x"+i,{task:"x"}).catch(()=>{}); return 1;', () => { count++; return new Promise(() => {}); }, { timeoutMs: 200 }), /pending|deadline|synchronous/);
-  assert(count <= 64);
+  assert.equal(count, 10000, "no limit on how many run at once");
   const controller = new AbortController();
   const pending = executeWorkflow('return runs.run("x",{task:"x"});', () => new Promise(() => {}), { signal: controller.signal, timeoutMs: 5000 });
   setTimeout(() => controller.abort(), 100);

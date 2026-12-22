@@ -84,14 +84,13 @@ extension ShepherdViewModel {
     func setOrchestratorStopped(_ row: SidebarRowID, _ stopped: Bool) {
         Task {
             do {
-                let host: RemoteHostClient?, id: AgentID
                 switch row {
-                case .local(let agent): (host, id) = (try remoteHosts.thisMacHost(), agent)
-                case .remote(let ref): (host, id) = (remoteHosts.connections.first { $0.id == ref.hostID }?.client, ref.agentID)
+                case .local(let id):
+                    guard let host = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
+                    try await host.orchestrators(stopped ? .stop(id) : .resume(id))
+                case .remote(let ref): try await remoteHosts.orchestrator(ref, stopped: stopped)
                 case .design, .remoteDesign, .dispatch: return
                 }
-                guard let host else { throw RemoteHostClientError.disconnected }
-                try await host.orchestrators(stopped ? .stop(id) : .resume(id))
             } catch { remoteActionError = "Couldn’t \(stopped ? "stop" : "resume") the work: \(error)" }
         }
     }
