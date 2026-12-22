@@ -66,7 +66,7 @@ final class PushNotifications: @unchecked Sendable {
     private var deliveries: [UUID: Delivery] = [:]
     private var window = Date.distantPast
     private var eventCount = 0
-    /// The newest shape the relay took; a 400 steps down one shape, and from then on that's all it gets.
+    /// The newest shape the relay took; a 400 to a thread's push steps down one shape, and from then on that's all it gets.
     /// ponytail: remembered until the host restarts, so a relay upgrade is picked up on the next launch.
     private(set) var relay = Relay.detail
     var transport: Transport
@@ -396,7 +396,8 @@ final class PushNotifications: @unchecked Sendable {
         // No pending queue: overload drops deliveries rather than growing memory or replaying later.
         var posted = 0
         for registration in wanted where deliveries.count < 16 {
-            post(bodies[...], to: registration)
+            // Every relay with stacks takes a thread's; a loop's or an automation's may be refused for its name alone.
+            post(bodies[...], to: registration, learns: event.group?.hasPrefix("thread:") == true)
             posted += 1
         }
         ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) posted to \(posted) of \(wanted.count) phones")
@@ -421,8 +422,8 @@ final class PushNotifications: @unchecked Sendable {
     }
 
     /// One delivery of `bodies.first`; the rest are the same event in older relays' shapes, each sent once
-    /// if the one before is refused.
-    private func post(_ bodies: ArraySlice<(Relay, Data)>, to registration: Registration) {
+    /// if the one before is refused. `learns`: a refusal says which shape the relay takes from then on.
+    private func post(_ bodies: ArraySlice<(Relay, Data)>, to registration: Registration, learns: Bool) {
         guard let body = bodies.first?.1 else { return }
         let id = UUID()
         var request = URLRequest(url: URL(string: "https://api.useshepherd.app/api/push/registrations/\(registration.id)/events")!)
@@ -441,8 +442,8 @@ final class PushNotifications: @unchecked Sendable {
                     do { try self.refreshAndExpire() }
                     catch { return }
                     guard self.registrations[registration.id] == registration, self.canDeliver(to: registration) else { return }
-                    self.relay = max(self.relay, older.0)
-                    self.post(bodies.dropFirst(), to: registration)
+                    if learns { self.relay = max(self.relay, older.0) }
+                    self.post(bodies.dropFirst(), to: registration, learns: learns)
                     return
                 }
                 guard status == 401 || status == 410 else { return }
