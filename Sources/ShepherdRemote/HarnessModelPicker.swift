@@ -165,7 +165,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     }
 
     /// What the list shows. A search covers every harness, its sections led by their harness where more than one is on; else a
-    /// harness's models by provider, or Recent's (the `recent` ids still offered, newest first) by harness and provider.
+    /// harness's models by provider, or the still-offered recent models, newest first with each row's source.
     public func sections(tab: Tab, query: String = "", recent: [String] = [], current: String?) -> [Section] {
         let words = Self.words(query)
         let named = harnesses.count > 1
@@ -184,13 +184,11 @@ public struct HarnessModelPicker: Equatable, Sendable {
             }
             // A recent row names its own source. Grouping by provider would move an older
             // pick ahead of a newer one whenever a provider appears twice.
-            return picked.map { model in
-                let source = name(of: model.engine) + " · " + model.providerTitle
-                let bare = AgentEngine.parse(model.entry.id).model
-                let row = Row(id: model.entry.id, title: NativeModelChoices.shortName(bare), context: model.entry.context,
-                              fast: model.entry.fast, isCurrent: model.entry.id == current)
-                return Section(id: model.entry.id, title: source, rows: [row])
+            let rows = group(picked, named: true, current: current).flatMap { section in
+                section.rows.map { row in (row.id, Section(id: row.id, title: section.title, rows: [row])) }
             }
+            let byModel = Dictionary(uniqueKeysWithValues: rows)
+            return picked.compactMap { byModel[$0.entry.id] }
         }
     }
 

@@ -65,6 +65,13 @@ struct HarnessModelPickerTests {
         #expect(sections.flatMap(\.rows).map(\.id) == ["kestrel:openai-codex/gpt-6", "anthropic/claude-opus-5"], "one no longer offered is left out")
     }
 
+    @Test func recentDistinguishesProvidersThatShareADisplayName() {
+        let ids = ["openai/gpt-6", "openai-codex/gpt-6"]
+        let choices = Picker(entries: ids.map { .init(id: $0) })
+        let recent = choices.sections(tab: .recent, recent: ids, current: nil)
+        #expect(recent.flatMap(\.rows).map(\.title) == ids)
+    }
+
     @Test func recentPreservesInterleavedSourcesAndTheExactHarness() {
         let claude = AgentEngine(rawValue: "claude")
         let ids = ["anthropic/opus", "claude:anthropic/opus", "anthropic/sonnet"]
