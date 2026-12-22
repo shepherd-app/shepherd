@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build one Swift test target and run it without taking over the Mac.
 
-    scripts/check.py <TestTarget> [filter] [--build-only] [--verbose] [--larger-text] [-- <testing-helper args>]
-    scripts/check.py --tier fast|slow [--build-only] [--verbose] [--larger-text]
+    scripts/check.py <TestTarget> [filter] [--build-only] [--rebuild] [--verbose] [--larger-text] [-- <testing-helper args>]
+    scripts/check.py --tier fast|slow [--build-only] [--rebuild] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
 dependencies. Builds from every worktree take one lock (scripts/machine_queue.py), so a second agent waits instead of
@@ -10,6 +10,11 @@ competing for cores and memory. A whole integration or preview suite (no filter)
 lock while it runs, so helpers working in parallel run those one at a time. Before an integration or preview
 target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
 Output keeps errors, failing tests and the summary.
+
+When no file has changed since the target last built, the tests run at once, without waiting for the lock;
+`--rebuild` builds anyway. A run starts at most 4 integration or preview tests at a time, or one unit test per core:
+Swift Testing's own default is no limit, which times tests out on a busy Mac. SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
+overrides it.
 
 The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `slow` is every
 `*IntegrationTests` and `*PreviewTests` target. `--tier` runs a tier's targets one after another and exits
@@ -24,6 +29,7 @@ larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a man
 """
 
 import argparse
+import hashlib
 import itertools
 import os
 from pathlib import Path
@@ -43,6 +49,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 EVENT_START = re.compile("^[\U000F0000-\U0010FFFF]|^\\d{4}-\\d\\d-\\d\\dT")  # or an app log line
 TEST_NOISE = re.compile(r"^\d{4}-\d\d-\d\dT.*\[(DEBUG|INFO)\]|(started|passed after [0-9.]+ seconds?|skipped.*)\.?\s*$|Testing Library Version|Target Platform")
 SOURCE_FRAME = re.compile(r"^ *\d* \| ")
+WIDTH = "SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH"
 
 
 def select_xcode():
@@ -55,6 +62,37 @@ def select_xcode():
                 if Path(path).is_dir():
                     os.environ["DEVELOPER_DIR"] = path
                     return
+
+
+def fingerprint():
+    """Every file a build could read, by path, size and time, and the environment that changes what it makes.
+    None when git can't list the files: then nothing is ever skipped."""
+    listed = subprocess.run(["git", "--no-optional-locks", "ls-files", "-z", "-co", "--exclude-standard"], cwd=ROOT, capture_output=True)
+    if listed.returncode:
+        return None
+    xcode = Path(os.environ.get("DEVELOPER_DIR", "/nonexistent")).parent / "version.plist"  # an update keeps the path
+    digest = hashlib.sha256(repr([os.environ.get("DEVELOPER_DIR"), xcode.exists() and xcode.read_bytes(),
+                                  os.environ.get("SHEPHERD_MANAGED_ENGINES")]).encode())
+    for name in sorted(set(listed.stdout.split(b"\0")) - {b""}):
+        try:
+            info = os.lstat(os.path.join(os.fsencode(ROOT), name))
+            digest.update(b"%s\0%d\0%d\0%d\0" % (name, info.st_size, info.st_mtime_ns, info.st_mode))
+        except FileNotFoundError:
+            digest.update(name + b"\0gone\0")
+    return digest.hexdigest()
+
+
+def bundle(target):
+    return BUILD / f"debug/{target}.xctest/Contents/MacOS/{target}"
+
+
+def built_record(target):
+    return BUILD / "check" / target
+
+
+def is_built(target):
+    record = built_record(target)
+    return record.exists() and bundle(target).exists() and record.read_text() == fingerprint()
 
 
 def build(target, verbose):
@@ -85,11 +123,12 @@ def run(target, test_filter, extra, verbose):
                                    text=True, check=True).stdout.strip()) / "Developer"
     # The same helper and framework paths `swift test` uses on macOS.
     command = [str(toolchain / "libexec/swift/pm/swiftpm-testing-helper"),
-               "--test-bundle-path", str(BUILD / f"debug/{target}.xctest/Contents/MacOS/{target}"),
+               "--test-bundle-path", str(bundle(target)),
                "--testing-library", "swift-testing"]
     command += ["--filter", test_filter] if test_filter else []
     env = dict(os.environ, DYLD_FRAMEWORK_PATH=str(platform / "Library/Frameworks"),
                DYLD_LIBRARY_PATH=str(platform / "usr/lib"))
+    env.setdefault(WIDTH, "4" if HEAVY.search(target) else str(os.cpu_count() or 8))
     process = subprocess.Popen(command + extra, cwd=ROOT, env=env, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     event = ""
@@ -115,6 +154,7 @@ def main():
     parser.add_argument("--tier", choices=("fast", "slow"), help="run every target of a CI tier, one after another")
     parser.add_argument("filter", nargs="?", help="Swift Testing filter, e.g. PaneNodeTests")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--rebuild", action="store_true", help="build even when no file has changed since the last build")
     parser.add_argument("--verbose", action="store_true", help="print every build and test line")
     parser.add_argument("--larger-text", action="store_true", help="previews also render at text scale 1.3")
     args, extra = parser.parse_known_args()
@@ -128,11 +168,11 @@ def main():
         statuses = []
         for target in tier_targets(args.tier):
             print(f"== {target}", flush=True)
-            statuses.append(check(target, None, [], args.build_only, args.verbose))
+            statuses.append(check(target, None, [], args.build_only, args.verbose, args.rebuild))
         return 1 if any(statuses) else 0
     if not args.target:
         parser.error("give a test target, or --tier fast|slow")
-    return check(args.target, args.filter, extra, args.build_only, args.verbose)
+    return check(args.target, args.filter, extra, args.build_only, args.verbose, args.rebuild)
 
 
 def stage_engine():
@@ -145,9 +185,23 @@ def stage_engine():
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "pi_engine.py"), "stage"], cwd=ROOT).returncode
 
 
-def check(target, test_filter, extra, build_only, verbose):
+def build_if_changed(target, verbose, rebuild):
+    if not rebuild and is_built(target):
+        print(f"No changes since {target} was last built: skipping the build", flush=True)
+        return 0
     with machine_queue.lane("build", f"check.py {target}"):
+        before, record = fingerprint(), built_record(target)
+        record.unlink(missing_ok=True)
         status = build(target, verbose)
+    # An edit made while it built may have missed the compiler, so that build doesn't count.
+    if not status and before and before == fingerprint():
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(before)
+    return status
+
+
+def check(target, test_filter, extra, build_only, verbose, rebuild=False):
+    status = build_if_changed(target, verbose, rebuild)
     if status or build_only:
         return status
     if HEAVY.search(target) and (status := stage_engine()):
