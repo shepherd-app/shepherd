@@ -37,8 +37,7 @@ public enum SHJumpMetrics {
     public static let margin: CGFloat = SHPaletteMetrics.margin
 
     // The toast after a jump lands (JumpLanded): 40pt high, 14pt in before the words and 8 after
-    // its close, 12pt apart, radius 12, the words in 13 and the chord in 12, 22pt above the
-    // canvas's bottom.
+    // its close, 12pt apart, radius 12, the words in 13 and the chord in 12.
     public static let backHeight: CGFloat = 40
     public static let backPaddingLeading: CGFloat = 14
     public static let backPaddingTrailing: CGFloat = SH.Space.m
@@ -46,7 +45,6 @@ public enum SHJumpMetrics {
     public static let backRadius: CGFloat = SH.Radius.l
     public static let backTextSize: CGFloat = 13
     public static let backChordSize: CGFloat = 12
-    public static let backBottom: CGFloat = 22
     public static let backClose: CGFloat = SH.Height.controlS
 }
 

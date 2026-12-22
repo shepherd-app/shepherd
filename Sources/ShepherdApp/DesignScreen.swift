@@ -18,13 +18,11 @@ struct DesignLayoutView: View {
     var body: some View {
         let _ = SHRenderProbe.tick("layout.design")
         HStack(spacing: 0) {
-            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, designName: vm.design(designID)?.name ?? "",
+            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, showsGitNotices: true, designName: vm.design(designID)?.name ?? "",
                              anotherDirection: { [vm, designID, agent = thread.agentID, pane = thread.paneID] in
                                  vm.designScreen(designID).draftAnotherDirection(store: vm.threadStores.store(for: agent),
                                                                                   input: vm.threadStores.input(for: agent)) { vm.focusedPaneID = pane }
                              })
-                // The canvas's Git notices (Opened from Git, Pull paused) at its top center.
-                .overlay { DesignGitCanvasLayer(vm: vm, designID: designID, part: .notices) }
             DesignChatPane(vm: vm, screen: vm.designScreen(designID), model: model, thread: thread)
                 .designChatCard()
         }
@@ -50,10 +48,16 @@ struct DesignCanvasPane: View {
     @Bindable var screen: DesignScreenModel
     /// This Mac's view model, for the references' toast; nil for another host's design.
     var vm: ShepherdViewModel? = nil
+    var showsGitNotices = false
     var designName = ""
     /// "Ask for another direction" (the dashed tile after the last board): puts the words in the
     /// design chat's composer. nil where the canvas has no chat beside it.
     var anotherDirection: (() -> Void)?
+
+    /// The notices over the canvas that come and go: one arriving slides the others along.
+    private var noticeIDs: [UUID] {
+        (vm?.designToasts.map(\.id) ?? []) + [vm?.referenceToast?.id, screen.jumpBack?.id].compactMap { $0 }
+    }
 
     var body: some View {
         let host = screen.host
@@ -75,10 +79,19 @@ struct DesignCanvasPane: View {
         } popover: {
             DesignCommentPopover(screen: screen)
         }
-        .overlay {
-            if let vm { DesignReferenceToastLayer(vm: vm, designID: screen.designID) }
+        .overlay(alignment: .top) {
+            SHToastStack {
+                if let vm {
+                    DesignToastRows(vm: vm)
+                    DesignReferenceToastLayer(vm: vm, designID: screen.designID)
+                }
+                DesignJumpBackLayer(screen: screen)
+                if showsGitNotices, let vm {
+                    DesignGitCanvasLayer(vm: vm, designID: screen.designID, part: .notices)
+                }
+            }
+            .shAnimation(.sheet, value: noticeIDs)
         }
-        .overlay { DesignJumpBackLayer(screen: screen) }
         .safeAreaInset(edge: .top) {
             if let warning = screen.snapshot?.threadNotesWarning {
                 SHBanner(.failed, title: "Thread notes unavailable", message: warning) {

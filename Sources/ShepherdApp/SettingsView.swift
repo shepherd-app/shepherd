@@ -14,6 +14,7 @@ struct SettingsView: View {
     var kestrelPreview: [HostProviderStatus]? = nil
     private var themes: ThemeManager { .shared }
     @State private var searchText: String
+    @State private var toast: SHToast?
 
     /// `search` starts the field with words in it, for previews of a search.
     init(vm: ShepherdViewModel, kestrelPreview: [HostProviderStatus]? = nil, search: String = "") {
@@ -238,8 +239,8 @@ struct SettingsView: View {
         case .agents: AgentSettings(settings: vm.settings, profiles: vm.subagentDefinitions.definitions.map(\.name)) { vm.settingsSection = .subagents }
         case .subagents: SubagentsSettings(model: vm.subagentDefinitions, settings: vm.settings)
         case .instructions: InstructionsSettings(model: vm.instructions)
-        case .skills: SkillsSettings(vm: vm, model: vm.skills)
-        case .tools: ToolsSettings(vm: vm, store: vm.mcp, settings: vm.settings)
+        case .skills: SkillsSettings(vm: vm, model: vm.skills, toast: $toast)
+        case .tools: ToolsSettings(vm: vm, store: vm.mcp, settings: vm.settings, toast: $toast)
         case .piSlashCommands: SlashCommandsSettings(model: vm.slashCommands, settings: vm.settings)
         case .hooks: HooksSettings(model: vm.hooks, harnesses: vm.settings.harnessRows)
         case .projects: ProjectsSettings(vm: vm, model: vm.projects)
@@ -298,6 +299,8 @@ struct SettingsView: View {
                         .shAnimation(.content, value: vm.settingsSection)
                 }
                 .scrollContentBackground(.hidden)
+                // The confirmation belongs to the viewport, not a row that can scroll away.
+                .shToast(item: $toast, headerHeight: AppLayout.settingsTop + AppLayout.settingsGroupHeaderHeight)
                 .overlay(alignment: .bottom) {
                     // The page fades into the modal's foot (the board's 32pt `gs-scroll` shade).
                     LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .bottom)
@@ -320,6 +323,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .onChange(of: vm.settingsSection) { toast = nil }
         .shAnimation(.content, value: vm.settingsSection == .projects && vm.projects.selected != nil)
         .background(Color.sh.bgWindow)
     }
