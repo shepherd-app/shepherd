@@ -80,6 +80,7 @@ test("queued helpers stop at time, turn and token bounds without limiting ordina
 
 test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {
   const run = { state: "running", proc: {}, startedAt: 0, lastOutputAt: 1000 };
+  assert.equal(mod.stalledChild({ ...run, openingSession: true }, 1000 + mod.CHILD_STALL_MS), undefined);
   assert.equal(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS - 1), undefined);
   assert.match(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS), /No response from the model in 10 minutes/);
   for (const busy of [{ currentTool: "bash" }, { paused: true }, { needsReply: true }, { state: "queued" }, { proc: undefined }, { stopping: Promise.resolve() }]) {
