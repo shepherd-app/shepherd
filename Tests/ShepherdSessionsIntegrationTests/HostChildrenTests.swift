@@ -209,9 +209,15 @@ struct HostChildrenTests {
         let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
         let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
         defer { parent.stop() }
+        // Nightly ships no default profiles: a read-only one, as the profile form saves it.
+        let agents = parent.project.deletingLastPathComponent().appendingPathComponent("support/agents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        var profile = SubagentProfileText("---\nname: reader\ndescription: Read only\n---\nInspect and report.\n")
+        profile.set("tools", list: ["read", "grep", "find", "ls"])
+        try profile.text.write(to: agents.appendingPathComponent("reader.md"), atomically: true, encoding: .utf8)
         let ready = try await parent.ready()
         let model = "claude:anthropic/claude-opus-5-6"
-        _ = try await parent.send(Self.call("shepherd_child_start", ["task": "inspect", "agent": "scout", "model": model + ":minimal", "delivery": "report"]), from: ready)
+        _ = try await parent.send(Self.call("shepherd_child_start", ["task": "inspect", "agent": "reader", "model": model + ":minimal", "delivery": "report"]), from: ready)
         let answer = try await parent.settled("the helper start reply") { $0.messages.last?.role == "assistant" }
         let reply = answer.messages.last?.blocks.last?.text ?? ""
         try #require(reply.contains(model), "Pi did not start the requested helper: \(reply)")
