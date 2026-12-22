@@ -47,7 +47,7 @@ public enum NotificationAnswer {
     public static let wordsLimit = 240
 
     /// The id of a question's push, made from the question, so the phone finds the one it asked. `generation` is the
-    /// agent process's, new with each launch. Version 8 (RFC 9562, made by a rule) tells it from an older host's
+    /// agent process's, new with each launch and session. Version 8 (RFC 9562, made by a rule) tells it from an older host's
     /// random id.
     public static func eventID(generation: String, dialog: String) -> UUID {
         var bytes = Array(SHA256.hash(data: Data("\(generation)\n\(dialog)".utf8)).prefix(16))
