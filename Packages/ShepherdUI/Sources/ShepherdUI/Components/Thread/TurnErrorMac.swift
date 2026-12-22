@@ -33,36 +33,6 @@ enum SHTurnErrorMacMetrics {
 }
 
 extension SHTurnError {
-    // MARK: Folded
-
-    /// An earlier error as one line like a tool row: the glyph in `failed`, the title in
-    /// `textSecondary`, "401, 5:52 PM" after it, and a chevron.
-    var macFoldedLine: some View {
-        let sh = Color.sh
-        return Button {
-            if let unfoldState { unfoldState.wrappedValue = true } else { ownOpened = true }
-        } label: {
-            HStack(spacing: SH.Space.m) {
-                Image(systemName: content.glyph).font(.system(size: SHTurnErrorMetrics.lineGlyph - 1, weight: .medium))
-                    .foregroundStyle(sh.failed)
-                    .frame(width: SHTurnErrorMetrics.lineGlyph, height: SHTurnErrorMetrics.lineGlyph)
-                Text(content.title).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
-                    .lineLimit(1).truncationMode(.tail)
-                if !content.foldedMeta.isEmpty {
-                    Text(content.foldedMeta).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
-                }
-                Image(systemName: "chevron.right").font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
-                    .foregroundStyle(sh.textTertiary)
-            }
-            .frame(minHeight: SHTurnErrorMetrics.foldedHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .shHelp("Show the error")
-        .accessibilityLabel("\(content.title), \(content.foldedMeta)")
-        .accessibilityHint("Shows the error")
-    }
-
     // MARK: Card
 
     var macCard: some View {

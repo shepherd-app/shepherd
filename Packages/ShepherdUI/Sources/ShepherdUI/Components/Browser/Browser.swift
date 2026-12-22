@@ -6,22 +6,12 @@ import SwiftUI
 
 public enum SHBrowserMetrics {
     /// The toolbar under the tabs (GXPaneBrowser's `.bbar` is 46pt on the Mac).
-    #if os(macOS)
     public static let toolbarHeight: CGFloat = 46
-    #else
-    public static let toolbarHeight: CGFloat = 44
-    #endif
     /// The address capsule.
     public static let addressHeight: CGFloat = 30
     public static let addressGlyph: CGFloat = 12
-    public static let addressLeading: CGFloat = 12
-    public static let addressTrailing: CGFloat = 5
     /// The Mac's address field is 10pt in on both sides.
     public static let addressMacPadding: CGFloat = 10
-    /// The host chip inside it.
-    public static let hostChipHeight: CGFloat = 20
-    public static let hostChipPadding: CGFloat = 7
-    public static let hostChipGlyph: CGFloat = 10
     /// Nothing open.
     public static let emptyCircle: CGFloat = 44
     public static let emptyGlyph: CGFloat = 20
@@ -42,7 +32,6 @@ public enum SHBrowserMetrics {
     public static let consoleBarHeight: CGFloat = 32
     public static let consoleRowHeight: CGFloat = 22
     public static let consoleListHeight: CGFloat = 136
-    public static let consoleGap: CGFloat = 14
     public static let consoleToggle: CGFloat = 24
     /// The Mac's page card and console card (GXPaneBrowser's `.web` and `.cons`): the page 8pt in from the
     /// pane's sides at radius 10, the console 8pt in from the page and the pane's edge at radius 10.
@@ -85,10 +74,9 @@ public struct SHBrowserToolbarState: Equatable, Sendable {
     }
 }
 
-/// The Browser's toolbar (PaneBrowser): 44pt, 8pt sides, a hairline beneath. Back, Forward and
-/// Reload; the address field; then Select an element (lantern while on), Viewport size (its menu's
-/// button is `bgSelected` while the menu is open) and Open in your browser. A button that can't
-/// act is at 40%.
+/// The Browser's toolbar (PaneBrowser): 46pt, 8pt sides. Back, Forward and Reload; the address
+/// field; then Select an element (lantern while on), Viewport size (on while its menu is open)
+/// and Open in your browser. A button that can't act is dimmed.
 public struct SHBrowserToolbar<Address: View>: View {
     public struct Actions {
         public var back: () -> Void
@@ -129,70 +117,38 @@ public struct SHBrowserToolbar<Address: View>: View {
                  enabled: state.canReload, action: actions.reload)
             address
                 .padding(.horizontal, SH.Space.s)
-            Button(action: actions.select) { Image(systemName: Self.selectGlyph) }
+            // The board's two overlapping rectangles.
+            Button(action: actions.select) { Image(systemName: "rectangle.on.rectangle") }
                 .buttonStyle(.shIcon(isOn: state.selecting))
                 .disabled(!state.canReload)
-                #if !os(macOS)
-                .opacity(state.canReload ? 1 : SHBrowserToolbar.disabledOpacity)
-                #endif
                 .shHelp(state.selecting ? "Stop selecting" : "Select an element", shortcut: selectShortcut)
                 .accessibilityLabel("Select an element")
                 .accessibilityAddTraits(state.selecting ? .isSelected : [])
-            #if os(macOS)
             Button(action: actions.viewport) { Image(systemName: "iphone") }
                 .buttonStyle(.shIcon(isOn: state.viewportMenuOpen))
                 .shHelp("Viewport size")
                 .accessibilityLabel("Viewport size")
-            #else
-            Button(action: actions.viewport) { Image(systemName: "iphone") }
-                .buttonStyle(.shIcon)
-                .background(state.viewportMenuOpen ? Color.sh.bgSelected : .clear, in: Circle())
-                .shHelp("Viewport size")
-                .accessibilityLabel("Viewport size")
-            #endif
             icon("arrow.up.forward.square", "Open in your browser", enabled: state.canOpenExternally, action: actions.openExternally)
         }
         .padding(.horizontal, SH.Space.m)
         .frame(height: SHBrowserMetrics.toolbarHeight)
         .frame(maxWidth: .infinity)
-        #if !os(macOS)
-        .overlay(alignment: .bottom) { SHHairline() }
-        #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Browser toolbar")
-    }
-
-    /// Select an element: the board's two overlapping rectangles on the Mac.
-    private static var selectGlyph: String {
-        #if os(macOS)
-        "rectangle.on.rectangle"
-        #else
-        shElementGlyph
-        #endif
     }
 
     private func icon(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
             .buttonStyle(.shIcon)
             .disabled(!enabled)
-            // The icon button dims itself on the Mac, where the board's `.ib.off` reads the same.
-            #if !os(macOS)
-            .opacity(enabled ? 1 : SHBrowserToolbar.disabledOpacity)
-            #endif
             .shHelp(label)
             .accessibilityLabel(label)
     }
 }
 
-extension SHBrowserToolbar {
-    /// A button that can't act.
-    public static var disabledOpacity: Double { 0.4 }
-}
-
-/// The address capsule (PaneBrowser): 30pt on `bgSunken` with a `lineSubtle` line, a 12pt
-/// `textTertiary` glyph, the URL in Geist Mono 12 (the host `textPrimary`, the path
-/// `textSecondary`), truncating, and the host chip. Empty, "Search or enter a URL". While it has
-/// the keyboard it edits the whole URL.
+/// The address capsule (GXPaneBrowser's `.url`): 30pt on `bgHover`, a 12pt `textSecondary` glyph,
+/// the URL in Geist Mono 12 `textPrimary`, truncating, and the host in words. Empty, "Search or
+/// enter a URL". While it has the keyboard it edits the whole URL.
 public struct SHBrowserAddressField: View {
     let host: String?
     let path: String?
@@ -220,7 +176,7 @@ public struct SHBrowserAddressField: View {
         HStack(spacing: SH.Space.m) {
             Image(systemName: "globe")
                 .font(.system(size: SHBrowserMetrics.addressGlyph))
-                .foregroundStyle(Self.glyphColor(sh))
+                .foregroundStyle(sh.textSecondary)
                 .accessibilityHidden(true)
             ZStack(alignment: .leading) {
                 TextField(text: $text, prompt: Text(Self.placeholder).foregroundStyle(sh.textTertiary)) { Text("Address") }
@@ -235,7 +191,8 @@ public struct SHBrowserAddressField: View {
                     }
                     .opacity(isFocused.wrappedValue || host == nil ? 1 : 0)
                 if !isFocused.wrappedValue, let host {
-                    (Text(host).foregroundStyle(sh.textPrimary) + Text(path ?? "").foregroundStyle(Self.pathColor(sh)))
+                    (Text(host) + Text(path ?? ""))
+                        .foregroundStyle(sh.textPrimary)
                         .font(.shMono(12))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -246,69 +203,15 @@ public struct SHBrowserAddressField: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            #if os(macOS)
             // The board's `.url .h`: the host in words, no chip.
             Text(hostChip).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
                 .accessibilityLabel("On \(hostChip)")
-            #else
-            SHBrowserHostChip(hostChip)
-            #endif
         }
-        #if os(macOS)
         // GXPaneBrowser's `.url`: 30pt, 10pt in, `bgHover`, radius 8, no line.
         .padding(.horizontal, SHBrowserMetrics.addressMacPadding)
         .frame(height: SHBrowserMetrics.addressHeight)
         .frame(maxWidth: .infinity)
         .background(sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        #else
-        .padding(.leading, SHBrowserMetrics.addressLeading)
-        .padding(.trailing, SHBrowserMetrics.addressTrailing)
-        .frame(height: SHBrowserMetrics.addressHeight)
-        .frame(maxWidth: .infinity)
-        .background(sh.bgSunken, in: Capsule())
-        .shBorder(sh.lineSubtle, in: Capsule())
-        #endif
-    }
-
-    /// The Mac's address is one color (the board's `.u`), its glyph a step stronger.
-    private static func pathColor(_ sh: SHPalette) -> Color {
-        #if os(macOS)
-        sh.textPrimary
-        #else
-        sh.textSecondary
-        #endif
-    }
-
-    private static func glyphColor(_ sh: SHPalette) -> Color {
-        #if os(macOS)
-        sh.textSecondary
-        #else
-        sh.textTertiary
-        #endif
-    }
-}
-
-/// The host chip in the address field: a 20pt capsule on `bgRaised` with a 10pt server glyph and
-/// the host in Geist 11 `textSecondary` ("This Mac", "build-01").
-public struct SHBrowserHostChip: View {
-    let host: String
-
-    public init(_ host: String) { self.host = host }
-
-    public var body: some View {
-        let sh = Color.sh
-        HStack(spacing: 5) {
-            Image(systemName: "display").font(.system(size: SHBrowserMetrics.hostChipGlyph))
-            Text(host).font(.shSans(11)).lineLimit(1)
-        }
-        .foregroundStyle(sh.textSecondary)
-        .padding(.horizontal, SHBrowserMetrics.hostChipPadding)
-        .frame(height: SHBrowserMetrics.hostChipHeight)
-        .background(sh.bgRaised, in: Capsule())
-        .shBorder(sh.lineSubtle, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("On \(host)")
     }
 }
 
@@ -753,22 +656,19 @@ public struct SHConsoleLine: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The console drawer's bar (PaneBrowser): 32pt on `bgBase` under a `lineStrong` line.
-/// "Console", "Network" with its count, the warnings (the page's own errors show as warnings
-/// too: no board draws a separate count) in `lanternText`, and Hide console (Show console while
-/// the drawer is closed).
+/// The console drawer's bar (PaneBrowser): "Console", the network count and the warnings (the
+/// page's own errors show as warnings too: no board draws a separate count). The whole row opens
+/// and closes the drawer.
 public struct SHConsoleBar: View {
     let network: Int
     let warnings: Int
     let open: Bool
-    let touch: Bool
     let toggle: () -> Void
 
-    public init(network: Int, warnings: Int, open: Bool, touch: Bool = false, toggle: @escaping () -> Void) {
+    public init(network: Int, warnings: Int, open: Bool, toggle: @escaping () -> Void) {
         self.network = network
         self.warnings = warnings
         self.open = open
-        self.touch = touch
         self.toggle = toggle
     }
 
@@ -777,11 +677,9 @@ public struct SHConsoleBar: View {
         // The Mac's console is a card (GXPaneBrowser's `.cons`): the drawer draws its fill and line.
         macBar
         #else
-        Group {
-            if touch { touchBar } else { desktopBar }
-        }
-        .background(Color.sh.bgBase)
-        .overlay(alignment: .top) { SHHairline(color: Color.sh.lineStrong) }
+        touchBar
+            .background(Color.sh.bgBase)
+            .overlay(alignment: .top) { SHHairline(color: Color.sh.lineStrong) }
         #endif
     }
 
@@ -840,33 +738,6 @@ public struct SHConsoleBar: View {
         .buttonStyle(.plain)
         .accessibilityLabel(open ? "Hide console" : "Show console")
         .accessibilityValue("\(network) network resources, \(warnings) warnings")
-    }
-
-    private var desktopBar: some View {
-        let sh = Color.sh
-        return HStack(spacing: SHBrowserMetrics.consoleGap) {
-            Text("Console").font(.shSans(12, .semibold)).foregroundStyle(sh.textPrimary)
-            HStack(spacing: SH.Space.xs) {
-                Text("Network").font(.shSans(12)).foregroundStyle(sh.textSecondary)
-                Text("\(network)").font(.shMono(10.5)).foregroundStyle(sh.textTertiary).shContentTransition(.numeric())
-            }
-            if warnings > 0 {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
-                    Text("\(warnings) warning\(warnings == 1 ? "" : "s")").font(.shSans(11.5))
-                }
-                .foregroundStyle(sh.lanternText)
-            }
-            Spacer(minLength: 0)
-            Button(action: toggle) { Image(systemName: open ? "chevron.down" : "chevron.up") }
-                .buttonStyle(.shIcon(size: SHBrowserMetrics.consoleToggle))
-                .shHelp(open ? "Hide console" : "Show console")
-                .accessibilityLabel(open ? "Hide console" : "Show console")
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, SH.Space.m)
-        .frame(height: SHBrowserMetrics.consoleBarHeight)
-        .accessibilityElement(children: .contain)
     }
 }
 

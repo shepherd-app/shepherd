@@ -371,42 +371,35 @@ private struct FileViewerContent: View {
         HStack(spacing: SH.Space.xs) {
             // Source wrapping is independent of Markdown's rendered layout.
             if case .text = model.selectedContent, !(isMarkdown && settings.filesMarkdownPreview) {
-                Button { settings.filesWordWrap.toggle() } label: {
-                    Image(systemName: "arrow.turn.down.left")
-                        .font(.system(size: AppLayout.Files.toolbarIconSize))
-                        .foregroundStyle(settings.filesWordWrap ? Color.sh.textPrimary : Color.sh.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .frame(width: AppLayout.Files.toolbarButtonSize, height: AppLayout.Files.toolbarButtonSize)
-                .background(settings.filesWordWrap ? Color.sh.bgHover : Color.clear,
-                            in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-                .help(settings.filesWordWrap ? "Disable word wrap" : "Enable word wrap")
-                .accessibilityLabel("Word wrap")
-                .accessibilityValue(settings.filesWordWrap ? "On" : "Off")
-                .accessibilityAddTraits(.isToggle)
-                .focusable()
-                .shFocusRing(radius: SH.Radius.xs)
+                paneToggle(isOn: $settings.filesWordWrap, systemImage: "arrow.turn.down.left",
+                           help: settings.filesWordWrap ? "Disable word wrap" : "Enable word wrap", label: "Word wrap")
             }
 
             // Markdown preview toggle (only .md / .markdown files)
             if isMarkdown, case .text = model.selectedContent {
-                Button { settings.filesMarkdownPreview.toggle() } label: {
-                    Image(systemName: "doc.richtext")
-                        .font(.system(size: AppLayout.Files.toolbarIconSize))
-                        .foregroundStyle(settings.filesMarkdownPreview ? Color.sh.textPrimary : Color.sh.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .frame(width: AppLayout.Files.toolbarButtonSize, height: AppLayout.Files.toolbarButtonSize)
-                .background(settings.filesMarkdownPreview ? Color.sh.bgHover : Color.clear,
-                            in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-                .help(settings.filesMarkdownPreview ? "Show source" : "Preview Markdown")
-                .accessibilityLabel("Markdown preview")
-                .accessibilityValue(settings.filesMarkdownPreview ? "On" : "Off")
-                .accessibilityAddTraits(.isToggle)
-                .focusable()
-                .shFocusRing(radius: SH.Radius.xs)
+                paneToggle(isOn: $settings.filesMarkdownPreview, systemImage: "doc.richtext",
+                           help: settings.filesMarkdownPreview ? "Show source" : "Preview Markdown", label: "Markdown preview")
             }
         }
+    }
+
+    private func paneToggle(isOn: Binding<Bool>, systemImage: String, help: LocalizedStringKey,
+                            label: LocalizedStringKey) -> some View {
+        Button { isOn.wrappedValue.toggle() } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: AppLayout.Files.toolbarIconSize))
+                .foregroundStyle(isOn.wrappedValue ? Color.sh.textPrimary : Color.sh.textTertiary)
+        }
+        .buttonStyle(.plain)
+        .frame(width: AppLayout.Files.toolbarButtonSize, height: AppLayout.Files.toolbarButtonSize)
+        .background(isOn.wrappedValue ? Color.sh.bgHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: SH.Radius.xs))
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+        .focusable()
+        .shFocusRing(radius: SH.Radius.xs)
     }
 
     /// "src/components/**Checkout.tsx**" (GXPaneFiles `.pth`): the folders within the tree's root quiet, the file's name plain.

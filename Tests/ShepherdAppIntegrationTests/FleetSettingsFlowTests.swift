@@ -14,21 +14,6 @@ import Testing
 @Suite("Settings ▸ Fleet", .mainActorExclusive)
 @MainActor
 struct FleetSettingsFlowTests {
-    struct TimedOut: Error, CustomStringConvertible {
-        let what: String
-        var description: String { "timed out waiting for \(what)" }
-    }
-
-    /// Polls a main actor condition that reads the host again each time (`eventually` takes none that awaits one).
-    static func waitFor(_ what: String, _ condition: @MainActor () async throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + defaultWaitTimeout
-        while ContinuousClock.now < deadline {
-            if try await condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        throw TimedOut(what: what)
-    }
-
     @MainActor
     final class FleetApp {
         let host: ScratchServer
@@ -88,14 +73,14 @@ struct FleetSettingsFlowTests {
 
         // A Mac that pairs keeps it open on both sides, though the code is spent, and the one that entered it opens its own.
         #expect(await a.model.pair(with: b.found, code: code))
-        try await Self.waitFor("both Macs to listen and list each other") {
+        try await eventuallyAsync("both Macs to listen and list each other") {
             await a.model.refresh(); await b.model.refresh()
             return a.port != nil && b.port != nil && a.model.rows.count == 2 && b.model.rows.count == 2
         }
 
         // Removing the last Mac closes what only the fleet held open.
         await a.model.remove(try #require(a.model.rows[1].hostID))
-        try await Self.waitFor("both Macs to stop listening") { a.port == nil && b.port == nil }
+        try await eventuallyAsync("both Macs to stop listening") { a.port == nil && b.port == nil }
         #expect(!a.settings.remoteListenerEnabled && !b.settings.remoteListenerEnabled)
     }
 
@@ -106,7 +91,7 @@ struct FleetSettingsFlowTests {
         await app.model.startJoin()
         #expect(app.port == port)
         await app.model.stopJoin()
-        try await Self.waitFor("the host to hear the code window end") { await app.model.refresh(); return app.model.snapshot.join == nil }
+        try await eventuallyAsync("the host to hear the code window end") { await app.model.refresh(); return app.model.snapshot.join == nil }
         #expect(app.port == port, "the switch is the person's own reason to listen")
     }
 
@@ -119,7 +104,7 @@ struct FleetSettingsFlowTests {
 
         #expect(await a.model.pair(with: b.found, code: code))
         #expect(a.model.pairing == .idle)
-        try await Self.waitFor("both Macs to list each other as connected") {
+        try await eventuallyAsync("both Macs to list each other as connected") {
             await a.model.refresh(); await b.model.refresh()
             return a.model.rows.map(\.state) == [.thisMac, .connected] && b.model.rows.map(\.state) == [.thisMac, .connected]
         }
@@ -129,7 +114,7 @@ struct FleetSettingsFlowTests {
 
         // Removing it from either Mac empties both.
         await a.model.remove(try #require(a.model.rows[1].hostID))
-        try await Self.waitFor("both Macs to drop each other") {
+        try await eventuallyAsync("both Macs to drop each other") {
             await b.model.refresh()
             return a.model.rows.count == 1 && b.model.rows.count == 1
         }
@@ -162,7 +147,7 @@ struct FleetSettingsFlowTests {
 
         #expect(await a.model.pairByCode(code))
         #expect(a.model.pairing == .idle)
-        try await Self.waitFor("both Macs to list each other as connected") {
+        try await eventuallyAsync("both Macs to list each other as connected") {
             await a.model.refresh(); await b.model.refresh()
             return a.model.rows.map(\.state) == [.thisMac, .connected] && b.model.rows.map(\.state) == [.thisMac, .connected]
         }
@@ -192,20 +177,20 @@ struct FleetSettingsFlowTests {
 
         a.settings.defaultThinking = .high
         a.settings.worktreeFetchBeforeCreate = false
-        try await Self.waitFor("the mini's settings to follow") { b.settings.defaultThinking == .high && !b.settings.worktreeFetchBeforeCreate }
+        try await eventuallyAsync("the mini's settings to follow") { b.settings.defaultThinking == .high && !b.settings.worktreeFetchBeforeCreate }
         // And the other way, later: the mini's own change wins, on both.
         b.settings.defaultThinking = .low
-        try await Self.waitFor("the MacBook Pro to follow the mini") { a.settings.defaultThinking == .low }
+        try await eventuallyAsync("the MacBook Pro to follow the mini") { a.settings.defaultThinking == .low }
         #expect(!a.settings.worktreeFetchBeforeCreate, "nothing else was reverted")
 
         // The page's sync line: both Macs hold the same.
-        try await Self.waitFor("the sync line to say both are in sync") {
+        try await eventuallyAsync("the sync line to say both are in sync") {
             await a.model.refresh()
             return a.model.syncLine == FleetSyncLine(tone: .inSync, lead: "In sync on This Mac and Mac mini")
         }
         // Per Mac switches stay per Mac.
         a.settings.designToolEnabled = true
-        try await Self.waitFor("A's own switch to settle") { a.settings.designToolEnabled }
+        try await eventuallyAsync("A's own switch to settle") { a.settings.designToolEnabled }
         #expect(!b.settings.designToolEnabled && !b.settings.projectsEnabled)
     }
 
@@ -231,7 +216,7 @@ struct FleetSettingsFlowTests {
         let imac = FoundMac(id: "imac", name: "iMac", version: "1.9", idHash: "abcdabcdabcdabcd", address: "192.168.1.52", port: 7434)
         a.model.browse = { update in update([own, imac]); return {} }
         a.model.startFinding()
-        try await Self.waitFor("the list to hold the iMac only") { a.model.found == [imac] }
+        try await eventuallyAsync("the list to hold the iMac only") { a.model.found == [imac] }
 
         // After pairing with the iMac's stand-in, it is gone from the list too.
         await b.model.startJoin()
@@ -240,7 +225,7 @@ struct FleetSettingsFlowTests {
         let mini = FoundMac(id: "mini", name: "Mac mini", idHash: FleetProtocol.advertisedIDHash(paired), address: "127.0.0.1", port: 2)
         a.model.browse = { update in update([own, imac, mini]); return {} }
         a.model.startFinding()
-        try await Self.waitFor("the paired Mac to leave the list") { a.model.found == [imac] }
+        try await eventuallyAsync("the paired Mac to leave the list") { a.model.found == [imac] }
         a.model.stopFinding()
         #expect(a.model.found.isEmpty)
     }
@@ -260,13 +245,13 @@ struct FleetSettingsFlowTests {
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
 
         // Not on screen: the host holds links but nobody asked for the page, so there is no reading of this Mac.
-        try await Self.waitFor("the page to list both Macs") {
+        try await eventuallyAsync("the page to list both Macs") {
             await a.model.refresh()
             return page.page.cards.map(\.name) == ["This Mac", "Mac mini"]
         }
 
         await a.model.watch(true)
-        try await Self.waitFor("both Macs to show a reading and the report") {
+        try await eventuallyAsync("both Macs to show a reading and the report") {
             await a.model.refresh()
             let cards = page.page.cards
             return cards.count == 2 && cards.allSatisfy { $0.cpu != nil && $0.memory != nil && !$0.hardware.isEmpty } && cards[1].statusText == "Connected"
@@ -297,12 +282,12 @@ struct FleetSettingsFlowTests {
         await b.model.startJoin()
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
         await a.model.watch(true)
-        try await Self.waitFor("the Mac to show as connected") {
+        try await eventuallyAsync("the Mac to show as connected") {
             await a.model.refresh()
             return page.page.cards.count == 2 && page.page.cards[1].statusText == "Connected"
         }
         b.stop()
-        try await Self.waitFor("the Mac to show as asleep") {
+        try await eventuallyAsync("the Mac to show as asleep") {
             await a.model.refresh()
             return page.page.cards.count == 2 && page.page.cards[1].statusText == "Asleep"
         }

@@ -1,8 +1,8 @@
 import SwiftUI
 
 // The sidebar organized by project (Sidebar — Projects: SidebarTree, SidebarProjects,
-// SidebarProjectsHosts): a folder row per project with its threads under it, the Projects header
-// with its +, and the Organize by picker Settings ▸ Appearance shows.
+// SidebarProjectsHosts): a folder row per project with its threads under it, and the Projects
+// header with its +.
 
 /// How the sidebar lists threads under the destinations (Settings ▸ Appearance ▸ Organize by).
 public enum SHSidebarStyle: String, CaseIterable, Identifiable, Sendable {
@@ -19,14 +19,6 @@ public enum SHSidebarStyle: String, CaseIterable, Identifiable, Sendable {
         case .projects: "Spaces"
         }
     }
-
-    /// What the style lists, as the picker's cards say it.
-    public var summary: String {
-        switch self {
-        case .activity: "Needs you, then Recents: every kind, newest first."
-        case .projects: "A folder for each space with its threads inside."
-        }
-    }
 }
 
 /// The project tree's own measures (SidebarTree › Tree rows). Row heights follow `SHDensity`.
@@ -38,34 +30,23 @@ public enum SHProjectMetrics {
     public static let folder: CGFloat = 14
     /// The gap between a space row's chevron slot, folder slot, name and count (ProjectLead-AddsSpace: 8pt).
     public static let gap: CGFloat = 8
-    /// The Spaces and Projects headers (ProjectLead-AddsSpace): 34pt tall, the title `ui` 12.5/500 `textTertiary` at the
-    /// bottom with 2pt under it, 8pt in from the left and 2pt from the right, and a 24pt `+` with a 10pt glyph.
-    public static let headerHeight: CGFloat = 34
-    public static let headerBottom: CGFloat = 2
-    public static let headerLeading: CGFloat = 8
-    public static let headerTrailing: CGFloat = 2
     /// Between this mode's rows and headers (`--space-xxs`).
     public static let listSpacing: CGFloat = 2
-    /// A space row sits as far in as a thread row.
-    public static let outdent: CGFloat = 0
     /// The + and ··· circles a hovered project row shows, 2pt apart, and their glyphs.
     public static let action: CGFloat = 20
     public static let actionGap: CGFloat = 2
     public static let actionGlyph: CGFloat = 11
     /// The rolled-up dot's gap to the count.
     public static let rollupGap: CGFloat = 5
-    /// The Projects header's + circle and its glyph.
-    public static let addButton: CGFloat = 24
+    /// The Projects header's + glyph.
     public static let addGlyph: CGFloat = 10
-    /// The board's `+` button is 24pt (x 197...221) but its glyph is drawn at x 201...211, left of the box's center (ProjectLead-Started).
-    public static let addGlyphShift: CGFloat = -3.75
     /// A project being dragged, in place while the line marks where it lands.
     public static let draggedOpacity: Double = 0.55
 }
 
 extension SHDensity {
-    /// A project row's leading padding: 2pt outside a thread row's.
-    public var projectRowLeading: CGFloat { sidebarRowPadding - SHProjectMetrics.outdent }
+    /// A space row sits as far in as a thread row.
+    public var projectRowLeading: CGFloat { sidebarRowPadding }
     /// A thread row inside a space: 26pt in (the boards' `.row.nest`), short of the space's name.
     public var treeChildLeading: CGFloat { SHSidebarMetrics.sentLeading }
 }
@@ -308,200 +289,5 @@ extension SHProjectsHeader where MenuContent == EmptyView {
         self.menu = nil
         self.add = add
         self.hasMenu = false
-    }
-}
-
-// MARK: Organize by
-
-/// Settings ▸ Appearance ▸ Sidebar ▸ Organize by (SettingsAppearance, `SHSidebarStylePicker`):
-/// Activity and Projects as two cards side by side, each a small drawing of the sidebar it makes
-/// over a radio, its name and what it lists. The chosen card's ring is 1.5pt `lantern`, the other
-/// 1pt `lineSubtle`, on `bgSunken` at radius 10. Represented to accessibility as a native radio
-/// group.
-public struct SHSidebarStylePicker: View {
-    @Binding var selection: SHSidebarStyle
-
-    public init(selection: Binding<SHSidebarStyle>) {
-        _selection = selection
-    }
-
-    public var body: some View {
-        HStack(alignment: .top, spacing: SH.Space.l) {
-            ForEach(SHSidebarStyle.allCases) { style in
-                card(style)
-            }
-        }
-        .accessibilityRepresentation {
-            Picker("Organize by", selection: $selection) {
-                ForEach(SHSidebarStyle.allCases) { Text($0.title).tag($0) }
-            }
-            #if os(macOS)
-            .pickerStyle(.radioGroup)
-            #else
-            .pickerStyle(.inline)
-            #endif
-        }
-    }
-
-    private func card(_ style: SHSidebarStyle) -> some View {
-        let sh = Color.sh
-        let chosen = style == selection
-        let shape = RoundedRectangle(cornerRadius: SH.Radius.l)
-        return Button { selection = style } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                SHSidebarStyleThumbnail(style: style)
-                HStack(alignment: .top, spacing: SH.Space.m) {
-                    SHRadioMark(selected: chosen).padding(.top, 1)
-                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                        Text(style.title)
-                            .font(.shSans(13, .semibold))
-                            .foregroundStyle(sh.textPrimary)
-                        Text(style.summary)
-                            .font(.shSans(12))
-                            .foregroundStyle(sh.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, SH.Space.xs)
-            }
-            .padding(EdgeInsets(top: SH.Space.m, leading: SH.Space.m, bottom: 10, trailing: SH.Space.m))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(sh.bgSunken, in: shape)
-            .overlay { shape.strokeBorder(chosen ? sh.lantern : sh.lineSubtle, lineWidth: chosen ? 1.5 : 1) }
-            .contentShape(shape)
-            .shComponentAnimation(.content, value: chosen)
-        }
-        .buttonStyle(SHPlainPressStyle())
-    }
-}
-
-/// A card's drawing: a small sidebar beside a page's lines. Activity draws Needs you's two amber
-/// rows over Recents; Projects draws a folder open on three threads, then two more folders. The
-/// sidebar's rows shrink together to fit the drawing's height, as the board's column does.
-struct SHSidebarStyleThumbnail: View {
-    let style: SHSidebarStyle
-
-    private enum M {
-        static let height: CGFloat = 104
-        static let sidebarWidth: CGFloat = 118
-        static let row: CGFloat = 11
-        static let rowGap: CGFloat = 2
-        static let rowInset: CGFloat = 5
-        static let childInset: CGFloat = 17
-        static let glyph: CGFloat = 5
-        static let bar: CGFloat = 4
-        static let header: CGFloat = 3
-        /// A header's box, the bar at its foot, and the gap under the destinations, before fitting.
-        static let headerBox: CGFloat = 10
-        static let destinationsGap: CGFloat = 3
-        static let destinations = 3
-    }
-
-    /// How much the sidebar's rows, headers and gap shrink so every one of them fits.
-    var fit: CGFloat {
-        let (headers, rows) = switch style {
-        case .activity: (2, 6)
-        case .projects: (1, 6)
-        }
-        let items = M.destinations + 1 + headers + rows
-        let content = CGFloat(M.destinations + rows) * M.row + M.destinationsGap + CGFloat(headers) * M.headerBox
-        let room = M.height - 2 * SH.Space.m - CGFloat(items - 1) * M.rowGap
-        return min(1, room / content)
-    }
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: M.rowGap) {
-                ForEach([34, 28, 40] as [CGFloat], id: \.self) { width in
-                    row { RoundedRectangle(cornerRadius: 1.5).strokeBorder(sh.textTertiary, lineWidth: 1) } bar: { bar(width, sh.lineStrong) }
-                }
-                Color.clear.frame(height: M.destinationsGap * fit)
-                switch style {
-                case .activity: activity
-                case .projects: projects
-                }
-            }
-            .padding(.vertical, SH.Space.m)
-            .padding(.horizontal, SH.Space.xs)
-            .frame(width: M.sidebarWidth, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(sh.bgBase)
-            .overlay(alignment: .trailing) { Rectangle().fill(sh.lineSubtle).frame(width: 1) }
-            VStack(alignment: .leading, spacing: SH.Space.s) {
-                ForEach([120, 150, 96] as [CGFloat], id: \.self) { bar($0, sh.lineSubtle) }
-                Color.clear.frame(height: SH.Space.s)
-                ForEach([140, 110] as [CGFloat], id: \.self) { bar($0, sh.lineSubtle) }
-            }
-            .padding(.vertical, 18)
-            .padding(.horizontal, SH.Space.xl)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipped()
-        }
-        .frame(height: M.height)
-        .background(sh.bgWindow)
-        .clipShape(RoundedRectangle(cornerRadius: SH.Radius.s))
-        .overlay { RoundedRectangle(cornerRadius: SH.Radius.s).strokeBorder(sh.lineSubtle, lineWidth: 1) }
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var activity: some View {
-        let sh = Color.sh
-        header(26, sh.lantern)
-        row { Circle().fill(sh.lantern) } bar: { bar(52, sh.lineStrong) }
-        row { Circle().fill(sh.lantern) } bar: { bar(40, sh.lineStrong) }
-        header(22, sh.lineStrong)
-        row(selected: true) { Circle().fill(sh.running) } bar: { bar(56, sh.textSecondary) }
-        row { Circle().strokeBorder(sh.textTertiary, lineWidth: 1) } bar: { bar(44, sh.lineStrong) }
-        row { Circle().fill(sh.running) } bar: { bar(50, sh.lineStrong) }
-        row { Circle().strokeBorder(sh.textTertiary, lineWidth: 1) } bar: { bar(36, sh.lineStrong) }
-    }
-
-    @ViewBuilder private var projects: some View {
-        let sh = Color.sh
-        header(24, sh.lineStrong)
-        folder(open: true, 34)
-        row(inset: M.childInset) { Circle().fill(sh.lantern) } bar: { bar(44, sh.lineStrong) }
-        row(inset: M.childInset, selected: true) { Circle().fill(sh.running) } bar: { bar(52, sh.textSecondary) }
-        row(inset: M.childInset) { Circle().strokeBorder(sh.textTertiary, lineWidth: 1) } bar: { bar(38, sh.lineStrong) }
-        folder(open: false, 42)
-        folder(open: false, 30)
-    }
-
-    private func folder(open: Bool, _ width: CGFloat) -> some View {
-        let sh = Color.sh
-        return HStack(spacing: M.glyph) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 5, weight: .bold))
-                .foregroundStyle(sh.textTertiary)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .frame(width: M.glyph)
-            RoundedRectangle(cornerRadius: 1.5).strokeBorder(sh.textSecondary, lineWidth: 1).frame(width: 8, height: 6)
-            bar(width, sh.textTertiary)
-        }
-        .padding(.horizontal, M.rowInset)
-        .frame(height: M.row * fit)
-    }
-
-    private func header(_ width: CGFloat, _ color: Color) -> some View {
-        Capsule().fill(color).frame(width: width, height: M.header)
-            .padding(EdgeInsets(top: 0, leading: M.rowInset, bottom: SH.Space.xxs, trailing: M.rowInset))
-            .frame(height: M.headerBox * fit, alignment: .bottom)
-    }
-
-    private func bar(_ width: CGFloat, _ color: Color) -> some View {
-        Capsule().fill(color).frame(width: width, height: M.bar)
-    }
-
-    private func row<Glyph: View, Bar: View>(inset: CGFloat = M.rowInset, selected: Bool = false, @ViewBuilder glyph: () -> Glyph,
-                                             @ViewBuilder bar: () -> Bar) -> some View {
-        HStack(spacing: M.glyph) {
-            glyph().frame(width: M.glyph, height: M.glyph)
-            bar()
-        }
-        .padding(.leading, inset)
-        .padding(.trailing, M.rowInset)
-        .frame(maxWidth: .infinity, minHeight: M.row * fit, maxHeight: M.row * fit, alignment: .leading)
-        .background(selected ? Color.sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: 3))
     }
 }

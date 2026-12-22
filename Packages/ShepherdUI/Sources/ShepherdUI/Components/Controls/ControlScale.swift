@@ -57,15 +57,13 @@ public enum SHSettingsControlMetrics {
     public static let radius: CGFloat = SH.Radius.s
     /// A row's controls: the `ui` size (13), the hints under it `caption`.
     public static let textSize: CGFloat = SHTextStyle.ui.size
-    /// A button's hit area overhangs its words by this much; the words stay flush with the row's padding.
     public static let pillHeight: CGFloat = 28
     public static let pillPadding: CGFloat = 13
     public static let pillRadius: CGFloat = 14
+    /// A button's hit area overhangs its words by this much; the words stay flush with the row's padding.
     public static let buttonOverhang: CGFloat = SH.Space.s
     public static let buttonPadding: CGFloat = SH.Space.m
     /// A popup: the value, 5pt, then a small up-and-down chevron.
-    public static let popupLeading: CGFloat = 0
-    public static let popupTrailing: CGFloat = 0
     public static let popupGap: CGFloat = SH.Space.s - 1
     public static let popupChevronSize: CGFloat = 8
     /// Text fields: 26pt, 8pt side padding, a 1pt line, at least 200pt wide (a port 100).
@@ -80,7 +78,6 @@ public enum SHSettingsControlMetrics {
     public static let sheetFieldRadius: CGFloat = SH.Radius.m
     public static let sheetFieldPadding: CGFloat = 10
     public static let sheetMonoSize: CGFloat = 12
-    public static let wideFieldWidth: CGFloat = 320
     public static let portFieldWidth: CGFloat = 100
     /// The segmented control: 22pt segments 10pt in, on a `bgSelected` track 2pt in at radius 8; the chosen
     /// segment is a card lifted at radius 6.
@@ -106,14 +103,11 @@ public enum SHSettingsControlMetrics {
     public static let switchHeight: CGFloat = 16
     public static let switchKnob: CGFloat = 12
     public static let switchInset: CGFloat = SH.Space.xxs
-    /// Keycaps: mono `caption`, 2pt above and below, 6pt in, 1pt `lineStrong` border at radius
-    /// `xs`, 4pt apart.
-    public static let keycapVerticalPadding: CGFloat = SH.Space.xxs
+    /// Keycaps: mono `caption`, 6pt in, 1pt `lineStrong` border at radius `xs`.
     public static let keycapPadding: CGFloat = SH.Space.s
     public static let keycapRadius: CGFloat = SH.Radius.xs
     /// A keycap's mono (outside Settings): 10.5.
     public static let keycapTextSize: CGFloat = 10.5
-    public static let keycapSpacing: CGFloat = SH.Space.xs
     /// A written shortcut's letter spacing (.04em at 13).
     public static let keycapTracking: CGFloat = 0.5
 }

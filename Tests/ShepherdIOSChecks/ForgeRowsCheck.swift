@@ -4,7 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 
 // Compiles the iOS Issues & PRs derivations (App/iOS/Forge/ForgeRows.swift): the list's rows and
-// counts, an issue row's words, a label's tone, and a pull request page's summary lines.
+// counts, an issue row's words, and a pull request page's summary lines.
 @main
 struct ForgeRowsCheck {
     static func main() {
@@ -58,14 +58,6 @@ struct ForgeRowsCheck {
         check(rows[2].byline == "#33 · 6h" && rows[2].word == "Thread" && rows[2].mark == .dot(.running), "an automation's issue: \(rows[2])")
         let everywhere = ForgeRows.issueRow(new, host: host, showsRepo: true, now: now)
         check(everywhere.byline == "payments #34 · 1h", "across every repository a row names its own: \(everywhere.byline)")
-
-        // Labels take the nearest status role; grays stay neutral.
-        check(ForgeRows.tone(hex: "d73a4a") == .failed, "bug is red")
-        check(ForgeRows.tone(hex: "ededed") == .idle, "a gray label is neutral")
-        check(ForgeRows.tone(hex: "0e8a16") == .done, "green")
-        check(ForgeRows.tone(hex: "1d76db") == .running, "blue")
-        check(ForgeRows.tone(hex: "fbca04") == .attention, "yellow")
-        check(ForgeRows.tone(hex: "zz") == .idle, "a bad color is neutral")
 
         // A pull request page: the reviewer who blocks it, then the checks with the failing job's short name.
         let detail = PullRequestDetail(

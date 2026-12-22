@@ -13,31 +13,10 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { withPi, runPiCli, fakeBrowserBin, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import { startFakeMcpHttp } from "./fixtures/fake-mcp-http.mjs";
+import { stdio, OFF, AGENT_FLAGS, mcpTools, server, mcpFile, tool, notices, connected } from "./fixtures/mcp-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
 const oauthServer = path.join(root, "Tests/Extensions/fixtures/fake-mcp-oauth.py");
-
-// What Shepherd's home carries (PiHome.disabledBuiltIns), and the explicit flags an agent's launch adds.
-const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
-const AGENT_FLAGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search"];
-const BASE_TOOLS = ["read", "bash", "edit", "write"];
-const mcpTools = (names) => names.filter((name) => name.startsWith("mcp__"));
-const server = (env = {}, extra = {}) => ({ command: process.execPath, args: [stdio], env, ...extra });
-const mcpFile = (servers) => () => ({ "mcp.json": { mcpServers: servers } });
-const tool = (name, args = {}) => ({ tool: { name, arguments: args } });
-const total = (sent) => sent.toolsJSON.length + sent.system.length;
-const notices = (pi, from = 0) => pi.events.slice(from).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message);
-
-/** pi connects servers in the background after it starts; a first request waits only for `direct` ones. */
-async function connected(pi, name) {
-  await until(`${name} to connect`, async () => {
-    const mark = pi.events.length;
-    await pi.request({ type: "prompt", message: "/mcp" });
-    await sleep(50);
-    return notices(pi, mark).some((text) => new RegExp(`^${name}: connected`, "m").test(text));
-  });
-}
 
 test("a changed global mcp.json reaches a running pi's next request; /mcp reports this session's servers; /reload is not handled over RPC", { timeout: 120000 }, async (t) => {
   await withPi(t, { settings: { extensions: OFF }, args: AGENT_FLAGS, files: mcpFile({ first: server({}, { exposure: "direct" }) }) }, async (pi) => {

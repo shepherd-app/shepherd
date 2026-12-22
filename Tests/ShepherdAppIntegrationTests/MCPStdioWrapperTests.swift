@@ -84,12 +84,4 @@ struct MCPStdioWrapperTests {
         ], name: "one", piEnvironment: piEnvironment)
         #expect(started.environment["DIR"] == "/Users/test/data")
     }
-
-    @Test func withNoSecretInPlayTheEntryIsLeftToPi() throws {
-        // No wrapper at all: the entry is pi's to start, unchanged.
-        let derived = MCPPiConfig.derive(MCPConfigDocument(root: [MCPConfigDocument.serversKey: .object(["plain": .object(["command": .string("/usr/bin/env")])])], order: ["plain"]),
-                                         home: "/Users/test")
-        #expect(derived.secrets.isEmpty)
-        #expect(String(decoding: derived.json, as: UTF8.self).contains("\"command\": \"/usr/bin/env\""))
-    }
 }

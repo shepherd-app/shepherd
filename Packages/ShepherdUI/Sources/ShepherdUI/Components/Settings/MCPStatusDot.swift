@@ -38,8 +38,6 @@ public enum SHMCPMetrics {
     public static let visibleToolChips = 4
     /// What a Tool exposure choice's hit area extends past its label (15pt in SF, 17 in Geist), above and below, for a 24pt pointer target.
     public static let optionHitPadding: CGFloat = 5
-    public static let budgetHeight: CGFloat = 4
-    public static let cardRadius: CGFloat = 10
     public static let sheetStepIcon: CGFloat = 16
     public static let sheetStepGap: CGFloat = 12
     public static let sheetIconTile: CGFloat = 36

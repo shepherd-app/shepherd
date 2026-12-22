@@ -78,10 +78,6 @@ struct LogicalProjectPreviewTests {
         try await eventuallyOnMain("the coordinator exists and the message is delivered") {
             vm.state.projects.first?.messages.first?.phase == .delivered && vm.state.projects.first?.coordinatorAgentID != nil
         }
-        let coordinator = try #require(vm.state.projects.first?.coordinatorAgentID)
-        // The thread polls only while it is on screen: the page's own ThreadView runs the store once it is mounted, so
-        // nothing is awaited here (its poll loop never returns).
-        _ = coordinator
         if paused {
             // The coordinator's reply and the workers keep moving the owner's revision, so the app's copy can be behind it: pause
             // from the revision the owner holds, and when it moves in between (a stale refusal), read it again, as a client does.

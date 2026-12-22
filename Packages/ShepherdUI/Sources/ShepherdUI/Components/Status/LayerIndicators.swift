@@ -127,20 +127,66 @@ enum SHLayerMotion {
 }
 
 #if canImport(AppKit)
+typealias SHLayerBaseView = NSView
+#elseif canImport(UIKit)
+typealias SHLayerBaseView = UIView
+#endif
 
-/// A filled circle whose opacity Core Animation pulses.
-final class SHGlowLayerView: NSView {
-    let dot = CAShapeLayer()
-    private var animates = false
+/// A view that hosts one animated layer: it lays the layer out and starts or stops its animation
+/// as the view joins or leaves a window.
+class SHAnimatedLayerView: SHLayerBaseView {
+    fileprivate var animates = false
 
-    override init(frame: NSRect) {
+    override init(frame: CGRect) {
         super.init(frame: frame)
+        #if canImport(AppKit)
         wantsLayer = true
-        dot.actions = SHLayerMotion.noActions
-        layer?.addSublayer(dot)
+        #else
+        isUserInteractionEnabled = false
+        #endif
+        addLayers()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    fileprivate func host(_ sublayer: CALayer) {
+        #if canImport(AppKit)
+        layer?.addSublayer(sublayer)
+        #else
+        layer.addSublayer(sublayer)
+        #endif
+    }
+
+    fileprivate func addLayers() {}
+    fileprivate func layoutLayers() {}
+    fileprivate func syncAnimation() {}
+
+    #if canImport(AppKit)
+    override func layout() {
+        super.layout()
+        layoutLayers()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncAnimation()
+    }
+    #else
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutLayers()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncAnimation()
+    }
+    #endif
+}
+
+/// A filled circle whose opacity Core Animation pulses.
+final class SHGlowLayerView: SHAnimatedLayerView {
+    let dot = CAShapeLayer()
 
     func update(color: CGColor, animates: Bool) {
         dot.fillColor = color
@@ -148,48 +194,34 @@ final class SHGlowLayerView: NSView {
         syncAnimation()
     }
 
-    override func layout() {
-        super.layout()
+    fileprivate override func addLayers() {
+        dot.actions = SHLayerMotion.noActions
+        host(dot)
+    }
+
+    fileprivate override func layoutLayers() {
         dot.frame = bounds
         dot.path = CGPath(ellipseIn: bounds, transform: nil)
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        syncAnimation()
-    }
-
-    private func syncAnimation() {
+    fileprivate override func syncAnimation() {
         SHLayerMotion.sync(dot, key: SHLayerMotion.glowKey, animates: animates && window != nil) { SHLayerMotion.glow() }
     }
 }
 
-struct SHGlowLayerRepresentable: NSViewRepresentable {
+struct SHGlowLayerRepresentable {
     let color: Color
     let animates: Bool
     let colorScheme: ColorScheme
 
-    func makeNSView(context: Context) -> SHGlowLayerView { SHGlowLayerView() }
-
-    func updateNSView(_ view: SHGlowLayerView, context: Context) {
-        view.update(color: color.resolve(in: context.environment).cgColor, animates: animates)
+    @MainActor fileprivate func apply(to view: SHGlowLayerView, in environment: EnvironmentValues) {
+        view.update(color: color.resolve(in: environment).cgColor, animates: animates)
     }
 }
 
-
 /// Live text's highlight band (`SHLayerShimmer`).
-final class SHShimmerLayerView: NSView {
+final class SHShimmerLayerView: SHAnimatedLayerView {
     let band = CAGradientLayer()
-    private var animates = false
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        SHLayerMotion.configure(band)
-        layer?.addSublayer(band)
-    }
-
-    required init?(coder: NSCoder) { nil }
 
     func update(base: CGColor, highlight: CGColor, animates: Bool) {
         band.colors = [base, highlight, base]
@@ -197,134 +229,63 @@ final class SHShimmerLayerView: NSView {
         syncAnimation()
     }
 
-    override func layout() {
-        super.layout()
+    #if canImport(AppKit)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    #endif
+
+    fileprivate override func addLayers() {
+        SHLayerMotion.configure(band)
+        host(band)
+    }
+
+    fileprivate override func layoutLayers() {
         band.frame = bounds
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        syncAnimation()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    private func syncAnimation() {
+    fileprivate override func syncAnimation() {
         SHLayerMotion.sync(band, key: SHLayerMotion.shimmerKey, animates: animates && window != nil) { SHLayerMotion.shimmer() }
     }
 }
 
-struct SHShimmerLayerRepresentable: NSViewRepresentable {
+struct SHShimmerLayerRepresentable {
     let base: Color
     let highlight: Color
     let animates: Bool
     /// Read so that an appearance change updates the view, which resolves the colors again.
     let colorScheme: ColorScheme
 
-    func makeNSView(context: Context) -> SHShimmerLayerView { SHShimmerLayerView() }
-
-    func updateNSView(_ view: SHShimmerLayerView, context: Context) {
-        view.update(base: base.resolve(in: context.environment).cgColor, highlight: highlight.resolve(in: context.environment).cgColor,
+    @MainActor fileprivate func apply(to view: SHShimmerLayerView, in environment: EnvironmentValues) {
+        view.update(base: base.resolve(in: environment).cgColor, highlight: highlight.resolve(in: environment).cgColor,
                     animates: animates)
     }
+}
+
+#if canImport(AppKit)
+
+extension SHGlowLayerRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> SHGlowLayerView { SHGlowLayerView() }
+
+    func updateNSView(_ view: SHGlowLayerView, context: Context) { apply(to: view, in: context.environment) }
+}
+
+extension SHShimmerLayerRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> SHShimmerLayerView { SHShimmerLayerView() }
+
+    func updateNSView(_ view: SHShimmerLayerView, context: Context) { apply(to: view, in: context.environment) }
 }
 
 #elseif canImport(UIKit)
 
-final class SHGlowLayerView: UIView {
-    let dot = CAShapeLayer()
-    private var animates = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        dot.actions = SHLayerMotion.noActions
-        layer.addSublayer(dot)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func update(color: CGColor, animates: Bool) {
-        dot.fillColor = color
-        self.animates = animates
-        syncAnimation()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        dot.frame = bounds
-        dot.path = CGPath(ellipseIn: bounds, transform: nil)
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        syncAnimation()
-    }
-
-    private func syncAnimation() {
-        SHLayerMotion.sync(dot, key: SHLayerMotion.glowKey, animates: animates && window != nil) { SHLayerMotion.glow() }
-    }
-}
-
-struct SHGlowLayerRepresentable: UIViewRepresentable {
-    let color: Color
-    let animates: Bool
-    let colorScheme: ColorScheme
-
+extension SHGlowLayerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> SHGlowLayerView { SHGlowLayerView() }
 
-    func updateUIView(_ view: SHGlowLayerView, context: Context) {
-        view.update(color: color.resolve(in: context.environment).cgColor, animates: animates)
-    }
+    func updateUIView(_ view: SHGlowLayerView, context: Context) { apply(to: view, in: context.environment) }
 }
 
-/// Live text's highlight band (`SHLayerShimmer`).
-final class SHShimmerLayerView: UIView {
-    let band = CAGradientLayer()
-    private var animates = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        SHLayerMotion.configure(band)
-        layer.addSublayer(band)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func update(base: CGColor, highlight: CGColor, animates: Bool) {
-        band.colors = [base, highlight, base]
-        self.animates = animates
-        syncAnimation()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        band.frame = bounds
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        syncAnimation()
-    }
-
-    private func syncAnimation() {
-        SHLayerMotion.sync(band, key: SHLayerMotion.shimmerKey, animates: animates && window != nil) { SHLayerMotion.shimmer() }
-    }
-}
-
-struct SHShimmerLayerRepresentable: UIViewRepresentable {
-    let base: Color
-    let highlight: Color
-    let animates: Bool
-    let colorScheme: ColorScheme
-
+extension SHShimmerLayerRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> SHShimmerLayerView { SHShimmerLayerView() }
 
-    func updateUIView(_ view: SHShimmerLayerView, context: Context) {
-        view.update(base: base.resolve(in: context.environment).cgColor, highlight: highlight.resolve(in: context.environment).cgColor,
-                    animates: animates)
-    }
+    func updateUIView(_ view: SHShimmerLayerView, context: Context) { apply(to: view, in: context.environment) }
 }
 
 #endif
