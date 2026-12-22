@@ -79,13 +79,7 @@ struct ThreadSendHostTests {
         let text = "tools:1 steer words here"
         rig.store.draft = text
         rig.window.layout()
-        func monitor(_ view: NSView) -> ComposerKeyMonitor? {
-            if let reader = view as? ComposerWindowReader.Reader, reader.monitor?.chord() == KeybindingsStore.shared.chord(for: .alternateSend) {
-                return reader.monitor
-            }
-            return view.subviews.lazy.compactMap(monitor).first
-        }
-        let keys = try #require(monitor(rig.window.host))
+        let keys = try #require(composerKeyMonitor(in: rig.window.host))
         let press = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
                                                   windowNumber: rig.window.window.windowNumber, context: nil, characters: "\r",
                                                   charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))

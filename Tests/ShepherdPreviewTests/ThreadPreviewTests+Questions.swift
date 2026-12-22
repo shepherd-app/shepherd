@@ -32,7 +32,7 @@ extension ThreadPreviewTests {
         let store = fixture.store
         let size = CGSize(width: 1180, height: 820)
         try await Preview.render("thread-question-answered-hovered", size: size, ready: { store.ready && !store.rows.isEmpty }) {
-            QuestionThreadRows(store: store)
+            PreviewThreadRows(store: store) { !store.rows[$0].isUser && $0 == store.rows.count - 1 }
                 .frame(width: size.width, height: size.height)
                 .task { await store.run(request: fixture.request) }
         }
@@ -58,30 +58,6 @@ extension ThreadPreviewTests {
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }
-    }
-}
-
-/// The thread's rows with the pointer over the reply that holds the record.
-private struct QuestionThreadRows: View {
-    let store: NativeThreadStore
-
-    var body: some View {
-        let rows = store.rows
-        VStack(alignment: .leading, spacing: AppLayout.turnSpacing) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if row.isUser {
-                    UserTurn(turn: row.turn)
-                } else if let presentation = row.presentation {
-                    AgentTurn(presentation: presentation, live: row.live, startedAt: row.startedAt, retry: {}, review: { _ in },
-                              hover: MessageHover(hovering: index == rows.count - 1))
-                }
-            }
-        }
-        .frame(maxWidth: AppLayout.threadMaxWidth)
-        .padding(.horizontal, AppLayout.gutter)
-        .padding(.top, AppLayout.threadTop)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.sh.bgWindow)
     }
 }
 

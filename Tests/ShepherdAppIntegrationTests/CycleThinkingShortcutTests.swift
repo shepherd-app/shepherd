@@ -52,13 +52,6 @@ struct CycleThinkingShortcutIntegrationTests {
     }
 
     @MainActor
-    private static func monitor(in view: NSView, action: ShortcutAction = .cycleThinkingLevel) -> ComposerKeyMonitor? {
-        if let reader = view as? ComposerWindowReader.Reader,
-           reader.monitor?.chord() == KeybindingsStore.shared.chord(for: action) { return reader.monitor }
-        return view.subviews.lazy.compactMap { monitor(in: $0, action: action) }.first
-    }
-
-    @MainActor
     private static func key(in window: OffscreenWindow, chord: KeyChord = ShortcutAction.cycleThinkingLevel.defaultChord) throws -> NSEvent {
         try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: chord.modifierFlags,
             timestamp: 0, windowNumber: window.window.windowNumber, context: nil,
@@ -71,9 +64,9 @@ struct CycleThinkingShortcutIntegrationTests {
     private static func readyMonitor(in window: OffscreenWindow) async throws -> ComposerKeyMonitor {
         try await eventuallyOnMain("the focused composer to accept thinking cycling") {
             window.layout()
-            return monitor(in: window.host)?.accepts() == true
+            return composerKeyMonitor(in: window.host, action: .cycleThinkingLevel)?.accepts() == true
         }
-        return try #require(monitor(in: window.host))
+        return try #require(composerKeyMonitor(in: window.host, action: .cycleThinkingLevel))
     }
 
     @MainActor
@@ -149,7 +142,7 @@ struct CycleThinkingShortcutIntegrationTests {
         NSApp.sendEvent(try key(in: thread.window))
         #expect(thinking.presses == thinkingPresses + 1, "the thinking local monitor was restored")
         try await eventuallyOnMain("Shift-Tab to choose High without typing first") { thread.store.thinking == "high" && !thread.store.busy }
-        let send = try #require(monitor(in: thread.window.host, action: .alternateSend))
+        let send = try #require(composerKeyMonitor(in: thread.window.host))
         let chord = KeybindingsStore.shared.chord(for: .alternateSend)
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: chord.modifierFlags,
             timestamp: 0, windowNumber: thread.window.window.windowNumber, context: nil,
@@ -209,9 +202,9 @@ struct CycleThinkingShortcutIntegrationTests {
         try await eventuallyOnMain("the unavailable composer to load") { store.ready }
         try await eventuallyOnMain("the unavailable composer to release the shortcut") {
             window.layout()
-            return state == "question" || monitor(in: window.host)?.accepts() == false
+            return state == "question" || composerKeyMonitor(in: window.host, action: .cycleThinkingLevel)?.accepts() == false
         }
-        if let monitor = monitor(in: window.host) { #expect(!monitor.handle(try key(in: window))) }
+        if let monitor = composerKeyMonitor(in: window.host, action: .cycleThinkingLevel) { #expect(!monitor.handle(try key(in: window))) }
         #expect(!requests.contains { if case .setThinking = $0 { true } else { false } })
         #expect(store.thinking == "medium")
     }
