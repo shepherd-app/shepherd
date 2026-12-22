@@ -36,8 +36,8 @@ would change it there. `ShepherdEdition` reads the Dev id as Shepherd, and Debug
 updater. `Tests/Release` holds the Debug id apart from both shipped apps'. `Shepherd iOS` builds
 the iPhone and iPad client from `App/iOS`. Simulator renders
 (`Tests/ShepherdIOSChecks/run-simulator.sh`, also see [testing](testing.md)) install per
-platform: iPhone 18 Pro and iPad Pro 13-inch on the iOS 27.0 runtime, iPhone Duo on
-iOS 27.1. Duo poses (`-f`) need Xcode 27.1 or newer (SwiftUI 8.0.85+ for the fold code), so
+platform: iPhone 18 Pro, iPad Pro 13-inch and iPhone Duo, each on the newest installed
+runtime that has it. Duo poses (`-f`) need Xcode 27.1 or newer (SwiftUI 8.0.85+ for the fold code), so
 prefix the render with `DEVELOPER_DIR` set to an Xcode 27.1 or later toolchain; a pose
 run under an older SwiftUI exits non-zero.
 
@@ -70,7 +70,7 @@ changes. All three schemes require a current `.build/pi-engine`.
 
 ```bash
 python3 scripts/pi_engine.py stage           # downloads to .build/pi-engine-cache, checks the pin
-xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
+scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
   -onlyUsePackageVersionsFromResolvedFile build
 ```
 

@@ -5,7 +5,7 @@
     scripts/check.py --tier fast|slow [--build-only] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
-dependencies. Builds from every worktree take one lock, so a second agent waits instead of
+dependencies. Builds from every worktree take one lock (scripts/machine_queue.py), so a second agent waits instead of
 competing for cores and memory. A whole integration or preview suite (no filter) takes a second
 lock while it runs, so helpers working in parallel run those one at a time. Before an integration or preview
 target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
@@ -24,7 +24,6 @@ larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a man
 """
 
 import argparse
-import fcntl
 import itertools
 import os
 from pathlib import Path
@@ -33,10 +32,10 @@ import subprocess
 import sys
 import time
 
+import machine_queue
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
-LOCK = Path(f"/tmp/shepherd-swift-build-{os.getuid()}.lock")
-SUITE_LOCK = Path(f"/tmp/shepherd-swift-suite-{os.getuid()}.lock")
 HEAVY = re.compile(r"(Integration|Preview)Tests$")
 TARGET = re.compile(r"(Unit|Integration|Preview)Tests$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -59,9 +58,8 @@ def select_xcode():
 
 
 def build(target, verbose):
-    jobs = max(2, (os.cpu_count() or 8) - 4)
     command = ["nice", "-n", "10", "swift", "build", "--target", target,
-               "--disable-index-store", "-j", str(jobs)]
+               "--disable-index-store", "-j", str(machine_queue.jobs())]
     started = time.monotonic()
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     lines = ANSI.sub("", result.stdout + result.stderr).splitlines()
@@ -148,26 +146,16 @@ def stage_engine():
 
 
 def check(target, test_filter, extra, build_only, verbose):
-    with LOCK.open("w") as lock:
-        wait(lock, "build")
+    with machine_queue.lane("build", f"check.py {target}"):
         status = build(target, verbose)
     if status or build_only:
         return status
     if HEAVY.search(target) and (status := stage_engine()):
         return status
     if HEAVY.search(target) and test_filter in (None, "", ".*"):
-        with SUITE_LOCK.open("w") as lock:
-            wait(lock, "full integration or preview suite")
+        with machine_queue.lane("suite", f"the whole {target} suite"):
             return run(target, test_filter, extra, verbose)
     return run(target, test_filter, extra, verbose)
-
-
-def wait(lock, what):
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print(f"Waiting for another Shepherd {what} to finish...", flush=True)
-        fcntl.flock(lock, fcntl.LOCK_EX)
 
 
 if __name__ == "__main__":

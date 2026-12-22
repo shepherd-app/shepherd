@@ -14,31 +14,34 @@
 #                    Class/Name, as NavigationFlows/PoseThread (UIFlows/NavigationFlows.swift: SidebarRepeat, SidebarRepeatHome, Destinations,
 #                    ThreadPushPop, ThreadSwitch, WindowWidths, Rotation, PoseThread, PoseThreadScrolled, PoseHome, PoseSidePane, FullReview, ...)
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
+#   -a <app>         a fixture app build-fixture-app.sh already made from those products
 #   -o <dir>         where recordings, event logs, reports and contact sheets go (default: a fresh folder under $TMPDIR)
 #   -D <1|3>         the Duo display to record (default: the pose it starts in: closed 1, else 3); a flow that changes the pose is run once per
 #                    display, as one recording runs per device, and analyzes the steps that end on that display
-#   -d <udid>        use this simulator (only with one -c config); it is left booted. Default: devices created for the run and
+#   -d <udid>        use this simulator (only with one -c config); it is shut down afterwards when this run booted it. Default: devices created for the run and
 #                    deleted afterwards ("Shepherd UI Flows <platform>"); not run when one cannot be created
 #   --report         print findings but exit 0
 #
-# Needs Xcode 27.1 (DEVELOPER_DIR=…): the iPhone Duo simulator and its poses are in its runtimes. Exit 1 when any flow has a finding.
+# Needs Xcode 27.1 or newer (DEVELOPER_DIR=…): the iPhone Duo simulator and its poses are in its runtimes. Builds and the simulator wait
+# their turn in scripts/machine_queue.py's lanes; scripts/verify.py picks flows and runs this for a change. Exit 1 when any flow has a finding.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
 
-force_display="" configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" report=false
+force_display="" configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" app="" booted_udid="" report=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c) configs=$2; shift 2 ;;
         -s) schemes=$2; shift 2 ;;
         -f) flows=$2; shift 2 ;;
         -p) products=$2; shift 2 ;;
+        -a) app=$2; shift 2 ;;
         -o) out=$2; shift 2 ;;
         -d) udid=$2; shift 2 ;;
         -D) force_display=$2; shift 2 ;;
         --report) report=true; shift ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
-        *) sed -n '2,25p' "$0"; exit 64 ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        *) sed -n '2,27p' "$0"; exit 64 ;;
     esac
 done
 case "$schemes" in both) schemes=(light dark) ;; light|dark) schemes=("$schemes") ;; *) echo "bad scheme $schemes"; exit 64 ;; esac
@@ -57,6 +60,7 @@ cleanup() {
     [[ -n "$poser" ]] && kill "$poser" 2>/dev/null
     [[ -n "$recorder2" ]] && kill -INT "$recorder2" 2>/dev/null
     [[ -n "$recorder" ]] && kill -INT "$recorder" 2>/dev/null
+    [[ -n "$booted_udid" ]] && xcrun simctl shutdown "$booted_udid" >/dev/null 2>&1
     for device in ${created[@]+"${created[@]}"}; do
         xcrun simctl shutdown "$device" >/dev/null 2>&1
         xcrun simctl delete "$device" >/dev/null 2>&1
@@ -68,7 +72,7 @@ trap cleanup EXIT
 if [[ -z "$products" ]]; then
     ios_derived=${SHEPHERD_IOS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ios-fixture-dd}
     echo "Building Shepherd iOS into $ios_derived"
-    xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
+    python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
         -derivedDataPath "$ios_derived" -skipPackagePluginValidation -skipMacroValidation \
         -onlyUsePackageVersionsFromResolvedFile -jobs 4 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$ios_derived/Build/Products/Debug-iphonesimulator"
@@ -76,14 +80,14 @@ fi
 
 echo "Building the fixture app and the UI flows"
 # The fixture app is kept in the derived data folder and rebuilt only when the app's or the fixtures' sources are newer than it.
-fixture_app="$derived/ShepherdFixture.app"
-if [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packages/ShepherdUI Tests/ShepherdIOSChecks -name '*.swift' -not -path '*/UIFlows/*' -newer "$fixture_app/ShepherdFixture" 2>/dev/null | head -1)" ]]; then
-    bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" >"$work/fixture-build.log" 2>&1 \
+fixture_app=${app:-$derived/ShepherdFixture.app}
+if [[ -z "$app" ]] && [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packages/ShepherdUI Tests/ShepherdIOSChecks -name '*.swift' -not -path '*/UIFlows/*' -newer "$fixture_app/ShepherdFixture" 2>/dev/null | head -1)" ]]; then
+    python3 scripts/machine_queue.py run build -- bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" >"$work/fixture-build.log" 2>&1 \
         || { tail -30 "$work/fixture-build.log"; exit 1; }
     rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
 fi
-xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" -destination 'generic/platform=iOS Simulator' \
-    -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
+python3 scripts/machine_queue.py run build -- xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
+    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
     || { grep -E "error:" "$work/flows-build.log" | head -20; exit 1; }
 
 # The analyzer, compiled once per change.
@@ -118,11 +122,7 @@ device_for() { # platform → udid, created on first use
     for pair in ${devices_for[@]+"${devices_for[@]}"}; do [[ "${pair%%=*}" == "$platform" ]] && existing=${pair#*=}; done
     if [[ -n "$existing" ]]; then echo "$existing"; return 0; fi
     local type runtime
-    case "$platform" in
-        iphone) type=com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0 ;;
-        ipad) type=com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0 ;;
-        duo) type=com.apple.CoreSimulator.SimDeviceType.iPhone-Duo; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1 ;;
-    esac
+    read -r type runtime < <(python3 scripts/simulator_device.py pick "$platform" 2>"$work/create.log") || return 1
     local device
     device=$(xcrun simctl create "Shepherd UI Flows $platform $$" "$type" "$runtime" 2>"$work/create.log") || return 1
     created+=("$device"); devices_for+=("$platform=$device")
@@ -148,6 +148,10 @@ pose_watch() { # run directory, device
     done
 }
 
+# One simulator on the machine at a time, from here until this script exits.
+exec 9>>"$(python3 scripts/machine_queue.py path simulator)"
+python3 scripts/machine_queue.py hold 9 simulator "run-ui-flows.sh ${configs[*]}"
+
 status=0
 summary=()
 for config in "${configs[@]}"; do
@@ -159,6 +163,7 @@ for config in "${configs[@]}"; do
         continue
     fi
     state=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
+    [[ -n "$udid" && "$state" != Booted ]] && booted_udid=$udid
     # One simulator at a time: the run's other devices are shut down before this one boots.
     for other in ${created[@]+"${created[@]}"}; do [[ "$other" == "$device" ]] || xcrun simctl shutdown "$other" >/dev/null 2>&1 || true; done
     booted=false

@@ -36,6 +36,27 @@ For changed user-facing behavior, the builder first exercises the affected flow.
 - From a user's starting point, find the control, perform the action and check the visible result on each scoped platform. Try relevant recovery paths. Compare affected states with the design in light and dark and at relevant window sizes or device poses. Record where the journey stalls; for speed claims, compare action-to-visible-result measurements on representative data against the agreed target or a like-for-like baseline.
 - After discovery, record the clean candidate SHA, fixture identifier, reset and launch commands, actions taken, platform, configuration, expected and observed result, and `pass`, `fail` or `not run` per criterion. Attach safe evidence (fixture screenshots, measurements or a short reproduction). Builds and previews cannot establish an interaction nobody exercised. Fix failures and independently retry affected flows on the final candidate. Hold landing if a required outcome fails or can't be exercised safely.
 
+## Verify a change
+
+`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into the checks it needs, and runs them one at a time:
+
+| Changed | Checks |
+| --- | --- |
+| docs | the link guard |
+| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares |
+| `App/iOS/<Area>` | the iOS logic checks, one build, the area's fixture screens in light and dark on iPhone, iPad and Duo (closed and open), and the area's motion flow if it has one |
+| `Packages/ShepherdUI`, `Sources/ShepherdSidebar` | the unit and preview suites, and the core screens on every platform |
+| `Extensions`, `scripts` | the Node or Python tests |
+
+It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
+`--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
+A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
+
+**Sharing the machine.** `scripts/machine_queue.py` allows one heavy build and one simulator at a time across every checkout, gives a build half the
+cores at low priority, and waits up to five minutes when something else has overloaded the Mac. `check.py`, `verify.py` and the simulator scripts take
+their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`. A run can wait a while for its turn,
+so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
+
 ## Local validation
 
 Run the smallest selection that protects the affected behavior. These are independent examples,
@@ -132,8 +153,8 @@ installed runtime with a scratch home; it does not sign in or contact a model pr
 `bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> --set <dir> -o <dir> <screen>...`
 renders fixture screens headless and saves light and dark PNGs (`--list` prints the screens).
 Devices are created in a custom simulator set (`--set <dir>` or `SHEPHERD_SIMULATOR_SET`)
-and deleted afterwards; `-d <udid>` reuses a device you own instead. iPhone and iPad render on
-the iOS 27.0 runtime, Duo on iOS 27.1, and Duo poses (`-f`) need Xcode 27.1 (`DEVELOPER_DIR=…`,
+and deleted afterwards; `-d <udid>` reuses a device you own instead. Each platform renders on the newest
+installed runtime that has its device, and Duo poses (`-f`) need Xcode 27.1 or newer (`DEVELOPER_DIR=…`,
 SwiftUI 8.0.85+). A platform whose device cannot be created prints `not run` and is skipped.
 
 ## UI flows (motion)

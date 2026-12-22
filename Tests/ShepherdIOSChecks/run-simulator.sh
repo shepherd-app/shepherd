@@ -12,6 +12,7 @@
 #                    required with --platform so created devices stay out of the default set
 #   -o <dir>         where the PNGs go: <screen>-<device>-<scheme>[-landscape][-<pose>][-sidebar][-<text size>].png
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
+#   -a <app>         a fixture app build-fixture-app.sh already made from those products (not with -w)
 #   -s <scheme>      light, dark, or both (default both)
 #   -r <orientation> portrait (default) or landscape
 #   -f <pose>        iPhone Duo only: closed, book or open, held as -r says; the shot is of the display in use.
@@ -25,13 +26,14 @@
 #
 # FIXTURE_WAIT_STEPS=<n> gives each screen n waits of 0.2 s to become ready (default 300, one minute); raise it on a loaded machine.
 #
-# iPhone and iPad render on the iOS 27.0 runtime, iPhone Duo on iOS 27.1 (see SIMULATORS.md).
+# --platform renders on the newest installed runtime that has the device (scripts/simulator_device.py).
+# Builds and the simulator wait their turn in scripts/machine_queue.py's lanes. scripts/verify.py picks screens and runs this for a change.
 # Screens: any name in Tests/ShepherdIOSChecks/Fixtures (home, thread, question, newthread, …), or "all" (not tail-frames).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
 
-device="" out="" products="" schemes="both" orientation="portrait" text_size="" label="" sidebar="" list="" windows=false pose=""
+device="" out="" products="" app="" schemes="both" orientation="portrait" text_size="" label="" sidebar="" list="" windows=false pose=""
 platform="" simctl_set="${SHEPHERD_SIMULATOR_SET:-}"
 screens=()
 while [[ $# -gt 0 ]]; do
@@ -41,6 +43,7 @@ while [[ $# -gt 0 ]]; do
         --platform) platform=$2; shift 2 ;;
         --set) simctl_set=$2; shift 2 ;;
         -p) products=$2; shift 2 ;;
+        -a) app=$2; shift 2 ;;
         -s) schemes=$2; shift 2 ;;
         -r) orientation=$2; shift 2 ;;
         -f) pose=$2; shift 2 ;;
@@ -49,7 +52,7 @@ while [[ $# -gt 0 ]]; do
         --sidebar) sidebar=shown; shift ;;
         -w) windows=true; shift ;;
         --list) list=1; shift ;;
-        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) screens+=("$1"); shift ;;
     esac
 done
@@ -57,9 +60,10 @@ if [[ -n "$list" ]]; then
     grep -ho 'FixtureScreen(name: "[^"]*"' Tests/ShepherdIOSChecks/Fixtures/*.swift | sed 's/.*"\(.*\)"/\1/'
     exit 0
 fi
-[[ -n "$out" && ${#screens[@]} -gt 0 ]] || { sed -n '2,29p' "$0"; exit 64; }
+[[ -n "$out" && ${#screens[@]} -gt 0 ]] || { sed -n '2,31p' "$0"; exit 64; }
 # Exactly one of -d (a device you own) and --platform (a device the script owns for the run).
-if [[ -n "$device" && -n "$platform" ]] || [[ -z "$device" && -z "$platform" ]]; then sed -n '2,29p' "$0"; exit 64; fi
+if [[ -n "$device" && -n "$platform" ]] || [[ -z "$device" && -z "$platform" ]]; then sed -n '2,31p' "$0"; exit 64; fi
+[[ -z "$app" || "$windows" == false ]] || { echo "-a cannot be used with -w"; exit 64; }
 case "$platform" in ""|iphone|ipad|duo) ;; *) echo "bad platform $platform (iphone, ipad or duo)"; exit 64 ;; esac
 if [[ -n "$platform" && -z "$simctl_set" ]]; then echo "--platform needs --set <dir> or SHEPHERD_SIMULATOR_SET"; exit 64; fi
 case "$pose" in ""|closed|book|open) ;; *) echo "bad pose $pose (closed, book or open)"; exit 64 ;; esac
@@ -128,13 +132,9 @@ out=$(cd "$out" && pwd)
 # --platform owns its device: create it in the custom set; the EXIT trap shuts it down
 # and deletes it, so success, failure and Ctrl-C leave no new booted devices behind.
 if [[ -n "$platform" ]]; then
-    case "$platform" in
-        iphone) device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0 ;;
-        ipad) device_type=com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0 ;;
-        duo) device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-Duo; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1 ;;
-    esac
     mkdir -p "$simctl_set"
-    if ! device=$("${simctl[@]}" create "Shepherd $platform" "$device_type" "$runtime" 2>"$work/create.log"); then
+    if ! read -r device_type runtime < <(python3 scripts/simulator_device.py pick "$platform" 2>"$work/create.log") ||
+       ! device=$("${simctl[@]}" create "Shepherd $platform" "$device_type" "$runtime" 2>"$work/create.log"); then
         reason=$(tail -1 "$work/create.log")
         echo "not run: $platform (${reason:-the device could not be created})"
         exit 0
@@ -148,15 +148,17 @@ name=$("${simctl[@]}" list devices -j | python3 -c "import json,sys; d=json.load
 if [[ -z "$products" ]]; then
     derived=${SHEPHERD_IOS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ios-fixture-dd}
     echo "Building Shepherd iOS into $derived"
-    xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
+    python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
         -derivedDataPath "$derived" -skipPackagePluginValidation -skipMacroValidation \
         -onlyUsePackageVersionsFromResolvedFile -jobs 4 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$derived/Build/Products/Debug-iphonesimulator"
 fi
 
 # The fixture app: the production views and stores, with the fixture entry point and hosts.
+if [[ -z "$app" ]]; then
 app="$work/ShepherdFixture.app"
-bash "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$app" "$windows"
+python3 scripts/machine_queue.py run build -- bash "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$app" "$windows"
+fi
 
 # iPhone Duo's poses: SpringBoard's display tool sweeps the hinge as Device Hub does (DuoPose/).
 # Closed shows the outer display (screen 1), book and open the inner one (screen 3).
@@ -168,6 +170,10 @@ if [[ -n "$pose" ]]; then
     [[ "$orientation" == landscape ]] && device_orientation=landscapeLeft || device_orientation=portrait
     [[ "$pose" == closed ]] && display=1 || display=3
 fi
+
+# One simulator on the machine at a time, from here until this script exits.
+exec 9>>"$(python3 scripts/machine_queue.py path simulator)"
+python3 scripts/machine_queue.py hold 9 simulator "run-simulator.sh ${screens[*]}"
 
 state=$("${simctl[@]}" list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
 [[ "$state" == Booted ]] || booted_by_us=true
