@@ -22,8 +22,8 @@ struct ModelSettingsSummary: Equatable {
     init(model: String, thinking: String?, thinkingOffered: Bool, speed: ServiceTier, speedOffered: Bool,
          shortenedName: Bool = false, dropsThinking: Bool = false, qualified: Bool = false, displayName: String? = nil) {
         let bare = nativeModelShortName(model)
-        let title = NativeModelChoices.chipTitle(model, name: displayName)
-        let short = shortenedName && title == bare ? nativeModelCompactName(model) : title
+        let shown = NativeModelChoices.chipTitle(model, name: displayName)
+        let short = shortenedName && shown == bare ? nativeModelCompactName(model) : shown
         let provider = model.firstIndex(of: "/").map { String(model[..<$0]) }
         name = if qualified, let provider, short != model {
             displayName == nil ? "\(provider)/\(short)" : short + " · " + NativeTurnError.providerName(provider)
