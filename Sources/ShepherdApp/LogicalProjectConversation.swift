@@ -88,8 +88,7 @@ private struct ProjectStateBanner: View {
         }
         .padding(SHLeadMetrics.bannerPadding)
         .frame(minHeight: SHLeadMetrics.bannerHeight)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.m)
+        .shCard(radius: SH.Radius.m, line: Color.sh.lineStrong)
         .padding(.horizontal, SHLeadMetrics.bannerInset)
         .padding(.top, SHLeadMetrics.bannerTop)
         .accessibilityElement(children: .contain)
@@ -353,8 +352,7 @@ struct ProjectSummaryStrip: View {
                 .padding(SHLeadMetrics.summaryPadding)
             }
         }
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SHLeadMetrics.summaryRadius))
-        .shBorder(Color.sh.lineStrong, radius: SHLeadMetrics.summaryRadius)
+        .shCard(radius: SHLeadMetrics.summaryRadius, line: Color.sh.lineStrong)
         .onChange(of: ref) { _, _ in expanded = false }
     }
 
