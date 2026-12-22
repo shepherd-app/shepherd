@@ -5,6 +5,7 @@ import ShepherdUI
 /// The thread header's app chip (GXAppsRun, GXAppsRunning boards), in the toolbar's trailing capsule: ▶ and
 /// the space's first quick action, or while an app runs its name, port and ■ (a click stops it); with ▾
 /// listing every quick action in the space, each app's output while it runs, then Edit apps….
+/// The app and ▾ do different things, so each lights up alone.
 /// A rule separates it from the capsule's buttons.
 struct ThreadAppsButton: View {
     let apps: QuickApps
@@ -13,12 +14,11 @@ struct ThreadAppsButton: View {
     let restart: (AppKey) -> Void
     let output: (AppKey) -> Void
     let edit: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         let primary = apps.primary
         HStack(spacing: SH.Space.xxs) {
-            HStack(spacing: SH.Space.s) {
+            HStack(spacing: 0) {
                 if primary.running {
                     Button { stop(primary.key) } label: {
                         HStack(spacing: SH.Space.s) {
@@ -28,10 +28,8 @@ struct ThreadAppsButton: View {
                                 .accessibilityHidden(true)
                         }
                         .font(.sh(.ui, weight: .regular))
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.shBar(leading: AppLayout.appsChipLeading, trailing: SH.Space.m))
                     .help("Stop \(primary.app.name)")
                     .accessibilityLabel("Stop \(primary.app.name)")
                     .accessibilityValue(primary.status == .starting ? "starting" : "running")
@@ -40,21 +38,13 @@ struct ThreadAppsButton: View {
                         Label(primary.app.name, systemImage: "play.fill")
                             .font(.sh(.ui, weight: .regular))
                             .labelStyle(AppRunLabelStyle())
-                            .frame(maxHeight: .infinity)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.shBar(leading: AppLayout.appsChipLeading, trailing: SH.Space.m))
                     .help("Run \(primary.app.name)")
                     .accessibilityLabel("Run \(primary.app.name)")
                 }
                 menu
             }
-            .padding(.leading, AppLayout.appsChipLeading)
-            .padding(.trailing, SH.Space.m)
-            .frame(height: SH.Height.controlM)
-            .background(hovering ? Color.sh.bgHover : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-            .onHover { hovering = $0 }
-            .shAnimation(.hover, value: hovering)
             SHHairline(.vertical).frame(height: AppLayout.appsChipRule).padding(.horizontal, SH.Space.xxs)
         }
     }
@@ -91,13 +81,10 @@ struct ThreadAppsButton: View {
             Button("Edit apps…", action: edit)
         } label: {
             Image(systemName: "chevron.down").font(.sh(.micro)).foregroundStyle(Color.sh.textTertiary)
-                .padding(.horizontal, SH.Space.xs)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(.plain)
+        .buttonStyle(.shBar(leading: SH.Space.m, trailing: SH.Space.m))
         .fixedSize()
         .accessibilityLabel("Run in \(apps.space)")
     }

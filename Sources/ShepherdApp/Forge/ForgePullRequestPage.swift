@@ -171,15 +171,14 @@ private struct ForgePullRequestActions: View {
         case .open:
             HStack(spacing: 0) {
                 Button { vm.forgeMerge() } label: { strong("Merge") }
-                    .buttonStyle(.shBar)
+                    .buttonStyle(.shBar(leading: SHDesignsHomeMetrics.barButtonPadding, trailing: SH.Space.m))
                     .help(store.mergeOptions.whenReady ? "\(ForgePresentation.title(store.mergeOptions.method)) when reviews and checks allow"
                           : ForgePresentation.title(store.mergeOptions.method))
                 Button { mergeMenu.toggle() } label: { Image(systemName: "chevron.down").font(.shSans(AppLayout.forgeChevron, .semibold)).foregroundStyle(Color.sh.textTertiary) }
-                    .buttonStyle(.shBar)
-                    .padding(.leading, -SH.Space.s)
+                    .buttonStyle(.shBar(leading: SH.Space.m, trailing: SH.Space.m))
                     .accessibilityLabel("Merge options")
             }
-            .background(mergeMenu ? Color.sh.bgSelected : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+            .background(mergeMenu ? Color.sh.bgSelected : Color.clear, in: Capsule())
         case .draft:
             Button { Task { await store.perform(.setDraft(ref: detail.ref, draft: false)) } } label: { strong("Ready for review") }.buttonStyle(.shBar)
         case .closed:
