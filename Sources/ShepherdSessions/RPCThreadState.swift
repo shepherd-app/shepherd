@@ -1795,8 +1795,8 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
-        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
-        let bare = file.hasSuffix(".harness-transcript")
+        // Non-Pi helpers store bare messages, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript") || file.hasSuffix("/messages.jsonl")
         for line in data.split(separator: UInt8(ascii: "\n")) {
             if bare {
                 guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }

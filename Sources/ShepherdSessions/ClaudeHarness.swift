@@ -162,6 +162,15 @@ public struct ClaudeHarness: AgentHarness {
     static let helperTools = ["read": "Read", "edit": "Edit", "write": "Write", "bash": "Bash",
                               "grep": "Grep", "find": "Glob", "ls": "Glob"]
 
+    /// A Pi parent starts the same adapter. Only paths and the tool map cross into Pi;
+    /// the adapter verifies the runtime and opens the isolated account itself.
+    var childSetup: String? {
+        guard let command = Bundle.main.executablePath, let binary = executable else { return nil }
+        let setup: [String: Any] = ["command": command, "binary": binary.path, "home": home.path, "tools": Self.helperTools]
+        guard let data = try? JSONSerialization.data(withJSONObject: setup) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String) throws -> ChildLauncher.Command {
         guard let executable, let app = Bundle.main.executablePath else { throw AgentStartFailure(message: "Install Claude Code first.") }
         try check(model: run.model)
@@ -189,7 +198,8 @@ public struct ClaudeHarness: AgentHarness {
                     "--model", String(run.model.dropFirst("anthropic/".count)), "--instructions", path.path,
                     "--workspace", run.cwd, "--tools", native, "--helper", selected.joined(separator: ",")]
         if let seed = run.seed { argv += ["--seed-history", seed.path] }
-        if ["low", "medium", "high", "xhigh", "max"].contains(run.thinking) { argv += ["--thinking", run.thinking] }
+        let effort = run.thinking == "minimal" ? "low" : run.thinking
+        if ClaudeAdapter.effortLevels.contains(effort) { argv += ["--thinking", effort] }
         return .init(argv: argv, environment: env)
     }
 

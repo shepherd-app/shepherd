@@ -114,7 +114,9 @@ final class ClaudeAdapter: @unchecked Sendable {
                   let messages = seed["messages"] as? [Frame] else { throw CocoaError(.fileReadCorruptFile) }
             let last = try history.last.flatMap { try JSONSerialization.jsonObject(with: $0) as? Frame }
             let cutoff = last?["timestamp"] as? Double ?? -1
-            let incoming = messages.filter { ($0["timestamp"] as? Double ?? 0) > cutoff }
+            // A Pi parent forks directly into the adapter, without HostChildren's portable-history conversion.
+            let fresh = messages.filter { ($0["timestamp"] as? Double ?? 0) > cutoff }
+            let incoming = args["--helper"] == nil ? fresh : fresh.map(HarnessHistory.readable)
             if !incoming.isEmpty {
                 let content = history.isEmpty ? seed["context"] as? [Frame] ?? incoming : incoming
                 let data = try JSONSerialization.data(withJSONObject: content)

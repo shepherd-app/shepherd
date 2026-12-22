@@ -344,7 +344,10 @@ extension SessionServer {
 
     var harnessEnvironment: [String: String] {
         var env = ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
-        // How a pi thread's children extension starts a helper on Kestrel (`kestrel:` models), when Kestrel is on.
+        // How a Pi thread's children extension starts helpers on enabled harnesses.
+        if harnessOffer.isOn(.claude), let claude = harnesses[.claude] as? ClaudeHarness {
+            env["SHEPHERD_CLAUDE_CHILD"] = claude.childSetup
+        }
         if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
         if harnessOffer.isOn(.muse), let muse = harnesses[.muse] as? MuseHarness {
             env["SHEPHERD_MUSE_CHILD"] = ChildLauncher.museSetup(muse)
