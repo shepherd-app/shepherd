@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ShepherdProtocol
 
 /// One adapter per thread. Each turn resumes its own native session, never `--continue`
 /// (the most recent session on the Mac). The reader stays live for abort and tool replies.
@@ -41,6 +42,13 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var input: FileHandle?
     private let relay: ClaudeToolRelay
     private let lock = NSLock()
+    private let writes = DispatchQueue(label: "shepherd.claude.stdin")
+    private var commands = [Frame]()
+    private var toolGate = false, toolResults = false, inputGate = false, settleGate = false
+    private let gateTimeout: TimeInterval
+    private var gates = [String: (type: String, resume: (Frame) -> Void)]()
+    private var busy: Bool { process != nil || !gates.isEmpty }
+    private var failed = false
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
 
     static func run(arguments: [String], account: ClaudeAccount? = nil) throws {
@@ -61,7 +69,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
     }
 
-    init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = []) throws {
+    init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = [],
+         gateTimeout: TimeInterval = 90) throws {
+        self.gateTimeout = gateTimeout
         self.account = account
         self.relay = relay
         guard arguments.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -158,10 +168,19 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(result)
         }
         switch type {
+        case "set_tool_gate":
+            toolGate = command["enabled"] as? Bool == true
+            toolResults = toolGate && command["results"] as? Bool == true
+            reply()
+        case "set_input_gate": inputGate = command["enabled"] as? Bool == true; reply()
+        case "set_settle_gate": settleGate = command["enabled"] as? Bool == true; reply()
+        case "tool_gate_response", "tool_result_response", "input_gate_response", "settle_gate_response":
+            guard let id = command["id"] as? String, gates[id]?.type == type else { return }
+            gates.removeValue(forKey: id)?.resume(command)
         case "register_tools": relay.register(command["tools"] as? [Frame] ?? []); reply()
         case "tool_response": relay.answer(command); reply()
         case "get_state":
-            reply(["sessionId": session, "sessionFile": file.path, "isStreaming": process != nil,
+            reply(["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
                    "isCompacting": false, "pendingMessageCount": pending.count,
                    "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame,
                    "thinkingLevel": effort ?? "off"])
@@ -176,7 +195,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "get_available_models": reply(["models": [["provider": "anthropic", "id": model]]])
         case "get_messages": reply(try page(command))
         case "get_session_stats": reply(stats)
-        case "get_commands": reply(["commands": ClaudeSkills(skillRoots).commands])
+        case "register_commands": commands = command["commands"] as? [Frame] ?? []; reply()
+        case "get_commands": reply(["commands": commands + ClaudeSkills(skillRoots).commands])
         case "refresh_skills": reply(["changed": true])
         case "get_available_thinking_levels": reply(["levels": ["off"] + Self.effortLevels])
         case "set_thinking_level":
@@ -186,31 +206,55 @@ final class ClaudeAdapter: @unchecked Sendable {
             // Off leaves the effort to Claude Code's model default.
             effort = value == "off" ? nil : value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
-        case "set_session_name", "register_commands": reply()
+        case "set_session_name": reply()
         case "clear_queue":
             let messages = pending.compactMap { $0["content"] as? String }
             pending.removeAll()
             reply(["steering": [String](), "followUp": messages])
         case "abort", "abort_retry": stop(); reply()
         case "prompt", "custom_message":
-            if process != nil, type == "custom_message" {
+            if busy, type == "custom_message" {
                 // Parent reports can arrive while Claude is still running. Hold them
                 // through completion, before the host observes a settled thread.
                 pending.append(command)
                 return reply()
             }
-            guard process == nil else { return reply(error: "Wait for Claude Code to finish this turn.") }
-            do { try prompt(command, custom: type == "custom_message"); reply() }
-            catch is ClaudeSkills.Unavailable { reply(error: "This skill is no longer available. Remove it or reattach it and retry.") }
-            catch { stop(); reply(error: "Could not start Claude Code. Check the installation and sign-in in Settings.") }
+            guard !busy else { return reply(error: "Wait for Claude Code to finish this turn.") }
+            func start(_ answer: Frame) {
+                do {
+                    let rows = answer["messages"] as? [Frame] ?? []
+                    if answer["action"] as? String == "handled" {
+                        relay.emit(["type": "agent_start"])
+                        defer { endTurn() }
+                        try appendRows(rows)
+                    } else {
+                        try prompt(command, custom: type == "custom_message", rows: rows)
+                    }
+                    reply()
+                } catch is ClaudeSkills.Unavailable {
+                    reply(error: "This skill is no longer available. Remove it or reattach it and retry.")
+                } catch {
+                    stop(); reply(error: "Could not start Claude Code. Check the installation and sign-in in Settings.")
+                }
+            }
+            if type == "prompt", inputGate {
+                ask("input_gate", ["text": command["message"] as? String ?? "", "isStreaming": false], resume: start)
+            } else { start([:]) }
         default: if command["id"] != nil { reply(error: "Claude Code does not support this command.") }
         }
     }
 
     private func stop() {
         aborted = true
+        let waiting = gates.values
+        gates.removeAll()
         closeInput()
         relay.cancelAll()
+        // A pending input or terminal error has no live CLI to finish the turn.
+        if process == nil {
+            for gate in waiting { gate.resume(["action": "handled"]) }
+            return
+        }
         guard let process, process.isRunning else { return }
         let tree = OwnedProcessTree(root: process.processIdentifier)
         tree.capture()
@@ -221,7 +265,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
     }
 
-    private func prompt(_ command: Frame, custom: Bool) throws {
+    private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = []) throws {
         guard let executable = options["--executable"], let instructions = options["--instructions"],
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
             throw CocoaError(.fileReadCorruptFile)
@@ -234,20 +278,27 @@ final class ClaudeAdapter: @unchecked Sendable {
         if custom {
             for key in ["customType", "details", "display"] { message[key] = command[key] }
             if command["triggerTurn"] as? Bool != true {
-                context = (context ?? "") + text + "\n"
+                if command["context"] as? Bool != false { context = (context ?? "") + text + "\n" }
                 try saveBinding(); try finish(message); return
             }
         }
-        var blocks: [Frame] = [["type": "text", "text": (context ?? "") + text]]
+        let prefix = Self.contextText(rows)
+        var blocks: [Frame] = [["type": "text", "text": (context ?? "") + (prefix.isEmpty ? "" : prefix + "\n") + text]]
         for image in images {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { throw CocoaError(.fileReadCorruptFile) }
             blocks.append(["type": "image", "source": ["type": "base64", "media_type": mime, "data": data]])
         }
         let frame: Frame = ["type": "user", "message": ["role": "user", "content": blocks] as Frame]
-        let input = try JSONSerialization.data(withJSONObject: frame) + Data([10])
+        let hooks = hookMatchers()
+        var input = Data()
+        if !hooks.isEmpty {
+            let request: Frame = ["subtype": "initialize", "hooks": hooks]
+            input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": "shepherd-hooks", "request": request] as Frame) + Data([10])
+        }
+        input += try JSONSerialization.data(withJSONObject: frame) + Data([10])
         // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
         let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
-        let settings = #"{"disableAllHooks":true,"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]"# + speed + "}"
+        let settings = #"{"disableAllHooks":\#(hooks.isEmpty),"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]"# + speed + "}"
         let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
@@ -273,8 +324,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         cli.environment = env
         // Start in the project so the shell, Read and Glob see it. Project settings, MCP servers,
-        // hooks and CLAUDE.md files stay off (--setting-sources user, --strict-mcp-config,
-        // disableAllHooks, claudeMdExcludes). A coordinator has no file tools and keeps the private folder.
+        // hooks and CLAUDE.md files stay off. Only the user source loads, and that is Shepherd's private
+        // config, which has no settings file: the only hooks are the host's SDK callbacks.
+        // A coordinator has no file tools and keeps the private folder.
         var isDirectory: ObjCBool = false
         let inWorkspace = !tools.isEmpty && FileManager.default.fileExists(atPath: workspace, isDirectory: &isDirectory) && isDirectory.boolValue
         cli.currentDirectoryURL = inWorkspace ? URL(fileURLWithPath: workspace) : file.deletingLastPathComponent()
@@ -283,10 +335,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         try cli.run()
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
+        failed = false
         relay.emit(["type": "agent_start"])
+        try appendRows(rows)
         relay.emit(["type": "message_start", "message": message]); try finish(message)
         self.input = writer
-        Thread.detachNewThread { try? writer.write(contentsOf: input) }
+        writes.async { [input] in try? writer.write(contentsOf: input) }
         Thread.detachNewThread { [self] in
             let stream = stdout.fileHandleForReading
             var buffer = Data()
@@ -306,16 +360,28 @@ final class ClaudeAdapter: @unchecked Sendable {
             cli.waitUntilExit()
             lock.withLock {
                 if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped before finishing. Check your sign-in and retry.") }
-                process = nil
+                closeInput()
+                gates.removeAll()
                 relay.cancelAll()
-                relay.emit(["type": "agent_end"])
-                while process == nil, !pending.isEmpty {
-                    do { try self.prompt(pending.removeFirst(), custom: true) }
-                    catch { try? failure("Could not deliver a helper response. Check Claude Code and retry.") }
-                }
-                if process == nil { relay.emit(["type": "agent_settled"]) }
+                process = nil
+                // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
+                if settleGate, aborted || failed || !finished {
+                    ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
+                        try? appendRows(answer["messages"] as? [Frame] ?? [])
+                        endTurn()
+                    }
+                } else { endTurn() }
             }
         }
+    }
+
+    private func endTurn() {
+        relay.emit(["type": "agent_end"])
+        while process == nil, !pending.isEmpty {
+            do { try prompt(pending.removeFirst(), custom: true) }
+            catch { try? failure("Could not deliver a helper response. Check Claude Code and retry.") }
+        }
+        if process == nil { relay.emit(["type": "agent_settled"]) }
     }
 
     private func finish(_ message: Frame) throws {
@@ -335,6 +401,7 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     private func consume(_ event: Frame) throws {
         switch event["type"] as? String {
+        case "control_request": hookCallback(event)
         case "rate_limit_event": ClaudeUsage.observe(event, environment: usageEnvironment)
         case "system" where event["subtype"] as? String == "notification":
             // Claude Code's own word when fast mode falls back ("Fast mode disabled · Out of usage credits").
@@ -387,7 +454,8 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
         case "result":
             try noteFastMode(event)
-            if event["is_error"] as? Bool == true { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
+            failed = event["is_error"] as? Bool == true
+            if failed { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
             else { context = nil; try saveBinding() }
             if let usage = event["usage"] as? Frame {
                 let current = Self.tokens(usage)
@@ -419,6 +487,99 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
             closeInput()
         default: break
+        }
+    }
+
+    // MARK: - Host gates and Claude Code SDK callbacks
+
+    /// Both the host reader and the timeout take the continuation under `lock`. Neither reader
+    /// waits for the other; late answers (including those from an earlier turn) have no owner.
+    private func ask(_ kind: String, _ fields: Frame, resume: @escaping (Frame) -> Void) {
+        let id = UUID().uuidString
+        gates[id] = (kind + "_response", resume)
+        relay.emit(fields.merging(["type": kind + "_request", "id": id]) { $1 })
+        DispatchQueue.global().asyncAfter(deadline: .now() + gateTimeout) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.gates.removeValue(forKey: id)?.resume([:]) }
+        }
+    }
+
+    private func hookMatchers() -> Frame {
+        var hooks = Frame()
+        func register(_ name: String) {
+            hooks[name] = [["hookCallbackIds": [name], "timeout": ceil(gateTimeout) + 5] as Frame]
+        }
+        if toolGate { register("PreToolUse") }
+        if toolResults { register("PostToolUse") }
+        if settleGate { register("Stop") }
+        return hooks
+    }
+
+    private static func contextText(_ rows: [Frame]) -> String {
+        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }.joined(separator: "\n")
+    }
+
+    private func appendRows(_ rows: [Frame]) throws {
+        for row in rows {
+            var message = row
+            message["role"] = "custom"
+            message["timestamp"] = now
+            message["content"] = [["type": "text", "text": row["content"] as? String ?? ""]]
+            try finish(message)
+        }
+    }
+
+    private func hookCallback(_ event: Frame) {
+        guard !finished, let writer = input, let id = event["request_id"] as? String,
+              let request = event["request"] as? Frame, request["subtype"] as? String == "hook_callback" else { return }
+        func answer(_ output: Frame = [:]) {
+            let response: Frame = ["subtype": "success", "request_id": id, "response": output]
+            guard let data = try? JSONSerialization.data(withJSONObject: ["type": "control_response", "response": response] as Frame) else { return }
+            writes.async { try? writer.write(contentsOf: data + Data([10])) }
+        }
+        guard let hook = request["input"] as? Frame, let name = hook["hook_event_name"] as? String else { return answer() }
+        if name == "Stop", settleGate {
+            let active = hook["stop_hook_active"] as? Bool == true
+            ask("settle_gate", ["outcome": "completed"]) { [self] result in
+                let rows = result["messages"] as? [Frame] ?? []
+                do { try appendRows(rows) } catch { stop(); return }
+                let reason = Self.contextText(rows)
+                // A goal has its own progress and deadline limits. Don't let an ordinary Stop
+                // hook send Claude back indefinitely when it is already responding to one.
+                let goal = rows.contains { $0["customType"] as? String == "shepherd.goal.continue" }
+                guard result["continue"] as? Bool == true, !reason.isEmpty, !active || goal else { return answer() }
+                answer(["decision": "block", "reason": reason])
+            }
+            return
+        }
+        guard let tool = hook["tool_name"] as? String,
+              let call = hook["tool_use_id"] as? String ?? request["tool_use_id"] as? String else { return answer() }
+        // The host matches both the agent's name and its Claude aliases (notably find ↔ Glob).
+        let agent = HookMatcher.claudeToAgent.first { $0.key == tool }?.value ?? tool
+        var fields: Frame = ["toolName": agent, "toolCallId": call, "arguments": hook["tool_input"] as? Frame ?? [:]]
+        switch name {
+        case "PreToolUse" where toolGate:
+            ask("tool_gate", fields) { result in
+                var output: Frame = ["hookEventName": name]
+                if result["action"] as? String == "deny" {
+                    output["permissionDecision"] = "deny"
+                    output["permissionDecisionReason"] = result["reason"] as? String ?? "A hook denied this call."
+                } else if let args = result["arguments"] as? Frame {
+                    output["permissionDecision"] = "allow"
+                    output["updatedInput"] = args
+                } else { return answer() }
+                answer(["hookSpecificOutput": output])
+            }
+        case "PostToolUse" where toolResults:
+            let value = hook["tool_response"] ?? ""
+            let json = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+            fields["content"] = value as? String ?? json.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            fields["isError"] = (value as? Frame)?["isError"] as? Bool ?? false
+            ask("tool_result", fields) { result in
+                guard let text = result["content"] as? String else { return answer() }
+                answer(["hookSpecificOutput": ["hookEventName": name, "updatedToolOutput": text]])
+            }
+        default: answer()
         }
     }
 
@@ -482,7 +643,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private func requestContextBreakdown() {
         guard let input else { return }
         let request = #"{"type":"control_request","request_id":"shepherd-context","request":{"subtype":"get_context_usage"}}"# + "\n"
-        Thread.detachNewThread { try? input.write(contentsOf: Data(request.utf8)) }
+        writes.async { try? input.write(contentsOf: Data(request.utf8)) }
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self else { return }
             self.lock.withLock { if self.input === input { self.closeInput() } }

@@ -120,6 +120,203 @@ struct ClaudeAdapterTests {
         #expect(try Data(contentsOf: file) == before)
     }
 
+    private typealias Frame = ClaudeAdapter.Frame
+
+    private struct GateFixture {
+        let root: URL
+        let adapter: ClaudeAdapter
+        let frames = Locked<[Data]>([])
+
+        init(_ root: URL, timeout: TimeInterval = 30, script: String) throws {
+            self.root = root
+            let cli = root.appendingPathComponent("fixture-cli")
+            let body = "#!/bin/sh\nset -eu\nrecord() { IFS= read -r line; printf '%s\\n' \"$line\" >> received; }\n" + script
+            try PiHome.write(Data(body.utf8), to: cli, mode: 0o700)
+            let relay = ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } }
+            adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--executable", cli.path, "--workspace", root.path, "--instructions", cli.path,
+                                         "--tools", "default", "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        relay: relay, gateTimeout: timeout)
+        }
+
+        func read(_ name: String) throws -> [Frame] {
+            try Data(contentsOf: root.appendingPathComponent(name)).split(separator: 10).map {
+                try #require(JSONSerialization.jsonObject(with: $0) as? Frame)
+            }
+        }
+
+        func events(_ type: String) throws -> [Frame] {
+            try frames.withValue { $0 }.compactMap { data in
+                let event = try JSONSerialization.jsonObject(with: data) as? Frame
+                return event?["type"] as? String == type ? event : nil
+            }
+        }
+
+        @discardableResult func event(_ type: String, index: Int = 0) async throws -> Frame {
+            try await eventually(type) { try events(type).count > index }
+            return try events(type)[index]
+        }
+
+        func answer(_ request: Frame, _ fields: Frame) throws {
+            let type = try #require(request["type"] as? String).replacingOccurrences(of: "_request", with: "_response")
+            try adapter.receive(fields.merging(["type": type, "id": try #require(request["id"] as? String)]) { $1 })
+        }
+    }
+
+    @Test func toolAndStopCallbacksRoundTripThroughHost() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-hooks","response":{}}}'
+        echo '{"type":"control_request","request_id":"deny","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"no"},"tool_use_id":"one"}}}'
+        echo '{"type":"control_request","request_id":"edit","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Glob","tool_input":{"pattern":"*"},"tool_use_id":"two"}}}'
+        record
+        record
+        echo '{"type":"control_request","request_id":"post","request":{"subtype":"hook_callback","callback_id":"PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Glob","tool_input":{"pattern":"*.md"},"tool_response":{"files":["a.md"]},"tool_use_id":"two"}}}'
+        record
+        echo '{"type":"control_request","request_id":"again","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":false}}}'
+        record
+        echo '{"type":"control_request","request_id":"done","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":true}}}'
+        record
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        if read -r extra; then exit 3; fi
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true, "results": true])
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        #expect(try f.events("response").compactMap { $0["success"] as? Bool } == [true, true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        let first = try await f.event("tool_gate_request")
+        let second = try await f.event("tool_gate_request", index: 1)
+        #expect(first["toolName"] as? String == "bash")
+        #expect(first["toolCallId"] as? String == "one")
+        #expect((first["arguments"] as? [String: String]) == ["command": "no"])
+        #expect(second["toolName"] as? String == "find")
+        #expect(first["id"] as? String != second["id"] as? String)
+        try f.answer(second, ["action": "allow", "arguments": ["pattern": "*.md"]])
+        try f.answer(first, ["action": "deny", "reason": "Not allowed"])
+        let post = try await f.event("tool_result_request")
+        #expect(post["toolCallId"] as? String == "two")
+        #expect(post["isError"] as? Bool == false)
+        #expect(post["content"] as? String == #"{"files":["a.md"]}"#)
+        try f.answer(post, ["content": "replacement"])
+        let stop = try await f.event("settle_gate_request")
+        #expect(stop["outcome"] as? String == "completed")
+        let rows: [Frame] = [["customType": "shepherd-child", "display": false, "content": "report", "details": ["backgroundReport": true]],
+                             ["customType": "shepherd.hook", "display": true, "content": "retry"]]
+        try f.answer(stop, ["continue": true, "messages": rows])
+        try await f.answer(f.event("settle_gate_request", index: 1), ["continue": false, "messages": []])
+        try await f.event("agent_settled")
+        let sent = try f.read("received")
+        try #require(sent.count == 8)
+        let initialize = try #require(sent[0]["request"] as? Frame)
+        #expect(initialize["subtype"] as? String == "initialize")
+        let hooks = try #require(initialize["hooks"] as? [String: [Frame]])
+        for name in ["PreToolUse", "PostToolUse", "Stop"] {
+            #expect(hooks[name]?.first?["hookCallbackIds"] as? [String] == [name])
+        }
+        #expect(sent[1]["type"] as? String == "user")
+        func output(_ index: Int, _ id: String) throws -> Frame {
+            #expect(sent[index]["type"] as? String == "control_response")
+            let reply = try #require(sent[index]["response"] as? Frame)
+            #expect(reply["request_id"] as? String == id)
+            #expect(reply["subtype"] as? String == "success")
+            return try #require(reply["response"] as? Frame)
+        }
+        let edited = try #require(try output(2, "edit")["hookSpecificOutput"] as? Frame)
+        #expect(edited["permissionDecision"] as? String == "allow")
+        #expect(edited["updatedInput"] as? [String: String] == ["pattern": "*.md"])
+        #expect(try output(3, "deny")["hookSpecificOutput"] as? [String: String] == ["hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Not allowed"])
+        #expect(try output(4, "post")["hookSpecificOutput"] as? [String: String] == ["hookEventName": "PostToolUse", "updatedToolOutput": "replacement"])
+        #expect(try output(5, "again") as? [String: String] == ["decision": "block", "reason": "report\nretry"])
+        #expect(try output(6, "done").isEmpty)
+        #expect(sent[7]["request_id"] as? String == "shepherd-context")
+        let messages = try f.read("messages.jsonl")
+        #expect(messages.compactMap { $0["display"] as? Bool } == [false, true])
+        #expect(messages[1]["details"] as? [String: Bool] == ["backgroundReport": true])
+    }
+
+    @Test func inputGateHandlesOrAddsContextBeforeLaunch() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "register_commands", "commands": [["name": "goal", "description": "Set a goal"]]])
+        try f.adapter.receive(["type": "get_commands"])
+        let data = try #require(try f.events("response").last?["data"] as? Frame)
+        #expect((data["commands"] as? [Frame])?.first?["name"] as? String == "goal")
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "skip"])
+        let request = try await f.event("input_gate_request")
+        #expect(request["text"] as? String == "skip")
+        #expect(request["isStreaming"] as? Bool == false)
+        let note: Frame = ["customType": "shepherd.hook", "content": "display only", "display": true, "context": false]
+        try f.answer(request, ["action": "handled", "messages": [note]])
+        try await f.event("agent_settled")
+        #expect(try f.events("agent_start").count == 1)
+        #expect(try f.events("agent_end").count == 1)
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("received").path))
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        let context: Frame = ["customType": "shepherd-child", "content": "report", "display": false]
+        try await f.answer(f.event("input_gate_request", index: 1), ["action": "continue", "messages": [note, context]])
+        try await f.event("agent_settled", index: 1)
+        let user = try #require(try f.read("received").first?["message"] as? Frame)
+        #expect((user["content"] as? [Frame])?.first?["text"] as? String == "report\ngo")
+        #expect(try f.read("messages.jsonl").compactMap { $0["role"] as? String } == ["custom", "custom", "custom", "user"])
+    }
+
+    @Test func abortWhileInputGateIsPendingNeverLaunchesClaude() async throws {
+        let f = try GateFixture(scratch.make(), script: "record")
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "stop this"])
+        let request = try await f.event("input_gate_request")
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        try f.answer(request, ["action": "continue"])
+        try f.adapter.receive(["type": "get_state"])
+        let state = try #require(try f.events("response").last?["data"] as? Frame)
+        #expect(state["isStreaming"] as? Bool == false)
+        #expect(try f.read("messages.jsonl").isEmpty)
+    }
+
+    @Test func failedHelperTurnSkipsInputButSettlesGoal() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        echo '{"type":"result","is_error":true}'
+        """#)
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "content": "report"])
+        let stop = try await f.event("settle_gate_request")
+        #expect(stop["outcome"] as? String == "error")
+        #expect(try f.events("input_gate_request").isEmpty)
+        #expect(try f.events("agent_settled").isEmpty)
+        try f.answer(stop, ["continue": false, "messages": []])
+        try await f.event("agent_settled")
+    }
+
+    @Test func missingHostAnswerAllowsToolAndLateDenyIsIgnored() async throws {
+        let f = try GateFixture(scratch.make(), timeout: 0.1, script: #"""
+        record
+        record
+        echo '{"type":"control_request","request_id":"slow","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{},"tool_use_id":"one"}}}'
+        record
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true])
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        let response = try #require(try f.read("received").last?["response"] as? Frame)
+        #expect(response["request_id"] as? String == "slow")
+        #expect((response["response"] as? Frame)?.isEmpty == true)
+        let count = f.frames.withValue { $0.count }
+        try await f.answer(f.event("tool_gate_request"), ["action": "deny"])
+        #expect(f.frames.withValue { $0.count } == count)
+    }
+
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
         let root = try scratch.make()
         let cli = root.appendingPathComponent("fixture-cli")
