@@ -18,6 +18,8 @@ extension FixtureCatalog {
         return [
             // MobileThread, iPadThread: a finished turn, tokens in the header, the changes card.
             FixtureScreen(name: "thread", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)]),
+            FixtureScreen(name: "composer-pi", hosts: ThreadFixtures.runningComposer(kestrel: false), routes: [.thread(preview)]),
+            FixtureScreen(name: "composer-kestrel", hosts: ThreadFixtures.runningComposer(kestrel: true), routes: [.thread(preview)]),
             FixtureScreen(name: "thread-origins-damaged", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.thread().withDamagedOrigins()),
                           routes: [.thread(preview)]),
             // AppsRunning: the header's Run shows the space's app running with its port; then its
@@ -257,6 +259,14 @@ enum ThreadFixtures {
             snapshot.thinking = "high"
         }
         hosts[0].threads[FixtureData.preview] = snapshot
+        return hosts
+    }
+
+    static func runningComposer(kestrel: Bool) -> [FixtureHostData] {
+        var hosts = harnesses(kestrelThread: kestrel)
+        hosts[0].threads[FixtureData.preview]?.model = "anthropic/claude-opus-5-6"
+        hosts[0].threads[FixtureData.preview]?.thinking = "medium"
+        hosts[0].threads[FixtureData.preview]?.running = true
         return hosts
     }
 

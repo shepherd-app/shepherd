@@ -1072,7 +1072,8 @@ struct Composer: View, Equatable {
         let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || projectSend?.stopTeam != nil, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
-            model: modelName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
+            model: modelName, harness: projectSettingsOnly ? NativeModelChoices.selectedHarness(projectSend?.model?.current) ?? harness : harness,
+            modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
             modelChangeable: store.supportedActions.contains("setModel") || projectSend?.model != nil,
             modelEnabled: modelSettable, modelsOpen: menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
@@ -1564,6 +1565,7 @@ struct ComposerControlsModel: Equatable {
     var canAttach: Bool
     var attachFull: Bool
     var model: String?
+    var harness: AgentEngine? = nil
     /// Another provider offers a model of the same name: the chip keeps the provider.
     var modelQualified = false
     /// The host lets the model change (the chevron); `modelEnabled` is whether it can right now.
@@ -1733,18 +1735,20 @@ struct ComposerControls: View, Equatable {
 
     @ViewBuilder private func modelChip(compact: Bool, shimmers: Bool = false) -> some View {
         if let name = model.model {
-            let summary = ModelSettingsSummary(model: name, thinking: model.thinking, thinkingOffered: model.thinkingShown, speed: model.speed,
+            let label = [model.harness.map { HarnessModelPicker.name(of: $0) }, name].compactMap { $0 }.joined(separator: ", ")
+            let summary = ModelSettingsSummary(model: AgentEngine.parse(name).model, thinking: model.thinking, thinkingOffered: model.thinkingShown, speed: model.speed,
                                                speedOffered: model.speedShown, shortenedName: compact, dropsThinking: compact,
                                                qualified: model.modelQualified)
             Button(action: actions.models) {
                 SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast,
-                                     changeable: model.modelChangeable || model.thinkingShown || model.speedShown)
+                                     changeable: model.modelChangeable || model.thinkingShown || model.speedShown,
+                                     harnessID: model.harness?.rawValue)
                     .shShimmer(active: shimmers)
             }
             .buttonStyle(.shComposerChip(active: model.modelsOpen))
             .background { if let dismissal { ComposerMenuRegion(dismissal: dismissal) } }
             .disabled(!model.modelEnabled && !(model.thinkingShown && model.thinkingEnabled) && !(model.speedShown && model.speedEnabled))
-            .help("Model settings: \(name)")
+            .help("Model settings: \(label)")
             .accessibilityLabel("Model settings: \(name)")
             .accessibilityValue(summary.value)
         }
