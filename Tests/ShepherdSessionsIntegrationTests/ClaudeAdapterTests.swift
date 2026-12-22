@@ -23,7 +23,7 @@ struct ClaudeAdapterTests {
         read -r request
         case "$request" in *'"subtype":"initialize"'*) ;; *) exit 3 ;; esac
         echo '{"type":"system","subtype":"noise"}'
-        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-0","response":{"models":[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"fable","displayName":"Fable 5.2","resolvedModel":"claude-fable-5-2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"opus[1m]","displayName":"Opus 5.6 (1M)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":false},{"value":"--dangerous"},{"value":"sonnet","resolvedModel":"--model=x"},{"value":"opus; rm"}]}}}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-0","response":{"models":[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"fable","displayName":"Fable 5.2","resolvedModel":"claude-fable-5-2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsFastMode":true},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"opus[1m]","displayName":"Opus 5.6 (1M)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":false},{"value":"--dangerous"},{"value":"sonnet","resolvedModel":"--model=x"},{"value":"opus; rm"}]}}}'
         read -r never
         """#.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
@@ -31,10 +31,12 @@ struct ClaudeAdapterTests {
         let models = try account.availableModels()
         // Rows are named by the model they run; `default` only picks the first row.
         #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
-                           .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2"),
+                           .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2", fast: true),
                            .init(id: "opus[1m]", effortLevels: ["high"], name: "Opus 5.6 (1M)"),
                            .init(id: "claude-opus-5", effortLevels: []),
                            .init(id: "sonnet", effortLevels: [])])
+        // The Fast switch is offered only where Claude Code says fast mode works.
+        #expect(ClaudeHarness.tiers(models) == ["anthropic/claude-fable-5-2": ["standard", "fast"]])
     }
 
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
@@ -52,13 +54,16 @@ struct ClaudeAdapterTests {
         # Full permissions like every harness: never restricted mode, nothing to approve.
         case " $* " in *" --restricted "*) exit 4 ;; esac
         case " $* " in *" --permission-mode bypassPermissions "*) ;; *) exit 5 ;; esac
+        # Claude Code drops bypassPermissions when the subprocess scrub is on.
+        test -z "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" || exit 8
         case " $* " in *" --tools default "*) ;; *) exit 6 ;; esac
         case " $* " in *" --disallowedTools CronCreate,"*) ;; *) exit 7 ;; esac
         test "$CLAUDE_CONFIG_DIR" -ef "ROOT/profile/config" || exit 1
         test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
+        case "$*" in *'"fastMode":true'*) ;; *) exit 9 ;; esac
         IFS= read -r request
         printf '%s' "$request" > "ROOT/received"
-        echo '{"type":"result","is_error":false,"result":"ok"}'
+        echo '{"type":"result","is_error":false,"result":"ok","fast_mode_state":"off","fast_mode_disabled_reason":"extra_usage_disabled"}'
         """#.replacingOccurrences(of: "PROJECT", with: project.path).replacingOccurrences(of: "ROOT", with: root.path)
         try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
         let file = root.appendingPathComponent("messages.jsonl")
@@ -67,7 +72,7 @@ struct ClaudeAdapterTests {
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
         let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
                                          "--executable", cli.path, "--workspace", project.path, "--tools", "default",
-                                         "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                         "--mcp-config", root.appendingPathComponent("mcp.json").path, "--fast-mode", "on"],
                                         account: account, relay: relay, skillRoots: [root])
         func lastResponse() throws -> [String: Any] {
             let frame = try #require(frames.withValue { $0.last })
@@ -89,6 +94,11 @@ struct ClaudeAdapterTests {
         #expect(parsed.name == "taste" && parsed.location == manifest.path)
         #expect(parsed.text == "Review the baseline.")
         #expect(parsed.words == "Check and \u{60}$taste\u{60} $HOME")
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains("Fast mode needs usage credits"))
+        try adapter.receive(["type": "get_state", "id": "state"])
+        let state = try #require(try lastResponse()["data"] as? [String: Any])
+        #expect((state["model"] as? [String: Any])?["serviceTiers"] as? [String] == ["standard", "fast"])
         let system = try String(contentsOf: root.appendingPathComponent("system.md"), encoding: .utf8)
         #expect(!system.contains("Review typography"))
         let before = try Data(contentsOf: file)

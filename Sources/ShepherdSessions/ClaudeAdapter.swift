@@ -16,6 +16,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var context: String?
     private var sections = [String: String]()
     private var effort: String?
+    /// The Fast switch: nil when Claude Code doesn't offer fast mode for this model.
+    private var fast: Bool?
+    /// Fast mode was asked for but Claude Code said why it didn't run; said once per reason.
+    private var fastNotice: String?
     private var model: String
     private var process: Process?
     private var pending = [Frame]()
@@ -73,6 +77,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         session = file.deletingLastPathComponent().lastPathComponent
         model = alias
         effort = args["--thinking"]
+        fast = args["--fast-mode"].map { $0 == "on" }
         if FileManager.default.fileExists(atPath: path) {
             history = try Data(contentsOf: file).split(separator: 10).map { Data($0) }
         } else { try PiHome.write(Data(), to: file, mode: 0o600) }
@@ -154,7 +159,16 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "get_state":
             reply(["sessionId": session, "sessionFile": file.path, "isStreaming": process != nil,
                    "isCompacting": false, "pendingMessageCount": pending.count,
-                   "model": ["provider": "anthropic", "id": model], "thinkingLevel": effort ?? "off"])
+                   "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame,
+                   "thinkingLevel": effort ?? "off"])
+        case "set_service_tier":
+            guard let tier = command["tier"] as? String, tier == "standard" || tier == "fast" else {
+                return reply(error: "Choose Standard or Fast.")
+            }
+            guard fast != nil || tier == "standard" else { return reply(error: "Claude Code doesn't offer fast mode for this model.") }
+            if fast != nil { fast = tier == "fast" }
+            // Takes effect from the next turn: each turn starts its own Claude Code.
+            reply()
         case "get_available_models": reply(["models": [["provider": "anthropic", "id": model]]])
         case "get_messages": reply(try page(command))
         case "get_session_stats": reply(stats)
@@ -227,7 +241,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         let frame: Frame = ["type": "user", "message": ["role": "user", "content": blocks] as Frame]
         let input = try JSONSerialization.data(withJSONObject: frame) + Data([10])
-        let settings = #"{"disableAllHooks":true,"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]}"#
+        // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
+        let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
+        let settings = #"{"disableAllHooks":true,"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]"# + speed + "}"
         let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
@@ -359,6 +375,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                 try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "content": result, "isError": failed, "timestamp": now])
             }
         case "result":
+            try noteFastMode(event)
             if event["is_error"] as? Bool == true { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
             else { context = nil; try saveBinding() }
             if let usage = event["usage"] as? Frame {
@@ -395,6 +412,31 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private static let contextRequest = "shepherd-context"
+
+    /// When the Fast switch is on but Claude Code ran the turn at standard speed, say why in the
+    /// thread, once per reason, instead of silently running slower.
+    private func noteFastMode(_ event: Frame) throws {
+        guard fast == true, let state = event["fast_mode_state"] as? String, state != "on" else { fastNotice = nil; return }
+        let text = Self.fastModeNote(state: state, reason: event["fast_mode_disabled_reason"] as? String)
+        guard text != fastNotice else { return }
+        fastNotice = text
+        try finish(["role": "custom", "customType": "claude-fast-mode", "display": true, "timestamp": now,
+                    "content": [["type": "text", "text": text]]])
+    }
+
+    static func fastModeNote(state: String, reason: String?) -> String {
+        if state == "cooldown" { return "Fast mode is paused after a rate limit. This turn ran at standard speed." }
+        let why: String
+        switch reason {
+        case "extra_usage_disabled": why = "Fast mode needs usage credits. Turn them on at claude.ai, in Settings › Usage."
+        case "free": why = "Fast mode isn't available on this plan."
+        case "model_not_allowed": why = "Your organization doesn't allow fast mode on this model."
+        case "not_first_party": why = "Fast mode isn't available on this provider."
+        case "network_error": why = "Claude Code couldn't check fast mode availability."
+        default: why = "Claude Code didn't turn on fast mode."
+        }
+        return why + " This turn ran at standard speed."
+    }
 
     /// Scheduling and remote triggers outlive the turn's process and would never fire; worktrees and
     /// notifications are Shepherd's (its terminal, worktree and notify tools).

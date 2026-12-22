@@ -75,7 +75,9 @@ public struct ClaudeAccount: Sendable {
         if managed { try linkKeychains() }
         return ["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "DISABLE_UPDATES": "1",
-                "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+                // No CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: with it set, Claude Code 2.1.354 quietly runs
+                // in default mode and asks before writes outside the project, though bypassPermissions was passed.
+                "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]
     }
 
@@ -153,6 +155,8 @@ public struct ClaudeAccount: Sendable {
         package let id: String
         package let effortLevels: [String]
         package var name: String?
+        /// Claude Code's `supportsFastMode`: the Fast switch is offered for this model.
+        package var fast = false
     }
 
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
@@ -234,7 +238,7 @@ public struct ClaudeAccount: Sendable {
             let levels = row["supportsEffort"] as? Bool == false ? [] : row["supportedEffortLevels"] as? [String] ?? []
             let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains),
-                              name: name?.isEmpty == false ? name : nil)
+                              name: name?.isEmpty == false ? name : nil, fast: row["supportsFastMode"] as? Bool == true)
             if value == "default" {
                 if resolved != nil { first = model }
                 continue

@@ -38,7 +38,19 @@ public struct ClaudeHarness: AgentHarness {
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            withoutImages: [], names: names.isEmpty ? nil : names)
+                            serviceTiers: Self.tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+    }
+
+    /// The Fast switch, on the models Claude Code says support fast mode.
+    static func tiers(_ models: [ClaudeAccount.Model]) -> [String: [String]]? {
+        let fast = models.filter(\.fast).map { ("anthropic/" + $0.id, [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]) }
+        return fast.isEmpty ? nil : Dictionary(fast, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Whether Claude Code offers fast mode for `model` ("anthropic/<id>"), from the cached listing.
+    func supportsFast(_ model: String) -> Bool {
+        guard let executable else { return false }
+        return available(executable).contains { "anthropic/" + $0.id == model && $0.fast }
     }
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
@@ -127,6 +139,10 @@ public struct ClaudeHarness: AgentHarness {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
         if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }
+        if supportsFast(model) {
+            // The adapter offers the switch for this model and starts the turn in fast mode when it's on.
+            args += ["--fast-mode", agent.serviceTier == .fast ? "on" : "off"]
+        }
         if !readOnly {
             env.merge(launch.toolEnvironment.filter { $0.key.hasPrefix("SHEPHERD_") }) { $1 }
             env[KestrelLaunch.hostToolsKey] = "1"
