@@ -4,7 +4,6 @@ It deletes from other people's checkouts, so every reason to leave one alone has
 """
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import contextlib
-import fcntl
 import io
 import os
 from pathlib import Path
@@ -83,15 +82,17 @@ class BuildStorageTests(unittest.TestCase):
         self.assertTrue((self.older / ".build/out/Products/App").exists())
 
     def test_leaves_a_worktree_alone_while_anything_says_it_is_in_use(self):
-        lock = self.old / ".build/.lock"
-        lock.write_text("")
-        self.age(self.old, 5)
-        with lock.open("w") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
+        finished = subprocess.Popen(["/usr/bin/true"])
+        finished.wait()
+        for process, expected in ((os.getpid(), {"older"}), (finished.pid, {"old", "older"})):
+            (self.old / ".build/.lock").write_text(str(process))
             self.age(self.old, 5)
-            self.assertEqual({name.split("/")[0] for name in self.removed(dry_run=True)}, {"older"}, "building")
-        running = os.fsencode(self.old / ".build/ios-dd/Build/App.o")
-        self.assertEqual({name.split("/")[0] for name in self.removed(dry_run=True, opened=lambda: {running})}, {"older"}, "open file")
+            self.assertEqual({name.split("/")[0] for name in self.removed(dry_run=True)}, expected, "building")
+        for name in (".build/ios-dd/Build/App.o", ".build/ios-dd", ".BUILD/OUT/Products", ".build"):
+            running = os.fsencode(self.old / name)
+            self.assertEqual({entry.split("/")[0] for entry in self.removed(dry_run=True, opened=lambda: {running})}, {"older"}, name)
+        beside = os.fsencode(self.old / ".build/logs/run.log")
+        self.assertEqual(len(self.removed(dry_run=True, opened=lambda: {beside})), 4, "open, but not build output")
         for name in ("Atlas.swift", "New.swift", ".build/out/Products/App2"):
             with self.subTest(recent=name):
                 (self.old / name).write_text("let one = 2")
@@ -99,6 +100,25 @@ class BuildStorageTests(unittest.TestCase):
                 self.age(self.old, 5)
         self.git("worktree", "lock", str(self.old))
         self.assertEqual({name.split("/")[0] for name in self.removed()}, {"older"}, "locked")
+
+    def test_looks_again_right_before_each_worktree(self):
+        def someone_starts_work():
+            (self.old / "Atlas.swift").write_text("let one = 2")
+            return {b"/usr/lib"}
+        self.assertEqual({name.split("/")[0] for name in self.removed(opened=someone_starts_work)}, {"older"})
+        self.assertTrue((self.old / ".build/out/Products/App").exists())
+
+    def test_finishes_what_a_stopped_run_left(self):
+        (self.older / ".build/out").rename(self.older / ".build/removing-out-123")
+        self.age(self.older, 9)
+        self.assertIn("older/.build/removing-out-123", self.removed())
+        self.assertFalse((self.older / ".build/removing-out-123").exists())
+
+    def test_one_broken_worktree_does_not_stop_the_others(self):
+        (self.primary / ".git/worktrees/older/index").write_bytes(b"broken")
+        self.age(self.older, 9)
+        self.assertEqual({name.split("/")[0] for name in self.removed()}, {"old"})
+        self.assertTrue((self.older / ".build/out/Products/App").exists())
 
     def test_leaves_folders_that_are_not_a_build_tools_own(self):
         out = self.old / ".build/out"
@@ -115,7 +135,7 @@ class BuildStorageTests(unittest.TestCase):
 
     def test_removes_nothing_when_open_files_cannot_be_listed(self):
         def fail():
-            raise OSError("no answer")
+            raise RuntimeError("no answer")
         self.assertEqual(self.removed(opened=fail), [])
         self.assertTrue((self.older / ".build/out/Products/App").exists())
 

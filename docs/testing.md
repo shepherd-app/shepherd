@@ -65,7 +65,7 @@ queues while it runs. When no file has changed since the target last built, it s
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
 test per core; Swift Testing's default is no limit. With under 40 GB free, a build first removes build
 output from worktrees unused for 2 hours (`scripts/build_storage.py`, `--dry-run` to look): `.build/out`
-and Xcode folders inside `.build`, never source, logs or anything open. It prints errors, failures and the summary
+and Xcode's derived data folders inside `.build`, never source or anything open. It prints errors, failures and the summary
 (`--verbose` for everything). Validate once edits settle, and check that the summary counts the tests
 you meant to run. Use [Xcode](build-and-run.md) only when the change needs app-level validation.
 Docs-only changes need the docs guards, not Swift builds.

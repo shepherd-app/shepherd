@@ -6,15 +6,16 @@
 Does nothing while at least 40 GB is free. Below that, it takes linked worktrees, the longest idle first, and
 removes their build output until 40 GB is free again. `scripts/check.py` runs it before each build.
 
-It removes only what a build makes again: `.build/out` (SwiftPM) and Xcode derived data folders inside `.build`.
-Package downloads, the staged engine, logs, screenshots and source stay. It never touches the primary checkout,
-the worktree it runs from, a locked worktree, one used in the last 2 hours, or output that a process has open.
-When it can't tell, it removes nothing.
+It removes only what a build makes again: `.build/out` (SwiftPM) and Xcode derived data folders inside `.build`,
+with the package checkouts and Xcode logs in them. SwiftPM's own downloads, the staged engine, screenshots and source
+stay. It never touches the primary checkout, the worktree it runs from, a locked worktree, one used in the last
+2 hours, one that is building, or output that a process has open. When it can't tell, it removes nothing.
 """
 import argparse
-import fcntl
+import contextlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 FLOOR = 40
 IDLE = 2 * 3600
+REMOVING = re.compile(r"removing-.+-\d+")  # output renamed by a run that was stopped before it finished deleting
 
 
 def git(*arguments, cwd):
@@ -39,7 +41,7 @@ def linked_worktrees():
         fields = entry.split(b"\0")
         path = Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
         kept = any(field.split(b" ")[0] in (b"locked", b"prunable") for field in fields)
-        if fields[0].startswith(b"worktree ") and not kept and path.is_dir() and path.resolve() != ROOT:
+        if fields[0].startswith(b"worktree ") and not kept and path.is_dir() and not path.samefile(ROOT):
             found.append(path.resolve())
     return found
 
@@ -49,12 +51,13 @@ def is_folder(path):
 
 
 def build_output(worktree):
-    """SwiftPM's output folder and Xcode derived data, each recognised by its own layout, never through a link."""
+    """SwiftPM's output folder, Xcode derived data and leftovers, each recognised by its layout, never through a link."""
     build = worktree / ".build"
     if not is_folder(build):
         return []
     folders = [folder for folder in build.iterdir() if is_folder(folder) and (
-        (folder.name == "out" and (is_folder(folder / "Products") or is_folder(folder / "Intermediates.noindex")))
+        REMOVING.fullmatch(folder.name)
+        or (folder.name == "out" and (is_folder(folder / "Products") or is_folder(folder / "Intermediates.noindex")))
         or ((folder / "info.plist").is_file() and is_folder(folder / "Build")))]
     names = [f".build/{folder.name}" for folder in folders]
     if not names or git("ls-files", "-z", "--", *names, cwd=worktree):
@@ -73,24 +76,43 @@ def last_used(worktree, folders):
 
 
 def open_paths():
-    """Every path this user's processes have open or run from. Raises when lsof can't answer."""
-    listed = subprocess.run(["/usr/sbin/lsof", "-nP", "-w", "-F0n", "-u", str(os.getuid())], capture_output=True, timeout=120).stdout
+    """Every path this user's processes have open or run from. A RuntimeError, when lsof can't answer, stops the cleanup."""
+    command = ["/usr/sbin/lsof", "-nP", "-w", "-F0n", "-u", str(os.getuid())]
+    try:
+        listed = subprocess.run(command, capture_output=True, timeout=120, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"can't list open files: {error}") from error
     paths = {field[1:] for line in listed.split(b"\n") for field in line.split(b"\0") if field.startswith(b"n/")}
     if not paths:
-        raise OSError("lsof listed nothing")
+        raise RuntimeError("can't list open files: lsof listed nothing")
     return paths
 
 
+def is_open(worktree, folders, paths):
+    """Whether a process has the output open, or `.build` itself, which `check.py` holds while it runs or waits.
+    Letter case is ignored: git and lsof can spell one folder differently."""
+    build, inside = os.fsencode(worktree / ".build").lower(), tuple(os.fsencode(folder).lower() + b"/" for folder in folders)
+    return any(path == build or (path + b"/").startswith(inside) for path in map(bytes.lower, paths))
+
+
 def is_building(worktree):
-    """SwiftPM holds `.build/.lock` while it builds."""
+    """SwiftPM leaves the process ID of its latest run in `.build/.lock`."""
     try:
-        with (worktree / ".build/.lock").open("rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except FileNotFoundError:
+        os.kill(int((worktree / ".build/.lock").read_text()), 0)
+    except (FileNotFoundError, ProcessLookupError, ValueError):
         return False
     except OSError:
         return True
-    return False
+    return True
+
+
+@contextlib.contextmanager
+def skipping_trouble(worktree):
+    """A broken index, or an agent removing its worktree right now, must not stop the cleanup of the others."""
+    try:
+        yield
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Left the rest of {worktree} alone: {error}", flush=True)
 
 
 def make_room(floor=FLOOR, dry_run=False, free=free_gb, opened=open_paths):
@@ -99,28 +121,34 @@ def make_room(floor=FLOOR, dry_run=False, free=free_gb, opened=open_paths):
     try:
         if free() >= floor:
             return removed
-        idle = []
+        candidates = []
         for worktree in linked_worktrees():
-            folders = build_output(worktree)
-            if folders and time.time() - (used := last_used(worktree, folders)) >= IDLE:
-                idle.append((used, worktree, folders))
-        paths = opened() if idle else set()
-        for _, worktree, folders in sorted(idle):
-            if free() >= floor:
+            with skipping_trouble(worktree):
+                if folders := build_output(worktree):
+                    candidates.append((last_used(worktree, folders), worktree))
+        for used, worktree in sorted(candidates):
+            if time.time() - used < IDLE or free() >= floor:
                 break
-            inside = [os.fsencode(folder) + b"/" for folder in folders]
-            if is_building(worktree) or any(path.startswith(tuple(inside)) for path in paths):
-                continue
-            for folder in folders:
-                if not dry_run:
-                    # Renamed first, so a build that starts now sees no output rather than half of it.
-                    doomed = folder.with_name(f"removing-{folder.name}-{os.getpid()}")
-                    folder.rename(doomed)
-                    shutil.rmtree(doomed)
-                removed.append(folder)
-    except (OSError, subprocess.SubprocessError) as error:
+            with skipping_trouble(worktree):
+                # Deleting the worktrees before this one took time, so look again.
+                folders = build_output(worktree)
+                if not folders or time.time() - last_used(worktree, folders) < IDLE or is_building(worktree) \
+                        or is_open(worktree, folders, opened()):
+                    continue
+                for folder in folders:
+                    if not dry_run:
+                        remove(folder)
+                    removed.append(folder)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
         print(f"Didn't finish freeing disk space: {error}", flush=True)
     return removed
+
+
+def remove(folder):
+    # Renamed first, so a build that starts now sees no output rather than half of it.
+    if not REMOVING.fullmatch(folder.name):
+        folder = folder.rename(folder.with_name(f"removing-{folder.name}-{os.getpid()}"))
+    shutil.rmtree(folder)
 
 
 def report(removed, before, dry_run=False):

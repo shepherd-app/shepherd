@@ -30,6 +30,7 @@ larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a man
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import itertools
@@ -208,7 +209,23 @@ def build_if_changed(target, verbose, rebuild):
     return status
 
 
+@contextlib.contextmanager
+def build_folder_in_use():
+    """Another worktree's build_storage.py leaves this one alone while `.build` is open, however long a run queues."""
+    BUILD.mkdir(exist_ok=True)
+    folder = os.open(BUILD, os.O_RDONLY)
+    try:
+        yield
+    finally:
+        os.close(folder)
+
+
 def check(target, test_filter, extra, build_only, verbose, rebuild=False):
+    with build_folder_in_use():
+        return build_and_run(target, test_filter, extra, build_only, verbose, rebuild)
+
+
+def build_and_run(target, test_filter, extra, build_only, verbose, rebuild):
     status = build_if_changed(target, verbose, rebuild)
     if status or build_only:
         return status

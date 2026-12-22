@@ -96,6 +96,16 @@ class SkipTests(unittest.TestCase):
         self.during = lambda: None
         self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
 
+    def test_the_build_folder_stays_open_until_the_run_ends(self):
+        seen = []
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "run", lambda *_: seen.append(self.is_open())):
+            check.check(TARGET, None, [], False, False)
+            check.check(TARGET, None, [], False, False)
+        self.assertEqual((self.builds, seen, self.is_open()), (1, [True, True], False))
+
+    def is_open(self):
+        return os.fsencode(self.root / ".build") in check.build_storage.open_paths()
+
     def test_nothing_is_skipped_outside_git(self):
         with patch.object(check, "fingerprint", lambda: None):
             self.assertEqual([self.run_builds(), self.run_builds()], [1, 1])
