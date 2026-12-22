@@ -233,7 +233,7 @@ struct SidebarItem: View, Equatable {
             if let host { ForgeHooks.open(ForgeItemKey(host: host, ref: pin.ref), store: store, navigator: navigator) }
         } label: {
             SHSidebarRow(pin.title, leading: .glyph(ForgeSymbol.kind(pin.ref.kind), attention: pin.tagTone == .attention),
-                         accessory: .text(pin.tag, tone: pin.tagTone?.state))
+                         accessory: .text(pin.tag, tone: pin.tagTone?.agentState))
                 .equatable()
         }
         .buttonStyle(.plain)
