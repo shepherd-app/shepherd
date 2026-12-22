@@ -750,6 +750,16 @@ public struct SHSidebarRow: View, Equatable {
             Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
                 .shAnimation(.content, value: badge)
         }
+        if elbow, let childHost {
+            // Keep the status readable when there isn't room for the Mac's name.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: childHost).lineLimit(1)
+                Image(systemName: "desktopcomputer").accessibilityHidden(true)
+            }
+            .font(.sh(.caption))
+            .foregroundStyle(.sh.textTertiary)
+            .layoutPriority(-1)
+        }
         if let trailingSubtitle, childHost == nil || accessory == .none {
             SHSidebarSubtitleView(subtitle: trailingSubtitle)
         }
@@ -759,15 +769,18 @@ public struct SHSidebarRow: View, Equatable {
 
     // Groups spanning multiple spaces already supplied the space as a subtitle.
     private var trailingSubtitle: Subtitle? {
-        guard hasDetails, let subtitle, subtitle.text != context?.space else { return nil }
+        guard hasDetails || elbow, let subtitle, subtitle.text != context?.space else { return nil }
         return subtitle
     }
 
     private var limitsTrailingWidth: Bool {
+        // A fixed accessory (such as "asks you") and the host glyph need their full width.
+        if elbow, childHost != nil { return accessory == .none }
         if case .tag = accessory { return true }
         return trailingSubtitle != nil
     }
 
+    private var compactChild: Bool { elbow && context?.space == nil }
     private var hasDetails: Bool { context != nil || childHost != nil }
     private var phoneThread: Bool { Self.touch && !card && hasDetails }
 
@@ -777,6 +790,7 @@ public struct SHSidebarRow: View, Equatable {
     }
 
     private var minimumHeight: CGFloat {
+        if compactChild { return SHSidebarMetrics.rowHeight(density) }
         if hasDetails {
             return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
         }
@@ -789,7 +803,7 @@ public struct SHSidebarRow: View, Equatable {
                              : AnyLayout(HStackLayout(spacing: SH.Space.xs))
         let size: CGFloat = Self.touch ? 17 : 16
         return layout {
-            if let childHost {
+            if !elbow, let childHost {
                 Image(systemName: "desktopcomputer").frame(width: size).accessibilityHidden(true)
                 Text(verbatim: childHost)
             } else if let space = context?.space {
@@ -833,7 +847,7 @@ public struct SHSidebarRow: View, Equatable {
         let _ = SHRenderProbe.tick("sidebar.row")
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
-        let stacked = typeSize.isAccessibilitySize
+        let stacked = typeSize.isAccessibilitySize && !compactChild
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
@@ -850,11 +864,11 @@ public struct SHSidebarRow: View, Equatable {
                         .truncationMode(.tail)
                         .shContentTransition(.crossFade)
                         .shAnimation(.content, value: title)
-                    if !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
+                    if !elbow, !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
                     if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
                 }
                 // Let a Mac name use a third of the row, or sent progress up to half.
-                if !stacked, (hasDetails || Self.touch) && limitsTrailingWidth {
+                if !stacked, (elbow || hasDetails || Self.touch) && limitsTrailingWidth {
                     SHRowEnds(gap: SH.Space.xs, share: trailingSubtitle == nil ? 1.0 / 3 : 0.5) {
                         titleColumn
                         HStack(spacing: density.sidebarRowGap) { accessories }
@@ -863,6 +877,11 @@ public struct SHSidebarRow: View, Equatable {
                     titleColumn
                     Spacer(minLength: SH.Space.xs)
                     if !stacked { accessories }
+                }
+                if compactChild, let context {
+                    SHHarnessLogo(id: context.engine)
+                        .frame(width: SH.Space.m + SH.Space.xs, height: SH.Space.m + SH.Space.xs)
+                        .accessibilityHidden(true)
                 }
                 // An open sender's chevron shows while the pointer is over it, so its title keeps its room.
                 if let fold, !fold.open || hovering || SHPlatform.showsHoverDetails {
@@ -877,14 +896,14 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
             }
-            if hasDetails {
+            if hasDetails, !compactChild {
                 contextLine(context, stacked: stacked)
                     .anchorPreference(key: SHBranchAnchor.self, value: .bounds) { showsBranch ? $0 : nil }
             }
         }
         .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, compactChild ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .padding(.leading, selectionInset)

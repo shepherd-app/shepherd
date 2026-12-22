@@ -69,6 +69,11 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
     public var context: SHSidebarRow.ThreadContext?
+    struct ThreadSpace: Equatable {
+        let host: UUID
+        let id: SpaceID
+    }
+    var threadSpace: ThreadSpace?
     public var hasGoal = false
     public var selected = false
     /// One extra project level in the project sidebar, never in Activity.
@@ -618,6 +623,7 @@ public enum SidebarDerivation {
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
+            row.threadSpace = .init(host: PageHost.localID, id: agent.spaceID)
             row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                 icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
@@ -678,6 +684,7 @@ public enum SidebarDerivation {
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
                 row.group = agent.group
+                row.threadSpace = .init(host: host.id, id: agent.spaceID)
                 row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                     icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
