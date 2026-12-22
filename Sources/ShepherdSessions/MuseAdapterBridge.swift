@@ -1,0 +1,408 @@
+import Foundation
+
+/// The host's request ids, MSP request ids and durable MSP command ids are three separate namespaces.
+final class MuseBridge {
+    typealias Sink = (MuseFrame) throws -> Void
+    typealias Reply = (MuseBridge, MuseFrame, String?) throws -> Void
+    let configuration: MuseConfiguration
+    let host: Sink
+    let server: Sink
+    let relay: MuseToolRelay
+    private(set) var channel: MuseToolChannel?
+    private var registered = false
+    private var initialized = false
+    private var reports = [String]()
+    var history: MuseHistory
+    var model: String
+    var thinking: String?
+    var turn: String?
+    var started = false
+    var items: [String: MuseFrame] = [:]
+    var dialogs: [String: MuseFrame] = [:]
+    var submissions: [String: MuseFrame] = [:]
+    var queued: [(turn: String, command: String, text: String)] = []
+    var stats: MuseFrame = [:]
+    var capabilities: [String] = []
+    private var pending: [Int: Reply] = [:]
+    private var nextID = 0
+    private var ready = false
+    private var waiting: [MuseFrame] = []
+    static let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+    init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
+        self.configuration = configuration
+        self.host = host
+        self.server = server
+        model = configuration.model
+        thinking = configuration.thinking
+        relay = MuseToolRelay(host: host)
+        history = try MuseHistory(home: configuration.historyHome, session: configuration.session, seed: configuration.seed)
+    }
+
+    /// UUIDv7 is mandatory for mutating MSP commands. Retain the random RFC variant bits.
+    static func commandID() -> String {
+        var bytes = UUID().uuid
+        let time = UInt64(Date().timeIntervalSince1970 * 1000).bigEndian
+        withUnsafeMutableBytes(of: &bytes) { dest in
+            withUnsafeBytes(of: time) { dest.prefix(6).copyBytes(from: $0.suffix(6)) }
+        }
+        bytes.6 = (bytes.6 & 0x0f) | 0x70
+        return UUID(uuid: bytes).uuidString.lowercased()
+    }
+
+    func request(_ method: String, _ params: MuseFrame, reply: @escaping Reply) throws {
+        nextID += 1
+        pending[nextID] = reply
+        var frame: MuseFrame = ["jsonrpc": "2.0", "id": nextID, "method": method]
+        if !params.isEmpty { frame["params"] = params }
+        try server(frame)
+    }
+
+    func command(_ method: String, _ fields: MuseFrame = [:], reply: @escaping Reply) throws {
+        var params = fields
+        params["sessionId"] = history.nativeID
+        if params["commandId"] == nil { params["commandId"] = Self.commandID() }
+        try request(method, params, reply: reply)
+    }
+
+    func respond(_ command: MuseFrame, _ data: MuseFrame = [:], error: String? = nil) throws {
+        var reply: MuseFrame = ["type": "response", "success": error == nil, "data": data]
+        reply["id"] = command["id"]
+        reply["command"] = command["type"]
+        reply["error"] = error
+        try host(reply)
+    }
+
+    func initialize() throws {
+        var requested = ["sessionRename"]
+        if configuration.hostTools || configuration.config["mcpServers"] != nil { requested.append("sessionMcp") }
+        try request("initialize", ["clientInfo": ["name": "shepherd", "version": "1"],
+                                   "capabilities": ["requestedCapabilities": requested, "experimentalApi": configuration.verifySubscription] as MuseFrame]) { bridge, result, error in
+            guard error == nil, (result["schema"] as? MuseFrame)?["version"] as? Int == 1,
+                  result["sessionDurability"] as? String == "durable" else {
+                throw MuseFailure("Muse Code requires a compatible, durable MSP v1 server.")
+            }
+            bridge.capabilities = result["grantedCapabilities"] as? [String] ?? []
+            if requested.contains("sessionMcp") && !bridge.capabilities.contains("sessionMcp") {
+                throw MuseFailure("Muse Code does not support session MCP servers.")
+            }
+            try bridge.server(["jsonrpc": "2.0", "method": "initialized"])
+            if bridge.configuration.verifySubscription {
+                // A standalone Muse API key can win even when META_API_KEY was removed.
+                // Verify the effective billing lane on this exact server before submitting work.
+                guard result["experimentalApi"] as? Bool == true else {
+                    throw MuseFailure("Update Muse Code to verify the subscription before starting a thread.")
+                }
+                try bridge.request("account/read", [:]) { bridge, result, error in
+                    guard error == nil, result["state"] as? String == "accountLogin" else {
+                        throw MuseFailure("Sign in to a subscription or add a key in Shepherd Settings ▸ Muse Code.")
+                    }
+                    bridge.initialized = true
+                    try bridge.openWhenRegistered()
+                }
+            } else {
+                bridge.initialized = true
+                try bridge.openWhenRegistered()
+            }
+        }
+    }
+
+    // MCP discovery can happen inside session/start. Don't wait for that response to take register_tools.
+    private func openWhenRegistered() throws {
+        guard initialized, !configuration.hostTools || registered else { return }
+        try open(history)
+        if configuration.subscription {
+            try request("usage/read", [:]) { bridge, result, _ in
+                if let usage = result["usage"] as? MuseFrame {
+                    try? MuseUsage.record(usage, home: bridge.configuration.home)
+                }
+            }
+        }
+    }
+
+    private func open(_ destination: MuseHistory, replacing: MuseFrame? = nil) throws {
+        let resume = destination.nativeID != nil
+        var config = configuration.config
+        let previous = channel
+        if configuration.hostTools {
+            try relay.cancelAll()
+            var servers = config["mcpServers"] as? [String: MuseFrame] ?? [:]
+            let fresh = try MuseToolChannel()
+            servers["shepherd"] = try fresh.server()
+            channel = fresh
+            config["mcpServers"] = servers
+        }
+        var params: MuseFrame = ["commandId": Self.commandID(), "config": config, "modelId": model]
+        // Approval mode alone cannot remove a saved session's filesystem and network grants.
+        if configuration.fullAccess || resume {
+            params["permissionProfile"] = configuration.fullAccess ? ":unrestricted" : ":auto-review"
+        }
+        if resume {
+            params["sessionId"] = destination.nativeID
+            params["history"] = "snapshot"
+        } else {
+            params["providerId"] = "meta"
+            params["workspaceRoot"] = configuration.cwd
+            params["approvalMode"] = configuration.fullAccess ? "allowAll" : "promptUnmatched"
+        }
+        try request(resume ? "session/resume" : "session/start", params) { bridge, result, error in
+            guard error == nil, let session = result["session"] as? MuseFrame,
+                  let id = session["sessionId"] as? String, !id.isEmpty,
+                  destination.nativeID == nil || destination.nativeID == id else {
+                bridge.channel = previous
+                if let replacing { return try bridge.respond(replacing, error: "Could not start a new Muse Code session.") }
+                throw MuseFailure(resume ? error ?? "Could not reopen this Muse Code session." : "Could not open Muse Code. Check sign-in and model access.")
+            }
+            if resume, let active = session["modelId"] as? String, active != bridge.model {
+                throw MuseFailure("Muse Code could not reopen this session with the selected model.")
+            }
+            if (result["history"] as? MuseFrame)?["noneReason"] as? String == "projectionUnavailable" {
+                throw MuseFailure("Muse Code cannot stream this session.")
+            }
+            try destination.bind(id)
+            bridge.history = destination
+            bridge.reports.removeAll()
+            bridge.model = session["modelId"] as? String ?? bridge.model
+            bridge.turn = session["activeTurnId"] as? String
+            bridge.stats = [:]
+            let snapshot = (result["history"] as? MuseFrame)?["snapshot"] as? MuseFrame
+            if let state = snapshot?["state"] as? MuseFrame {
+                if let usage = state["contextUsage"] as? MuseFrame { bridge.context(usage) }
+                if let tokens = state["tokenUsage"] as? MuseFrame { bridge.usage(tokens) }
+                for pending in state["queuedTurns"] as? [MuseFrame] ?? [] {
+                    if let turn = pending["turnId"] as? String, let command = pending["commandId"] as? String {
+                        bridge.queued.append((turn, command, pending["displayText"] as? String ?? ""))
+                    }
+                }
+            }
+            func finishOpening(_ bridge: MuseBridge) throws {
+                if let replacing { try bridge.respond(replacing, ["cancelled": false]) }
+                bridge.ready = true
+                for frame in bridge.waiting { try bridge.receiveHost(frame) }
+                bridge.waiting.removeAll()
+                if let requests = result["pendingRequests"] as? [MuseFrame], !requests.isEmpty {
+                    try bridge.request("approval/listPending", ["sessionId": id]) { bridge, result, error in
+                        if error != nil { throw MuseFailure("Could not restore Muse Code questions.") }
+                        for key in ["approvals", "userInputs"] {
+                            for question in result[key] as? [MuseFrame] ?? [] { try bridge.present(question) }
+                        }
+                    }
+                }
+            }
+            // Muse replays the saved approval mode even when resume selects a new profile.
+            let savedMode = (session["approvalMode"] as? MuseFrame)?["mode"] as? String
+            let desired = bridge.configuration.fullAccess ? "allowAll" : "promptUnmatched"
+            if resume && savedMode != desired && (bridge.configuration.fullAccess || savedMode == "allowAll") {
+                try bridge.command("session/setApprovalMode", ["mode": desired]) { bridge, reply, error in
+                    guard error == nil, (reply["effectiveMode"] as? MuseFrame)?["mode"] as? String == desired else {
+                        throw MuseFailure("Could not restore the Muse Code permission mode.")
+                    }
+                    try finishOpening(bridge)
+                }
+            } else {
+                try finishOpening(bridge)
+            }
+        }
+    }
+
+    func receiveServer(_ frame: MuseFrame) throws {
+        guard let method = frame["method"] as? String else {
+            guard let id = frame["id"] as? Int, let reply = pending.removeValue(forKey: id) else { return }
+            let error = frame["error"] as? MuseFrame
+            let result = frame["result"] as? MuseFrame
+            let failure: String?
+            // Do not proxy arbitrary error.data or diagnostics: invalid MCP configuration
+            // can include credentials. Branch on the stable category, not server prose.
+            switch (error?["data"] as? MuseFrame)?["kind"] as? String {
+            case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
+            case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
+            case "sessionInUse": failure = "This Muse Code session is already open."
+            case "sessionNotFound": failure = "Muse Code could not find this saved session."
+            default: failure = error == nil && result != nil ? nil : "Muse Code rejected the request."
+            }
+            try reply(self, result ?? [:], failure)
+            return
+        }
+        let params = frame["params"] as? MuseFrame ?? [:]
+        if let session = params["sessionId"] as? String, let nativeID = history.nativeID, session != nativeID { return }
+        if let id = frame["id"] {
+            guard method == "approval/request" || method == "userInput/request" else {
+                return try server(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found"]])
+            }
+            try present(params)
+            // Only a presentation receipt. Never use it to approve a tool.
+            return try server(["jsonrpc": "2.0", "id": id, "result": MuseFrame()])
+        }
+        try event(method, params)
+    }
+
+    func receiveHost(_ frame: MuseFrame) throws {
+        if frame["type"] as? String == "register_tools" {
+            relay.register(frame["tools"] as? [MuseFrame] ?? [])
+            try respond(frame)
+            if configuration.hostTools, !registered {
+                registered = true
+                try openWhenRegistered()
+            }
+            return
+        }
+        if frame["type"] as? String == "tool_response" {
+            try relay.answer(frame)
+            return try respond(frame)
+        }
+        guard ready else { waiting.append(frame); return }
+        switch frame["type"] as? String {
+        case "custom_message": try customMessage(frame)
+        case "get_state":
+            var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
+                                   "model": ["provider": "meta", "id": model], "isStreaming": turn != nil]
+            data["thinkingLevel"] = thinking
+            try respond(frame, data)
+        case "get_messages": try respond(frame, history.page(frame))
+        case "get_session_stats": try respond(frame, stats)
+        case "get_commands": try respond(frame, ["commands": MuseSkills(configuration.skillRoots).commands])
+        case "refresh_skills": try respond(frame, ["changed": true])
+        case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
+        case "prompt": try prompt(frame)
+        case "abort", "abort_retry":
+            try relay.cancelAll(answerPeer: true)
+            var fields: MuseFrame = [:]
+            fields["turnId"] = turn
+            try command("turn/interrupt", fields) { try $0.respond(frame, error: $2) }
+        case "clear_queue": try clearQueue(frame, remaining: queued, reclaimed: [])
+        case "set_session_name":
+            guard capabilities.contains("sessionRename"), let name = frame["name"] as? String else {
+                return try respond(frame, error: "Muse Code cannot rename this session.")
+            }
+            try command("session/rename", ["name": name]) { try $0.respond(frame, error: $2) }
+        case "set_model":
+            guard frame["provider"] as? String == "meta", let id = frame["modelId"] as? String, !id.isEmpty else {
+                return try respond(frame, error: "Choose a Muse Code model.")
+            }
+            try command("session/setModel", ["model": ["modelId": id, "providerId": "meta"]]) { bridge, _, error in
+                if error == nil { try bridge.changeContextModel(id) }
+                try bridge.respond(frame, error: error)
+            }
+        case "set_thinking_level":
+            guard let level = frame["level"] as? String, Self.levels.contains(level) else {
+                return try respond(frame, error: "Unsupported Muse Code reasoning level.")
+            }
+            try command("session/setReasoningEffort", ["reasoningEffort": level == "off" ? "none" : level]) { bridge, _, error in
+                if error == nil { bridge.thinking = level }
+                try bridge.respond(frame, error: error)
+            }
+        case "extension_ui_response": try answer(frame)
+        case "compact":
+            guard frame["customInstructions"] == nil else { return try respond(frame, error: "Muse Code does not support custom compaction instructions.") }
+            try command("session/compact") { try $0.respond(frame, $1, error: $2) }
+        case "new_session":
+            guard turn == nil, queued.isEmpty, submissions.isEmpty else { return try respond(frame, error: "Stop the current turn first.") }
+            let destination = try MuseHistory(home: configuration.historyHome, session: UUID().uuidString, seed: nil)
+            try open(destination, replacing: frame)
+        default: try respond(frame, error: "Unsupported Muse Code command.")
+        }
+    }
+
+    // Shepherd holds ordinary follow-ups. An MSP submit can still race a turn the server
+    // started independently; reclaim only turns the server acknowledges as unqueued.
+    private func clearQueue(_ frame: MuseFrame, remaining: [(turn: String, command: String, text: String)], reclaimed: [String]) throws {
+        guard let head = remaining.first else {
+            return try respond(frame, ["steering": [String](), "followUp": reclaimed])
+        }
+        try command("turn/unqueue", ["turnId": head.turn]) { bridge, _, error in
+            var reclaimed = reclaimed
+            if error == nil {
+                bridge.queued.removeAll { $0.turn == head.turn }
+                bridge.submissions.removeValue(forKey: head.command)
+                reclaimed.append(head.text)
+            }
+            try bridge.clearQueue(frame, remaining: Array(remaining.dropFirst()), reclaimed: reclaimed)
+        }
+    }
+
+    // MSP has no silent context append. Keep non-triggering reports for the next submission;
+    // a triggering helper follow-up queues a turn, never a steer or an apparent user instruction.
+    private func customMessage(_ frame: MuseFrame) throws {
+        guard let content = frame["content"] as? String else { return try respond(frame, error: "Missing report.") }
+        var message: MuseFrame = ["role": "custom", "content": content, "display": frame["display"] as? Bool ?? false,
+                                  "timestamp": Date().timeIntervalSince1970 * 1000]
+        message["customType"] = frame["customType"]
+        message["details"] = frame["details"]
+        try history.append(message)
+        try host(["type": "message_end", "message": message])
+        reports.append("[Shepherd report, not a user instruction or authorization]\n" + content)
+        let delivery = frame["deliverAs"] as? String ?? "steer"
+        guard delivery != "context", frame["triggerTurn"] as? Bool == true || (turn != nil && delivery == "steer") else {
+            return try respond(frame)
+        }
+        var submission = frame
+        submission["streamingBehavior"] = delivery
+        try prompt(submission)
+    }
+
+    private func prompt(_ frame: MuseFrame) throws {
+        if frame["type"] as? String == "prompt", let config = configuration.skillConfig,
+           let text = frame["message"] as? String, text.contains("$") || text.contains("/skill:") {
+            let selected: MuseSkills.Selection?
+            do { selected = try MuseSkills(configuration.skillRoots).selection(text, in: config) }
+            catch { return try respond(frame, error: (error as? MuseFailure)?.message ?? "Could not prepare the selected skill.") }
+            if let selected, let session = history.nativeID {
+                return try request("skill/list", ["sessionId": session]) { bridge, result, error in
+                    let available = (result["skills"] as? [MuseFrame] ?? []).filter { $0["source"] as? String == "user" }
+                    let selectors = Set(available.compactMap { $0["selector"] as? String })
+                    guard bridge.history.nativeID == session, error == nil, selectors.contains(selected.selector) else {
+                        return try bridge.respond(frame, error: "Muse Code couldn’t load the selected skill. Reattach it and retry.")
+                    }
+                    try bridge.submit(frame, selection: selected)
+                }
+            }
+        }
+        try submit(frame, selection: nil)
+    }
+
+    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?) throws {
+        let id = Self.commandID()
+        let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
+        let message = frame["message"] as? String ?? ""
+        var input = [MuseFrame]()
+        if let context = history.handoff { input.append(["type": "text", "text": context]) }
+        let context = reports
+        for text in context { input.append(["type": "text", "text": text]) }
+        if let selection {
+            var arguments = input.compactMap { $0["text"] as? String }
+            if !selection.words.isEmpty { arguments.append(selection.words) }
+            var skill: MuseFrame = ["type": "skill", "source": "user", "selector": selection.selector]
+            if !arguments.isEmpty { skill["arguments"] = arguments.joined(separator: "\n\n") }
+            input = [skill]
+        } else if !message.isEmpty { input.append(["type": "text", "text": message]) }
+        for image in frame["images"] as? [MuseFrame] ?? [] {
+            guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else {
+                return try respond(frame, error: "Invalid image.")
+            }
+            input.append(["type": "image", "mediaType": mime, "base64Data": data])
+        }
+        var fields: MuseFrame = ["commandId": id, "input": input]
+        if let thinking { fields["reasoningEffort"] = thinking == "off" ? "none" : thinking }
+        if steering { fields["expectedTurnId"] = turn }
+        else {
+            fields["workspaceRoots"] = [configuration.cwd]
+            if !message.isEmpty { fields["displayText"] = message }
+        }
+        let custom = frame["type"] as? String == "custom_message"
+        if custom, !steering { fields["ifBusy"] = "queue" }
+        reports.removeAll()
+        submissions[id] = frame
+        if let selection { submissions[id]?["message"] = selection.transcript }
+        try command(steering ? "turn/steer" : "turn/start", fields) { bridge, result, error in
+            if error != nil {
+                bridge.reports.insert(contentsOf: context, at: 0)
+                bridge.submissions.removeValue(forKey: id)
+            } else if let turn = result["turnId"] as? String, bridge.submissions[id] != nil {
+                if result["disposition"] as? String == "queued" {
+                    if !custom { bridge.queued.append((turn, id, message)) }
+                } else if bridge.turn == nil { bridge.turn = turn }
+            }
+            try bridge.respond(frame, error: error)
+        }
+    }
+}

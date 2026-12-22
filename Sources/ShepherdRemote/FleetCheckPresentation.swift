@@ -180,11 +180,6 @@ public struct FleetCheckPage: Equatable, Sendable {
 
     public static let empty = FleetCheckPage(columns: [], groups: [], count: 0, summary: "", checkedAgo: nil, footer: "")
 
-    /// The first Mac a row needs something on (not ignored), in the columns' order.
-    public func firstAttention(of rowID: String) -> UUID? {
-        groups.lazy.flatMap(\.rows).first { $0.id == rowID }?.attention.first
-    }
-
     /// Whether `mac` has reported what it found.
     public func reported(_ mac: UUID) -> Bool { entries[mac]?.reported == true }
 

@@ -11,14 +11,19 @@ public enum SHTurnErrorMetrics {
     public static let foldedHeight: CGFloat = 36
     public static let foldedSize: CGFloat = 13.5
     public static let bodySize: CGFloat = 11
+    @MainActor static var foldedTitleFont: Font { .shSans(foldedSize) }
+    @MainActor static var foldedTitleColor: Color { Color.sh.textPrimary }
+    @MainActor static var foldedMetaFont: Font { .shMono(11) }
     #else
     public static let radius: CGFloat = 10
     public static let horizontalPadding: CGFloat = 16
     public static let titleSize: CGFloat = 14
     public static let messageSize: CGFloat = 13
     public static let foldedHeight: CGFloat = 26
-    public static let foldedSize: CGFloat = 12.5
     public static let bodySize: CGFloat = 11.5
+    @MainActor static var foldedTitleFont: Font { .sh(.ui, weight: .regular) }
+    @MainActor static var foldedTitleColor: Color { Color.sh.textSecondary }
+    @MainActor static var foldedMetaFont: Font { .sh(.ui, weight: .regular) }
     #endif
     public static let verticalPadding: CGFloat = 14
     public static let lineGap: CGFloat = 5
@@ -27,12 +32,7 @@ public enum SHTurnErrorMetrics {
     public static let linkSize: CGFloat = 12.5
     public static let actionsTop: CGFloat = 6
     public static let actionGap: CGFloat = 6
-    public static let detailsSize: CGFloat = 12.5
-    /// Details: the facts beside the raw body on the Mac (a 250pt column, labels 70pt wide), above
-    /// it on touch.
-    public static let detailsLeading: CGFloat = 52
-    public static let detailsGap: CGFloat = 24
-    public static let factsWidth: CGFloat = 250
+    /// Details on touch: the facts (labels 70pt wide) above the raw body.
     public static let factLabelWidth: CGFloat = 70
     public static let factRowGap: CGFloat = 7
     public static let factSize: CGFloat = 12
@@ -146,15 +146,21 @@ public struct SHTurnError: View {
     }
 
     @ViewBuilder public var body: some View {
-        #if os(macOS)
-        if folded, !unfolded { macFoldedLine } else { macCard }
-        #else
-        if folded, !unfolded { foldedLine } else { card }
-        #endif
+        if folded, !unfolded {
+            foldedLine
+        } else {
+            #if os(macOS)
+            macCard
+            #else
+            card
+            #endif
+        }
     }
 
     // MARK: Folded
 
+    /// An earlier error as one line like a tool row: the glyph in `failed`, the title, its meta
+    /// ("401 · 5:52 PM") after it, and a chevron.
     private var foldedLine: some View {
         let sh = Color.sh
         return Button {
@@ -164,10 +170,10 @@ public struct SHTurnError: View {
                 Image(systemName: content.glyph).font(.system(size: SHTurnErrorMetrics.lineGlyph - 1, weight: .medium))
                     .foregroundStyle(sh.failed)
                     .frame(width: SHTurnErrorMetrics.lineGlyph, height: SHTurnErrorMetrics.lineGlyph)
-                Text(content.title).font(.shSans(SHTurnErrorMetrics.foldedSize)).foregroundStyle(sh.textPrimary)
+                Text(content.title).font(SHTurnErrorMetrics.foldedTitleFont).foregroundStyle(SHTurnErrorMetrics.foldedTitleColor)
                     .lineLimit(1).truncationMode(.tail)
                 if !content.foldedMeta.isEmpty {
-                    Text(content.foldedMeta).font(.shMono(11)).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
+                    Text(content.foldedMeta).font(SHTurnErrorMetrics.foldedMetaFont).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
                 }
                 Image(systemName: "chevron.right").font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
                     .foregroundStyle(sh.textTertiary)
@@ -273,9 +279,9 @@ public struct SHTurnError: View {
         let size = SHTurnErrorMetrics.messageSize
         return HStack(spacing: SHTurnErrorMetrics.touchActionGap) {
             if let retry {
-                Button(action: retry) { Text("Retry").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
+                Button(action: retry) { Text("Continue").font(.shSans(size, .medium)).foregroundStyle(sh.textPrimary).touchRow() }
                     .buttonStyle(.plain)
-                    .shHelp("Retry this turn")
+                    .shHelp("Continue this reply")
                     .shTransition(.content)
             }
             if let signIn {
@@ -318,21 +324,12 @@ public struct SHTurnError: View {
     // MARK: Details
 
     private var details: some View {
-        #if os(iOS)
         VStack(alignment: .leading, spacing: SH.Space.l) {
             factGrid
             if !content.body.isEmpty { rawBody }
         }
         .padding(EdgeInsets(top: SH.Space.l, leading: SHTurnErrorMetrics.horizontalPadding,
                             bottom: SHTurnErrorMetrics.verticalPadding, trailing: SHTurnErrorMetrics.horizontalPadding))
-        #else
-        HStack(alignment: .top, spacing: SHTurnErrorMetrics.detailsGap) {
-            factGrid.frame(width: SHTurnErrorMetrics.factsWidth, alignment: .leading)
-            if !content.body.isEmpty { rawBody }
-        }
-        .padding(EdgeInsets(top: SHTurnErrorMetrics.verticalPadding, leading: SHTurnErrorMetrics.detailsLeading,
-                            bottom: SH.Space.xl, trailing: SHTurnErrorMetrics.horizontalPadding))
-        #endif
     }
 
     private var factGrid: some View {

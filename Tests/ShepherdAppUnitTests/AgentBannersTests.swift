@@ -30,7 +30,11 @@ struct AgentBannersTests {
         var banner = try #require(AgentBanners.status(of: agent(.done), from: .working,
             failure: TurnFailure(message: "FAKE failure"), watching: false))
         #expect(AgentNotifications.userInfo(banner)["recovery"] == nil, "old unbound notifications never recover a newer failure")
+        #expect(banner.actions == [.open])
         banner.recovery = recovery
+        #expect(banner.actions == [.retry, .open])
+        #expect(banner.actions.map(\.title) == ["Continue", "Open"])
+        #expect(BannerAction.reconnect.title == "Retry")
         let encoded = try #require(AgentNotifications.userInfo(banner)["recovery"])
         let decoded = try JSONDecoder().decode(NativeThreadRequest.self, from: Data(encoded.utf8))
         #expect(decoded == recovery)
@@ -47,6 +51,13 @@ struct AgentBannersTests {
         changed = snapshot; changed.running = true
         #expect(AgentBanners.recovery(in: changed) == nil)
         #expect(!AgentBanners.matchesRecovery(decoded, in: changed))
+        changed = snapshot; changed.checkpointRecovery?.refusal = "recovery_uncertain_tool"
+        #expect(AgentBanners.recovery(in: changed) == nil)
+        #expect(!AgentBanners.matchesRecovery(decoded, in: changed))
+        changed = snapshot; changed.checkpointRecovery?.version = 2
+        #expect(!AgentBanners.matchesRecovery(decoded, in: changed))
+        changed = snapshot; changed.queue = NativeQueue(items: [.init(id: UUID(), text: "later", sentAt: 0)], paused: true)
+        #expect(!AgentBanners.matchesRecovery(decoded, in: changed))
         changed = snapshot; changed.supportedActions = ["retry"]
         #expect(AgentBanners.recovery(in: changed) == nil)
         #expect(!AgentBanners.matchesRecovery(decoded, in: changed))
@@ -57,9 +68,9 @@ struct AgentBannersTests {
          "Done. 3 files changed, tests pass.", [BannerAction.review], AgentBanner.Level.passive),
         (nil, nil, "Turn finished", "Finished its turn.", [.review], .passive),
         (TurnFailure(message: "Build failed in RemoteClient.swift."), nil, "Turn failed",
-         "Build failed in RemoteClient.swift.", [.retry, .open], .active),
-        (TurnFailure(message: nil), nil, "Turn failed", "The model request failed.", [.retry, .open], .active),
-        (TurnFailure(message: "  \n"), nil, "Turn failed", "The model request failed.", [.retry, .open], .active),
+         "Build failed in RemoteClient.swift.", [.open], .active),
+        (TurnFailure(message: nil), nil, "Turn failed", "The model request failed.", [.open], .active),
+        (TurnFailure(message: "  \n"), nil, "Turn failed", "The model request failed.", [.open], .active),
     ])
     func aTurnEndingSaysWhatHappened(failure: TurnFailure?, result: String?, kind: String, body: String,
                                      actions: [BannerAction], level: AgentBanner.Level) throws {

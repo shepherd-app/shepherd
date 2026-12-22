@@ -461,6 +461,7 @@ private struct TreeBuilder {
                                                  failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
                                                  notSignedIn: notSignedIn,
                                                  since: source.statusSince[agent.id])
+            row.context = .init(space: projects[.local(project)]?.name, engine: (agent.engine ?? .pi).rawValue)
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             if let origin, automation == nil {
@@ -512,7 +513,8 @@ private struct TreeBuilder {
             }
             guard let project else { continue }
             let waiting = !host.offline && agent.status == .blocked
-            let row = SidebarDerivation.remoteRow(agent, host: host, automation: automation != nil, needsYou: waiting)
+            var row = SidebarDerivation.remoteRow(agent, host: host, automation: automation != nil, needsYou: waiting)
+            row.context = .init(space: projects[project]?.name, engine: (agent.engine ?? .pi).rawValue)
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             add(Entry(row: row, waiting: waiting, running: !host.offline && agent.status == .working, key: agent.lastActiveAt ?? -1,
                       host: hostIndex, index: index), to: project)

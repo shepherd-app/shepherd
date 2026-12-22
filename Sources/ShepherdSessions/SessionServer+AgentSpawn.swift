@@ -119,7 +119,7 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
-        if let runtimes = harnessOffer.runtimes {
+        if let runtimes = harnessOffer.runtimeStore(for: agent.engine ?? .pi) {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)
@@ -335,6 +335,9 @@ extension SessionServer {
         var env = ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
         // How a pi thread's children extension starts a helper on Kestrel (`kestrel:` models), when Kestrel is on.
         if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
+        if harnessOffer.isOn(.muse), let muse = harnesses[.muse] as? MuseHarness {
+            env["SHEPHERD_MUSE_CHILD"] = ChildLauncher.museSetup(muse)
+        }
         return env
     }
 
@@ -399,7 +402,8 @@ extension SessionServer {
     /// Server queue. A Kestrel thread switched models: whether its pictures are described, and its window for compaction,
     /// follow the new one, as pi's vision extension and compaction read the model each request.
     func kestrelModelChanged(agentID: AgentID, model: String) {
-        guard let harness = harnesses[.kestrel], let features = rpcThread(forAgent: agentID)?.kestrelFeatures else { return }
+        guard let features = rpcThread(forAgent: agentID)?.kestrelFeatures,
+              let harness = harnesses[AgentEngine(rawValue: features.environment["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel")] else { return }
         let offer = harnessOffer, catalog = modelCatalog, files = pi.files
         let endpoints = (harness as? KestrelHarness)?.engine.endpointProviders ?? []
         let vision = features.environment["SHEPHERD_VISION_MODELS"] ?? ""

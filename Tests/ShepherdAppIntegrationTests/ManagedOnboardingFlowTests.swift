@@ -1,10 +1,48 @@
 import AppKit
+import ShepherdSessions
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
 
 @MainActor @Suite(.serialized)
 struct ManagedOnboardingFlowTests {
+    @Test func bundledEnginesStayBuiltInAndMuseIsOptIn() throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let root = app.dir.appendingPathComponent("harnesses")
+        func manager() -> HarnessManager {
+            HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true,
+                           defaults: app.defaults) { _, _ in }
+        }
+        let fresh = manager()
+        app.settings.harnessManager = fresh
+        #expect(!fresh.checksMuseUpdates)
+        #expect(fresh.canInstall("muse"))
+        #expect(!fresh.managesPi && !fresh.manages("kestrel"))
+        #expect(app.settings.harnessRows.map(\.id) == ["pi", "kestrel", "muse"])
+        #expect(app.settings.harnessRows.map(\.on) == [true, false, false])
+        #expect(fresh.preferred(in: ["pi"]) == "pi")
+        app.settings.harnesses = ["pi": false, "kestrel": true, "muse": true]
+        #expect(app.settings.harnessRows.map(\.on) == [false, true, false])
+
+        let installation = root.appendingPathComponent("muse")
+        let helpers = installation.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let binary = helpers.appendingPathComponent("muse")
+        try Data("fixture".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        try Data(#"{"active":"1.0.0-R100.1"}"#.utf8).write(to: installation.appendingPathComponent("current.json"))
+        let installed = manager()
+        app.settings.harnessManager = installed
+        #expect(installed.checksMuseUpdates)
+        #expect(app.settings.harnessRows.map(\.on) == [false, true, true])
+        #expect(installed.preferred(in: ["pi", "muse"]) == "muse")
+        #expect(MuseAccounts.supportsApp("com.bailycase.shepherd.nightly"))
+        #expect(MuseAccounts.supportsApp("com.bailycase.shepherd"))
+        #expect(!MuseAccounts.supportsApp(nil))
+        #expect(!MuseAccounts.supportsApp("com.bailycase.shepherd.tests"))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SHEPHERD_TEST_CATALOG_KEY_FILE"] != nil))
     func firstInstalledHarnessOwnsSignInAndSurvivesReopen() async throws {
         let env = ProcessInfo.processInfo.environment

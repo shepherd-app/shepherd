@@ -49,7 +49,8 @@ export const modelEntry = (id) => ({ id, name: id, reasoning: false, input: ["te
 
 /**
  * An OpenAI-compatible chat server. `respond({ body, text, last, request })` answers each request with
- * `{ text }` or `{ toolCalls: [{ name, args }] }` (or a promise of one). Every request is recorded.
+ * `{ text }` or `{ toolCalls: [{ name, args }] }` (or a promise of one); `finish` overrides a text's "stop".
+ * Every request is recorded.
  */
 export function providerServer(respond) {
   const requests = [];
@@ -75,7 +76,7 @@ export function providerServer(respond) {
       say({ ...(answer.text ? { content: answer.text } : {}), tool_calls: answer.toolCalls.map((call, index) => ({ index, id: call.id ?? `call-${requests.length}-${index}`, type: "function",
         function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) } })) }, "tool_calls");
     } else {
-      say({ content: answer.text ?? "ok" }, "stop");
+      say({ content: answer.text ?? "ok" }, answer.finish ?? "stop");
     }
   });
   return {
@@ -102,7 +103,7 @@ export function scratchHome(dir, { provider = "fixture", port, models = ["fixtur
  * environment (SHEPHERD_NATIVE_CHILDREN, SHEPHERD_AGENT_ID, SHEPHERD_SOCKET, SHEPHERD_EXT_CHILDREN,
  * PI_CODING_AGENT_DIR, HOME). `models` is the parent's model registry.
  */
-export async function harness(dir, { models = [{ provider: "fixture", id: "fixture" }], entries = [], extra } = {}) {
+export async function harness(dir, { models = [{ provider: "fixture", id: "fixture" }], entries = [], extra, owner = "parent-fixture", timers } = {}) {
   const tools = new Map(), commands = new Map(), events = new Map(), messages = [], projections = [];
   const bus = new Map();
   const activeTools = ["read", "grep", "find", "ls", "bash", "edit", "write"];
@@ -116,10 +117,10 @@ export async function harness(dir, { models = [{ provider: "fixture", id: "fixtu
     sendMessage: (message, options) => messages.push({ message, options }),
   };
   const ctx = { cwd: dir, thinkingLevel: "off", model: models[0], modelRegistry: { getAll: () => models },
-    sessionManager: { getSessionId: () => "parent-fixture", getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined },
+    sessionManager: { getSessionId: () => owner, getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined },
     isProjectTrusted: () => true };
   extra?.install?.(pi);
-  children.default(pi);
+  children.default(pi, timers);
   await events.get("session_start")({}, ctx);
   return { tools, commands, events, messages, projections, entries, ctx, pi,
     call: async (name, params, signal) => (await tools.get(`shepherd_child_${name}`).execute("call", params, signal, undefined, ctx)).details,

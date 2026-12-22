@@ -61,10 +61,10 @@ struct ThreadComposer: View {
     /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
     private var pickerPopover: Bool { navigator.layout == .pad }
 
-    /// Settings ▸ Pi or Settings ▸ Kestrel, from the picker's "Sign in to another provider" or an empty harness.
+    /// Open the harness's own settings from its picker.
     private func openHarnessSettings(_ engine: AgentEngine) {
         presentation.choosingModel = false
-        navigator.open(.settings(engine == .kestrel ? .kestrel : .pi))
+        navigator.open(.settings(SettingsPage.harness(engine).route(host: ref.host)))
     }
     private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
@@ -90,7 +90,7 @@ struct ThreadComposer: View {
             }
             // A Project's agents are started by their owner, not from here.
             if project == nil, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
-                                              host: host?.name ?? "the host") {
+                                              host: host?.name ?? "the host", engine: hosts.agent(ref)?.engine) {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }
@@ -267,20 +267,9 @@ struct ThreadComposer: View {
         .task(id: conversation?.model?.lead == nil ? nil : host?.modelCatalogID) { _ = await conversation?.model?.lead?.load() }
         .sheet(isPresented: Binding(get: { presentation.choosingModel && !pickerPopover },
                                     set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
-            NavigationStack {
-                modelPicker(.sheet, store: store, state: state, host: host, live: live)
-                    .navigationTitle("Model")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        // A symbol, as New thread's: iPhone Duo's closed display puts it in its column with the sheet's bars.
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button { presentation.choosingModel = false } label: { Label("Done", systemImage: "checkmark") }
-                        }
-                    }
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Color.sh.bgWindow)
+            modelPicker(.sheet, store: store, state: state, host: host, live: live)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.sh.bgRaised)
         }
     }
 

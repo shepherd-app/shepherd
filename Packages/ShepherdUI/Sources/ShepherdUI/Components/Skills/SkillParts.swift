@@ -8,13 +8,6 @@ public enum SHSkillMetrics {
     public static let chipTextSize: CGFloat = 11.5
     public static let chipIconSize: CGFloat = 10.5
     public static let chipSides: CGFloat = 9
-    public static let hostNameWidth: CGFloat = 70
-    public static let hostRowHeight: CGFloat = 26
-    public static let hostTextSize: CGFloat = 12
-    public static let hostMarkSize: CGFloat = 12
-    public static let hostDotSize: CGFloat = 7
-    public static let budgetHeight: CGFloat = 6
-    public static let budgetGap: CGFloat = 2
     public static let radioSize: CGFloat = 14
     public static let radioDot: CGFloat = 6
     /// Centres the mark on the title's first line.
@@ -98,87 +91,6 @@ public struct SHSkillFileChip: View {
         case .code: "curlybraces"
         case .folder: "folder"
         }
-    }
-}
-
-/// Where one host is with a skill ("This Mac  installed"): a check when it's there, a filled dot
-/// while something is on its way to it, a hollow one while it's offline.
-public struct SHHostStateRow: View {
-    public enum Mark: Sendable {
-        case done
-        case working
-        case offline
-        /// Online without it: nothing drawn but the words.
-        case none
-    }
-
-    let name: String
-    let detail: String
-    let mark: Mark
-
-    public init(_ name: String, detail: String, mark: Mark) {
-        self.name = name
-        self.detail = detail
-        self.mark = mark
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.m) {
-            Group {
-                switch mark {
-                case .done:
-                    Image(systemName: "checkmark")
-                        .font(.shSans(SHSkillMetrics.hostMarkSize - 2, .bold))
-                        .foregroundStyle(sh.done)
-                case .working:
-                    Circle().fill(sh.running).frame(width: SHSkillMetrics.hostDotSize, height: SHSkillMetrics.hostDotSize)
-                case .offline:
-                    Circle().strokeBorder(sh.textTertiary, lineWidth: 1.5)
-                        .frame(width: SHSkillMetrics.hostDotSize, height: SHSkillMetrics.hostDotSize)
-                case .none:
-                    Color.clear
-                }
-            }
-            .frame(width: SHSkillMetrics.hostMarkSize)
-            .accessibilityHidden(true)
-            Text(name)
-                .font(.shMono(SHSkillMetrics.hostTextSize))
-                .foregroundStyle(sh.textPrimary)
-                .lineLimit(1)
-                .frame(width: SHSkillMetrics.hostNameWidth, alignment: .leading)
-            Text(detail)
-                .font(.shSans(SHSkillMetrics.hostTextSize))
-                .foregroundStyle(mark == .working ? sh.textSecondary : sh.textTertiary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: SHSkillMetrics.hostRowHeight)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// What the automatic skills cost in every prompt: a segment for each skill that is on, filled
-/// for an automatic one and a rule for one only /skill loads.
-public struct SHBudgetBar: View {
-    let segments: [Bool]
-
-    public init(_ segments: [Bool]) {
-        self.segments = segments
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SHSkillMetrics.budgetGap) {
-            if segments.isEmpty {
-                RoundedRectangle(cornerRadius: SHSkillMetrics.budgetGap).fill(sh.lineSubtle)
-            }
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, filled in
-                RoundedRectangle(cornerRadius: SHSkillMetrics.budgetGap).fill(filled ? sh.running : sh.lineSubtle)
-            }
-        }
-        .frame(height: SHSkillMetrics.budgetHeight)
-        .accessibilityHidden(true)
     }
 }
 

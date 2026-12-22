@@ -421,7 +421,7 @@ struct Composer: View, Equatable {
                 .shTransition(.list, edge: .bottom)
             }
             if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
-                SHBanner(.failed, title: problem.title, message: problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)) {
+                SHBanner(.failed, title: problem.title(for: harness), message: problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)) {
                     // Retry opens Locate Folder… while the folder is still gone (`retryAgentStart`).
                     ForEach(problem.actions(canRestart: restartPi != nil, canLocateFolder: true), id: \.self) { action in
                         switch action {
@@ -1251,6 +1251,7 @@ struct Composer: View, Equatable {
     }
 
     private func adoptModels(_ loaded: ModelCatalog, _ listing: ModelListing?) {
+        SHRenderProbe.tick("composer.models")
         guard catalog?.models != loaded.models || listing != harnessListing else { return }
         catalog = loaded
         harnessListing = listing

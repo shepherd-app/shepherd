@@ -5,6 +5,8 @@
 // Real pi in RPC mode against a loopback fake provider, in a temporary HOME. No extensions of Shepherd's load: the
 // question is what pi itself adds.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { mcpEnvironment, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -17,11 +19,6 @@ import { startProvider } from "./fake-provider.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!(await fn())) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 
 // What PiHome.install writes (keep in step with PiHome.disabledBuiltIns).
 const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
@@ -51,8 +48,8 @@ async function withPi(t, { settings = {}, files = () => ({}), project, args = []
     fs.writeFileSync(name.startsWith("/") ? name : path.join(home, name), JSON.stringify(content));
   }
   project?.(dir, work);
-  const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" };
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const env = { ...mcpEnvironment(), PATH: process.env.PATH, HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" };
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "--model", "fixture/fixture", ...args], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
   t.after(() => child.kill("SIGKILL"));
   const events = [];
@@ -121,7 +118,7 @@ test("+builtin:mcp, the documented way to turn it back on, is kept by the switch
 
 test("a trusted project's .shepherd/mcp.json starts a server only while the built-in is on", { timeout: 180000 }, async (t) => {
   const project = (dir, work) => {
-    const config = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
+    const config = ".shepherd";
     fs.mkdirSync(path.join(work, config), { recursive: true });
     fs.writeFileSync(path.join(work, config, "mcp.json"), JSON.stringify({ mcpServers: { project: server(dir, "project") } }));
   };

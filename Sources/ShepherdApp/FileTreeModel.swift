@@ -291,22 +291,6 @@ final class FileTreeModel {
         }
     }
 
-    /// Remove tabs for files that no longer exist under the current root.
-    func pruneStale() async {
-        let root = self.resolvedRoot
-        let tabs = openTabs
-        let stale = await Task.detached {
-            Set(tabs.compactMap { tab -> String? in
-                guard let real = ThreadFileSystem.canonicalRealpath(tab.id), ThreadFileSystem.isContained(real, in: root) else { return tab.id }
-                return nil
-            })
-        }.value
-        openTabs.removeAll { stale.contains($0.id) }
-        if let sel = selectedPath, !openTabs.contains(where: { $0.id == sel }) {
-            await select(path: openTabs.last?.id)
-        }
-    }
-
     // MARK: - File selection
 
     func select(path: String?) async {

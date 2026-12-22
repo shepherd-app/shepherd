@@ -32,6 +32,11 @@ extension SidebarThreads {
         var items: [SidebarActivityItem]
         /// Done's rows, for Mark all seen.
         var done: [SidebarListRow]
+
+        func isThread(at index: Int) -> Bool {
+            guard items.indices.contains(index), case .row(let row) = items[index] else { return false }
+            return row.context != nil || row.childHost != nil
+        }
     }
 
     private struct Cache {

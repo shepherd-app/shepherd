@@ -38,7 +38,6 @@ public struct SHProjectSettingsPopup<Content: View>: View {
                 .font(.shSans(S.textSize))
                 .foregroundStyle(sh.textPrimary)
                 .lineLimit(1)
-                .padding(.leading, S.popupLeading)
                 .padding(.trailing, M.popupTrailing)
                 .frame(height: S.controlHeight)
                 .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: S.radius))

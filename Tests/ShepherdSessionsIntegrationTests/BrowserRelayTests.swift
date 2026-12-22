@@ -36,12 +36,6 @@ struct BrowserRelayTests {
         return (a.agent, b.agent, drawer.agent)
     }
 
-    /// `hello`, then a request nobody answers is not needed: a registered connection is proved by
-    /// the request that follows it, so tests send their own.
-    private func register(_ client: ExtensionClient, as agentID: AgentID) throws {
-        try client.send(.helloBrowser(agentID: agentID))
-    }
-
     /// What the app was asked, and how it answers.
     private final class App: @unchecked Sendable {
         let asked = Locked<[(AgentID, BrowserRequest)]>([])
@@ -62,7 +56,7 @@ struct BrowserRelayTests {
         let app = App()
         answering(h, app, with: .text("Clicked button \"Pay\"."))
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
 
         try client.send(.browser(id: 1, agentID: a.id, request: click))
         #expect(try await client.reply() == .browserResult(id: 1, text: "Clicked button \"Pay\".", image: nil))
@@ -77,7 +71,7 @@ struct BrowserRelayTests {
 
         // The other thread's own connection reaches its own page, not the first's.
         let other = try ExtensionClient(path: h.socketPath)
-        try register(other, as: b.id)
+        try other.send(.helloBrowser(agentID: b.id))
         try other.send(.browser(id: 4, agentID: b.id, request: .read(selector: nil, maxChars: nil)))
         #expect(try await other.reply() == .browserResult(id: 4, text: "Clicked button \"Pay\".", image: nil))
         #expect(app.asked.current.last?.0 == b.id)
@@ -104,7 +98,7 @@ struct BrowserRelayTests {
 
         let stranger = try ExtensionClient(path: h.socketPath)
         let unknown = AgentID()
-        try register(stranger, as: unknown)
+        try stranger.send(.helloBrowser(agentID: unknown))
         try stranger.send(.browser(id: 3, agentID: unknown, request: click))
         guard case .error(3, "not_registered", _) = try await stranger.reply() else { Issue.record("an unknown agent was served"); return }
         #expect(app.asked.current.isEmpty)
@@ -117,7 +111,7 @@ struct BrowserRelayTests {
         let app = App()
         answering(h, app, with: .text("no"))
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: drawer.id)
+        try client.send(.helloBrowser(agentID: drawer.id))
         try client.send(.browser(id: 1, agentID: drawer.id, request: .open(url: "http://localhost:5173/", note: nil)))
         guard case .error(1, "not_registered", _) = try await client.reply() else { Issue.record("a design's agent was served"); return }
         #expect(app.asked.current.isEmpty)
@@ -133,7 +127,7 @@ struct BrowserRelayTests {
         let app = App()
         answering(h, app, with: .text("no"))
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
         try client.send(.browser(id: 1, agentID: a.id, request: click))
         guard case .error(1, "not_registered", _) = try await client.reply() else { Issue.record("a foreign process was served"); return }
         #expect(app.asked.current.isEmpty)
@@ -155,7 +149,7 @@ struct BrowserRelayTests {
             return allowed.current
         }
         let holder = try ExtensionClient(path: h.socketPath)
-        try register(holder, as: a.id)
+        try holder.send(.helloBrowser(agentID: a.id))
         try holder.send(.browser(id: 1, agentID: a.id, request: click))
         #expect(try await holder.reply() == .browserResult(id: 1, text: "ok", image: nil))
         #expect(asked.current.count == 2, "the hello and the request")
@@ -163,7 +157,7 @@ struct BrowserRelayTests {
 
         allowed.withValue { $0 = false }
         let impostor = try ExtensionClient(path: h.socketPath)
-        try register(impostor, as: a.id)
+        try impostor.send(.helloBrowser(agentID: a.id))
         try await eventually("the hello to be asked about") { asked.current.count == 3 }
         allowed.withValue { $0 = true }
         try impostor.send(.browser(id: 1, agentID: a.id, request: click))
@@ -193,7 +187,7 @@ struct BrowserRelayTests {
             Issue.record("a process the agent started reached the page"); return
         }
         let foreign = try ExtensionClient(path: h.socketPath)
-        try register(foreign, as: pi.agent.id)
+        try foreign.send(.helloBrowser(agentID: pi.agent.id))
         try foreign.send(.browser(id: 1, agentID: pi.agent.id, request: click))
         guard case .error(1, "not_registered", _) = try await foreign.reply() else { Issue.record("the test process reached the page"); return }
         #expect(app.asked.current.count == 1, "only pi's own request reached the app")
@@ -218,7 +212,7 @@ struct BrowserRelayTests {
         let app = App()
         answering(h, app, with: .failure(code: "taken_over", message: BrowserAgentPresenceWords.takenOver))
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
         try client.send(.browser(id: 1, agentID: a.id, request: click))
         #expect(try await client.reply() == .error(id: 1, code: "taken_over", message: BrowserAgentPresenceWords.takenOver))
     }
@@ -228,7 +222,7 @@ struct BrowserRelayTests {
         defer { h.stop() }
         let (a, _, _) = try await workspace(h)
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
         try client.send(.browser(id: 1, agentID: a.id, request: click))
         guard case .error(1, "unavailable", _) = try await client.reply() else { Issue.record("expected unavailable"); return }
     }
@@ -243,7 +237,7 @@ struct BrowserRelayTests {
         h.server.onBrowserAbandoned = { agentID in abandoned.withValue { $0.append(agentID) } }
         answering(h, app)
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
         try client.send(.browser(id: 1, agentID: a.id, request: click))
         guard case .error(1, "timeout", _) = try await client.reply(timeout: .seconds(5)) else { Issue.record("expected a timeout"); return }
         try await eventually("the app told the agent gave up") { abandoned.current == [a.id] }
@@ -267,7 +261,7 @@ struct BrowserRelayTests {
         h.server.onBrowserAbandoned = { agentID in abandoned.withValue { $0.append(agentID) } }
         answering(h, app)
         let first = try ExtensionClient(path: h.socketPath)
-        try register(first, as: a.id)
+        try first.send(.helloBrowser(agentID: a.id))
         try first.send(.browser(id: 1, agentID: a.id, request: click))
         try await eventually("the request to reach the app") { app.held.current.count == 1 }
         first.closeConnection()
@@ -276,7 +270,7 @@ struct BrowserRelayTests {
 
         // A new connection (perhaps on the same descriptor) hears only its own answers.
         let second = try ExtensionClient(path: h.socketPath)
-        try register(second, as: a.id)
+        try second.send(.helloBrowser(agentID: a.id))
         app.held.current[0](.text("for nobody"))
         try second.send(.browser(id: 9, agentID: a.id, request: click))
         try await eventually("the second request") { app.held.current.count == 2 }
@@ -291,11 +285,11 @@ struct BrowserRelayTests {
         let app = App()
         answering(h, app, with: .text("ok"))
         let first = try ExtensionClient(path: h.socketPath)
-        try register(first, as: a.id)
+        try first.send(.helloBrowser(agentID: a.id))
         try first.send(.browser(id: 1, agentID: a.id, request: click))
         _ = try await first.reply()
         let second = try ExtensionClient(path: h.socketPath)
-        try register(second, as: a.id)
+        try second.send(.helloBrowser(agentID: a.id))
         #expect(try await first.disconnected(timeout: .seconds(5)), "one live browser connection per agent")
         try second.send(.browser(id: 2, agentID: a.id, request: click))
         #expect(try await second.reply() == .browserResult(id: 2, text: "ok", image: nil))
@@ -336,7 +330,7 @@ struct BrowserRelayTests {
         let huge = String(repeating: "line “ünicode”\n", count: 20_000)
         answering(h, app, with: .result(text: huge, image: BrowserImage(data: String(repeating: "A", count: 500 * 1024), mimeType: "image/jpeg")))
         let client = try ExtensionClient(path: h.socketPath)
-        try register(client, as: a.id)
+        try client.send(.helloBrowser(agentID: a.id))
         try client.send(.browser(id: 1, agentID: a.id, request: .screenshot(ref: nil)))
         guard case .browserResult(1, let text, let image) = try await client.reply() else { Issue.record("expected a result"); return }
         #expect(text.utf8.count <= BrowserOutcome.maxTextBytes + 64)

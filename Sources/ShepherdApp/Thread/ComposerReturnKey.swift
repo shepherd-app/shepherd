@@ -1,8 +1,8 @@
 import SwiftUI
 import ShepherdUI
 
-/// What a Return press does in the composer's field, decided apart from the field (docs/design/
-/// composer.md › Keyboard): ⇧↩ and ⌥↩ add a line (`SHReturnKey`), ↩ chooses the open menu's
+/// What a Return press does in the composer's field, decided apart from the field:
+/// ⇧↩ and ⌥↩ add a line (`SHReturnKey`), ↩ chooses the open menu's
 /// highlighted row or else sends (queues while pi works), and ⌘↩, the rebindable `alternateSend`,
 /// sends the other way. An input method that is composing keeps its ↩.
 enum ComposerReturnKey: Equatable {

@@ -27,7 +27,16 @@ extension MCPOAuth {
             let data = try Data(contentsOf: file)
             if data.allSatisfy({ [9, 10, 13, 32].contains($0) }) { return [:] }
             guard let states = try JSONSerialization.jsonObject(with: data) as? Object else { throw Failure.storage }
-            return (states[key] ?? states[legacy]) as? Object ?? [:]
+            return try state(in: states)
+        }
+
+        /// Only one space may take over a pre-space account. Compare and move it
+        /// under the shared file lock before exposing even a still-valid token.
+        func state(in states: Object) throws -> Object {
+            if let current = states[key] as? Object { return current }
+            guard states[key] == nil, let old = states[legacy] as? Object else { return [:] }
+            if legacy.hasPrefix("mcp__") { try save(old, replacing: old) }
+            return old
         }
 
         /// Don't bring back a sign-in removed or replaced while a request was in flight. Migrate only the entry we used.

@@ -1,9 +1,8 @@
-// pi 1.0's built-in MCP, as Shepherd depends on it: real pi in RPC mode, in a temporary home, against
+// Shepherd's MCP adapter in real Pi SDK RPC mode, in a temporary home, against
 // stand-in MCP servers on stdio and loopback HTTP (fixtures/fake-mcp-*.mjs) and a fake provider. Each test pins one thing
 // the layering relies on, so a pi that changes it fails here before a release: what each exposure puts in a prompt,
 // the flow of a deferred tool, where `${VAR}` expands, what a stdio server inherits, the explicit -e that turns the
-// built-ins on over the home's switch, the `pi mcp` commands and OAuth against a local authorization server, and what
-// /mcp and a changed mcp.json do in a running session.
+// built-ins on over the home's switch.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp.pi.test.mjs
 // What pi itself does with MCP (`pi mcp`, /mcp, /reload, codemode events) is in pi-mcp.canary.test.mjs.
 import "./hermetic-env.mjs";
@@ -12,35 +11,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
-import { withPi, runPiCli, fakeBrowserBin, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
+import { execFileSync } from "node:child_process";
+import { withPi, script, sleep } from "./fixtures/pi-rpc-harness.mjs";
 import { startFakeMcpHttp } from "./fixtures/fake-mcp-http.mjs";
+import { stdio, OFF, AGENT_FLAGS, mcpTools, server, mcpFile, tool, notices, connected } from "./fixtures/mcp-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
-const oauthServer = path.join(root, "Tests/Extensions/fixtures/fake-mcp-oauth.py");
-
-// What Shepherd's home carries (PiHome.disabledBuiltIns), and the explicit flags an agent's launch adds.
-const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
-const AGENT_FLAGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search"];
 const BASE_TOOLS = ["read", "bash", "edit", "write"];
-const mcpTools = (names) => names.filter((name) => name.startsWith("mcp__"));
-const server = (env = {}, extra = {}) => ({ command: process.execPath, args: [stdio], env, ...extra });
-const mcpFile = (servers) => () => ({ "mcp.json": { mcpServers: servers } });
-const tool = (name, args = {}) => ({ tool: { name, arguments: args } });
 const total = (sent) => sent.toolsJSON.length + sent.system.length;
-const notices = (pi, from = 0) => pi.events.slice(from).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message);
-
-/** pi connects servers in the background after it starts; a first request waits only for `direct` ones. */
-async function connected(pi, name) {
-  await until(`${name} to connect`, async () => {
-    const mark = pi.events.length;
-    await pi.request({ type: "prompt", message: "/mcp" });
-    await sleep(50);
-    return notices(pi, mark).some((text) => new RegExp(`^${name}: connected`, "m").test(text));
-  });
-}
 
 test("a deferred server costs a tool_search declaration and a line of prompt, not its tools", { timeout: 120000 }, async (t) => {
   let none, deferred, direct;
@@ -206,10 +183,16 @@ test("a ${…} in a url is no URL: that server fails and the others run", { time
   });
 });
 
-test("a stdio server inherits pi's whole environment, and a shell wrapper keeps the other servers' secrets from it", { timeout: 120000 }, async (t) => {
-  // The app's wrapper is `/bin/zsh -f -c 'unset -m "SHEPHERD_MCP_SECRET_*"; exec "$@"'` (MCPStdioWrapperTests runs the real
-  // one). This pins pi's side of it, so it uses what every runner has: CI is Linux, which has no /bin/zsh, so a zsh
-  // wrapper never started the server there and its tools came back "not found".
+test("raw stdio inherits the whole environment; the host isolates secrets with and without a shell wrapper", { timeout: 120000 }, async (t) => {
+  // Control: the same stdio executable and environment without the host's filtering.
+  // Verify both fake secrets were actually present rather than passing on an empty fixture.
+  const env = { SHEPHERD_MCP_SECRET_ONE: "one", SHEPHERD_MCP_SECRET_TWO: "two", PLAIN_IN_PI: "visible" };
+  const keys = ["PLAIN_IN_PI", "SHEPHERD_MCP_SECRET_ONE", "SHEPHERD_MCP_SECRET_TWO", "OWN"];
+  const input = keys.map((name, id) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "env", arguments: { name } } })).join("\n") + "\n";
+  const raw = execFileSync(process.execPath, [stdio], { input, encoding: "utf8", env: { HOME: os.homedir(), TMPDIR: os.tmpdir(), ...env } });
+  const inherited = raw.trim().split("\n").map(line => JSON.parse(line).result.content[0].text);
+  assert.deepEqual(inherited, ["PLAIN_IN_PI=visible", "SHEPHERD_MCP_SECRET_ONE=one", "SHEPHERD_MCP_SECRET_TWO=two", "OWN="], "raw: everything in the supplied environment");
+  // MCPStdioWrapperTests runs the real zsh wrapper; this fixture also runs on systems without zsh.
   const unsetSecrets = String.raw`for v in $(env | sed -n 's/^\(SHEPHERD_MCP_SECRET_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done; exec "$@"`;
   const wrapped = (own) => ({
     command: "/bin/sh", args: ["-c", unsetSecrets, "shepherd-mcp", process.execPath, stdio],
@@ -217,13 +200,13 @@ test("a stdio server inherits pi's whole environment, and a shell wrapper keeps 
   });
   await withPi(t, {
     settings: { extensions: OFF }, args: AGENT_FLAGS,
-    env: { SHEPHERD_MCP_SECRET_ONE: "one", SHEPHERD_MCP_SECRET_TWO: "two", PLAIN_IN_PI: "visible" },
+    env,
     files: mcpFile({ bare: server({}, { exposure: "direct" }), wrapped: wrapped("${SHEPHERD_MCP_SECRET_ONE}") }),
-    onRequest: script(["mcp__bare__env", "mcp__wrapped__env"].flatMap((name) => ["PLAIN_IN_PI", "SHEPHERD_MCP_SECRET_ONE", "SHEPHERD_MCP_SECRET_TWO", "OWN"].map((v) => tool(name, { name: v })))),
+    onRequest: script(["mcp__bare__env", "mcp__wrapped__env"].flatMap((name) => keys.map((v) => tool(name, { name: v })))),
   }, async (pi) => {
     const turn = await pi.prompt("env");
     const texts = pi.toolEvents(turn.events).filter((e) => e.type === "tool_execution_end").map((e) => e.result.content[0].text);
-    assert.deepEqual(texts.slice(0, 4), ["PLAIN_IN_PI=visible", "SHEPHERD_MCP_SECRET_ONE=one", "SHEPHERD_MCP_SECRET_TWO=two", "OWN="], "unwrapped: everything in pi's environment");
+    assert.deepEqual(texts.slice(0, 4), ["PLAIN_IN_PI=visible", "SHEPHERD_MCP_SECRET_ONE=", "SHEPHERD_MCP_SECRET_TWO=", "OWN="], "unwrapped: neither server's secret reaches the child");
     assert.deepEqual(texts.slice(4), ["PLAIN_IN_PI=visible", "SHEPHERD_MCP_SECRET_ONE=", "SHEPHERD_MCP_SECRET_TWO=", "OWN=one"], "wrapped: only what its own env asked for");
   });
 });

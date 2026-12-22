@@ -20,6 +20,8 @@ public struct SidebarSentInfo: Equatable {
     /// The line in place of `line` when the thread isn't under the thread that sent it and is back: "mini, sent by Speed up checkout CI".
     public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
+    var hostName: String?
+    var status: String?
 }
 
 extension AgentState {
@@ -58,6 +60,9 @@ extension SidebarDerivation {
                 info.alone = [stage.tag, "sent by \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)"].compactMap { $0 }.joined(separator: ", ")
             }
             info.tone = stage.tone
+            info.hostName = host.flatMap { id in source.hosts.first { $0.id == id }?.name }
+                ?? record.targetHostName ?? record.targetHostID.flatMap { source.fleet.macs[$0] }
+            info.status = record.state == .delivering ? "delivering" : record.state == .running ? "running" : stage.words
             // A thread that asks you says whose it is, as the boards' Needs you rows do.
             if agent.status == .blocked { info.line = "From \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)"; info.tone = nil }
         }
@@ -98,7 +103,10 @@ extension SidebarDerivation {
             row.subtitle = .init(words, tone: .init(stage.tone))
             // Finished: Done, and nothing marks it read (only Try again or Delete ends it).
             if failed { row.completion = 1 }
-            return (row, SidebarSentInfo(sender: sender, at: record.createdAt), record.updatedAt, record.spaceID)
+            var info = SidebarSentInfo(sender: sender, at: record.createdAt)
+            info.hostName = record.targetHostName ?? record.targetHostID.flatMap { source.fleet.macs[$0] }
+            info.status = record.state == .waitingWake ? "waiting" : stage.words
+            return (row, info, record.updatedAt, record.spaceID)
         }
     }
 }
@@ -157,6 +165,10 @@ public enum SidebarSent {
             guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
             row.subtitle = .init(line, tone: .init(info.tone))
+            if row.section == .needsYou {
+                row.accessibilityLabel += ", " + line
+                row.help += " · " + line
+            }
             if case .tag = row.accessory { row.accessory = .none }
             return row
         }
@@ -172,16 +184,28 @@ public enum SidebarSent {
                         row.accessory = .none
                     }
                     row.subtitle = .init(words)
+                    row.sentSummary = words.replacingOccurrences(of: ", ", with: " · ")
+                    row.accessibilityLabel += ", " + words
+                    row.help += " · " + words
                 }
                 // Still in its own group only where it waits on you.
                 if infos[id] != nil, nests(row), row.section != .needsYou { continue }
                 if let kids = children[id]?.sorted(by: { $0.at < $1.at }) {
+                    row.hasBranch = true
                     if kids.count > foldsAbove { row.fold = SidebarFold(key: foldKey(id)) }
-                    out += [row] + kids.map {
-                        var nested = lined($0.row, nested: true)
+                    out.append(row)
+                    for (index, child) in kids.enumerated() {
+                        var nested = lined(child.row, nested: true)
+                        nested.continuesBranch = index + 1 < kids.count
+                        if let info = infos[nested.id], let host = info.hostName, let status = info.status {
+                            nested.childHost = host
+                            nested.childStatus = .init(nested.section == .needsYou ? "asks you" : status,
+                                                       tone: nested.subtitle?.tone == .failed ? .failed : .quiet)
+                            if nested.section != .needsYou, let summary = nested.subtitle { nested.help += " · " + summary.text }
+                        }
                         nested.fleetNested = true
                         nested.sentRoot = id
-                        return nested
+                        out.append(nested)
                     }
                     continue
                 }

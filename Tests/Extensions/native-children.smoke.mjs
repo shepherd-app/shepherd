@@ -1,5 +1,6 @@
 // Opt-in real model smoke. Uses existing authentication; does not edit configuration.
 // PI_SMOKE_MODEL=anthropic/claude-haiku-4-5 node Tests/Extensions/native-children.smoke.mjs
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -22,7 +23,7 @@ fs.writeFileSync(driver, `import children from ${JSON.stringify(source)};
 export default function(pi) { const tools = new Map(); children(new Proxy(pi, { get(target,key) { if(key==='registerTool') return (tool)=>{tools.set(tool.name,tool);target.registerTool(tool);}; if(key==='sendMessage') return (message)=>target.sendMessage(message,{deliverAs:'nextTurn'}); return target[key]; } }));
 pi.registerCommand('smoke', {description:'bounded smoke', handler:async (args,ctx)=>{const input=JSON.parse(args);const value=await tools.get('shepherd_child_'+input.action).execute('smoke',input.params,undefined,undefined,ctx);ctx.ui.notify(JSON.stringify({shepherdSmokeReceipt:value.details}));}}); }
 `);
-const parent = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes", "--no-approve", "--session", path.join(dir, "parent.jsonl"), "--model", process.env.PI_SMOKE_MODEL, "-e", driver, ...userExtensions.flatMap((file) => ["-e", file])], {
+const parent = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes", "--no-approve", "--session", path.join(dir, "parent.jsonl"), "--model", process.env.PI_SMOKE_MODEL, "-e", driver, ...userExtensions.flatMap((file) => ["-e", file])], {
   cwd: dir, env: { ...process.env, PI_OFFLINE: "1", SHEPHERD_CHILD_SCOPE: "bundled", SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "smoke", SHEPHERD_SOCKET: path.join(dir, "shepherd.sock"), SHEPHERD_EXT_CHILDREN: source }, stdio: ["pipe", "pipe", "pipe"],
 });
 let buffer = "", sequence = 0; const events = []; let stderr = "";

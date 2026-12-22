@@ -23,6 +23,19 @@ struct HarnessModelPickerTests {
         #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
+    @Test func museAppearsOnlyWhenOfferedAndKeepsItsModelIdentity() {
+        #expect(!picker.tabs.contains(.harness(.muse)))
+        var remote = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
+        let empty = Picker(listing: remote.forNewThreads)
+        #expect(empty.rail().map(\.title) == ["Recent", "Muse Code"])
+        #expect(empty.rail().last?.signIn == true)
+        let id = "muse:meta/fixture"
+        remote.newThreadModels = [id]
+        let offered = Picker(listing: remote.forNewThreads)
+        #expect(offered.openingTab(current: id) == .harness(.muse))
+        #expect(offered.sections(tab: .harness(.muse), current: id).first?.rows.first?.id == id)
+    }
+
     @Test func itOpensOnTheCurrentModelsHarness() {
         #expect(picker.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.kestrel))
         #expect(picker.openingTab(current: "anthropic/claude-opus-5") == .harness(.pi))
@@ -50,6 +63,25 @@ struct HarnessModelPickerTests {
         let sections = picker.sections(tab: .recent, recent: recent, current: nil)
         #expect(sections.map(\.title) == ["Kestrel · OpenAI", "Pi · Anthropic"])
         #expect(sections.flatMap(\.rows).map(\.id) == ["kestrel:openai-codex/gpt-6", "anthropic/claude-opus-5"], "one no longer offered is left out")
+    }
+
+    @Test func recentDistinguishesProvidersThatShareADisplayName() {
+        let ids = ["openai/gpt-6", "openai-codex/gpt-6"]
+        let choices = Picker(entries: ids.map { .init(id: $0) })
+        let recent = choices.sections(tab: .recent, recent: ids, current: nil)
+        #expect(recent.flatMap(\.rows).map(\.title) == ids)
+    }
+
+    @Test func recentPreservesInterleavedSourcesAndTheExactHarness() {
+        let claude = AgentEngine(rawValue: "claude")
+        let ids = ["anthropic/opus", "claude:anthropic/opus", "anthropic/sonnet"]
+        let choices = Picker(entries: ids.map { .init(id: $0) }, on: [.init(.pi), .init(claude)])
+        let sections = choices.sections(tab: .recent, recent: ids + [ids[0]], current: ids[1])
+        #expect(sections.flatMap(\.rows).map(\.id) == ids)
+        #expect(sections.map(\.title) == ["Pi · Anthropic", "Claude Code · Anthropic", "Pi · Anthropic"])
+        #expect(sections.flatMap(\.rows).filter(\.isCurrent).map(\.id) == [ids[1]])
+        #expect(choices.openingTab(current: ids[1]) == .harness(claude))
+        #expect(!picker.tabs.contains(.harness(claude)))
     }
 
     @Test func aHarnessOnWithNothingSignedInSaysSignIn() {

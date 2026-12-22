@@ -7,16 +7,27 @@ import ShepherdTestSupport
 
 @Suite(.integrationTimeLimit)
 struct StatePersistenceTests {
+    private func seededAgent(_ h: ScratchServer) async throws -> (agent: Agent, tab: ShepherdCore.Tab) {
+        let space = Fixture.space(), agent = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([agent], space: space))
+        return agent
+    }
+
+    /// Blocks the staging queue until the returned gate is signalled.
+    private func holdProjectFiles(_ h: ScratchServer) -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        h.server.logicalProjectFiles.async { gate.wait() }
+        return gate
+    }
+
     @Test func aStagedRenameKeepsTheServerResponsiveAndPreservesConcurrentLiveState() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let before = h.server.state
         let preparations = Locked(0)
         try await h.server.enqueue { h.server.stateWritePrepared = { preparations.withValue { $0 += 1 } } }
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let save = Task { try await h.server.renameAgent(agent.agent.id, to: "Renamed") }
         try await eventually("candidate captured without blocking the server") { preparations.current == 1 }
@@ -36,10 +47,8 @@ struct StatePersistenceTests {
     @Test func stagedBindingAndNameKeepOrderingWithoutBlockingOtherAgents() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let agent = try await seededAgent(h)
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let session = SessionID(), pane = try #require(agent.agent.paneID)
         let binding = Task { try await h.server.updatePaneSession(tabID: agent.tab.id, paneID: pane, sessionID: session) }
@@ -70,8 +79,7 @@ struct StatePersistenceTests {
             return h.server.store.version
         }
         let before = h.server.state
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let client = try ExtensionClient(path: h.socketPath)
         if naming { try client.send(.setAgentName(agentID: pi.agent.id, name: "Obsolete name", sessionID: nil)) }
@@ -90,8 +98,7 @@ struct StatePersistenceTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h), original = try await pi.ready()
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let client = try ExtensionClient(path: h.socketPath)
         try client.send(.setAgentSession(agentID: pi.agent.id, piSessionID: "stub-session-2"))
@@ -105,11 +112,9 @@ struct StatePersistenceTests {
     @Test func aNewerReturnToTheOriginalSessionIsNotDroppedBehindAPendingChange() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let original = agent.agent.effectivePiSessionID
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let client = try ExtensionClient(path: h.socketPath)
         try client.send(.setAgentSession(agentID: agent.agent.id, piSessionID: "pending-session"))
@@ -124,10 +129,8 @@ struct StatePersistenceTests {
     @Test func aStagedBindingCannotReplaceANewerLeafOwner() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let agent = try await seededAgent(h)
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let pane = try #require(agent.agent.paneID)
         let binding = Task { try await h.server.updatePaneSession(tabID: agent.tab.id, paneID: pane, sessionID: SessionID()) }
@@ -145,14 +148,12 @@ struct StatePersistenceTests {
     @Test func redundantFailureReportsDoNotConsumeAdmissionAndSaturatedMetadataEventuallySaves() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         try await h.server.enqueue {
             for _ in 0..<100 { h.server.recordAgentFailure(agentID: agent.agent.id, nil) }
             #expect(h.server.stateWritesInFlight == 0)
         }
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let saves = (0..<SessionServer.maximumStateWrites).map { _ in Task { try await h.server.renameAgent(agent.agent.id, to: "Saved") } }
         try await eventually("writer saturated") { try await h.server.enqueue { h.server.stateWritesInFlight == SessionServer.maximumStateWrites } }
@@ -170,10 +171,8 @@ struct StatePersistenceTests {
     @Test func cancelledStagedWriteNeverPublishes() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let agent = try await seededAgent(h)
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let before = h.server.state
         let save = Task { try await h.server.renameAgent(agent.agent.id, to: "Cancelled") }
@@ -188,10 +187,8 @@ struct StatePersistenceTests {
     @Test func stagedWorkspaceSavesHaveBoundedAdmission() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let agent = try await seededAgent(h)
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let saves = (0..<SessionServer.maximumStateWrites).map { _ in
             Task { try await h.server.renameAgent(agent.agent.id, to: "Saved") }
@@ -209,8 +206,7 @@ struct StatePersistenceTests {
     @Test func anInvalidStagedCandidatePublishesNothing() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let before = h.server.state
         let bytes = try Data(contentsOf: h.stateURL)
         await #expect(throws: SessionServerError.self) {
@@ -226,8 +222,7 @@ struct StatePersistenceTests {
     @Test func failedRenamePublishesNothingCleansUpAndAllowsRecovery() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let before = h.server.state
         let backup = h.dir.appendingPathComponent("before.json")
         try FileManager.default.moveItem(at: h.stateURL, to: backup)
@@ -246,8 +241,7 @@ struct StatePersistenceTests {
     @Test func repeatedConflictsStopAtTheRetryLimit() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let attempts = Locked(0)
         try await h.server.enqueue {
             h.server.stateWritePrepared = { [weak server = h.server] in
@@ -267,12 +261,10 @@ struct StatePersistenceTests {
     @Test func conflictingSavesKeepTheirAdmissionOrder() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
+        let agent = try await seededAgent(h)
         let preparations = Locked(0)
         try await h.server.enqueue { h.server.stateWritePrepared = { preparations.withValue { $0 += 1 } } }
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let first = Task { try await h.server.renameAgent(agent.agent.id, to: "First") }
         try await eventually("first candidate prepared") { preparations.current == 1 }
@@ -289,10 +281,8 @@ struct StatePersistenceTests {
     @Test func aStoppedLifecycleCannotCommitItsStagedRename() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let space = Fixture.space(), agent = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([agent], space: space))
-        let gate = DispatchSemaphore(value: 0)
-        h.server.logicalProjectFiles.async { gate.wait() }
+        let agent = try await seededAgent(h)
+        let gate = holdProjectFiles(h)
         defer { gate.signal() }
         let save = Task { try await h.server.renameAgent(agent.agent.id, to: "Stale") }
         try await eventually("save admitted") { try await h.server.enqueue { h.server.stateWritesInFlight == 1 } }

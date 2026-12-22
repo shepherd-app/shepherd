@@ -1,6 +1,8 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/native-children.pi.test.mjs
 // All child sessions/configuration use a temporary directory and a local fake provider.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { packageRoot } from "../../Extensions/shepherd-pi/main.mjs";
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -41,6 +43,12 @@ const watchSpy = mock.method(require("node:fs"), "watch", (...args) => {
 });
 syncBuiltinESMExports();
 after(() => { watchSpy.mock.restore(); syncBuiltinESMExports(); });
+// Match the launcher's project namespace before the first direct SDK import.
+process.env.PI_PACKAGE_DIR = packageRoot(pkg);
+await import(path.join(pkg, "dist/config.js"));
+process.env.PI_PACKAGE_DIR = pkg;
+// Direct extension imports have no CLI parent; give them the same entry as a hosted thread.
+process.argv[1] = path.join(root, "Extensions/shepherd-pi/cli.mjs");
 const mod = await jiti.import(source);
 const { SessionManager, ProjectTrustStore, CONFIG_DIR_NAME } = await import(path.join(pkg, "dist/index.js"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,6 +80,7 @@ test("queued helpers stop at time, turn and token bounds without limiting ordina
 
 test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {
   const run = { state: "running", proc: {}, startedAt: 0, lastOutputAt: 1000 };
+  assert.equal(mod.stalledChild({ ...run, openingSession: true }, 1000 + mod.CHILD_STALL_MS), undefined);
   assert.equal(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS - 1), undefined);
   assert.match(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS), /No response from the model in 10 minutes/);
   for (const busy of [{ currentTool: "bash" }, { paused: true }, { needsReply: true }, { state: "queued" }, { proc: undefined }, { stopping: Promise.resolve() }]) {
@@ -892,7 +901,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       // Hard parent death: a separate owner holds RPC stdin. Killing just that
       // owner must make real Pi observe EOF and stop its in-flight bash descendant.
       const ownerScript = path.join(dir, "owner.mjs");
-      fs.writeFileSync(ownerScript, `import { spawn } from 'node:child_process'; import * as fs from 'node:fs';\nconst child = spawn(process.execPath, ${JSON.stringify([path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", source, "--session", path.join(dir, "hard-death.jsonl"), "--model", "fixture/fixture", "--tools", "bash"])}, { env: { ...process.env, SHEPHERD_CHILD: '1' }, stdio: ['pipe','pipe','pipe'], detached: false });\nfs.writeFileSync(${JSON.stringify(path.join(dir, "rpc-pid"))}, String(child.pid));\nchild.stdout.resume(); child.stderr.resume(); child.stdin.on('error',()=>{});\nchild.stdin.write(JSON.stringify({ type: 'prompt', message: ${JSON.stringify(`SHELL:sleep 30 & echo $! > '${dir}/descendant-pid'; wait`)} })+'\\n');\nsetInterval(()=>{},1000);`);
+      fs.writeFileSync(ownerScript, `import { spawn } from 'node:child_process'; import * as fs from 'node:fs';\nconst child = spawn(process.execPath, ${JSON.stringify([...piCLI(pkg, "dist/index.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", source, "--session", path.join(dir, "hard-death.jsonl"), "--model", "fixture/fixture", "--tools", "bash"])}, { env: { ...process.env, SHEPHERD_CHILD: '1' }, stdio: ['pipe','pipe','pipe'], detached: false });\nfs.writeFileSync(${JSON.stringify(path.join(dir, "rpc-pid"))}, String(child.pid));\nchild.stdout.resume(); child.stderr.resume(); child.stdin.on('error',()=>{});\nchild.stdin.write(JSON.stringify({ type: 'prompt', message: ${JSON.stringify(`SHELL:sleep 30 & echo $! > '${dir}/descendant-pid'; wait`)} })+'\\n');\nsetInterval(()=>{},1000);`);
       const ownerProc = spawn(process.execPath, [ownerScript], { cwd: dir, env: process.env, detached: true, stdio: "ignore" });
       try {
         await until(() => fs.existsSync(path.join(dir, "descendant-pid")));
@@ -914,7 +923,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       // Exercise the real parent's runtime replacement, not just the harness hook.
       const driver = path.join(dir, "parent-driver.ts");
       fs.writeFileSync(driver, `import children from ${JSON.stringify(source)};\nexport default function(pi) { const tools = new Map(); let dropped = false; children(new Proxy(pi, { get(target, key) { if (key === 'sendMessage') return (m, options) => { if (m.customType === 'shepherd-child' && options.triggerTurn && !dropped) { dropped = true; return; } target.sendMessage(m, options); }; if (key === 'registerTool') return (tool) => { tools.set(tool.name, tool); target.registerTool(tool); }; return target[key]; } }));\npi.on('agent_before_settle', (event,ctx) => { if(event.entries.some(e=>e.customType==='shepherd-child')) ctx.ui.notify('fixture-child-boundary'); });\npi.registerCommand('run', {description:'foreign run collision',handler:async()=>{}});\npi.registerCommand('fixture-start', { description:'fixture', handler: async (args, ctx) => { const data = await tools.get('shepherd_child_start').execute('fixture', { task: args, role:'worker' }, undefined, undefined, ctx); ctx.ui.notify(JSON.stringify(data.details)); } });\npi.registerCommand('fixture-reload', { description:'fixture reload', handler: async (_args, ctx) => { await ctx.reload(); } });\n}`);
-      const actual = spawn(process.execPath, [path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", driver, "--session", path.join(dir, "actual-parent.jsonl"), "--model", "fixture/fixture"],
+      const actual = spawn(process.execPath, [...piCLI(pkg, "dist/index.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "-e", driver, "--session", path.join(dir, "actual-parent.jsonl"), "--model", "fixture/fixture"],
         { cwd: dir, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
       const actualEvents = [], actualErrors = [];
       actual.stdout.on("data", mod.jsonLines((e) => actualEvents.push(e), (e) => actualErrors.push(e.message)));
@@ -1270,6 +1279,34 @@ test("a helper launch keeps only the parent's thread marker, with a fresh attemp
     SHEPHERD_OWNED_THREAD: "thread-marker", SHEPHERD_OWNED_BASH: "attempt-2",
     SHEPHERD_CHILD: "1", PI_OFFLINE: "1", SHEPHERD_CHILD_TOOLS: JSON.stringify(["read", "shepherd_parent_message"]),
   });
+});
+
+test("a Muse helper gets an isolated session, only its profile's permissions and no parent credentials or MCP", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-child-"));
+  try {
+    fs.writeFileSync(path.join(dir, "prompt.md"), "Find evidence.");
+    const setup = { command: "/fixture/Shepherd", binary: "/fixture/Helpers/muse", home: "/fixture/muse" };
+    const parentEnv = { PATH: "/usr/bin", SHEPHERD_MUSE_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock",
+      SHEPHERD_MUSE_MCP: "parent-only", META_API_KEY: "not-inherited", SHEPHERD_INSTRUCTIONS_DIR: dir };
+    const run = { model: "muse:meta/example", engine: "muse", tools: ["read", "grep", "find", "ls"], cwd: dir, dir, thinking: "high", seed: path.join(dir, "fork.json") };
+    const launch = (changes = {}) => mod.childLaunch({ run: { ...run, ...changes }, bridge: source, parentEnv });
+    const { command, args, env } = launch();
+    assert.equal(command, setup.command);
+    assert.deepEqual(args, ["--muse-rpc"]);
+    assert.equal(env.SHEPHERD_MUSE_BINARY, setup.binary);
+    assert.equal(env.SHEPHERD_MUSE_CHILD_DIR, dir);
+    assert.equal(env.SHEPHERD_MUSE_MODEL, "example");
+    assert.equal(env.SHEPHERD_MUSE_SEED, run.seed);
+    assert.equal(env.SHEPHERD_MUSE_READ_ONLY, "1");
+    assert.equal(env.SHEPHERD_SOCKET, undefined);
+    assert.equal(env.SHEPHERD_MUSE_MCP, undefined);
+    assert.equal(env.META_API_KEY, undefined);
+    assert.match(fs.readFileSync(env.SHEPHERD_MUSE_INSTRUCTIONS, "utf8"), /^Find evidence/);
+    assert.equal(launch({ tools: [...run.tools, "bash", "edit", "write"] }).env.SHEPHERD_MUSE_READ_ONLY, undefined);
+    assert.throws(() => launch({ tools: ["read"] }), /standard read-only or worker/);
+    assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
+    assert.throws(() => launch({ model: "muse:fixture/example" }), /muse:meta/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a helper on Kestrel starts Kestrel's child mode with the profile's tools, its instructions and the parent's messages", () => {

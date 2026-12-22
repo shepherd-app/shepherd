@@ -176,7 +176,8 @@ public enum LoopMCP {
     }
 
     static func call(_ request: Request, context: Context, pi: PiSetup) async throws(Failure) -> Data {
-        guard pi.engine.version != nil, pi.engine.packageDirectory != nil else {
+        // Only a custom, single-file engine with an explicit SDK can override the host.
+        guard pi.engine.command.count == 1, pi.engine.version != nil, pi.engine.packageDirectory != nil else {
             return try await NativeMCP.call(request, context: context, home: pi.files)
         }
         let script: URL

@@ -39,9 +39,9 @@ struct HarnessModelField: View {
 
     private func openSettings(_ engine: AgentEngine) {
         presented = false
-        let page: SettingsPage = engine == .kestrel ? .kestrel : .pi
-        if inColumn { navigator.settingsSelection.page = page }
-        else { navigator.open(.settings(page.route)) }
+        let page = SettingsPage.harness(engine)
+        if inColumn, page != .muse || hostID == nil { navigator.settingsSelection.page = page }
+        else { navigator.open(.settings(page.route(host: hostID))) }
     }
 
     var body: some View {
@@ -74,14 +74,11 @@ struct HarnessModelField: View {
 }
 
 extension MobileLayout {
-    /// The phone's model sheet (PickerPhone): mono names at 15, 52pt rows, the harness tabs and the pinned settings' segments 36pt.
+    /// The compact model sheet uses 15pt mono names and 52pt rows.
     static let modelSheetNameSize: CGFloat = 15
     static let modelSheetRowHeight: CGFloat = 52
     static let modelSheetSegmentHeight: CGFloat = 36
-    static let modelSheetLabelSize: CGFloat = 13
     static let modelSheetBoltSize: CGFloat = 11
-    /// The harness tabs are segments up to this many harnesses; past it, a menu.
-    static let modelSheetMaxSegments = 4
 }
 
 /// An open picker's search, its harness and the lists it shows, derived again only when the query, the harness or the host's
@@ -171,7 +168,7 @@ final class MobileHarnessPicker {
             signIn = nil
         } else {
             empty = nil
-            if case .harness = tab, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, engine != .muse, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }
@@ -284,9 +281,7 @@ struct NewThreadModelSheet: View {
     }
 }
 
-/// The phone's model sheet (PickerPhone): a search, Recent and each harness as segments (a menu past four harnesses), the
-/// harness's models by provider in cards, "Sign in to another provider", and Thinking and Speed pinned under the list. New
-/// thread's and a thread's: a pick is the caller's (`choose` passes the model as listed).
+/// Compact layouts use the same logo rail as the popover, with touch-sized rows.
 struct HarnessModelSheet: View {
     @Bindable var picker: MobileHarnessPicker
     let models: HarnessModelPicker?
@@ -298,64 +293,35 @@ struct HarnessModelSheet: View {
     let openSettings: (AgentEngine) -> Void
     var resetTitle: String? = nil
     @FocusState private var searching: Bool
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: SH.Space.xl) {
-                    VStack(spacing: SH.Space.l) {
-                        SHTouchSearchField("Search models", text: $picker.query, focus: $searching)
-                        harnesses
-                        if let resetTitle {
-                            Button(resetTitle) { choose("") }
-                                .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetSegmentHeight, alignment: .leading)
-                                .padding(.horizontal, SH.Space.s)
-                        }
-                    }
-                    if picker.loading {
-                        SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s)
-                    } else if let empty = picker.query.isEmpty ? picker.empty : nil {
-                        emptyCard(empty)
-                    } else {
-                        ForEach(picker.sections) { section in
-                            NewThreadSection(section.title) {
-                                SHGroupCard(lazy: section.rows.count > 20) {
-                                    ForEach(section.rows) { row in self.row(row) }
-                                }
-                            }
-                        }
-                        if !picker.query.isEmpty, picker.sections.isEmpty {
-                            Text("No model matches “\(picker.query)”.").shText(.caption).foregroundStyle(Color.sh.textTertiary)
-                                .padding(.horizontal, SH.Space.s)
-                        }
-                        if let signIn = picker.signIn {
-                            SHGroupCard {
-                                Button { openSettings(picker.settingsEngine) } label: {
-                                    HStack {
-                                        Text(signIn.replacingOccurrences(of: "…", with: "")).font(.sh(.ui, weight: .regular))
-                                            .foregroundStyle(Color.sh.textPrimary)
-                                        Spacer(minLength: SH.Space.m)
-                                        NewThreadDisclosure()
-                                    }
-                                    .padding(.horizontal, SH.Space.xl)
-                                    .frame(minHeight: MobileLayout.modelSheetRowHeight)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.shRow(selected: false, radius: 0))
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, MobileLayout.gutter)
-                .padding(.vertical, SH.Space.l)
+            HStack(spacing: SH.Space.m) {
+                SHTouchSearchField("Search models", text: $picker.query, focus: $searching)
+                Button("Done") { dismiss() }
             }
-            .scrollDismissesKeyboard(.interactively)
+            .padding(SH.Space.l)
+            if let resetTitle {
+                Button(resetTitle) { choose("") }
+                    .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
+                    .padding(.horizontal, SH.Space.l)
+            }
+            SHHairline()
+            HStack(spacing: 0) {
+                SHHarnessRail(items: picker.rail, selected: picker.query.isEmpty ? picker.tabID : nil) {
+                    picker.choose(tab: $0)
+                }
+                SHHairline(.vertical)
+                modelList
+            }
             if !settings.thinking.isEmpty || !settings.speeds.isEmpty, picker.empty == nil || !picker.query.isEmpty {
                 SHHairline()
                 settingsRows
             }
         }
-        .background(Color.sh.bgWindow)
+        .background(Color.sh.bgRaised)
+        .presentationDetents(picker.empty != nil && picker.query.isEmpty ? [.height(280), .large] : [.fraction(0.65), .large])
         .onAppear {
             picker.host = host
             picker.open(models, current: current)
@@ -363,40 +329,77 @@ struct HarnessModelSheet: View {
         .onChange(of: models) { _, models in picker.update(models, current: current) }
     }
 
-    /// Recent | Pi | Kestrel, or past four harnesses, a menu of them.
-    @ViewBuilder private var harnesses: some View {
-        let items = picker.rail
-        let selected = picker.query.isEmpty ? picker.tabID : nil
-        if items.count - 1 > MobileLayout.modelSheetMaxSegments {
-            Menu {
-                Picker("Harness", selection: Binding(get: { selected ?? "" }, set: { picker.choose(tab: $0) })) {
-                    ForEach(items) { item in Text(item.title + (item.signIn ? " · Sign in" : "")).tag(item.id) }
-                }
-            } label: {
-                HStack(spacing: SH.Space.xs) {
-                    Text(items.first { $0.id == selected }?.title ?? "Harness").font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                    Image(systemName: SHGlyph.popupChevrons.symbolName).font(.sh(.caption, weight: .semibold))
-                        .foregroundStyle(Color.sh.textTertiary)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, SH.Space.xl)
-                .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetSegmentHeight, alignment: .leading)
-                .background(Color.sh.bgSelected, in: Capsule())
+    private var modelList: some View {
+        VStack(spacing: 0) {
+            if picker.query.isEmpty, let selected = picker.rail.first(where: { $0.id == picker.tabID }) {
+                Text(selected.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                    .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetRowHeight, alignment: .leading)
+                    .padding(.horizontal, SH.Space.l)
+                    .accessibilityAddTraits(.isHeader)
+                SHHairline()
             }
-            .accessibilityLabel("Harness, \(items.first { $0.id == selected }?.title ?? "none")")
-        } else {
-            NewThreadSegments("Harness", selected: selected, options: items.map { ($0.id, $0.title + ($0.count.map { " \($0)" } ?? ""), false) }) {
-                picker.choose(tab: $0)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if picker.loading {
+                        SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s)
+                    } else if let empty = picker.query.isEmpty ? picker.empty : nil {
+                        emptyCard(empty)
+                    } else {
+                        if picker.tabID == "recent" && picker.query.isEmpty {
+                            // Keep Recent separate from the lazy provider list. A current model can
+                            // appear in both; reusing its provider row loses the source subtitle.
+                            VStack(spacing: 0) {
+                                ForEach(picker.sections) { section in
+                                    ForEach(section.rows) { row in self.row(row, source: section.title) }
+                                }
+                            }
+                        } else {
+                            ForEach(picker.sections) { section in
+                                Text(section.title).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                                    .padding(.horizontal, SH.Space.l).padding(.top, SH.Space.l)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(section.rows) { row in self.row(row) }
+                            }
+                        }
+                        if picker.sections.isEmpty {
+                            Text(picker.query.isEmpty ? "No recent models" : "No model matches “\(picker.query)”.").shText(.caption).foregroundStyle(Color.sh.textTertiary)
+                                .padding(.horizontal, SH.Space.s)
+                        }
+                        if let signIn = picker.signIn {
+                            Button { openSettings(picker.settingsEngine) } label: {
+                                HStack {
+                                    Text(signIn).font(.sh(.ui, weight: .regular))
+                                        .foregroundStyle(Color.sh.textSecondary)
+                                    Spacer(minLength: SH.Space.m)
+                                    NewThreadDisclosure()
+                                }
+                                .padding(.horizontal, SH.Space.l)
+                                .frame(minHeight: MobileLayout.modelSheetRowHeight)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.shRow(selected: false, radius: 0))
+                        }
+                    }
+                }
+                .padding(.vertical, SH.Space.s)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
+        .frame(maxWidth: .infinity)
     }
 
-    private func row(_ row: SHHarnessModelRow) -> some View {
+    private func row(_ row: SHHarnessModelRow, source: String? = nil) -> some View {
         Button { choose(row.id) } label: {
             HStack(spacing: SH.Space.m) {
-                Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(Color.sh.textPrimary)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: SH.Space.m)
+                Image(systemName: "checkmark").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.lanternText)
+                    .opacity(row.isCurrent ? 1 : 0).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(Color.sh.textPrimary)
+                        .lineLimit(2).truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let source { Text(source).shText(.caption).foregroundStyle(Color.sh.textSecondary) }
+                }
+                Spacer(minLength: 0)
                 HStack(spacing: SH.Space.s) {
                     if row.fast {
                         SHGlyph.fastBolt.image.font(.system(size: MobileLayout.modelSheetBoltSize, weight: .medium))
@@ -405,60 +408,36 @@ struct HarnessModelSheet: View {
                     if let note = row.note { Text(note).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary).monospacedDigit() }
                 }
                 .fixedSize()
-                if row.isCurrent {
-                    Image(systemName: "checkmark").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                        .accessibilityHidden(true)
-                }
             }
-            .padding(.horizontal, SH.Space.xl)
+            .padding(.horizontal, SH.Space.l)
             .frame(minHeight: MobileLayout.modelSheetRowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: false, radius: 0))
         .disabled(!modelEnabled)
-        .accessibilityLabel(row.title + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
+        .accessibilityLabel(row.name + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }
 
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {
-        SHGroupCard {
-            VStack(alignment: .leading, spacing: SH.Space.s) {
-                Text(empty.title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary).accessibilityAddTraits(.isHeader)
-                Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(empty.action) { openSettings(picker.settingsEngine) }
-                    .buttonStyle(.sh(.secondary, size: .m))
-                    .padding(.top, SH.Space.xs)
-            }
-            .padding(SH.Space.xl)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: SH.Space.s) {
+            Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(empty.action) { openSettings(picker.settingsEngine) }
+                .foregroundStyle(Color.sh.lanternText)
+                .frame(minHeight: SH.Height.touch)
         }
+        .padding(SH.Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Thinking and Speed pinned under the list, each label over its segments.
     private var settingsRows: some View {
-        VStack(alignment: .leading, spacing: SH.Space.m) {
-            if !settings.thinking.isEmpty {
-                label("Thinking")
-                NewThreadSegments("Thinking", selected: settings.currentThinking, options: settings.thinking.map { ($0.id, $0.title, false) },
-                                  choose: settings.chooseThinking)
-                    .disabled(!settings.enabled)
-            }
-            if !settings.speeds.isEmpty {
-                label("Speed")
-                NewThreadSegments("Speed", selected: settings.currentSpeed, options: settings.speeds.map { ($0.id, $0.title, $0.boosted) },
-                                  choose: settings.chooseSpeed)
-                    .disabled(!settings.enabled)
-            }
-        }
-        .padding(EdgeInsets(top: SH.Space.l, leading: MobileLayout.gutter, bottom: SH.Space.l, trailing: MobileLayout.gutter))
-        .background(Color.sh.bgWindow)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text).font(.shSans(MobileLayout.modelSheetLabelSize, .medium)).foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.xs)
-            .accessibilityHidden(true)
+        SHModelSheetControls(thinking: settings.thinking, currentThinking: settings.currentThinking,
+                             speeds: settings.speeds, currentSpeed: settings.currentSpeed, enabled: settings.enabled,
+                             chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed)
+            .padding(.vertical, SH.Space.l)
+            .padding(.horizontal, MobileLayout.gutter)
+            .background(Color.sh.bgWindow)
     }
 }
 

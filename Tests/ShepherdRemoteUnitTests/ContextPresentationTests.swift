@@ -14,6 +14,26 @@ struct ContextPresentationTests {
         NativeThreadContext(tokens: tokens, window: window, autoCompactAt: auto ? 183_616 : nil, autoCompact: auto, keepRecent: 20_000, split: split)
     }
 
+    @Test func nativePressureOverridesPercentAndSurvivesSnapshotCoding() throws {
+        let value = NativeThreadContext(tokens: 900, window: 1000, pressure: "normal", supportsCompactInstructions: false)
+        var context = try JSONDecoder().decode(NativeThreadContext.self, from: JSONEncoder().encode(value))
+        #expect(context == value)
+        #expect(NativeContextMeter(context)?.ring == .fill(0.9, .calm))
+        #expect(NativeContextDetails(context: context, model: nil).variant == .simple)
+        context.tokens = 400
+        context.pressure = "warning"
+        #expect(NativeContextMeter(context)?.ring == .fill(0.4, .warning))
+        context.pressure = "blocked"
+        #expect(NativeContextMeter(context)?.ring == .fill(0.4, .critical))
+        let details = NativeContextDetails(context: context, model: nil)
+        #expect(details.variant == .almostFull && details.title == "Context limit reached")
+        #expect(details.mark == nil && !details.supportsCompactInstructions && details.compactOffered)
+        #expect(details.note?.contains("on its own") == false)
+        context.window = nil
+        #expect(NativeContextMeter(context)?.helpText.contains("400 tokens") == true)
+        #expect(NativeContextDetails(context: context, model: nil).trailing == nil)
+    }
+
     /// Under 60% grey, 60 to 85% amber, over 85% red.
     @Test(arguments: [
         (0.0, NativeContextMeter.Tone.calm), (59.9, .calm), (60, .warning), (85, .warning), (85.1, .critical), (100, .critical),

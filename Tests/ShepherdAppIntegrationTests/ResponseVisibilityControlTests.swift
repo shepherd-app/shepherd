@@ -61,11 +61,11 @@ struct ResponseVisibilityControlTests {
         defer { window.close() }
         let controls = window.controls()
         let copy = try #require(controls.first { $0.label == "Copy response" })
-        let retry = try #require(controls.first { $0.label == "Retry turn" })
+        let retry = try #require(controls.first { $0.label == "Continue" })
         let button = try #require(controls.first { $0.label == "Response timing" })
         #expect(copy.isEnabled && retry.isEnabled && button.isEnabled, "copy, retry and timing are all offered")
         try window.press("Copy response")
-        try window.press("Retry turn")
+        try window.press("Continue")
         #expect(copied == 1 && retried == 1)
         try window.press("Response timing")
         try await eventuallyOnMain("the standard timing popover to open") {

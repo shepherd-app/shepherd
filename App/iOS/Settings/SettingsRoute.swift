@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -38,6 +39,7 @@ struct SettingsDestination: View {
         // An older saved route to Harnesses opens Pi, where the providers moved.
         case .harnesses, .pi: PiScreen()
         case .kestrel: KestrelScreen()
+        case .muse(let host): MuseScreen(hostID: host)
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -52,12 +54,12 @@ struct SettingsDestination: View {
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, pi, kestrel, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, muse, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
-        ("Harnesses", [.pi, .kestrel]),
+        ("Harnesses", [.pi, .kestrel, .muse]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -69,6 +71,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .appearance: "Appearance"
         case .pi: "Pi"
         case .kestrel: "Kestrel"
+        case .muse: "Muse Code"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -84,6 +87,14 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         }
     }
 
+    static func harness(_ engine: AgentEngine) -> SettingsPage {
+        engine == .muse ? .muse : engine == .kestrel ? .kestrel : .pi
+    }
+
+    func route(host: UUID?) -> SettingsRoute {
+        self == .muse ? .muse(host: host) : route
+    }
+
     /// Its screen on its own, as the phone pushes it.
     var route: SettingsRoute {
         switch self {
@@ -91,6 +102,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .appearance: .appearance
         case .pi: .pi
         case .kestrel: .kestrel
+        case .muse: .muse(host: nil)
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

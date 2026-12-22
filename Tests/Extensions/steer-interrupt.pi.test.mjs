@@ -4,6 +4,8 @@
 // Everything runs in a temporary HOME against a local fake provider; only boundary tests load the status extension.
 // Set STEER_INTERRUPT_TRACE=1 to print each test's event order.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -16,11 +18,6 @@ import { spawn, execFileSync } from "node:child_process";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 20000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(10); }
-}
 
 // A fake OpenAI chat-completions endpoint. `script(body, index)` returns the steps for request `index`:
 //   { text }                        one content chunk
@@ -99,7 +96,7 @@ async function startPi(dir, script, settings = {}, bridge = {}) {
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...bridge };
   const extensions = bridge.SHEPHERD_SOCKET
     ? ["-e", fileURLToPath(new URL("../../Extensions/shepherd-status.ts", import.meta.url))] : [];
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", ...extensions, "--model", "fixture/fixture"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "", next = 0;
@@ -371,7 +368,7 @@ test("real Pi RPC: clear_queue, abort, then a plain prompt interrupts a streamin
 
 test("real Pi RPC: abort kills a running bash", { timeout: 60000 }, async () => {
   const marker = `sleep 29.${Math.floor(1000 + Math.random() * 9000)}`;
-  const running = () => execFileSync("ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker));
+  const running = () => execFileSync("ps", ["-axo", "command"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(marker));
   await withPi((body, i) => i === 0 ? [{ tool: "bash", command: `${marker}; echo unreachable`, id: "call_long" }] : [{ text: "Fine." }], async (pi) => {
     await pi.request({ type: "prompt", message: "run it" });
     await until("the command to run", () => running().length > 0);

@@ -16,11 +16,9 @@ import Testing
 struct SubagentMotionTests {
     @MainActor @Observable
     final class Model {
-        var runs: [ChildRun]
         var runID: String
 
-        init(runs: [ChildRun] = [], runID: String = "") {
-            self.runs = runs
+        init(runID: String = "") {
             self.runID = runID
         }
     }
@@ -83,11 +81,6 @@ struct SubagentMotionTests {
                 .background(Color.sh.bgWindow)
         }
     }
-
-    /// The header's glyph and title row.
-    private static let header = CGRect(x: 0, y: 8, width: width, height: 28)
-
-
 
     // MARK: In the thread
 
@@ -187,7 +180,6 @@ struct SubagentMotionTests {
         thread.transcripts["run-0"]? += [Self.message("m8", "user", "One more thing"), Self.message("m9", "assistant", Self.answer)]
     }
 
-
     /// The fade is opacity only, so it is not what leaves the follower short: the base
     /// inspector's `scrollTo` of its bottom row lands short of the lazy stack's estimated
     /// heights too. Following the bottom edge with a `ScrollPosition` lands exactly, but then
@@ -219,5 +211,4 @@ struct SubagentMotionTests {
         let after = try await settled()
         #expect(abs(after - tail) < 1, "still at the tail: \(after), was \(tail)")
     }
-
 }

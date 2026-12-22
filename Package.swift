@@ -26,7 +26,7 @@ let package = Package(
         .package(path: "Packages/ShepherdUI"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.18.0"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
-        .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.30.1"),
+        .package(path: "Vendor/Sentry"),
         // Pinned by commit: upstream no longer has the 0.25.0 tag this was resolved from.
         .package(url: "https://github.com/tree-sitter/swift-tree-sitter", revision: "08ef81eb8620617b55b08868126707ad72bf754f"),
         .package(url: "https://github.com/alex-pinkus/tree-sitter-swift", exact: "0.7.3-with-generated-files"),
@@ -109,7 +109,7 @@ let package = Package(
                 "ShepherdCore", "ShepherdProtocol", "ShepherdSessions", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdSpeech",
                 .product(name: "ShepherdUI", package: "ShepherdUI"),
                 .product(name: "Sparkle", package: "Sparkle"),
-                .product(name: "Sentry", package: "sentry-cocoa"),
+                .product(name: "Sentry", package: "Sentry"),
                 .product(name: "SwiftTreeSitter", package: "swift-tree-sitter"),
                 .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
                 .product(name: "TreeSitterPython", package: "tree-sitter-python"),

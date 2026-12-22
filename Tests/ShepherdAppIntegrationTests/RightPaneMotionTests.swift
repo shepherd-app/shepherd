@@ -8,10 +8,8 @@ import Testing
 
 /// The right pane (review, subagent inspector) opening and closing, recorded from an off-screen
 /// window: it slides from the trailing edge, docked or overlaid; the thread beside a docked
-/// pane takes its new width once; under Reduce Motion it only fades; its content cross-fades
-/// when the review and the inspector swap. The last test drives the real workspace through the
-/// view model, the path ⇧⌘B, the toolbar, and an agent's `review_diff` share. Only the instant
-/// rules run on CI: catching a motion mid-way depends on the machine (`.timingSensitive`).
+/// pane takes its new width once; under Reduce Motion it only fades. Only the instant rules
+/// run on CI: catching a motion mid-way depends on the machine (`.timingSensitive`).
 @Suite("Right pane motion", .mainActorExclusive)
 @MainActor
 struct RightPaneMotionTests {
@@ -58,13 +56,6 @@ struct RightPaneMotionTests {
     }
 
     private func strip(_ width: CGFloat) -> CGRect { CGRect(x: 0, y: Self.height / 2, width: width, height: 1) }
-
-    /// Where the open pane's leading edge (its 1pt handle) rests in a column `width` wide.
-    private func restingEdge(_ width: CGFloat) -> Int {
-        let layout = ShellLayout.rightPane(containerWidth: width, preferredWidth: nil)
-        return Int(width - layout.width - AppLayout.dividerWidth)
-    }
-
 
     /// Beside a docked pane the thread narrows once, as the slide starts, instead of being
     /// relaid out on every frame; an overlaid pane never resizes it.
@@ -120,9 +111,6 @@ struct RightPaneMotionTests {
 
         #expect(thread.widths == [width], "\(thread.widths)")
     }
-
-
-
 }
 
 private struct Hosted: NSViewRepresentable {

@@ -6,20 +6,29 @@ import Network
 public enum MCPOAuth {
     typealias Object = [String: Any]
 
-    enum Failure: String, LocalizedError {
-        case endpoint = "MCP sign-in requires HTTPS or a loopback HTTP address. Check the server's OAuth endpoints."
-        case discovery = "The OAuth metadata doesn't match this MCP server."
-        case configuration = "Check the MCP server's OAuth client settings and credentials."
-        case registration = "This MCP server needs a registered OAuth client. Check its client ID and callback URL."
-        case request = "The MCP server couldn't complete the sign-in request. Try again."
-        case listen = "Couldn't listen for the MCP sign-in callback. Check the callback port."
-        case redirect = "The redirect URL doesn't match this sign-in."
-        case denied = "The MCP sign-in was denied or expired. Sign in again."
-        case invalidClient = "The MCP server rejected its OAuth client. Sign in again."
-        case timeout = "MCP sign-in timed out. Try again."
-        case storage = "Couldn't read or save MCP sign-ins."
-        case changed = "This sign-in changed while the request was in progress. Try again."
+    struct Failure: Equatable, LocalizedError {
+        let rawValue: String
+        private init(_ message: String) { rawValue = message }
+        static let endpoint = Failure("MCP sign-in requires HTTPS or a loopback HTTP address. Check the server's OAuth endpoints.")
+        static let discovery = Failure("The OAuth metadata doesn't match this MCP server.")
+        static let configuration = Failure("Check the MCP server's OAuth client settings and credentials.")
+        static let registration = Failure("This MCP server needs a registered OAuth client. Check its client ID and callback URL.")
+        static let request = Failure("The MCP server couldn't complete the sign-in request. Try again.")
+        static let listen = Failure("Couldn't listen for the MCP sign-in callback. Check the callback port.")
+        static let redirect = Failure("The redirect URL doesn't match this sign-in.")
+        static let denied = Failure("The MCP sign-in was denied or expired. Sign in again.")
+        static let invalidClient = Failure("The MCP server rejected its OAuth client. Sign in again.")
+        static let timeout = Failure("MCP sign-in timed out. Try again.")
+        static let storage = Failure("Couldn't read or save MCP sign-ins.")
+        static let changed = Failure("This sign-in changed while the request was in progress. Try again.")
         var errorDescription: String? { rawValue }
+
+        // Never display userinfo, path, query parameters or untrusted provider response text.
+        static func insecure(_ url: URL) -> Failure {
+            guard let host = url.host?.lowercased(), host.wholeMatch(of: #/[a-z0-9.\[\]:-]+/#) != nil else { return .endpoint }
+            let origin = host + (url.port.map { ":\($0)" } ?? "")
+            return Failure("\(origin) uses an insecure http:// address. Sign-in needs https://.")
+        }
     }
 
     struct Settings: Decodable {
@@ -232,7 +241,7 @@ public enum MCPOAuth {
                     if renewed["scope"] == nil { renewed["scope"] = tokens["scope"] }
                     return try save(renewed, state: previous, previous: previous, server: server, discovery: discovery, store: store)
                 }
-            } catch Failure.denied { return .needsSignIn }
+            } catch let failure as Failure where failure == .denied { return .needsSignIn }
             catch { return .failed((error as? Failure)?.rawValue ?? "Renewing the sign-in failed.") }
         }
     }

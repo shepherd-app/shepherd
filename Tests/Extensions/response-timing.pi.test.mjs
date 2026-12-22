@@ -7,6 +7,8 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/response-timing.pi.test.mjs
 // Everything runs in a temporary HOME against a local fake provider.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -21,11 +23,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
 const statusSource = path.join(root, "Extensions/shepherd-status.ts");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 
 const HEADERS_AFTER = 150;
 const FIRST_EVENT_AFTER = 250;
@@ -71,7 +68,7 @@ test("real Pi RPC: each request reports its send, headers and first event, once,
     models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   } } }));
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath };
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", "--model", "fixture/fixture", "-e", statusSource], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "";

@@ -76,7 +76,7 @@ extension SHContextDetailsModel {
             free: details.free,
             items: details.largest.map { Item(id: $0.entryID, kind: kind($0.kind), label: $0.label, value: $0.value) },
             note: details.note, emphasis: details.emphasis, footnote: details.footnote, showsSummary: details.summaryEntryID != nil,
-            compactOffered: details.compactOffered)
+            compactOffered: details.compactOffered, supportsCompactInstructions: details.supportsCompactInstructions)
     }
 }
 

@@ -1,35 +1,8 @@
 name: Release
 
 # One workflow ships two apps. scripts/release.py holds the rules (tested in
-# Tests/Release); this file only runs them.
-#
-#   tag vX.Y.Z          → Shepherd, stable   (appcast.xml)
-#   tag vX.Y.Z-beta.N   → Shepherd, beta     (appcast-beta.xml — beta + stable items)
-#   push to nightly     → Shepherd Nightly   (appcast-shepherd-nightly.xml)
-#   tag vX.Y.Z-rc.N     → nothing: release candidates are retired
-#   manual run          → as above for its ref; any branch but nightly builds nothing
-#   manual run on nightly with testflight=true
-#                       → Shepherd iOS to TestFlight internal testing, and no Mac build
-#                         (gh workflow run release.yml --ref nightly -f testflight=true)
-#
-# No push uploads the iOS client (Shepherd iOS): Apple caps TestFlight uploads per
-# day (ITMS-90382), so only a manual TestFlight run does, in its own job with
-# Xcode 27.1 (on the release Mac, or GitHub's xcode-27 runner when hosted). It is skipped with a notice when the App Store Connect key
-# below is not configured, and refused on a re-run (the build number would
-# repeat). Beta and stable tags upload nothing yet. After a successful upload,
-# retire-testflight expires every older TestFlight build, so only the newest
-# stays installable.
-#
-# Shepherd Nightly is its own app (com.bailycase.shepherd.nightly, Shepherd
-# Nightly.app, Shepherd-Nightly.dmg), so it installs beside Shepherd and only
-# ever reads its own feed. Builds already in the field still read
-# appcast-rc.xml and appcast-nightly.xml: both are the beta feed with its items
-# untagged, which every such build sees, so they update to a Shepherd build
-# that moves them to Beta, and never to Shepherd Nightly.
-#
-# Each selected build is signed, notarized and packaged into a DMG, published as a
-# GitHub Release, and changed appcasts on gh-pages are regenerated. Signing is
-# Developer ID + notarization when the secrets exist, ad-hoc otherwise.
+# Tests/Release); this file only runs them. docs/releases.md says which ref or manual run
+# builds which app, feed or TestFlight upload.
 #
 # Secrets (all optional until Developer ID exists):
 #   SPARKLE_PRIVATE_KEY   EdDSA private key from `generate_keys -x` (one key for both apps)
@@ -202,6 +175,7 @@ jobs:
         run: python3 scripts/release_runner.py verify --directory "$PACKAGE_DIR"
       - name: Publish release
         env:
+          SEED_ARCHIVE: ${{ runner.environment == 'self-hosted' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           test -f "$PACKAGE_DIR/$DMG"
@@ -235,6 +209,16 @@ jobs:
           fi
           # Publish last: nobody may consume a partly uploaded release.
           gh release edit "$TAG" --draft=false
+          # Avoid downloading the just-uploaded DMG. The publisher still takes a fresh snapshot
+          # and checks eligibility and asset identity; a failed seed costs only a cache miss.
+          if [[ "${SEED_ARCHIVE:-}" == true && "$CHANNEL" == nightly ]]; then
+            if gh release view "$TAG" --json tagName,assets,isDraft | \
+                python3 scripts/release.py seed-archive .build/appcast-archives "$TAG" "$PACKAGE_DIR/$DMG"; then
+              echo "Cached published Nightly archive for appcast generation."
+            else
+              echo "::notice::Could not verify the local DMG against GitHub; appcasts will fetch it as usual."
+            fi
+          fi
       # Only after the release is public: a failed publish keeps its package for a re-run of the failed job.
       - name: Remove the published package
         if: runner.environment == 'self-hosted'
@@ -268,7 +252,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          # The release Mac keeps the archives it downloaded (public release assets, never the key) in its
+          # The release Mac keeps verified archives (public release assets, never the key) in its
           # persistent workspace, and uses one again only while it is still the exact release asset
           # (release.py cached-archive). A hosted VM starts empty, so it has no cache and downloads as ever.
           APPCAST_ARCHIVE_CACHE: ${{ runner.environment == 'self-hosted' && format('{0}/.build/appcast-archives', github.workspace) || '' }}

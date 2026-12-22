@@ -100,7 +100,7 @@ public struct PiHome: Equatable, Sendable {
         "SHEPHERD_EXT_PANES", "SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_NEEDS_NAME", "SHEPHERD_TEXT_GENERATION_MODELS", "SHEPHERD_AUTOMATION",
         "SHEPHERD_MODEL", "SHEPHERD_INSTRUCTIONS_DIR", "SHEPHERD_SUGGEST_FILES",
         "SHEPHERD_EXT_VISION", "SHEPHERD_VISION_MODELS", "SHEPHERD_VISION_COMMAND", "SHEPHERD_PI_VISION_COMMAND",
-        "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR",
+        "SHEPHERD_MCP_EXECUTABLE", "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR",
         "SHEPHERD_HOOKS_HOME", "SHEPHERD_OWNED_THREAD", "SHEPHERD_OWNED_BASH", "SHEPHERD_ORCHESTRATOR_ROLE",
         "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR", "PI_OFFLINE",
     ]
@@ -118,6 +118,8 @@ public struct PiHome: Equatable, Sendable {
         pins += [("PI_OFFLINE", "1"), ("PI_SKIP_VERSION_CHECK", "1"), ("PI_TELEMETRY", "0")]
         return pins
     }
+
+    private var adapterDirectory: URL { directory.appendingPathComponent("bin/shepherd-pi", isDirectory: true) }
 
     // MARK: The launcher
 
@@ -176,9 +178,13 @@ public struct PiHome: Equatable, Sendable {
             esac
 
             """
-        let executable = engine.command.first ?? ""
+        // Managed and bundled engines use the same SDK facade; test overrides own their CLI.
+        let command = engine.packageDirectory == nil || engine.command.count != 2 ? engine.command : [
+            engine.command.first ?? "", adapterDirectory.appendingPathComponent("cli.mjs").path
+        ]
+        let executable = command.first ?? ""
         var checks = ["! -x \(q(executable))"]
-        for file in engine.command.dropFirst() { checks.append("! -f \(q(file))") }
+        for file in Set(command.dropFirst() + engine.command.dropFirst()).sorted() { checks.append("! -f \(q(file))") }
         script += "if [[ \(checks.joined(separator: " || ")) ]]; then\n"
         script += "  print -r -u2 -- \(q("pi: Shepherd's pi engine is missing: \(engine.command.joined(separator: " ")). Reinstall Shepherd."))\n"
         script += "  exit 127\nfi\n"
@@ -200,8 +206,18 @@ public struct PiHome: Equatable, Sendable {
             done
 
             """
-        script += "if [[ ${1-} == mcp ]]; then exec \(engine.command.map(q).joined(separator: " ")) \"$@\"; fi\n"
-        script += "exec \(engine.command.map(q).joined(separator: " ")) \"$@\"\n"
+        if engine.packageDirectory != nil, engine.command.count == 2, let helper = ThreadMCP.executablePath {
+            script += """
+                export SHEPHERD_MCP_EXECUTABLE=\(q(helper))
+                if [[ ${1-} == mcp ]]; then
+                  shift
+                  (( $# )) || { print -r -u2 -- 'Usage: pi mcp list|login|logout'; exit 2; }
+                  exec "$SHEPHERD_MCP_EXECUTABLE" --thread-mcp "$@"
+                fi
+
+                """
+        }
+        script += "exec \(command.map(q).joined(separator: " ")) \"$@\"\n"
         return script
     }
 
@@ -224,6 +240,7 @@ public struct PiHome: Equatable, Sendable {
           unset "$_shepherd_name"
         done
         unset _shepherd_name \(Self.mcpSecretNamesKey)
+        export PATH=\(PiLaunch.quoted(launcher.deletingLastPathComponent().path)):"$PATH"
 
         """
     }
@@ -249,6 +266,16 @@ public struct PiHome: Equatable, Sendable {
         guard Self.isInside(Self.canonical(bin), Self.canonical(directory.path)) else {
             throw PiHomeError("\(bin) leads outside Shepherd's pi home, so Shepherd won't write its launcher there")
         }
+        if engine.packageDirectory != nil && engine.command.count == 2 {
+            try files.createDirectory(at: adapterDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard Self.isInside(Self.canonical(adapterDirectory.path), Self.canonical(bin)) else {
+                throw PiHomeError("Shepherd's Pi adapter leads outside its launcher directory")
+            }
+            for module in ["cli", "main", "history", "mcp", "provider", "recovery", "resources", "resource-watch", "rpc"] {
+                let file = module + ".mjs"
+                try Self.write(EmbeddedExtensions.data(file), to: adapterDirectory.appendingPathComponent(file), mode: 0o600)
+            }
+        }
         try ServiceTierExtension.install(in: self)
         try GoalExtension.install(in: self)
         try AskExtension.install(in: self)
@@ -263,9 +290,10 @@ public struct PiHome: Equatable, Sendable {
             settings["shellCommandPrefix"] = shellCommandPrefix
             // pi reads skills from `$HOME/.agents/skills` besides its own home; Shepherd's pi reads
             // only its home, so a `!` filter in its skills list turns that folder off.
-            var skills = Self.excludingUserSkills(settings["skills"], home: userHome)
+            var skills = settings["skills"] as? [Any] ?? []
             if !skills.contains(where: { $0 as? String == sharedSkills.path }) { skills.append(sharedSkills.path) }
-            if skills.isEmpty { settings.removeValue(forKey: "skills") } else { settings["skills"] = skills }
+            // Keep exclusions last on the first install as well as subsequent launches.
+            settings["skills"] = Self.excludingUserSkills(skills, home: userHome)
             // A user-scope package missing from <home>/npm makes pi load the user's global npm
             // install, even offline; packages come to Shepherd's pi only as imported extensions.
             if settings.removeValue(forKey: "packages") != nil {
@@ -326,7 +354,7 @@ public struct PiHome: Equatable, Sendable {
     /// project, start those servers beside Settings ▸ MCP servers' and add `/mcp`, `codemode` and
     /// an `mcp_servers` section to every prompt), and the codemode and tool-search extensions
     /// that MCP switches on. Shepherd's own MCP extension manages the servers (docs/pi-engine.md ›
-    /// pi 1.0). pi's switch is `-builtin:<name>` in the `extensions` setting
+    /// MCP, tool search and codemode). pi's switch is `-builtin:<name>` in the `extensions` setting
     /// (docs/settings.md › Resources). `llama.cpp`, the fourth built-in, is a provider pi has
     /// always shipped, and stays.
     public static let disabledBuiltIns = ["mcp", "codemode", "tool-search"]

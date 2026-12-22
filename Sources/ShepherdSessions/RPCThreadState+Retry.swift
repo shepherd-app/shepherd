@@ -106,7 +106,7 @@ extension RPCThreadState {
     /// pi's error for an assistant reply with no text and no tool call (the engine's
     /// `normalizeEmptyCompletion`, mirrored by the status extension for older engines).
     static let emptyCompletionError = "The provider returned no answer or tool call. Retry to continue the interrupted turn."
-    static let recoveryUnsupported = "Continue requires an updated host and Pi engine with message-free checkpoint recovery support. Nothing was resent."
+    static let recoveryUnsupported = "This thread doesn’t support message-free checkpoint recovery. Nothing was resent."
 
     func cancelRecovery() {
         guard let pending = recoveryPending else { return }
@@ -188,7 +188,7 @@ extension RPCThreadState {
         guard canRecoverCheckpoint(operationID: intent.operationID) else {
             return .failure(code: "busy", message: "Wait for the agent, queued work and questions before continuing.")
         }
-        guard checkpointRecovery?.checkpoint == intent.checkpoint else {
+        guard checkpointRecovery?.usableCheckpoint == intent.checkpoint else {
             return .failure(code: "recovery_stale", message: checkpointRecovery?.refusalMessage ?? "The failure checkpoint changed. Refresh before continuing.")
         }
         let latestUser = (history + live.map(\.value)).last { $0.role == "user" }

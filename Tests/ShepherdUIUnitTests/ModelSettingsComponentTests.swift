@@ -58,20 +58,34 @@ struct ModelSettingsComponentTests {
         #expect(SHModelSearch.results(query: "muse won", in: Self.searchable, current: "openai/gpt-5").map(\.isCurrent) == [false])
     }
 
-    // MARK: Segments
-
-    /// Up to four segments share a row; more wrap onto balanced rows, so no title is cut.
-    @Test(arguments: [
-        (0, []), (1, [0..<1]), (2, [0..<2]), (4, [0..<4]),
-        (5, [0..<3, 3..<5]), (6, [0..<3, 3..<6]), (7, [0..<4, 4..<7]), (8, [0..<4, 4..<8]),
-    ] as [(Int, [Range<Int>])])
-    func segmentsWrapOntoBalancedRows(count: Int, rows: [Range<Int>]) {
-        #expect(SHModelSettingsSegments.rows(of: count) == rows)
+    @Test func meterUsesTheWholeTrackForEveryOfferedLevel() {
+        #expect(SHMeterScrub.index(x: -5, width: 210, count: 7) == 0)
+        #expect(SHMeterScrub.index(x: 29, width: 210, count: 7) == 0)
+        #expect(SHMeterScrub.index(x: 30, width: 210, count: 7) == 1)
+        #expect(SHMeterScrub.index(x: 105, width: 210, count: 7) == 3)
+        #expect(SHMeterScrub.index(x: 210, width: 210, count: 7) == 6)
+        #expect(SHMeterScrub.index(x: 230, width: 210, count: 3) == 2)
+        #expect(SHMeterScrub.index(x: 80, width: 210, count: 1) == 0)
+        #expect(SHMeterScrub.index(x: 0, width: 0, count: 3) == nil)
+        #expect(SHMeterScrub.index(x: 0, width: 210, count: 0) == nil)
     }
 
-    @Test func narrowPopoverKeepsEveryLevelInOrder() {
-        #expect(SHModelSettingsSegments.rows(of: 4, perRow: 2) == [0..<2, 2..<4])
-        #expect(SHModelSettingsSegments.rows(of: 7, perRow: 2) == [0..<2, 2..<4, 4..<6, 6..<7])
+    @Test func escapeCancelsTheWholeScrubButNotTheNextChoice() {
+        var scrub = SHMeterScrub()
+        let idle = scrub.cancel()
+        #expect(!idle)
+        scrub.move(to: "low")
+        #expect(scrub.preview == "low")
+        let cancelled = scrub.cancel()
+        #expect(cancelled)
+        scrub.move(to: "high")
+        #expect(scrub.preview == nil)
+        let ignored = scrub.finish(at: "max")
+        #expect(ignored == nil)
+        scrub.move(to: "minimal")
+        let chosen = scrub.finish(at: "xhigh")
+        #expect(chosen == "xhigh")
+        #expect(scrub.preview == nil)
     }
 
     // MARK: One bolt

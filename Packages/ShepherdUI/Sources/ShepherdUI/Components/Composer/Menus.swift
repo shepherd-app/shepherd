@@ -791,7 +791,7 @@ struct SHModelListRow: View, Equatable {
 public struct SHThinkingOption: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
-    /// What the level means ("quick"), a tooltip on its segment.
+    /// What the level means ("quick"), a tooltip on its meter mark.
     public var note: String?
 
     public init(id: String, title: String, note: String? = nil) {
@@ -805,9 +805,9 @@ public struct SHThinkingOption: Identifiable, Equatable, Sendable {
 public struct SHSpeedOption: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
-    /// What the tier does, a tooltip on its segment.
+    /// What the tier does, used for help and accessibility.
     public var detail: String
-    /// A raised tier: its segment wears the Fast bolt (`SHFastBolt`).
+    /// The raised tier is the on position of the Fast switch.
     public var boosted: Bool
 
     public init(id: String, title: String, detail: String, boosted: Bool = false) {

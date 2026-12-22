@@ -157,13 +157,20 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private var timeout: Task<Void, Never>?
     var onStatus: (SHMermaidStatus, CGFloat?) -> Void = { _, _ in }
 
-    override init() {
+    /// `passesScroll`: on the Mac, wheel and trackpad scrolls over the view go straight to the scroll view around it
+    /// (`PassingScrollWebView`).
+    init(passesScroll: Bool = false) {
         super.init()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(self, name: "diagram")
+        #if os(macOS)
+        webView = passesScroll ? PassingScrollWebView(frame: .zero, configuration: configuration)
+            : WKWebView(frame: .zero, configuration: configuration)
+        #else
         webView = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         webView.navigationDelegate = self
         #if os(macOS)
         webView.setValue(false, forKey: "drawsBackground")
@@ -370,6 +377,16 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate, WKScriptMessageHand
         """
     }
 }
+
+#if os(macOS)
+/// A web view the thread scrolls past. A plain WKWebView takes every wheel event under the pointer, sends it to its web
+/// process and only hands back what the page left alone, later and outside the gesture's phases: the thread stalls or
+/// stops while a page passes under the pointer. An inline page has no scrolling of its own (`overflow: hidden`), so its
+/// wheel events go straight up the responder chain to the thread.
+final class PassingScrollWebView: WKWebView {
+    override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+}
+#endif
 
 @MainActor
 private struct MermaidWebView {

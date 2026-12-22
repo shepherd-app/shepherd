@@ -38,9 +38,9 @@ class AffectedTests(unittest.TestCase):
             self.assertTrue(ci_plan.affects_swift([path]), path)
         self.assertFalse(ci_plan.affects_swift(["docs/design-workflow.md"]))
 
-    def test_the_engine_pin_and_its_patches_are_the_only_paths_that_run_the_canary_tier(self):
+    def test_the_engine_pin_and_adapter_select_the_canary_tier(self):
         self.assertTrue(ci_plan.runs_canary(["README.md", "scripts/pi-engine-pin.json"]))
-        self.assertTrue(ci_plan.runs_canary(["scripts/pi-engine-patches/skills.patch"]))
+        self.assertTrue(ci_plan.runs_canary(["Extensions/shepherd-pi/recovery.mjs"]))
         self.assertFalse(ci_plan.runs_canary(["scripts/pi_engine.py", "Tests/Extensions/pi-mcp.canary.test.mjs"]))
 
 
