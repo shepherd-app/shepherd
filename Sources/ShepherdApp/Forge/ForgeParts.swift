@@ -8,24 +8,6 @@ import ShepherdSidebar
 // The pieces Issues & PRs' sidebar list, pages and pins share: tone colors, dots, avatars, the
 // state tag, activity rows and the floating field.
 
-extension ForgeTone {
-    /// Every tone but merged is the agent state of its name.
-    var agentState: AgentState? { AgentState(rawValue: rawValue) }
-    /// Merged has no agent state: it draws in the syntax keyword's purple, as the boards do.
-    @MainActor var color: Color { agentState?.color ?? Color.sh.synKeyword }
-    @MainActor var textColor: Color { agentState?.textColor ?? Color.sh.synKeyword }
-    @MainActor var fill: Color { agentState?.tint ?? Color.sh.bgSelected }
-}
-
-/// A row's state dot.
-struct ForgeDot: View {
-    let tone: ForgeTone
-
-    var body: some View {
-        Circle().fill(tone.color).frame(width: SHPageMetrics.dot, height: SHPageMetrics.dot).accessibilityHidden(true)
-    }
-}
-
 /// An author's initial in a circle (the boards' `.av`): `bgSelected`, 10 semibold in `textSecondary`.
 struct ForgeAvatar: View {
     let login: String

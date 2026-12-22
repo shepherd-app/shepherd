@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 // The pieces every Issues & PRs screen shares: the full-width switch, a row, a tag, the repo
 // picker, and Activity's line and comment cards.
@@ -30,6 +31,8 @@ struct ForgeRowView: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             ForgeRowMarkView(mark: row.mark)
+                .font(.shSans(MobileLayout.touchDetailFont))
+                .foregroundStyle(Color.sh.textTertiary)
             if chevron {
                 Image(systemName: "chevron.right")
                     .font(.shSans(MobileLayout.touchDetailFont, .medium))
@@ -46,29 +49,6 @@ struct ForgeRowView: View, Equatable {
         .accessibilityLabel("\(row.title), \(row.word)")
         .accessibilityValue(row.byline)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
-    }
-}
-
-/// A row's trailing mark (IssueSidebarA3): the tone's dot, the pull request an issue waits on, or a word.
-struct ForgeRowMarkView: View {
-    let mark: ForgeRowMark
-
-    var body: some View {
-        switch mark {
-        case .none: EmptyView()
-        case .dot(let tone):
-            Circle().fill(tone.color).frame(width: SH.Space.m, height: SH.Space.m).accessibilityHidden(true)
-        case .pullRequest(let number):
-            HStack(spacing: SH.Space.xxs) {
-                Image(systemName: "arrow.triangle.pull").accessibilityHidden(true)
-                Text("#\(number)")
-            }
-            .font(.shSans(MobileLayout.touchDetailFont))
-            .foregroundStyle(Color.sh.textTertiary)
-            .fixedSize()
-        case .word(let word):
-            Text(word).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize()
-        }
     }
 }
 
@@ -243,16 +223,4 @@ struct ForgeErrorState: View {
         case .invalid, .failed: "Couldn't read GitHub"
         }
     }
-}
-
-extension ForgeTone {
-    /// The agent state of the same name; nil for `merged`, which has none.
-    var state: AgentState? { AgentState(rawValue: rawValue) }
-
-    /// Dots and glyphs. Merged has no status role, so it takes the keyword hue (GitHub's purple).
-    @MainActor var color: Color { state?.color ?? Color.sh.synKeyword }
-    /// The word.
-    @MainActor var textColor: Color { state?.textColor ?? Color.sh.synKeyword }
-    /// A tag's fill; neutral where the state has none.
-    @MainActor var tint: Color { state?.tint ?? Color.sh.bgSelected }
 }

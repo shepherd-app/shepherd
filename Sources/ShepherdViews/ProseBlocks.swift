@@ -45,4 +45,25 @@ import ShepherdRemote
             rows: table.rows.map { $0.map(inline) },
             markdown: table.source)
     }
+
+    /// Every inline text `styled` styles, in document order.
+    public static func inlineTexts(_ blocks: [NativeMarkdownBlock]) -> [String] {
+        var texts: [String] = []
+        func walk(_ blocks: [NativeMarkdownBlock]) {
+            for block in blocks {
+                switch block {
+                case .heading(_, let text), .paragraph(let text): texts.append(text)
+                case .quote(let inner): walk(inner)
+                case .list(_, _, let items):
+                    for item in items { texts.append(item.text); walk(item.children) }
+                case .table(let table): texts += table.header; texts += table.rows.joined()
+                case .details(let summary, let inner): texts.append(summary); walk(inner)
+                case .footnotes(let notes): texts += notes.map(\.text)
+                case .code, .rule, .image: break
+                }
+            }
+        }
+        walk(blocks)
+        return texts
+    }
 }

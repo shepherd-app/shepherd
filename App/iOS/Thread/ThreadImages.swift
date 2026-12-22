@@ -4,41 +4,12 @@ import ImageIO
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Pictures in the thread (GXImagesSent, GXImagesReceived), adapted to the phone's width: a thumbnail for each image the host names, held
 // in its place from the size the snapshot gives, so a picture lands without moving anything. Bytes come from the thread's
 // `NativeThreadImages` (what the Mac fetches too: the host's pictures, and this device's own sends until pi has saved them); a
 // thumbnail is decoded off the main thread at the size it is drawn, and kept, so a row scrolled back to draws at once.
-
-extension EnvironmentValues {
-    /// The thread's images; nil where the host does not serve them (a subagent's transcript, an older host).
-    @Entry var threadImages: NativeThreadImages? = nil
-    /// Opens the viewer on a message's images, at the one pressed.
-    @Entry var viewImages: ThreadImageOpener = ThreadImageOpener { _, _ in }
-}
-
-/// A closure the environment compares by what it captured, so a thread redraw does not rebuild every thumbnail.
-struct ThreadImageOpener: Equatable {
-    private let store: ObjectIdentifier?
-    private let hasImages: Bool
-    let run: (ThreadImageSet, Int) -> Void
-
-    init(store: AnyObject? = nil, hasImages: Bool = false, _ run: @escaping (ThreadImageSet, Int) -> Void) {
-        self.store = store.map(ObjectIdentifier.init)
-        self.hasImages = hasImages
-        self.run = run
-    }
-
-    func callAsFunction(_ set: ThreadImageSet, _ index: Int) { run(set, index) }
-    static func == (a: Self, b: Self) -> Bool { a.store == b.store && a.hasImages == b.hasImages }
-}
-
-/// The images of one message, in the order they are shown.
-struct ThreadImageSet: Equatable {
-    var refs: [NativeImageRef]
-    var names: [String]
-    var origin: String
-}
 
 /// Thumbnails already decoded, by image and size: a row that scrolls away and back, or a message whose picture is named by the host
 /// after this device's own copy, draws without decoding again.

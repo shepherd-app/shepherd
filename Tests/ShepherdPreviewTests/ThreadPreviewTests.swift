@@ -9,6 +9,7 @@ import SwiftUI
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
+import ShepherdViews
 
 /// The thread and composer surfaces of the SHThread, "Activity line states", Running, Main and
 /// SHComposer boards, in light and dark:

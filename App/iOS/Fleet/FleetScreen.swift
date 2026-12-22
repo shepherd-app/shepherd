@@ -251,7 +251,7 @@ struct FleetMacRow: View, Equatable {
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
             .frame(minHeight: MobileLayout.fleetRowNameLineHeight)
-            FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
+            SHGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
             Text(card.facts(style)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textTertiary)
                 .frame(minHeight: MobileLayout.fleetRowFactsLineHeight, alignment: .leading)
         }
@@ -287,7 +287,7 @@ struct FleetMacCardView: View, Equatable {
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
             if card.status != .asleep {
-                FleetGauge(fraction: card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRoomBarHeight)
+                SHGauge(fraction: card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRoomBarHeight)
             }
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 FleetFact("CPU") { Text(card.cpu?.text ?? "—").foregroundStyle(sh.textPrimary) }

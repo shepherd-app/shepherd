@@ -72,7 +72,7 @@ struct ProseInlineGateTests {
             let shown = gate.blocks(for: grown) {}
             #expect(shown.blocks == grown)
             #expect(draw(shown) == 0, "parsed off main before it is drawn: styling parses nothing on main")
-            let text = Prose.inlineTexts(grown)[0]
+            let text = ProseBlocks.inlineTexts(grown)[0]
             #expect(shown.attributed(text) == SHProseInline.styled(text), "\(kib) KiB styles as a fresh parse would, untruncated")
         }
         // Small changes draw at once, and links and styling survive the prepared path.
@@ -186,7 +186,7 @@ struct ProseInlineGateTests {
         #expect(gate.blocks(for: b) { landings.land() }.blocks == a, "B parses while A stays drawn")
         #expect(gate.blocks(for: a) {}.blocks == a, "back to A")
         await landings.until { controlled.release() }
-        #expect(controlled.calls.count == 2 && controlled.calls[1] == [Prose.inlineTexts(b)[1]], "B's parse ran to the end")
+        #expect(controlled.calls.count == 2 && controlled.calls[1] == [ProseBlocks.inlineTexts(b)[1]], "B's parse ran to the end")
         #expect(!gate.isPreparing)
         #expect(gate.shown?.blocks == a, "the landing wakes the view, but what it would draw is still A, not B")
         let shown = gate.blocks(for: a) {}

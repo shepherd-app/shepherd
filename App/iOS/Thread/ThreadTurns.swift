@@ -342,31 +342,6 @@ struct ProseChunkView: View, Equatable {
     }
 }
 
-/// A turn's thinking (`SHThinking`): live, or finished with its Markdown, parsed once per
-/// change (`NativeTurnPresentation`), styled here only when this row's own inputs change. One
-/// view for both, so "Thinking…" settles into "Thought for Ns" in place.
-struct ThinkingRow: View, Equatable {
-    let seconds: Double?
-    let blocks: [NativeMarkdownBlock]
-    let live: Bool
-    var since: Double? = nil
-    let isExpanded: Bool
-    let toggle: () -> Void
-
-    static func == (lhs: ThinkingRow, rhs: ThinkingRow) -> Bool {
-        lhs.seconds == rhs.seconds && lhs.live == rhs.live && lhs.since == rhs.since && lhs.isExpanded == rhs.isExpanded && lhs.blocks == rhs.blocks
-    }
-
-    var body: some View {
-        live
-            ? SHThinking.live(since: since.map { Date(timeIntervalSince1970: $0 / 1000) }, blocks: ProseBlocks.styled(blocks),
-                              isExpanded: Binding(get: { isExpanded }, set: { if $0 != isExpanded { toggle() } }))
-            : SHThinking(nativeThoughtText(seconds), blocks: ProseBlocks.styled(blocks),
-                         isExpanded: Binding(get: { isExpanded }, set: { if $0 != isExpanded { toggle() } }),
-                         spokenTitle: nativeThoughtSpokenText(seconds))
-    }
-}
-
 /// Consecutive activity lines (MobileThread: one line per burst of work), each expanding to its
 /// calls. The running call's line is the thread's live indicator (LiveText).
 struct ActivityLinesView: View, Equatable {
