@@ -210,18 +210,17 @@ def build_if_changed(target, verbose, rebuild):
 
 
 @contextlib.contextmanager
-def build_folder_in_use():
-    """Another worktree's build_storage.py leaves this one alone while `.build` is open, however long a run queues."""
+def build_output_in_use():
+    """Keeps another worktree's build_storage.py away from this one's output, however long a run queues."""
     BUILD.mkdir(exist_ok=True)
-    folder = os.open(BUILD, os.O_RDONLY)
-    try:
+    with (ROOT / build_storage.IN_USE).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        os.utime(lock.fileno())  # a run that skips its build still counts as use
         yield
-    finally:
-        os.close(folder)
 
 
 def check(target, test_filter, extra, build_only, verbose, rebuild=False):
-    with build_folder_in_use():
+    with build_output_in_use():
         return build_and_run(target, test_filter, extra, build_only, verbose, rebuild)
 
 

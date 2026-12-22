@@ -96,16 +96,18 @@ class SkipTests(unittest.TestCase):
         self.during = lambda: None
         self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
 
-    @unittest.skipUnless(sys.platform == "darwin", "looks with the Mac's lsof")
-    def test_the_build_folder_stays_open_until_the_run_ends(self):
-        seen = []
-        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "run", lambda *_: seen.append(self.is_open())):
-            check.check(TARGET, None, [], False, False)
-            check.check(TARGET, None, [], False, False)
-        self.assertEqual((self.builds, seen, self.is_open()), (1, [True, True], False))
+    def test_no_cleanup_can_claim_the_output_until_the_run_ends(self):
+        claimable = []
 
-    def is_open(self):
-        return os.fsencode(self.root / ".build") in check.build_storage.open_paths()
+        def claim(*_):
+            with check.build_storage.claim(self.root) as unused:
+                claimable.append(unused)
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "run", claim):
+            check.check(TARGET, None, [], False, False)
+            check.check(TARGET, None, [], False, False)
+        claim()
+        self.assertEqual((self.builds, claimable), (1, [False, False, True]))
 
     def test_nothing_is_skipped_outside_git(self):
         with patch.object(check, "fingerprint", lambda: None):
