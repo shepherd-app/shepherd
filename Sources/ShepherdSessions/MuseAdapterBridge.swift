@@ -133,7 +133,10 @@ final class MuseBridge {
             config["mcpServers"] = servers
         }
         var params: MuseFrame = ["commandId": Self.commandID(), "config": config, "modelId": model]
-        if configuration.fullAccess { params["permissionProfile"] = ":unrestricted" }
+        // Approval mode alone cannot remove a saved session's filesystem and network grants.
+        if configuration.fullAccess || resume {
+            params["permissionProfile"] = configuration.fullAccess ? ":unrestricted" : ":auto-review"
+        }
         if resume {
             params["sessionId"] = destination.nativeID
             params["history"] = "snapshot"
