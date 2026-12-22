@@ -52,6 +52,13 @@ public final class HostDrain {
             var said: String?
             let started = ContinuousClock.now
             while !Task.isCancelled {
+                // Everything it waits for ends by itself; should something not, the update still happens.
+                let limit = self?.cap ?? .zero
+                guard started.duration(to: .now) < limit else {
+                    ShepherdLog.warning("no instant to become the new build in \(limit); waiting for the agents instead")
+                    self?.waitAndExit()
+                    return
+                }
                 guard let reason = await handOver() else {
                     ShepherdLog.warning("the new build can't take over a running host; waiting for the agents instead")
                     self?.waitAndExit()

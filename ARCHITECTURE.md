@@ -29,7 +29,7 @@ otherwise. Who starts the host:
   `execve`, so its pid, its agents' processes, their turns, terminals, dev servers, helpers and open
   questions go on, and no agent is told anything. It waits (`HostDrain`, moments) only for an instant
   when it owes no answer (`SessionServer.handoffBlocker`), after running the new build once to see that it starts; an Orchestrator team's calls and a Kestrel
-  workflow script run inside the host, so those finish first. Clients dial back in. Each agent keeps the
+  workflow script run inside the host, so those finish first (after two hours it falls back to the drain below). Clients dial back in. Each agent keeps the
   engine it has and moves to the new one once idle and unwatched (`refreshAdoptedEngines`). A build
   whose Info.plist lacks the current `ShepherdHostHandoffVersion` is not handed anything: agents hold
   at their next clean boundary, the host exits, and launchd's new host resumes them.

@@ -4266,7 +4266,6 @@ extension RPCThreadState {
         if interrupting != nil || interruptAbortPending { return "stopping its turn" }
         if settleCapture != nil || sendAfterCapture != nil { return "recording its turn" }
         if goalCommand != nil || pendingGoalPolicy != nil || pendingGoalDisable { return "changing its goal" }
-        if heldForHandOff { return "moving to another harness" }
         return pendingOriginChanges.isEmpty ? nil : "saving where its messages came from"
     }
 

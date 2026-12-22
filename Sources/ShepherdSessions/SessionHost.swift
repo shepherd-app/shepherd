@@ -91,7 +91,7 @@ public enum SessionHost {
             source.activate()
             return source
         }
-        server.keepsWorkThroughUpdate = !supervised && HostHandoff.accepts(bundle)
+        server.keepsWorkThroughUpdate = !supervised && server.retiresLogicalProjects && HostHandoff.accepts(bundle)
         do {
             try server.start()
         } catch where SessionServerError.isWorkspaceInUse(error) {
@@ -134,7 +134,8 @@ public enum SessionHost {
             // The app's own child is the app's build already, and stops with it.
             // The background host becomes the new build where it stands (`HostHandoff`), when that build can take over.
             var handOver: (@MainActor () async -> String?)?
-            if !supervised, bundle.pathExtension == "app" {
+            // A host still running the retired Projects restarts as before: their runs' bookkeeping isn't carried.
+            if !supervised, server.retiresLogicalProjects, bundle.pathExtension == "app" {
                 let absence = BundleAbsence()
                 handOver = { () async -> String? in
                     // An updater may move the old bundle away before the new one is in place: that gap is not an app in the Trash.

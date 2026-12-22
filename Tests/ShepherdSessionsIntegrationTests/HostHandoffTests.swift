@@ -218,6 +218,57 @@ struct HostHandoffTests {
         #expect(first.current == [1])
     }
 
+    /// An app that closed its output (`exec server >log 2>&1`) has no descriptor to hand over: the number may be another
+    /// file's by now. It runs on, and its exit is still seen.
+    @Test func anAppThatClosedItsOutputIsHandedOverWithoutADescriptor() async throws {
+        let dir = try makeScratchDirectory("handoff-app")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = AppProcesses()
+        old.setLauncher(["/bin/sh", "-c"])
+        let quiet = AppKey(scope: .mac, name: "Quiet"), loud = AppKey(scope: .mac, name: "Loud")
+        old.start(quiet, command: "exec sleep 60 >/dev/null 2>&1", directory: dir.path)
+        old.start(loud, command: "echo up; exec sleep 60", directory: dir.path)
+        defer { old.stopAll() }
+        try await eventually("the loud app's output") { await old.lines(loud, tail: 1) == ["up"] }
+        try await eventually("a hand-over of both, only the loud one with a descriptor") {
+            guard let handed = old.handoff() else { return false }
+            old.resumeAfterHandoff()
+            let quiet = handed.first { $0.name == "Quiet" }, loud = handed.first { $0.name == "Loud" }
+            return quiet != nil && quiet?.reader == nil && loud?.reader != nil
+        }
+        let apps = await old.snapshots()
+        #expect(apps[quiet]?.status.isLive == true && apps[loud]?.status.isLive == true, "a hand-over that didn't happen changes nothing")
+    }
+
+    /// What the server holds for its agents beside their threads crosses too: a message on its way from another thread, and one
+    /// typed for an agent whose engine never started.
+    @Test func messagesTheServerHoldsAreStillThereInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let pi = try await PiAgent.launch(on: old)
+                _ = try await pi.ready()
+                let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: "typed before it started", sentAt: 0), images: [])
+                let waiting = AgentID()
+                let connection = try ExtensionClient(path: old.socketPath)
+                defer { connection.closeConnection() }
+                try connection.send(.helloAgent(agentID: pi.agent.id))
+                try await eventually("the message to go out") { await old.server.pushMessage(toAgent: pi.agent.id, text: "from another thread", delivery: .report) }
+                await old.server.enqueueValue {
+                    old.server.waitingForPi[waiting] = [item]
+                    old.server.continueOnSwitchedAccount.insert(pi.agent.id)
+                }
+                let next = try await HostHandoffTests.handOver(old)
+                defer { next.stop() }
+                let held = await next.server.enqueueValue { next.server.heldForHandoff }
+                #expect(held.deliveries.map(\.text) == ["from another thread"])
+                #expect(held.deliveries.first?.fd != nil, "on the connection it went out on")
+                #expect(held.waitingForEngine[waiting]?.map(\.entry.text) == ["typed before it started"])
+                #expect(held.continueOnSwitchedAccount == [pi.agent.id])
+            }
+        }
+    }
+
     /// Only a build that says it can take over is handed anything: an older one would start afresh beside the agents.
     @Test func onlyABuildThatTakesOverIsHandedTheWork() throws {
         let dir = try makeScratchDirectory("handoff-bundle")

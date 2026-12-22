@@ -47,23 +47,41 @@ public struct HostHandoff: Codable, @unchecked Sendable {
         var unsentOffset: Int
     }
 
-    /// What the host knows of Projects at work that their saved records don't say.
-    struct Projects: Codable {
-        var runStarts: [ProjectID: Date]
-        var promptInFlight: [AgentID: UUID]
-        var startedPrompts: Set<AgentID>
-        var resultsRead: [ProjectID: Set<UUID>]
-        var childScope: [AgentID: ProjectChildScope]
-        var childAdmitted: Set<ProjectChildScope>
-        var childClosed: Set<ProjectChildScope>
-        var childRecentClosed: [ProjectChildScope]
-        var childDrained: Set<ProjectChildScope>
-        var childStopped: Set<ProjectChildScope>
-        var childTakenOver: Set<ProjectChildScope>
-        var executionWorkers: Set<AgentID>
-        var executionLaunched: Set<ProjectExecutionKey>
-        var executionInvoked: Set<ProjectExecutionKey>
-        var executionConsumed: [AgentID: UUID]
+    /// A message from another thread its agent hasn't taken yet.
+    struct Delivery: Codable {
+        var id: Int
+        var agentID: AgentID
+        /// The extension connection it went out on; nil for one inside this process, which has taken it already.
+        var fd: Int32?
+        var sessionID: SessionID?
+        var text: String
+        var delivery: AgentMessageDelivery
+        var fleetResultID: UUID?
+        var received: Bool
+        var dispatched: Bool
+    }
+
+    /// An agent whose engine stopped, with the messages it never read: they go to the engine Retry starts.
+    struct Kept: Codable {
+        var session: SessionID
+        var problem: NativeStartProblem?
+        var openingPrompts: [RPCThreadState.QueueItem]
+    }
+
+    /// A move to another harness that waits for its run's next boundary.
+    struct Move: Codable { var agentID: AgentID; var operationID: UUID; var target: AgentEngine; var model: String }
+
+    /// What the server itself holds for its agents, beside their threads.
+    struct Held: Codable {
+        var deliveries: [Delivery] = []
+        var nextDeliveryID = 0
+        var kept: [Kept] = []
+        /// Sessions that ended, with their exit codes (nil: a signal).
+        var retired: [SessionID: Int32?] = [:]
+        var waitingForEngine: [AgentID: [RPCThreadState.QueueItem]] = [:]
+        var moves: [Move] = []
+        var designMerges: [DesignID: DesignGitMergeRun] = [:]
+        var continueOnSwitchedAccount: Set<AgentID> = []
     }
 
     var version = HostHandoff.version
@@ -75,14 +93,14 @@ public struct HostHandoff: Codable, @unchecked Sendable {
     var terminals: [PTYSession.Handoff] = []
     var apps: [AppProcesses.Handoff] = []
     var connections: [Connection] = []
-    var projects: Projects
+    var held = Held()
     var loops: LoopRuntime
     var markers: [AgentID: Set<String>]
 
     /// Every descriptor the next build needs open.
     var descriptors: [Int32] {
         [ownership] + agents.flatMap { $0.session.descriptors + ($0.children?.descriptors ?? []) }
-            + terminals.map(\.master) + apps.map(\.reader) + connections.map(\.fd)
+            + terminals.map(\.master) + apps.compactMap(\.reader) + connections.map(\.fd)
     }
 
     // MARK: Leaving
@@ -190,7 +208,12 @@ public struct HostHandoff: Codable, @unchecked Sendable {
     public static let received: HostHandoff? = {
         guard let raw = getenv(environmentKey), let fd = Int32(String(cString: raw)) else { return nil }
         unsetenv(environmentKey)
-        do { return try read(fd) } catch {
+        do {
+            let handoff = try read(fd)
+            // Before this build starts children of its own.
+            handoff.reapStrangers()
+            return handoff
+        } catch {
             ShepherdLog.error("host could not take over from the build before it: \(error)")
             _exit(EXIT_FAILURE)
         }

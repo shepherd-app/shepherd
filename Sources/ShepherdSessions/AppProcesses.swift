@@ -281,23 +281,10 @@ public final class AppProcesses: @unchecked Sendable {
         return process.snapshot
     }
 
-    /// Reads `process`'s output from `reader` and watches for its exit.
-    private func watch(_ process: Process, reader: Int32) {
+    /// Reads `process`'s output from `reader`, unless it has closed it, and watches for its exit.
+    private func watch(_ process: Process, reader: Int32?) {
         let pid = process.pid
-        process.reader = reader
-        let read = DispatchSource.makeReadSource(fileDescriptor: reader, queue: queue)
-        read.setEventHandler { [weak self, weak process, weak read] in
-            var buffer = [UInt8](repeating: 0, count: 64 << 10)
-            let count = Darwin.read(reader, &buffer, buffer.count)
-            if count > 0, let self, let process {
-                self.ingest(String(decoding: buffer.prefix(count), as: UTF8.self), into: process)
-            } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
-                read?.cancel()
-            }
-        }
-        read.setCancelHandler { Darwin.close(reader) }
-        process.readSource = read
-        read.resume()
+        if let reader { read(process, from: reader) }
 
         let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
         exit.setEventHandler { [weak self, weak process] in
@@ -310,6 +297,26 @@ public final class AppProcesses: @unchecked Sendable {
         if Self.exitedUnreaped(pid) { exited(process) }
     }
 
+    private func read(_ process: Process, from reader: Int32) {
+        process.reader = reader
+        let read = DispatchSource.makeReadSource(fileDescriptor: reader, queue: queue)
+        read.setEventHandler { [weak self, weak process, weak read] in
+            var buffer = [UInt8](repeating: 0, count: 64 << 10)
+            let count = Darwin.read(reader, &buffer, buffer.count)
+            if count > 0, let self, let process {
+                self.ingest(String(decoding: buffer.prefix(count), as: UTF8.self), into: process)
+            } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
+                // From here the number may be another file's: it is never handed over, nor read again.
+                process?.reader = nil
+                process?.readSource = nil
+                read?.cancel()
+            }
+        }
+        read.setCancelHandler { Darwin.close(reader) }
+        process.readSource = read
+        read.resume()
+    }
+
     // MARK: Handing over to another build
 
     /// A live app as an update hands it to the next build (`HostHandoff`).
@@ -318,7 +325,8 @@ public final class AppProcesses: @unchecked Sendable {
         var space: SpaceID?
         var name: String
         var pid: pid_t
-        var reader: Int32
+        /// Nil once the app has closed its output: it runs on, only its exit is watched.
+        var reader: Int32?
         var directory: String
         var command: String
         var port: Int?
@@ -338,9 +346,9 @@ public final class AppProcesses: @unchecked Sendable {
             // Nothing more runs here, an app's exit included: what happens from now on is the next build's to see.
             queue.suspend()
             return processes.compactMap { key, process in
-                guard process.status.isLive, let reader = process.reader else { return nil }
+                guard process.status.isLive else { return nil }
                 let space: SpaceID? = if case .space(let id) = key.scope { id } else { nil }
-                return Handoff(space: space, name: key.name, pid: process.pid, reader: reader, directory: process.directory,
+                return Handoff(space: space, name: key.name, pid: process.pid, reader: process.reader, directory: process.directory,
                                command: process.command, port: process.port, portFromAddress: process.portFromAddress,
                                lines: process.lines, dropped: process.dropped, partial: process.partial, revision: process.revision)
             }
