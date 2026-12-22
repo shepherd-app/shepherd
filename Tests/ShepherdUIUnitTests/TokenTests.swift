@@ -147,4 +147,12 @@ struct TokenTests {
         #expect(AgentState.allCases.filter(\.glows) == [.attention])
         #expect(AgentState.allCases.filter(\.isHollow) == [.queued])
     }
+
+    @Test func agentStatesUseTheirStateColors() {
+        let sh = Color.sh
+        #expect(AgentState.running.color == sh.running && AgentState.attention.color == sh.lantern)
+        #expect(AgentState.done.color == sh.done && AgentState.failed.color == sh.failed && AgentState.stuck.color == sh.failed)
+        #expect(AgentState.attention.textColor == sh.lanternText && AgentState.attention.tint == sh.lanternTint)
+        #expect(AgentState.idle.tint == nil && AgentState.queued.tint == nil)
+    }
 }

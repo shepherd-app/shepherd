@@ -368,7 +368,7 @@ test("real Pi RPC: clear_queue, abort, then a plain prompt interrupts a streamin
 
 test("real Pi RPC: abort kills a running bash", { timeout: 60000 }, async () => {
   const marker = `sleep 29.${Math.floor(1000 + Math.random() * 9000)}`;
-  const running = () => execFileSync("ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker));
+  const running = () => execFileSync("ps", ["-axo", "command"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(marker));
   await withPi((body, i) => i === 0 ? [{ tool: "bash", command: `${marker}; echo unreachable`, id: "call_long" }] : [{ text: "Fine." }], async (pi) => {
     await pi.request({ type: "prompt", message: "run it" });
     await until("the command to run", () => running().length > 0);
