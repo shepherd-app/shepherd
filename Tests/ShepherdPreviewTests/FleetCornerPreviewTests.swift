@@ -322,6 +322,31 @@ struct FleetCornerPreviewTests {
         }
     }
 
+    @Test func selectedSubthreadUsesOneLineInDone() async throws {
+        let space = Space(name: "payments-api", path: "/tmp/p")
+        let parent = Self.thread("Review checkout", .done, in: space, at: 1)
+        var child = Self.thread("Check receipts", .done, in: space, at: 2)
+        child.startedBy = StartedBy(agentID: parent.id, agentTitle: parent.name, at: 1, depth: 1)
+        child.engine = .kestrel
+        var cast = Cast()
+        cast.local = [parent, child]
+        let (workspace, vm) = try await mount(cast, selected: child.id)
+        defer { workspace.stop() }
+        vm.showAgentShortcutBadges = true
+        let rows = vm.presentedSidebarLists.done
+        #expect(rows.map(\.title) == [parent.name, child.name])
+        let nested = try #require(rows.last)
+        #expect(nested.fleetNested && nested.selected)
+        #expect(nested.context?.space == "payments-api")
+        let view = SHSidebarRow(nested.title, leading: nested.leading, selected: nested.selected, accessory: nested.accessory,
+                                elbow: nested.fleetNested, subtitle: nested.displayedSubtitle, context: nested.context)
+            .shDensity(.standard).frame(width: Self.size.width)
+        #expect(NSHostingView(rootView: view).fittingSize.height == SHSidebarMetrics.rowHeight(.standard))
+        try await Preview.renderMatrix("sidebar-done-subthread", size: CGSize(width: Self.size.width, height: 520)) {
+            SidebarView(vm: vm).shDensity(.standard)
+        }
+    }
+
     /// Every stage a sent thread shows (FleetSubthreads), then a sender that folds, what is back and a sender that isn't here.
     @Test func everyStageOfASentThread() async throws {
         let space = Space(name: "payments-api", path: "/tmp/p")

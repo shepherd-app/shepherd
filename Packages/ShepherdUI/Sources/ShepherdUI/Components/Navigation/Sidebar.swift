@@ -699,6 +699,10 @@ public struct SHSidebarRow: View, Equatable {
             Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
                 .shAnimation(.content, value: badge)
         }
+        if elbow, let childHost {
+            Text(verbatim: childHost).font(.sh(.caption)).foregroundStyle(.sh.textTertiary).lineLimit(1)
+                .layoutPriority(-1)
+        }
         if let trailingSubtitle, childHost == nil || accessory == .none {
             SHSidebarSubtitleView(subtitle: trailingSubtitle)
         }
@@ -708,11 +712,12 @@ public struct SHSidebarRow: View, Equatable {
 
     // Groups spanning multiple spaces already supplied the space as a subtitle.
     private var trailingSubtitle: Subtitle? {
-        guard hasDetails, let subtitle, subtitle.text != context?.space else { return nil }
+        guard hasDetails || elbow, let subtitle, subtitle.text != context?.space else { return nil }
         return subtitle
     }
 
     private var limitsTrailingWidth: Bool {
+        if elbow, childHost != nil { return true }
         if case .tag = accessory { return true }
         return trailingSubtitle != nil
     }
@@ -726,6 +731,7 @@ public struct SHSidebarRow: View, Equatable {
     }
 
     private var minimumHeight: CGFloat {
+        if elbow { return SHSidebarMetrics.rowHeight(density) }
         if hasDetails {
             return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
         }
@@ -790,7 +796,7 @@ public struct SHSidebarRow: View, Equatable {
         let _ = SHRenderProbe.tick("sidebar.row")
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
-        let stacked = typeSize.isAccessibilitySize
+        let stacked = typeSize.isAccessibilitySize && !elbow
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
@@ -807,11 +813,11 @@ public struct SHSidebarRow: View, Equatable {
                         .truncationMode(.tail)
                         .shContentTransition(.crossFade)
                         .shAnimation(.content, value: title)
-                    if !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
+                    if !elbow, !hasDetails, let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
                     if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
                 }
                 // Let a Mac name use a third of the row, or sent progress up to half.
-                if !stacked, (hasDetails || Self.touch) && limitsTrailingWidth {
+                if !stacked, (elbow || hasDetails || Self.touch) && limitsTrailingWidth {
                     SHRowEnds(gap: SH.Space.xs, share: trailingSubtitle == nil ? 1.0 / 3 : 0.5) {
                         titleColumn
                         HStack(spacing: density.sidebarRowGap) { accessories }
@@ -820,6 +826,11 @@ public struct SHSidebarRow: View, Equatable {
                     titleColumn
                     Spacer(minLength: SH.Space.xs)
                     if !stacked { accessories }
+                }
+                if elbow, let context {
+                    SHHarnessLogo(id: context.engine)
+                        .frame(width: SH.Space.m + SH.Space.xs, height: SH.Space.m + SH.Space.xs)
+                        .accessibilityHidden(true)
                 }
                 // An open sender's chevron shows while the pointer is over it, so its title keeps its room.
                 if let fold, !fold.open || hovering || SHPlatform.showsHoverDetails {
@@ -834,14 +845,14 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
             }
-            if hasDetails {
+            if hasDetails, !elbow {
                 contextLine(context, stacked: stacked)
                     .anchorPreference(key: SHBranchAnchor.self, value: .bounds) { showsBranch ? $0 : nil }
             }
         }
         .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, elbow ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .padding(.leading, selectionInset)
