@@ -94,12 +94,7 @@ public enum SHHarnessPickerMetrics {
     static let settingsInsets = EdgeInsets(top: SH.Space.m, leading: 14, bottom: SH.Space.m, trailing: 10)
     static let settingsGap: CGFloat = SH.Space.s
     static let settingsLabelWidth: CGFloat = 58
-    /// A segment answers over the desktop's 24pt; its card is drawn 22pt, 2pt in from the track's edge (`hp-segs`).
-    static let segmentHeight: CGFloat = SH.Height.controlS
     public static let segmentTrackPadding: CGFloat = 1
-    static let segmentCardInset: CGFloat = 1
-    static let segmentTrackRadius: CGFloat = SH.Radius.m
-    static let segmentRadius: CGFloat = 6
     static let segmentSize: CGFloat = 12.5
     static let emptyInsets = EdgeInsets(top: 14, leading: SH.Space.l, bottom: 14, trailing: SH.Space.l)
     static let messageSize: CGFloat = 12.5
@@ -128,11 +123,7 @@ public enum SHHarnessPickerMetrics {
     static let settingsInsets = EdgeInsets(top: SH.Space.l, leading: SH.Space.xl, bottom: 14, trailing: SH.Space.xl)
     static let settingsGap: CGFloat = 10
     static let settingsLabelWidth: CGFloat = 72
-    static let segmentHeight: CGFloat = 32
     public static let segmentTrackPadding: CGFloat = SH.Space.xxs
-    static let segmentCardInset: CGFloat = 0
-    static let segmentTrackRadius: CGFloat = 18
-    static let segmentRadius: CGFloat = 16
     static let segmentSize: CGFloat = 15
     static let emptyInsets = EdgeInsets(top: SH.Space.xl, leading: SH.Space.l, bottom: SH.Space.xl, trailing: SH.Space.l)
     static let messageSize: CGFloat = 15
@@ -157,7 +148,7 @@ struct SHHarnessListItem: Identifiable, Equatable {
     }
 }
 
-/// Where ⇥ has put the keys: the list (↑↓ ↩), or a segmented row (←→ change it).
+/// Where ⇥ has put the keys: the list (↑↓ ↩), or a setting (←→ change it).
 enum SHHarnessPickerZone: Equatable { case list, thinking, speed }
 
 /// The popover. The search field keeps the keyboard: typing searches, ↑↓ move, ↩ picks, ←/→ switch harness while the search is
@@ -193,6 +184,7 @@ public struct SHHarnessModelPicker: View {
     /// The row ↑↓ or the pointer lit; nil lights the opening one (`opening`), so opening draws each row once.
     @State private var highlighted: String?
     @State private var zone = SHHarnessPickerZone.list
+    @State private var scrub = SHMeterScrub()
     /// The row the pointer just highlighted, until the highlight's change is seen (it never scrolls the list).
     @State private var pointed: String?
     /// Holds the list at its top while the popover grows in (`SHMenuListStartsAtTop`).
@@ -343,12 +335,25 @@ public struct SHHarnessModelPicker: View {
                 .onKeyPress(.upArrow) { vertical(-1); return .handled }
                 .onKeyPress(.leftArrow) { horizontal(-1) }
                 .onKeyPress(.rightArrow) { horizontal(1) }
+                .onKeyPress(keys: [.home, .end]) { press in
+                    guard zone == .thinking, showsThinking, thinkingEnabled,
+                          let level = press.key == .home ? thinking.first : thinking.last else { return .ignored }
+                    chooseThinking(level.id)
+                    return .handled
+                }
+                .onKeyPress(.space) {
+                    guard zone == .speed, showsSpeed, speedEnabled, speeds.count == 2,
+                          let other = speeds.first(where: { $0.id != currentSpeed }) else { return .ignored }
+                    chooseSpeed(other.id)
+                    return .handled
+                }
                 .onKeyPress(.return) { pick(); return .handled }
                 .onKeyPress(keys: [.tab]) { press in
                     cycle(press.modifiers.contains(.shift) ? -1 : 1)
                     return .handled
                 }
                 .onKeyPress(.escape) {
+                    if scrub.cancel() { return .handled }
                     if query.isEmpty { close() } else { query = "" }
                     return .handled
                 }
@@ -459,13 +464,11 @@ public struct SHHarnessModelPicker: View {
     private var settingsRows: some View {
         VStack(spacing: SHHarnessPickerMetrics.settingsGap) {
             if showsThinking {
-                SHHarnessSegmentRow(label: "Thinking", segments: thinking.map { SHModelSettingsSegment(id: $0.id, title: $0.title, note: $0.note) },
-                                    current: currentThinking, focused: zone == .thinking, enabled: thinkingEnabled, choose: chooseThinking)
+                SHThinkingMeter(options: thinking, current: currentThinking, enabled: thinkingEnabled,
+                                focused: zone == .thinking, scrub: $scrub, choose: chooseThinking)
             }
             if showsSpeed {
-                SHHarnessSegmentRow(label: "Speed", segments: speeds.map {
-                    SHModelSettingsSegment(id: $0.id, title: $0.title, note: $0.detail, bolt: $0.boosted)
-                }, current: currentSpeed, focused: zone == .speed, enabled: speedEnabled, choose: chooseSpeed)
+                SHSpeedControl(options: speeds, current: currentSpeed, enabled: speedEnabled, focused: zone == .speed, choose: chooseSpeed)
             }
         }
         .padding(SHHarnessPickerMetrics.settingsInsets)
@@ -702,90 +705,6 @@ struct SHHarnessListRow: View, Equatable {
             .frame(width: SHHarnessPickerMetrics.checkWidth)
             .opacity(on ? 1 : 0)
             .accessibilityHidden(true)
-    }
-}
-
-/// Thinking or Speed under the list: the label, then a track of equal segments, the chosen one a lifted card (`hp-segs`).
-/// Up to four segments share a row; more (all seven thinking levels) wrap onto balanced rows of the same track. A segment is no
-/// `Button`, as no menu row is: the search field keeps the keyboard, and the whole segment answers a click.
-struct SHHarnessSegmentRow: View {
-    let label: String
-    let segments: [SHModelSettingsSegment]
-    let current: String?
-    /// ⇥ put the keys here: the chosen segment wears the focus ring.
-    let focused: Bool
-    let enabled: Bool
-    let choose: (String) -> Void
-
-    var body: some View {
-        let M = SHHarnessPickerMetrics.self
-        let title = Text(label)
-            .font(.shSans(M.segmentSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .frame(width: M.settingsLabelWidth, alignment: .leading)
-            .accessibilityHidden(true)
-        let row = HStack(spacing: 10) { title; track(columns: SHModelSettingsSegments.perRow) }
-        #if os(macOS)
-        row
-        #else
-        // A narrow popover can have less room beside the rail than a phone sheet.
-        // Keep the full option names and move the label above the track, as the sheet does.
-        ViewThatFits(in: .horizontal) {
-            row
-            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                title
-                track(columns: 2)
-            }
-        }
-        #endif
-    }
-
-    private func track(columns: Int) -> some View {
-        let M = SHHarnessPickerMetrics.self
-        return VStack(spacing: SH.Space.xxs) {
-            ForEach(SHModelSettingsSegments.rows(of: segments.count, perRow: columns), id: \.lowerBound) { range in
-                HStack(spacing: 0) {
-                    ForEach(range, id: \.self) { index in segment(index) }
-                }
-            }
-        }
-        .padding(M.segmentTrackPadding)
-        .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: M.segmentTrackRadius))
-        .shEnabledOpacity(enabled)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
-    }
-
-    private func segment(_ index: Int) -> some View {
-        let M = SHHarnessPickerMetrics.self
-        let option = segments[index]
-        let selected = option.id == current
-        let shape = RoundedRectangle(cornerRadius: M.segmentRadius)
-        return HStack(spacing: SH.Space.xs) {
-            if option.bolt {
-                SHGlyph.fastBolt.image.font(.system(size: SHHarnessPickerMetrics.boltSize, weight: .medium))
-            }
-            Text(option.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-        }
-        .font(.shSans(M.segmentSize, selected ? .medium : .regular))
-        #if os(iOS)
-        .padding(.horizontal, SH.Space.s)
-        #endif
-        .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
-        .frame(maxWidth: .infinity).frame(height: M.segmentHeight)
-        .background {
-            // Every segment keeps its card and shows it while chosen: the tree never changes shape.
-            Color.clear.shLift(shape, fill: .sh.bgRaised).padding(M.segmentCardInset).opacity(selected ? 1 : 0)
-        }
-        .overlay {
-            if focused && selected { shape.strokeBorder(Color.sh.focusRing, lineWidth: 2).padding(M.segmentCardInset).allowsHitTesting(false) }
-        }
-        .contentShape(shape)
-        .onTapGesture { if enabled { choose(option.id) } }
-        .help(option.note ?? "")
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { if enabled { choose(option.id) } }
     }
 }
 

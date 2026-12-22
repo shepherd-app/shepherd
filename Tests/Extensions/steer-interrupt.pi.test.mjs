@@ -4,6 +4,7 @@
 // Everything runs in a temporary HOME against a local fake provider; only boundary tests load the status extension.
 // Set STEER_INTERRUPT_TRACE=1 to print each test's event order.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -99,7 +100,7 @@ async function startPi(dir, script, settings = {}, bridge = {}) {
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...bridge };
   const extensions = bridge.SHEPHERD_SOCKET
     ? ["-e", fileURLToPath(new URL("../../Extensions/shepherd-status.ts", import.meta.url))] : [];
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", ...extensions, "--model", "fixture/fixture"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "", next = 0;

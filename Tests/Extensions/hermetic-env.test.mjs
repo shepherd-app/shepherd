@@ -30,12 +30,12 @@ test("hermetic-env gives every test a scratch home, for its hooks too, never the
 
 test("hermetic-env drops the surrounding thread's PI_ and SHEPHERD_ variables", () => {
   const thread = { PI_MODEL: "m", PI_CODING_AGENT_DIR: "/home", SHEPHERD_EXT_VISION: "/v", SHEPHERD_CLI_SOCKET: "/s", SHEPHERD_SOCKET: "/s", SHEPHERD_AGENT_ID: "a",
-    SHEPHERD_TEST_UNLISTED: "1", PI_TEST_UNLISTED: "1" };
+    SHEPHERD_MCP_EXECUTABLE: "/not/a/fixture", SHEPHERD_TEST_UNLISTED: "1", PI_TEST_UNLISTED: "1" };
   assert.deepEqual(surviving(thread), {});
 });
 
 // Pinned here on purpose: the implementation's own list must not be the oracle for what survives.
-const expectedControls = ["PI_PACKAGE_DIR", "PI_TEST_KEEP_FIXTURES", "SHEPHERD_TEST_PI_LAUNCHER", "SHEPHERD_TEST_PI_HOME", "SHEPHERD_TEST_SPECKIT_PYTHON"];
+const expectedControls = ["PI_PACKAGE_DIR", "PI_TEST_KEEP_FIXTURES", "SHEPHERD_TEST_MCP_EXECUTABLE", "SHEPHERD_TEST_PI_LAUNCHER", "SHEPHERD_TEST_PI_HOME", "SHEPHERD_TEST_SPECKIT_PYTHON"];
 
 test("hermetic-env keeps every runner control and nothing else", () => {
   assert.deepEqual([...runnerControls].sort(), [...expectedControls].sort());

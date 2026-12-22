@@ -99,6 +99,7 @@ public struct ShepherdMacApp: App {
                 try supervisor.start()
             },
             makeModel: {
+                BundledPiBridge.start()
                 // Settings ▸ Advanced reads the job's status while this launch may use it.
                 let status = BackgroundHostClient.serviceStatus
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }

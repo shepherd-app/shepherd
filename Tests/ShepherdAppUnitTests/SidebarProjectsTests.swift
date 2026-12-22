@@ -134,9 +134,9 @@ struct SidebarProjectsTests {
         let sibling = Fixture.space("infra", path: parent.path + "/infra")
         let state = ShepherdState(spaces: [child, parent, sibling, dashboard])
         let items = tree(state).items(collapsed: [], selected: nil, shortcuts: false, connected: [])
-        let plan = try #require(ProjectDrop.plan(ProjectDrag(id: .local(child.id), offset: 1000), items: items, pitch: 28))
+        let plan = try #require(ProjectDrop.plan(ProjectDrag(id: .local(child.id), offset: 1000), items: items, pitch: 28, threadPitch: 50))
         #expect(plan.line == AnyHashable(SidebarProjectID.local(sibling.id)))
-        let root = try #require(ProjectDrop.plan(ProjectDrag(id: .local(parent.id), offset: 1000), items: items, pitch: 28))
+        let root = try #require(ProjectDrop.plan(ProjectDrag(id: .local(parent.id), offset: 1000), items: items, pitch: 28, threadPitch: 50))
         #expect(root.line == AnyHashable(SidebarProjectID.local(dashboard.id)))
         parent.sidebarHidden = true
         let hidden = tree(ShepherdState(spaces: [child, parent, sibling, dashboard]))
@@ -303,13 +303,15 @@ struct SidebarProjectsTests {
     /// it already is changes nothing.
     @Test(arguments: [
         (0, 3.0, "c"), (0, 10.0, nil), (2, -4.0, "a"), (2, -2.0, "b"), (0, 0.4, "none"), (1, 1.0, "none"),
+        // Two old pitches still land inside the first project's taller thread, not on b.
+        (0, 2.0, "none"),
     ] as [(Int, Double, String?)])
     func aDraggedProjectLandsBeforeTheOneUnderThePointer(dragged: Int, rows: Double, before: String?) throws {
         let spaces = ["a", "b", "c"].map { Fixture.space($0) }
         let agents = spaces.map { agent("in \($0.name)", in: $0, at: 1) }
         let items = tree(ShepherdState(spaces: spaces, agents: agents)).items(collapsed: [], selected: nil, shortcuts: false, connected: [])
         let pitch: CGFloat = 29
-        let plan = ProjectDrop.plan(ProjectDrag(id: .local(spaces[dragged].id), offset: CGFloat(rows) * pitch), items: items, pitch: pitch)
+        let plan = ProjectDrop.plan(ProjectDrag(id: .local(spaces[dragged].id), offset: CGFloat(rows) * pitch), items: items, pitch: pitch, threadPitch: 51)
         switch before {
         case "none": #expect(plan == nil)
         case nil:

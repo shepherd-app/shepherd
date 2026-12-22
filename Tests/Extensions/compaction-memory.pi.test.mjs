@@ -1,4 +1,4 @@
-// Compaction-aware payload release (shepherd-compaction-memory): once a compaction summarizes
+// Compaction-aware payload release (Shepherd's Pi adapter): once a compaction summarizes
 // entries, the manager keeps only their skeletons in memory and reads full payloads back from
 // the untouched session file on demand. Covers the flows that read summarized entries back:
 // history (whole, paged, get_image), get_entries/get_tree, fork, branch navigation, branch
@@ -14,9 +14,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { withPi } from "./fixtures/pi-rpc-harness.mjs";
+import { queryObjects } from "node:v8";
+import { historyManager } from "../../Extensions/shepherd-pi/history.mjs";
 
 const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified private patched SDK");
+if (!pkg) throw Error("Set PI_PACKAGE_DIR to the stock Pi SDK");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-compaction-memory-"));
 for (const key of Object.keys(process.env)) if (!["PATH", "TMPDIR", "NODE_TEST_CONTEXT", "PI_PACKAGE_DIR"].includes(key)) delete process.env[key];
 Object.assign(process.env, { HOME: root, PI_CODING_AGENT_DIR: path.join(root, "home"), PI_OFFLINE: "1", PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
@@ -36,7 +38,7 @@ const textOf = message => typeof message?.content === "string" ? message.content
 
 // A file-backed session: one heavy turn, a compaction keeping only the small second user turn, one small reply.
 function buildSession(sdk, dir) {
-  const manager = sdk.SessionManager.create(dir, path.join(dir, "sessions"));
+  const manager = historyManager(sdk, sdk.SessionManager.create(dir, path.join(dir, "sessions")));
   const ids = {};
   ids.u1 = manager.appendMessage({ role: "user", content: [{ type: "text", text: bigText }, { type: "image", mimeType: "image/png", data: imageData }], timestamp: 1 });
   ids.a1 = manager.appendMessage({ role: "assistant", content: [{ type: "thinking", thinking: "reasoning", thinkingSignature: signature }, { type: "toolCall", id: "c1", name: "bash", arguments: { command: bigText } }], api: "openai-completions", provider: "p", model: "mod", usage: zeroUsage, stopReason: "toolUse", timestamp: 2 });
@@ -53,7 +55,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
     const dir = path.join(root, entry.includes("bundle") ? "bundle" : "modular", "release");
     fs.mkdirSync(dir, { recursive: true });
     const { ids, file } = buildSession(sdk, dir);
-    let manager = sdk.SessionManager.open(file, path.join(dir, "sessions"));
+    let manager = historyManager(sdk, sdk.SessionManager.open(file, path.join(dir, "sessions")));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
     assert.ok(retainedBytes(manager) < 50000, `retained ${retainedBytes(manager)} bytes after load`);
@@ -97,7 +99,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
       "the fork's own context is the pre-compaction branch, whole");
 
     // Branching to a pre-compaction entry reinstalls its payload as live context; branching back re-releases it.
-    manager = sdk.SessionManager.open(file, path.join(dir, "sessions"));
+    manager = historyManager(sdk, sdk.SessionManager.open(file, path.join(dir, "sessions")));
     manager.branch(ids.u1);
     assert.equal(textOf(manager.buildSessionContext().messages[0]), bigText);
     manager.branch(ids.a2);
@@ -110,7 +112,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
     const dir = path.join(root, entry.includes("bundle") ? "bundle-guard" : "modular-guard");
     fs.mkdirSync(dir, { recursive: true });
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    let manager = sdk.SessionManager.create(dir, path.join(dir, "sessions"));
+    let manager = historyManager(sdk, sdk.SessionManager.create(dir, path.join(dir, "sessions")));
     let appended = 0;
     for (let round = 0; round < 3; round++) {
       const user = manager.appendMessage({ role: "user", content: [{ type: "text", text: bigText }, { type: "image", mimeType: "image/png", data: imageData }], timestamp: round * 10 + 1 });
@@ -124,10 +126,31 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
     const retained = retainedBytes(manager);
     assert.ok(appended > 1000000, `appended ${appended} heavy bytes`);
     assert.ok(retained < 50000, `retained ${retained} of ${appended} appended payload bytes after 4 compactions`);
-    manager = sdk.SessionManager.open(manager.getSessionFile(), path.join(dir, "sessions"));
+    manager = historyManager(sdk, sdk.SessionManager.open(manager.getSessionFile(), path.join(dir, "sessions")));
     assert.ok(retainedBytes(manager) < 50000, `retained ${retainedBytes(manager)} after reopen`);
   });
 }
+
+test("the adapter actually releases the stock manager's original payloads, not just its public view", async t => {
+  const sdk = await import(pathToFileURL(path.join(pkg, "dist/index.js")));
+  const dir = path.join(root, "payload-liveness");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const manager = historyManager(sdk, sdk.SessionManager.create(dir, path.join(dir, "sessions")));
+  // Only Pi retains these blocks. V8 counts live instances after a full GC; an
+  // adapter that merely filters getEntries() would keep all eight alive.
+  class Payload { type = "text"; text = bigText; }
+  const view = manager.forSession();
+  function append() {
+    for (let i = 0; i < 8; i++) view.appendMessage({ role: "user", content: [new Payload()], timestamp: i });
+  }
+  append();
+  assert.equal(queryObjects(Payload, { format: "count" }), 8);
+  const tail = view.appendMessage({ role: "user", content: "live", timestamp: 9 });
+  view.appendCompaction("summary", tail, 100, {});
+  assert.equal(queryObjects(Payload, { format: "count" }), 0);
+  assert.equal(view.getEntries()[0].message.content[0].text, bigText);
+  assert.ok(retainedBytes(manager) < 50000);
+});
 
 test("tree navigation to a summarized entry returns its text, and a branch summary is generated from its payload", { timeout: 60000 }, async t => {
   const sdk = await import(pathToFileURL(path.join(pkg, "dist/index.js")));
@@ -157,7 +180,7 @@ test("tree navigation to a summarized entry returns its text, and a branch summa
   await loader.reload();
   const { manager, ids } = buildSession(sdk, dir);
   const { session } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: loader, settingsManager: settings,
-    sessionManager: manager, modelRuntime: runtime, model, noTools: "all" });
+    sessionManager: manager.forSession(), modelRuntime: runtime, model, noTools: "all" });
   t.after(() => session.dispose());
   await session.bindExtensions({ mode: "rpc", onError: e => assert.fail(JSON.stringify(e)) });
 

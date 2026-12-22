@@ -7,7 +7,7 @@ import ShepherdCore
 struct OrchestratorWriteScope {
     private static let credentials = """
         (deny file-read* file-write* (literal (param "AUTH")) (literal (param "BACKUP"))
-              (literal (param "ACCOUNTS")) (literal (param "MODELS"))
+              (literal (param "ACCOUNTS")) (literal (param "MODELS")) (subpath (param "MODEL_SNAPSHOTS"))
               (literal (param "MCP")) (literal (param "MCP_AUTH")) (with no-log))
         """
 
@@ -126,6 +126,7 @@ struct OrchestratorWriteScope {
                      "-D", "AUTH=" + base + "/auth.json", "-D", "BACKUP=" + base + "/auth.json.bak",
                      "-D", "ACCOUNTS=" + base + "/shepherd-accounts.json",
                      "-D", "MODELS=" + base + "/models.json", "-D", "MCP=" + base + "/mcp.json",
+                     "-D", "MODEL_SNAPSHOTS=" + base + "/.shepherd-models",
                      "-D", "MCP_AUTH=" + base + "/mcp-auth.json",
                      "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile(readOnly: readOnly)]
     }

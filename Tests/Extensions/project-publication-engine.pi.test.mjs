@@ -1,5 +1,6 @@
 // PI_PACKAGE_DIR must name a staged pinned SDK, never the user's pi command/home.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -57,7 +58,7 @@ test('first assigned Pi provider turn sees publisher before consuming the tool; 
     models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   } } }));
   try {
-    child = spawn(process.execPath, [path.join(pkg, 'dist/cli.js'), '--mode', 'rpc', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-approve', '-e', path.resolve('Extensions/shepherd-project-context.ts'), '--model', 'fixture/fixture', '--session', path.join(dir, 'session.jsonl')], {
+    child = spawn(process.execPath, [...piCLI(pkg, 'dist/index.js'), '--mode', 'rpc', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-approve', '-e', path.resolve('Extensions/shepherd-project-context.ts'), '--model', 'fixture/fixture', '--session', path.join(dir, 'session.jsonl')], {
       cwd: dir, env: { PATH: process.env.PATH, TMPDIR: dir, HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: '1', SHEPHERD_PROJECT_CONTEXT: JSON.stringify({ projectID }), SHEPHERD_PROJECT_COORDINATOR: '0', SHEPHERD_AGENT_ID: worker, SHEPHERD_SOCKET: path.join(dir, 's') }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     child.stderr.on('data', data => { stderr += data; });

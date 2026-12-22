@@ -87,10 +87,25 @@ struct SidebarContent: View {
                     .padding(.horizontal, inset)
             }
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(listing.items) { item in
+                ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
-                                cursor: phone ? nil : navigator.padListCursor)
+                                cursor: phone ? nil : navigator.padListCursor, listFocus: phone ? nil : $listFocused)
                         .equatable()
+                        .background {
+                            if phone, listing.isThread(at: index) {
+                                let top = listing.isThread(at: index - 1) ? 0 : SH.Radius.xxl
+                                let bottom = listing.isThread(at: index + 1) ? 0 : SH.Radius.xxl
+                                UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                                       bottomTrailingRadius: bottom, topTrailingRadius: top)
+                                    .fill(Color.sh.bgRaised)
+                                    .overlay(alignment: .top) {
+                                        if top == 0, case .row(let row) = item {
+                                            Divider().padding(.leading, SH.Space.xl + (row.fleetNested || row.groupMember ? SHSidebarMetrics.branchIndent : 0))
+                                        }
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                 }
             }
             .padding(.horizontal, inset)
@@ -103,7 +118,7 @@ struct SidebarContent: View {
         // Single-key list navigation (pad): engaged by a row tap, answered only while this
         // container holds focus — a focused composer, search field or presented screen keeps
         // every plain key (ListNavigation's gate, as on the Mac).
-        .focusable(!phone && navigator.padListEngaged)
+        .focusable(!phone)
         .focused($listFocused)
         .onChange(of: listFocused) { _, focused in
             if !focused, navigator.padListEngaged { navigator.padListEngaged = false }

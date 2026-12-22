@@ -30,7 +30,7 @@ struct ManagedCatalogSmokeTests {
                 try await source.install(release)
                 let runtime = try #require(store.active(id))
                 #expect(runtime.lastPathComponent == release.version)
-                let command = id == "pi" ? [runtime.path + "/Helpers/node", runtime.path + "/Resources/pi-engine/dist/bundle/cli.js", "--version"] : [runtime.path + "/Helpers/kestrel", KestrelEngine.argument, "--list-models"]
+                let command = id == "pi" ? [runtime.path + "/Helpers/node", runtime.path + "/Resources/pi-engine/dist/cli.js", "--version"] : [runtime.path + "/Helpers/kestrel", KestrelEngine.argument, "--list-models"]
                 let result = try BoundedCommand.run(command, directory: home, environment: ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": home.path + "/pi", "SHEPHERD_KESTREL_HOME": home.path + "/kestrel"], timeout: 30)
                 #expect(result.status == 0)
                 #expect(!result.output.isEmpty)

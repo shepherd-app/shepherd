@@ -243,6 +243,10 @@ final class NavigationFlows: FlowCase {
         for (index, name) in titles.enumerated() {
             let element = threadRow(name)
             if !phone { ensureSidebar() }
+            if phone, environment["FLOW_POSE"] == "closed", index == 0 {
+                // Recents now starts below the fixed Fleet footer on the closed Duo.
+                step("reveal-recents", settle: 1, watching: chrome) { app.swipeUp(velocity: .slow) }
+            }
             guard has(element) else { XCTFail("\(name) is not on screen"); continue }
             step("open-\(index + 1)", settle: 0.9, watching: [composer, send]) { tap(element) }
             if phone { step("back-\(index + 1)", settle: 0.9, watching: chrome) { tap(backButton) } }

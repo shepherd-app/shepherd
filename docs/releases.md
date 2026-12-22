@@ -31,6 +31,10 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
 
 - **Mac harnesses.** The standard build links Kestrel into Shepherd and bundles [Pi and Node](pi-engine.md).
   `release-build.yml` stages Pi before Xcode builds and runs `release.py verify-app` before signing.
+  For Developer ID Nightly, `release.py verify-signed-nightly` checks the stapled app in the DMG
+  staging directory against the stock Pi pin, resource seal and app and Node signing requirements.
+  Nightly overlaps staging with pinned Swift package resolution when needed; both must finish
+  successfully before importing the Developer ID certificate.
   `scripts/managed_dev.py` and `scripts/private_catalog.py` are local test tools, not release steps.
 - **Apple silicon only.** Both Mac apps ship arm64 only. The Mac target's configurations set
   `ARCHS = arm64`, and the release build also passes `ARCHS=arm64`, because SwiftPM package
@@ -190,7 +194,9 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   missing or edited outputs regenerate their feed (including beta's aliases). Changes to the
   release script/workflow, Sparkle's pin or source public key also invalidate the record;
   unrelated package pins and plist fields do not.
-  The private key is never cached. On the release Mac only, downloaded archives are kept in
+  The private key is never cached. After publishing a Nightly on the release Mac, `seed-archive`
+  caches the local DMG only if GitHub reports a matching SHA-256 and size. Missing metadata or a
+  mismatch falls back to the usual download. Both these archives and downloaded archives are kept in
   `.build/appcast-archives/<tag>/` of the persistent workspace and reused while they are still the exact
   release asset: `release.py cached-archive` compares the asset's id, size, update time and digest from this
   run's `gh release view` with what the entry recorded, then the file's size and SHA-256 (against the

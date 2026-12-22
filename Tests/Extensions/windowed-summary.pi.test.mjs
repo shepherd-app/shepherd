@@ -1,15 +1,18 @@
+import "./hermetic-env.mjs";
+import { windowedCompact } from '../../Extensions/shepherd-pi/history.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
-const { compact } = await import(pathToFileURL(path.join(process.env.PI_PACKAGE_DIR, 'dist/core/compaction/compaction.js')));
+const sdk = await import(pathToFileURL(path.join(process.env.PI_PACKAGE_DIR, 'dist/index.js')));
+const ai = await import(pathToFileURL(path.join(process.env.PI_PACKAGE_DIR, 'node_modules/@earendil-works/pi-ai/dist/index.js')));
 const model = { contextWindow: 272000, maxTokens: 128000 };
 const usage = { input: 10, output: 1, totalTokens: 11, cacheRead: 0, cacheWrite: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 function run(text, reply, split = false) {
   const messages = [{ role: 'user', content: text, timestamp: 1 }];
-  return compact({ firstKeptEntryId: 'recent', tokensBefore: 987000, previousSummary: 'old decisions',
+  return windowedCompact(sdk, ai, { firstKeptEntryId: 'recent', tokensBefore: 987000, previousSummary: 'old decisions',
     messagesToSummarize: split ? [] : messages, turnPrefixMessages: split ? messages : [],
     isSplitTurn: split, fileOps: { read: new Set(), written: new Set(), edited: new Set() } },
     model, 'fake', undefined, 'keep the plan', undefined, undefined,

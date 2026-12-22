@@ -288,7 +288,7 @@ struct FleetCornerPreviewTests {
         return hit.map { after + $0.boundingBox.minX * (size.width - after) }
     }
 
-    /// In Activity a sent thread's title starts 18pt right of its sender's (the boards' `.row.nest`: x34 against x16); the Spaces tree nests
+    /// In Activity a sent thread's title starts 23pt right of its sender's (GXSidebarSent: x39 against x16); the Spaces tree nests
     /// nothing, so there it lines up with its sender. Read from the rendered pixels of the board's own sidebar, not from the metrics.
     @Test(.needsTextRecognition) func aSentThreadSitsUnderItsSenderOnlyInActivity() async throws {
         let space = Space(name: "payments-api", path: "/tmp/p")
@@ -313,10 +313,10 @@ struct FleetCornerPreviewTests {
                 }
                 let delta = try #require(child) - (try #require(sender))
                 // Vision's boxes are a point loose around a bold selected title, so the Spaces tree's tolerance is wider.
-                #expect(abs(delta - (style == .activity ? 18 : 0)) <= (style == .activity ? 1.5 : 3), "\(name), selected \(selected != nil): child at \(child ?? 0), sender at \(sender ?? 0)")
+                #expect(abs(delta - (style == .activity ? 23 : 0)) <= (style == .activity ? 1.5 : 3), "\(name), selected \(selected != nil): child at \(child ?? 0), sender at \(sender ?? 0)")
                 if style == .activity {
                     let (senderX, childX) = (try #require(sender), try #require(child))
-                    #expect(abs(senderX - 16) <= 1.5 && abs(childX - 34) <= 1.5, "activity: sender \(senderX), child \(childX)")
+                    #expect(abs(senderX - 16) <= 1.5 && abs(childX - 39) <= 1.5, "activity: sender \(senderX), child \(childX)")
                 }
             }
         }
