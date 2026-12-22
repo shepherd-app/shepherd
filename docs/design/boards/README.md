@@ -2,22 +2,15 @@
 
 > Read when you build from a design the user gave you, or review a change against one.
 
-The design the user gives in a thread (an image, a screenshot of a board, an export) is the spec,
-and the repo keeps a copy of it, so a reviewer, a later agent and the user can lay the build beside
-what was asked for. Without it the only record is a chat that is gone.
+A design the user gives (image, board screenshot, export) is the spec. Keep a copy, so anyone can
+compare the build with it after the thread is gone.
 
-- **Save it first**, as `docs/design/boards/<Name>.png`, before you write any code. `<Name>` is the
-  board's name on the canvas (`ComposerSpeed`), or the component's (`GoalCard`), in PascalCase.
-  Several boards of one feature are `<Name>-<state>.png` or one file per board.
-- **Keep it as given.** Never crop, annotate or redraw it, and never replace it with a render of
-  your build. Renders go in the PR.
-- **Name it** in your PR body's Design line.
-- **A newer design replaces the file** in the change that builds it. Git has the old one.
-- If the design only exists in words, quote the words in the PR.
-- Something the image cannot settle (a glyph's fill, a size, a color) is a question, never a quiet
-  choice: pick one, say which in your final message, and list it under Departures if it differs
-  from what the user meant.
-
-The PR body says what you kept that the design does not draw: every difference, each with a
-reason, under **Departures** ("none" counts). The user decides whether each stays; an agent never
-does.
+- **Save it before writing code** as `docs/design/boards/<Name>.png`: the canvas board's or
+  component's name in PascalCase (`ComposerSpeed`). Several boards of one feature may be
+  `<Name>-<state>.png`.
+- **Keep it as given.** Never crop, annotate, redraw or replace it with a render of your build.
+  Renders go in the PR. A newer design replaces the file in the change that builds it.
+- **Name it** in the PR body's Design line. A design given only in words is quoted in the PR.
+- What the image can't settle (a glyph's fill, a size, a color) is a question, never a quiet choice.
+  If you pick one, say which in your final message.
+- Differences from the design follow [DESIGN.md](../../../DESIGN.md#precedence).

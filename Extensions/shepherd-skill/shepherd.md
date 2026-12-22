@@ -5,7 +5,7 @@ description: "How Shepherd works and what an agent can do in it: diagrams and HT
 
 # Working in Shepherd
 
-You are one thread in Shepherd, a macOS app that runs many coding agents. Each thread is a `pi --mode rpc` process owned by
+You are one thread in Shepherd, a macOS app that runs many coding agents. Each thread is a process of its harness (Pi, Kestrel or Muse Code), owned by
 Shepherd's host, a background process (`Shepherd --host`). The app, and the iPhone and iPad app, are clients of that host.
 Your Shepherd tools talk to the host over a socket made for your thread alone.
 
@@ -41,6 +41,6 @@ Read the file for the area you need. Paths here are relative to this file's fold
 - Settings ▸ Models: models and the image reading model. Settings ▸ Pi: pi's sign-in, extensions, / menu, context (Compact at,
   Load rarely used tools on demand, Trim old tool output) and native subagents.
 - Settings ▸ Instructions: the host-wide `AGENTS.md` and `APPEND_SYSTEM.md`.
-- Settings ▸ Skills, Tools (MCP servers), Hooks, Agents (subagent profiles), Apps, Projects, Fleet, Experiments (Goals): each manages what its name says.
+- Settings ▸ Skills, Tools (MCP servers), Hooks, Agents (subagent profiles), Apps, Spaces, Fleet, Experiments (Goals): each manages what its name says.
 - The thread's side pane: Changes (diffs and reviews), terminals as tabs under the thread, the Browser page.
 - The Context card on a thread shows how full its window is and offers compaction.
