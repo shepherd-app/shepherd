@@ -779,8 +779,11 @@ struct DesignPreviewTests {
         }
         await vm.loadDesignThumbnails()
         let size = state == "thread" ? CGSize(width: 1000, height: 606) : Self.windowSize
+        // The notice's Undo window is real time; a slow render must not outlive it.
+        let toasts = vm.designToasts
         try await Preview.render("app-window-design-\(state)", size: size, ready: {
-            vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil } && !vm.designToasts.isEmpty
+            if vm.designToasts.isEmpty { toasts.forEach(vm.showDesignToast) }
+            return vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil } && !vm.designToasts.isEmpty
         }) {
             RootView(vm: vm)
         }

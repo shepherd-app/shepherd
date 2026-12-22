@@ -899,13 +899,6 @@ struct RemoteRequestTests {
 
     static let wireSamples = samples + additionalWireSamples
 
-    private static let iconState: ShepherdState = {
-        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
-        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
-        return state
-    }()
-    private static let iconReplies: [RemoteReply] = [.state(id: 1, state: iconState), .stateChanged(state: iconState)]
-
     // Exact NDJSON cannot pin the order of these multi-member Sets.
     static let roundTripOnly: [RemoteRequest] = [
         pushRegistrationWithMultipleTopics,
@@ -1252,6 +1245,13 @@ struct RemoteReplyTests {
     }()
 
     static let wireSamples = samples + additionalWireSamples
+
+    private static let iconState: ShepherdState = {
+        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
+        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
+        return state
+    }()
+    private static let iconReplies: [RemoteReply] = [.state(id: 1, state: iconState), .stateChanged(state: iconState)]
 
     // Exact NDJSON cannot pin the order of this multi-member Set.
     static let roundTripOnly = [suggestionsWithMultipleFiles]
