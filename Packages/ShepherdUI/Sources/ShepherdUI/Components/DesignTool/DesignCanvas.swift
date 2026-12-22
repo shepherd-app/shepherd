@@ -185,7 +185,7 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
         if let actions, let board = boards.first(where: { $0.id == actions.board }),
            let origin = SHBoardActions.origin(over: viewport.screen(board.frame), bar: actionsSize, canvas: size,
                                               labels: boards.visible(in: viewport, size: size).compactMap { $0.labelRect(in: viewport) }) {
-            SHBoardActions(size: .compact, actions: actions.actions)
+            SHBoardActions(actions: actions.actions)
                 .fixedSize()
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { actionsSize = $0 }
                 .placed(x: origin.x, y: origin.y)
@@ -277,17 +277,8 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
             pan: { viewport.pan(by: $0) },
             zoom: { factor, anchor in viewport.zoom(by: factor, about: anchor) },
             click: { location, extending in pick(boards.pick(at: location, viewport: viewport, extending: extending)) },
-            grab: { location in
-                // A board moves by its label, or wherever it is while it is selected whole.
-                guard move != nil else { return nil }
-                let found = boards.pick(at: location, viewport: viewport)
-                guard let id = found.board, let board = boards.first(where: { $0.id == id }) else { return nil }
-                return found.point == nil || board.isSelected ? id : nil
-            },
-            drag: { id, translation, ended in
-                move?(SHBoardMove(board: id, offset: CGSize(width: translation.width / viewport.zoom,
-                                                            height: translation.height / viewport.zoom), ended: ended))
-            },
+            grab: { location in grab(at: location) },
+            drag: { id, translation, ended in drag(id, translation, ended) },
             move: { location in
                 guard let location else { point(nil); return }
                 let found = boards.pick(at: location, viewport: viewport)
@@ -302,20 +293,26 @@ public struct SHDesignCanvas<Slot: View, Popover: View>: View {
             pan: { viewport.pan(by: $0) },
             zoom: { factor, anchor in viewport.zoom(by: factor, about: anchor) },
             tap: { location in pick(boards.pick(at: location, viewport: viewport)) },
-            grab: { location in
-                guard move != nil else { return nil }
-                let found = boards.pick(at: location, viewport: viewport)
-                guard let id = found.board, let board = boards.first(where: { $0.id == id }) else { return nil }
-                return found.point == nil || board.isSelected ? id : nil
-            },
-            drag: { id, translation, ended in
-                move?(SHBoardMove(board: id, offset: CGSize(width: translation.width / viewport.zoom,
-                                                            height: translation.height / viewport.zoom), ended: ended))
-            },
+            grab: { location in grab(at: location) },
+            drag: { id, translation, ended in drag(id, translation, ended) },
             zooming: zooming))
         #else
         Color.clear
         #endif
+    }
+
+    /// The board a drag from `location` moves: by its label, or wherever it is while it is
+    /// selected whole.
+    private func grab(at location: CGPoint) -> String? {
+        guard move != nil else { return nil }
+        let found = boards.pick(at: location, viewport: viewport)
+        guard let id = found.board, let board = boards.first(where: { $0.id == id }) else { return nil }
+        return found.point == nil || board.isSelected ? id : nil
+    }
+
+    private func drag(_ id: String, _ translation: CGSize, _ ended: Bool) {
+        move?(SHBoardMove(board: id, offset: CGSize(width: translation.width / viewport.zoom,
+                                                    height: translation.height / viewport.zoom), ended: ended))
     }
 }
 

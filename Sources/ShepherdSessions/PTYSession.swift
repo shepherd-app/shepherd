@@ -256,6 +256,47 @@ final class PTYSession: @unchecked Sendable {
         _ = fcntl(master, F_SETFD, FD_CLOEXEC)
     }
 
+    /// A live terminal as an update hands it to the next build (`HostHandoff`).
+    struct Handoff: Codable {
+        var id: SessionID
+        var cwd: String
+        var command: [String]
+        var cols: Int
+        var rows: Int
+        var pid: pid_t
+        var master: Int32
+        /// The screen as an attach draws it; what the shell writes next continues it.
+        var screen: Data
+        var pendingInput: Data
+    }
+
+    /// Nil once the child or its terminal is gone: there is nothing to hand over. Must run under the session's queue
+    /// hierarchy, in the queue turn that ends in `execve`.
+    var handoff: Handoff? {
+        guard isAlive, !reaped, !masterClosed, readSource != nil else { return nil }
+        return Handoff(id: id, cwd: cwd, command: command, cols: cols, rows: rows, pid: childPID, master: masterFD,
+                       screen: screen.snapshot(), pendingInput: Data(pendingInput.dropFirst(pendingInputOffset)))
+    }
+
+    /// The shell a previous build of this host spawned, still this process's own after `execve`.
+    init(adopting handoff: Handoff, queue: DispatchQueue) {
+        id = handoff.id
+        self.queue = queue
+        cwd = handoff.cwd
+        command = handoff.command
+        cols = handoff.cols
+        rows = handoff.rows
+        screen = SessionScreen(cols: handoff.cols, rows: handoff.rows)
+        childPID = handoff.pid
+        masterFD = handoff.master
+        var terminalStat = stat()
+        terminalDevice = ptsname(handoff.master).flatMap { path in
+            stat(path, &terminalStat) == 0 ? UInt32(bitPattern: terminalStat.st_rdev) : nil
+        }
+        pendingInput = handoff.pendingInput
+        screen.feed(handoff.screen)
+    }
+
     /// Begin reading output and watching for child exit. Call after wiring callbacks.
     func start() {
         queue.async { self.startSources() }
@@ -440,6 +481,7 @@ final class PTYSession: @unchecked Sendable {
         ps.activate()
         procSource = ps
 
+        if !pendingInput.isEmpty { drainPendingInput() }
         // Drain once before the immediate reap check. A short-lived child can
         // already be a zombie while its final PTY bytes are still readable.
         drainMaster()

@@ -6,6 +6,17 @@ import Testing
 @testable import ShepherdApp
 import TerminalSurfaceKit
 
+/// Waits until `count` has not changed for `duration`.
+@MainActor
+private func quiet(_ count: @MainActor () -> Int, for duration: Duration) async throws {
+    var seen = count()
+    var since = ContinuousClock.now
+    try await eventuallyOnMain("the grid reports to go quiet", timeout: .seconds(30)) {
+        if count() != seen { seen = count(); since = .now }
+        return ContinuousClock.now - since > duration
+    }
+}
+
 /// A real Ghostty surface beside a pane that slides in and narrows it, the way the docked
 /// sidebar, a split, or a right pane move a terminal. Every grid the surface reports is a PTY
 /// resize (SIGWINCH, and a remote smallest-viewer recompute), so it must take its final grid
@@ -47,12 +58,8 @@ struct TerminalMotionTests {
         defer { window.close() }
         // A mounting surface can report a transient grid before its full-width one: wait until
         // its reports have been quiet for a while.
-        var seen = 0
-        var quietSince = ContinuousClock.now
-        try await eventuallyOnMain("the surface to settle on its first grid", timeout: .seconds(30)) {
-            if grids.count != seen { seen = grids.count; quietSince = .now }
-            return !grids.isEmpty && ContinuousClock.now - quietSince > .milliseconds(500)
-        }
+        try await eventuallyOnMain("the surface to report its first grid", timeout: .seconds(30)) { !grids.isEmpty }
+        try await quiet({ grids.count }, for: .milliseconds(500))
         let initial = grids[grids.count - 1]
         let strip = CGRect(x: 0, y: PaneBesideTerminal<EmptyView>.size.height / 2, width: PaneBesideTerminal<EmptyView>.size.width, height: 1)
         let recording = await MotionProbe.record(window, region: strip) {
@@ -89,11 +96,7 @@ struct TerminalMotionTests {
             report?(cols, rows)
         }
         // Its first grid can trail the mount under load: wait until reports have been quiet.
-        var seen = 0, quietSince = ContinuousClock.now
-        try await eventuallyOnMain("the hidden shell to settle on its grid", timeout: .seconds(30)) {
-            if grids.count != seen { seen = grids.count; quietSince = .now }
-            return ContinuousClock.now - quietSince > .milliseconds(500)
-        }
+        try await quiet({ grids.count }, for: .milliseconds(500))
         grids.removeAll()
 
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window.window)
@@ -175,14 +178,14 @@ struct ShellTerminalMotionTests {
         defer { window.close() }
         let store = vm.threadStores.store(for: agent.agent.id)
         try await eventuallyOnMain("the thread to load", timeout: .seconds(20)) { store.ready }
-        try await quiet(log)
+        try await quiet({ log.grids.count }, for: .milliseconds(600))
         // Through the sidebar's first section header and the workspace beside it.
         let row = CGRect(x: 0, y: 62, width: size.width, height: 1)
 
         for hidden in [true, false] {
             let before = log.grids.count
             let recording = await MotionProbe.record(window, region: row) { vm.toggleSidebar() }
-            try await quiet(log)
+            try await quiet({ log.grids.count }, for: .milliseconds(600))
             #expect(vm.sidebarHidden == hidden)
             #expect(log.grids.count - before == 1, "one PTY resize per slide (hidden: \(hidden)): \(log.grids[before...])")
             if !hidden, TimingTests.enabled { #expect(!recording.inBetween.isEmpty, "the sidebar slides in") }
@@ -190,19 +193,9 @@ struct ShellTerminalMotionTests {
 
         let before = log.grids.count
         let opening = await MotionProbe.record(window, region: row) { vm.toggleRightPane() }
-        try await quiet(log)
+        try await quiet({ log.grids.count }, for: .milliseconds(600))
         #expect(vm.isReviewPaneShowing)
         if TimingTests.enabled { #expect(!opening.inBetween.isEmpty, "the review slides in") }
         #expect(log.grids.count - before == 1, "one PTY resize as the docked pane opens: \(log.grids[before...])")
-    }
-
-    /// Waits until the surface's grid reports have been quiet for a while.
-    private func quiet(_ log: GridLog) async throws {
-        var seen = log.grids.count
-        var since = ContinuousClock.now
-        try await eventuallyOnMain("the shell's grid reports to go quiet", timeout: .seconds(30)) {
-            if log.grids.count != seen { seen = log.grids.count; since = .now }
-            return ContinuousClock.now - since > .milliseconds(600)
-        }
     }
 }

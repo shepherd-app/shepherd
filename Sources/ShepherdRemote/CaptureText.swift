@@ -184,23 +184,20 @@ public struct CaptureSummary: Equatable, Sendable {
 }
 
 /// A user message that carries a capture, as its card draws it: the contact sheet (the message's
-/// first image), "Capture 0:14 · 1 frame · 2 marks", and the note under it.
+/// first image), "Capture 0:14 · 1 frame", and the note under it.
 public struct NativeCaptureCard: Equatable, Sendable {
     /// "0:14".
     public var duration: String
     public var frames: Int
-    /// Strokes and pins together.
-    public var marks: Int
     /// What the user wrote after the block: the note, and anything typed after it.
     public var note: String
     /// The capture's folder as the header names it (`~/…` or absolute), so the Mac that recorded it
     /// can open the viewer; nil when the header names none.
     public var folder: String?
 
-    public init(duration: String, frames: Int, marks: Int, note: String, folder: String? = nil) {
+    public init(duration: String, frames: Int, note: String, folder: String? = nil) {
         self.duration = duration
         self.frames = frames
-        self.marks = marks
         self.note = note
         self.folder = folder
     }
@@ -210,30 +207,6 @@ public struct NativeCaptureCard: Equatable, Sendable {
         guard let folder else { return nil }
         if folder == "~" { return home }
         return folder.hasPrefix("~/") ? home + folder.dropFirst() : folder
-    }
-
-    /// "1 frame · 2 marks" (the Mac's card); "1 frame" with no marks.
-    public var meta: String {
-        let frameWord = frames == 1 ? "1 frame" : "\(frames) frames"
-        guard marks > 0 else { return frameWord }
-        return frameWord + " · " + (marks == 1 ? "1 mark" : "\(marks) marks")
-    }
-
-    /// "1 frame" (the phone's card, MobileCapture).
-    public var shortMeta: String { frames == 1 ? "1 frame" : "\(frames) frames" }
-
-    /// A frame line without its bracketed tags and from its first quote on: where its marks are.
-    static func markPart(_ line: String) -> String {
-        var kept = ""
-        var depth = 0
-        for character in line {
-            if character == "[" { depth += 1; continue }
-            if character == "]" { depth = max(0, depth - 1); continue }
-            if depth > 0 { continue }
-            if character == "“" { break }
-            kept.append(character)
-        }
-        return kept + " "
     }
 
     /// Where the person's poster comes from in the message's images (the sheet first, then the
@@ -264,18 +237,11 @@ public struct NativeCaptureCard: Equatable, Sendable {
         let afterMarker = header.dropFirst(CaptureSummary.marker.count)
         let duration = afterMarker.prefix { $0 != " " && $0 != "]" }
         guard !duration.isEmpty, duration.allSatisfy({ $0.isNumber || $0 == ":" }) else { return nil }
-        var frames = 0, marks = 0
-        for line in lines.dropFirst() where line.hasPrefix("- #") {
-            frames += 1
-            // Marks sit between the tags and the words: neither a clicked label nor speech counts.
-            let marked = markPart(String(line))
-            marks += marked.count { $0 == "✎" }
-            marks += marked.components(separatedBy: " pin ").count - 1
-        }
+        let frames = lines.dropFirst().count { $0.hasPrefix("- #") }
         // The folder is the header's last part: a window title may itself hold " · ".
         let parts = header.dropLast().components(separatedBy: " · ")
         let folder = parts.count >= 3 ? parts.last.flatMap { $0.isEmpty ? nil : $0 } : nil
-        return NativeCaptureCard(duration: String(duration), frames: frames, marks: marks,
+        return NativeCaptureCard(duration: String(duration), frames: frames,
                                  note: note.trimmingCharacters(in: .whitespacesAndNewlines), folder: folder)
     }
 }

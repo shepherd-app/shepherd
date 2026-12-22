@@ -61,18 +61,6 @@ public struct RemoteDesignsModel: Equatable, Sendable {
 
     public init() {}
 
-    /// Home's Designs row count ("4"), nil at none.
-    public var count: String? { tiles.isEmpty ? nil : String(tiles.count) }
-
-    /// More's Design systems row: "2 · acme-web, Shepherd Design".
-    public var systemsSummary: String? {
-        guard !systems.isEmpty else { return nil }
-        let names = systems.map(\.name)
-        var seen = Set<String>()
-        let unique = names.filter { seen.insert($0).inserted }
-        return "\(systems.count) · " + unique.joined(separator: ", ")
-    }
-
     /// One host's listing and state, as the model is derived from them.
     public struct Host: Equatable, Sendable {
         public var id: UUID
@@ -265,23 +253,6 @@ public enum RemoteDesignPresentation {
     public static func target(_ comment: DesignComment) -> String {
         let name = comment.target ?? comment.label
         return name?.isEmpty == false ? name! : "element \(comment.tid)"
-    }
-
-    /// Who wrote it and when: "You · now", "Design agent · 1m".
-    public static func meta(_ author: DesignCommentAuthor, at created: Double, now: Date) -> String {
-        (author == .user ? "You" : "Design agent") + " · " + age(created, now: now)
-    }
-
-    /// While the design agent works on a comment it hasn't answered: "Design agent is updating
-    /// A · phone". Nil once it answered, or while it isn't working.
-    public static func updating(_ comment: DesignComment, agentWorking: Bool, board: String) -> String? {
-        guard agentWorking, !comment.replies.contains(where: { $0.author == .agent }) else { return nil }
-        return "Design agent is updating \(board)"
-    }
-
-    /// The design agent's latest answer under a comment.
-    public static func answer(_ comment: DesignComment) -> DesignCommentReply? {
-        comment.replies.last { $0.author == .agent }
     }
 
     /// What the phone shows of a design to the agent with a message: the board on screen, and

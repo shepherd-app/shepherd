@@ -42,6 +42,12 @@ public struct LineBuffer: Sendable {
         self.maxPayloadBytes = maxPayloadBytes
     }
 
+    /// The start of a payload whose end has not arrived.
+    public var pending: Data { buffer }
+
+    /// Continues a partial payload another buffer held (`pending`).
+    public mutating func restore(_ partial: Data) { buffer = partial }
+
     /// Appends bytes and returns complete payloads. A payload is limited by
     /// `maxPayloadBytes`; an overflow clears the partial frame before
     /// throwing so callers cannot accidentally reuse unsafe buffered data.

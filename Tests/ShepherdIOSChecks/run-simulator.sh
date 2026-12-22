@@ -159,7 +159,7 @@ if [[ -z "$products" ]]; then
     echo "Building Shepherd iOS into $derived"
     # The simulator runs arm64 only here; without ARCHS a generic destination also compiles everything for Intel.
     python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$derived" -skipPackagePluginValidation -skipMacroValidation \
+        -derivedDataPath "$derived" -clonedSourcePackagesDirPath .build -skipPackagePluginValidation -skipMacroValidation \
         -onlyUsePackageVersionsFromResolvedFile -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$derived/Build/Products/Debug-iphonesimulator"
 fi

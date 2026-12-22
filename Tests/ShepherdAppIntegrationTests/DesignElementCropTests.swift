@@ -35,15 +35,6 @@ struct DesignElementCropTests {
         """
     }
 
-    /// The pixel at the middle of `image`, as 0–255 RGB.
-    static func middle(_ image: CGImage) -> (Int, Int, Int) {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(image, in: CGRect(x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height))
-        return (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
-    }
-
     @Test func anElementsPictureIsCutFromItsBoardOnlyWhenItsRowAsks() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -81,7 +72,7 @@ struct DesignElementCropTests {
         try await eventuallyOnMain("the button's picture to be cut") { crops.crop(design.id, path, revision: board.revision!, tid: button) != nil }
         let picture = try #require(crops.crop(design.id, path, revision: board.revision!, tid: button))
         #expect(CGSize(width: picture.width, height: picture.height) == AppLayout.referenceCropPixels)
-        let (r, g, b) = Self.middle(picture)
+        let (r, g, b) = middle(picture)
         #expect(abs(r - 0x4f) < 12 && abs(g - 0x46) < 12 && abs(b - 0xe5) < 12, "the element's own picture, not its board's: \(r),\(g),\(b)")
         #expect(crops.drawn == 1 && crops.cut == 1)
         #expect(crops.crop(design.id, path, revision: board.revision!, tid: title) == nil, "a row that never asked has no picture cut")
@@ -102,7 +93,7 @@ struct DesignElementCropTests {
         try await eventuallyOnMain("the new revision's picture to be cut") { crops.crop(design.id, path, revision: next.revision!, tid: button) != nil }
         #expect(crops.drawn == 2)
         #expect(crops.crop(design.id, path, revision: board.revision!, tid: button) == nil, "the old revision's pictures go")
-        let (r2, g2, b2) = Self.middle(try #require(crops.crop(design.id, path, revision: next.revision!, tid: button)))
+        let (r2, g2, b2) = middle(try #require(crops.crop(design.id, path, revision: next.revision!, tid: button)))
         #expect(abs(r2 - 0x0f) < 12 && abs(g2 - 0x76) < 12 && abs(b2 - 0x6e) < 12)
     }
 }
