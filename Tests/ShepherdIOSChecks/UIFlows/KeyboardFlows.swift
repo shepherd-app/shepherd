@@ -24,6 +24,9 @@ final class KeyboardFlows: FlowCase {
         let visible = NSPredicate { _, _ in
             matches.allElementsBoundByIndex.contains { $0.exists && $0.frame.minX > edge && $0.isHittable }
         }
+        // Check the current frame before XCTest schedules its first poll. On a busy simulator
+        // the initial polling delay plus the accessibility queries can consume the entire wait.
+        if visible.evaluate(with: app) { return true }
         let expectation = XCTNSPredicateExpectation(predicate: visible, object: app)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
