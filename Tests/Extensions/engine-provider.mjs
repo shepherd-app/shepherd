@@ -120,21 +120,6 @@ const server = http.createServer(async (req, res) => {
     res.write(chunk({ tool_calls: [{ index: 0, id: `call_${named[1]}`, type: "function", function: { name: named[1], arguments: named[2] } }] }));
     return finish("tool_calls");
   }
-  // Run the real extension and wire, without relying on a model to decide which tool to call.
-  const delegate = /^delegate replay ([\da-f-]+)$/.exec(text);
-  const worker = text.includes("Assignment from your lead: run the replay check");
-  const review = /^Team results for review\.[\s\S]*?([\da-f-]{36}) attempt ([\da-f-]{36}):/.exec(text);
-  if (delegate || worker || review) {
-    const say = content => { res.write(chunk({ content })); return finish("stop"); };
-    const available = (body.tools ?? []).map(t => t.function.name);
-    const name = delegate ? "orchestrator_assign" : worker ? "orchestrator_evidence" : "orchestrator_review";
-    if (!available.includes(name) || available.includes("bash") !== worker) return say(`Wrong tools: ${available.join(",")}`);
-    if (last.role === "tool") return say(textOf(last));
-    const args = delegate ? { engineer: "Rowan", expertise: "Delivery", title: "Replay", spaceID: delegate[1], prompt: "run the replay check" }
-      : worker ? { text: "Observed one alert.", outcome: "passed" } : { assignmentID: review[1], attemptID: review[2], evidence: "Verified one alert.", outcome: "passed" };
-    res.write(chunk({ tool_calls: [{ index: 0, id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }));
-    return finish("tool_calls");
-  }
   const work = /^work (\d+)(?: as ([a-z_]+))?/.exec(text);
   if (work) {
     const done = sinceAsked.filter((message) => message.role === "tool").length;

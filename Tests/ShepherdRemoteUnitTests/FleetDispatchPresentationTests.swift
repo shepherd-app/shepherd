@@ -21,8 +21,8 @@ struct FleetDispatchPresentationTests {
                             createdAt: at)
     }
 
-    static func cards(_ records: [FleetDispatchRecord], cap: Int = 3) -> [FleetDispatchCard] {
-        FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot(), cap: cap, locale: P.en, calendar: P.utc))
+    static func cards(_ records: [FleetDispatchRecord]) -> [FleetDispatchCard] {
+        FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot(), locale: P.en, calendar: P.utc))
     }
 
     // MARK: Cards

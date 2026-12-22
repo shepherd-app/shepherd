@@ -62,7 +62,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
         public static let concurrencyRange = 1...16
 
-        /// How many run at once, in `concurrencyRange`.
+        /// No longer a limit on anything. Kept for apps on an older build, which show and change it.
         public var concurrency: Int
         /// "provider/id"; nil inherits the parent's.
         public var model: String?
@@ -188,7 +188,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Settings ▸ Fleet ▸ Threads can send work: a thread may dispatch work to another Mac without being
     /// asked. The same on every Mac (a synced setting). Off until the person turns it on.
     public var fleetThreadsCanSend: Bool
-    /// How many dispatches one thread may have in flight (`FleetDispatchState.countsAgainstCap`); more are held.
+    /// No longer a limit on anything. Kept, and still synced, so a Mac on an older build keeps the number it was given.
     public var fleetThreadCap: Int
     /// Settings ▸ Fleet ▸ Code ▸ Uncommitted changes: whether a dispatch carries the checkout's edits, new files and ignored files. Synced.
     public var fleetUncommitted: FleetUncommittedChanges

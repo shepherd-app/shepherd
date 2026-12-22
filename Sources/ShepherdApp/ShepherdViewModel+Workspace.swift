@@ -18,7 +18,7 @@ extension ShepherdViewModel {
             selectedAgentID: selectedAgentID,
             remoteSelectionActive: selectedRemoteAgent != nil,
             // A Project page left over from before the experiment went off covers nothing.
-            destination: projectPageAvailable || !isProjectDestination ? destination : nil,
+            destination: projectsEnabled || !isProjectDestination ? destination : nil,
             parkedTabIDs: parkedTabIDs,
             shownTabIDs: shownTabIDs,
             agentIndex: agentIndex

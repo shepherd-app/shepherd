@@ -136,8 +136,6 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     /// Comments proposed from Pencil markup (a design's chat), drawn by `proposalsView`.
     var proposals: NativeMarkupProposals?
     /// The Work cards among this turn's notes. Prose, including the live tail, always draws normally.
-    var workEntries: [String: UUID] = [:]
-    @Environment(\.orchestratorTranscript) private var orchestrator
     var actions = AgentTurnActions()
     @ViewBuilder var proposalsView: () -> Proposals
     @Environment(MobileNavigator.self) private var navigator
@@ -147,7 +145,6 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         lhs.thread == rhs.thread && lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.turnID == rhs.turnID
             && lhs.subagents == rhs.subagents && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking
             && lhs.wait == rhs.wait && lhs.changes == rhs.changes && lhs.changesBusy == rhs.changesBusy && lhs.proposals == rhs.proposals
-            && lhs.workEntries == rhs.workEntries
             && (lhs.actions.undo == nil) == (rhs.actions.undo == nil)
             && (lhs.actions.retry == nil) == (rhs.actions.retry == nil)
             && (lhs.actions.review == nil) == (rhs.actions.review == nil)
@@ -220,15 +217,11 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                 SHThreadImageLabel(nativeCount(images.count, "image"))
                 ReceivedImages(refs: images)
             }
-        case .note(let id, let text):
-            if let orchestrator, let entry = workEntries[id], let card = orchestrator.card(entry) {
-                orchestrator.view(for: card)
-            } else {
-                Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    .lineLimit(3).truncationMode(.tail).textSelection(.enabled)
-                    .padding(.leading, MobileLayout.noteIndent)
-                    .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
-            }
+        case .note(_, let text):
+            Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                .lineLimit(3).truncationMode(.tail).textSelection(.enabled)
+                .padding(.leading, MobileLayout.noteIndent)
+                .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
         case .error(_, let error, let final, let folded):
             TurnErrorItem(error: error, folded: folded, retry: final ? actions.retry : nil)
         case .retrying(_, let line):

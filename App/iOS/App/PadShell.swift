@@ -132,7 +132,6 @@ private struct PadArrangedThread: View {
 private struct PadDetailRoot: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
-    @Environment(MobileOrchestrators.self) private var orchestrators
     /// Threads shown here, most recent last.
     @State private var mounted: [AgentRef] = []
 
@@ -155,13 +154,8 @@ private struct PadDetailRoot: View {
                     .disabled(!active)
             }
             if selected == nil {
-                // An Orchestrator's conversation, when the sidebar chose one; else the overview.
-                if let host = navigator.padOrchestratorHost { OrchestratorLeadScreen(host: host) } else { PadOverview() }
+                PadOverview()
             }
-        }
-        // The host stopped serving the open Orchestrator (its switch went off): the overview takes the detail back.
-        .onChange(of: navigator.padOrchestratorHost.map { orchestrators.session($0) == nil } ?? false) { _, gone in
-            if gone { navigator.closeOrchestrator() }
         }
         .onChange(of: selected, initial: true) { _, ref in
             guard let ref else { return }

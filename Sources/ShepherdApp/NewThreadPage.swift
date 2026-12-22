@@ -63,6 +63,7 @@ struct NewThreadPage: View {
     private let previewPicker: (query: String, tab: String?)?
 
     private var draft: NewThreadState { vm.newThread }
+    private var prompt: String { draft.orchestrator ? "What should the Orchestrator get done?" : "What should the agent work on?" }
 
     /// This Mac's designs, for the @ picker and the chips; nil with the Design tool off.
     private var references: DesignReferenceChips? { vm.designToolEnabled ? draft.referenceChips : nil }
@@ -252,8 +253,8 @@ struct NewThreadPage: View {
             leadingControls
         } field: {
             ComposerTextField(text: Binding(get: { draft.prompt }, set: { draft.prompt = $0 }),
-                              caret: caret, placeholder: "What should the agent work on?",
-                              label: "What should the agent work on?", focus: $composing, attach: draft.attach,
+                              caret: caret, placeholder: prompt,
+                              label: prompt, focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
             .dictating(dictates ? DictationController.shared.live(for: dictation)?.display : nil)
             .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
@@ -340,7 +341,7 @@ struct NewThreadPage: View {
             .modifier(CycleThinkingShortcut(focused: composing && !draft.starting && !draft.loadingDefaults,
                                           current: draft.thinkingLevel(vm).rawValue, levels: draft.thinkingLevels(vm).map(\.rawValue),
                                           choose: { id in if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) } }))
-            .accessibilityLabel("What should the agent work on?")
+            .accessibilityLabel(prompt)
         } controls: {
             controls
         }

@@ -312,8 +312,6 @@ public enum FleetDispatchProtocol {
     /// The longest task the receiver takes, and the longest result it sends back (bytes).
     public static let maxTaskBytes = 64 * 1024
     public static let maxResultBytes = 32 * 1024
-    /// Running dispatches one Mac takes from the fleet; past it the receiver answers `waitingRoom`.
-    public static let admissionLimit = 8
     /// A dispatch the target accepted counts as a promised place for this long (seconds), so two
     /// parents in one tick don't send to the same Mac.
     public static let reservationLifetime: TimeInterval = 60

@@ -790,8 +790,7 @@ class VerifyAppTests(unittest.TestCase):
             installer = installers[consumer.stem.removeprefix("shepherd-")]
             source = Path(ROOT, "Sources", "ShepherdSessions", installer + "Extension.swift").read_text()
             if installer == "Orchestrator":
-                self.assertIn('helpers = ["shepherd-lines.mjs"]', source)
-                self.assertIn('for name in helpers {\n            try snapshot.install(name, at: directory.appendingPathComponent(name))', source)
+                self.assertIn('for name in ["shepherd-lines.mjs", specName] { try snapshot.install(name', source)
             elif installer == "Children":
                 self.assertIn('"shepherd-lines.mjs",', source)
             else:

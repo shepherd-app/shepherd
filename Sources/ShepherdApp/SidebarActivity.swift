@@ -59,7 +59,7 @@ struct ActivityPacing {
 extension ShepherdViewModel {
     var sidebarActivityItems: [SidebarActivityItem] {
         presentedSidebarLists.items(collapsed: collapsedActivitySections, openRunGroups: collapsedProjects,
-                                    projects: sidebarLogicalProjects, showsProjects: projectsEnabled,
+                                    projects: sidebarLogicalProjects, showsProjects: projectsEnabled, showsOrchestrators: orchestratorsAvailable,
                                     archivedProjectsShown: showsArchivedProjects,
                                     selectedAutomation: shownDestination == .automations ? automationsPageSelection : nil,
                                     forgePins: sidebarForgePins, forgePinsProblem: forgeStore.sidebar?.pinsProblem)

@@ -31,8 +31,7 @@ struct RemoteImageRequestTests {
             case "create": .createAgent(id: Int.max, spaceID: space, cwd: nil, model: nil, thinking: nil, initialPrompt: text, initialImages: images)
             case "thread": .nativeThread(id: Int.max, agentID: agent, request: native(images))
             case "orchestrator":
-                .orchestrators(id: Int.max, request: .compose(OrchestratorID(rawValue: operation.uuidString), operationID: operation,
-                                                             expectedRevision: .max, text: text, images: images, model: "sample/vision", thinking: "low"))
+                .orchestrators(id: Int.max, request: .start(OrchestratorStart(spaceID: space, prompt: text, images: images, model: "sample/vision", thinking: .low, agentID: agent)))
             default: .logicalProjectRuntime(id: Int.max, request: transport(images))
             }
         }

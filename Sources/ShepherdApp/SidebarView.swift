@@ -95,8 +95,6 @@ private struct SidebarListsView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Orchestrators lead the list where the host offers them; the old Projects rows are not drawn then.
-                    OrchestratorSidebarSection(vm: vm)
                     switch vm.sidebarStyle {
                     case .activity: SidebarActivityList(vm: vm)
                     case .projects:
@@ -166,7 +164,8 @@ private struct SidebarItemView: View, Equatable {
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
-                                       chip: section == .projects ? ("New project", { vm.showNewProject() }) : nil)
+                                       chip: section == .projects ? ("New project", { vm.showNewProject() })
+                                           : section == .orchestrators && vm.orchestratorsAvailable ? ("New Orchestrator", { vm.newOrchestrator() }) : nil)
             case .project(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project)
             case .archivedProjects(let count, let shown):
@@ -351,6 +350,13 @@ struct SidebarRowMenu: View {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
+                if let orchestrator = vm.state.agents.first(where: { $0.id == id })?.orchestrator {
+                    if orchestrator.stopped {
+                        Button("Resume Work") { vm.setOrchestratorStopped(id, false) }
+                    } else {
+                        Button("Stop All Work") { vm.setOrchestratorStopped(id, true) }.disabled(!orchestrator.isBusy)
+                    }
+                }
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }

@@ -183,9 +183,6 @@ struct NativeSubagentSettings: View {
                 SettingsSwitch(label: "Subagent display", isOn: $settings.subagentDisplay)
             }
             if settings.piNativeSubagents {
-                SettingsRow(title: "Run at most", subtitle: "Per parent, workflows included") {
-                    SHStepper("Concurrency", value: $settings.childConcurrency, in: 1...16)
-                }
                 SettingsRow(title: "Model") {
                     HarnessModelField(title: "Subagent model", selection: $settings.childModel, resetTitle: "Inherit parent")
                 }

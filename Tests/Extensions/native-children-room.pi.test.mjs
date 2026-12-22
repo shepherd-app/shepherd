@@ -1,5 +1,5 @@
 // A thread never runs out of room for helpers: at the retention limit the oldest finished helper that the parent
-// has taken is dropped from the list (and from what restores), and only a thread whose helpers are all live refuses.
+// has taken is dropped from the list (and from what restores). A thread whose helpers are all live keeps them all and starts more.
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -80,22 +80,16 @@ test("at 64 finished helpers a new one starts and the oldest finished one is dro
   });
 });
 
-test("a thread whose helpers are all live or waiting refuses, and names the fix", { timeout: 120000 }, async () => {
+test("a thread whose helpers are all live or waiting still starts more, and keeps every one", { timeout: 120000 }, async () => {
   await withParent("full", () => new Promise(() => {}), async (dir, entries) => {
-    for (let i = 0; i < 63; i++) seed(dir, entries, i, asking);
+    for (let i = 0; i < 70; i++) seed(dir, entries, i, asking);
     const h = await harness(dir, { entries });
     try {
+      assert.equal((await list(h)).length, 70, "a relaunch restores all of them");
       const running = await h.call("start", { task: "long job" });
-      assert.equal((await list(h)).length, 64);
-      await assert.rejects(h.call("start", { task: "no room" }), /Cancel a running helper \(shepherd_child_cancel\) or wait for one to finish/);
-      assert.equal((await list(h)).length, 64);
+      assert.equal((await list(h)).length, 71);
       assert.equal((await h.call("result", { id: running.id })).state, "running");
-      // Cancelling frees a slot: the cancelled helper is the only finished one.
       await h.call("cancel", { id: running.id });
-      const next = await h.call("start", { task: "now there is room" });
-      const after = await ids(h);
-      assert.ok(!after.includes(running.id) && after.includes(next.id));
-      assert.equal(after.length, 64);
     } finally { await h.shutdown(); }
   });
 });
@@ -109,14 +103,14 @@ test("a finished helper whose result the parent has not read is never dropped", 
       const quick = await h.call("start", { task: "quick job" });
       // The list shows states without reading any result.
       await until(async () => (await list(h)).find((r) => r.id === quick.id)?.state === "complete");
-      await assert.rejects(h.call("start", { task: "no room" }), /Cancel a running helper \(shepherd_child_cancel\) or wait for one to finish/);
+      const more = await h.call("start", { task: "one past what is kept" });
       assert.ok((await ids(h)).includes(quick.id));
+      await until(async () => (await list(h)).find((r) => r.id === more.id)?.state === "complete");
       // Reading it makes it droppable.
       assert.equal((await h.call("result", { id: quick.id })).state, "complete");
       const next = await h.call("start", { task: "now there is room" });
       const after = await ids(h);
-      assert.ok(!after.includes(quick.id) && after.includes(next.id));
-      assert.equal(after.length, 64);
+      assert.ok(!after.includes(quick.id) && after.includes(next.id) && after.includes(more.id));
     } finally { await h.shutdown(); }
   });
 });
@@ -135,21 +129,41 @@ test("a workflow past 32 retained drops the oldest finished one, never an unread
       h.events.get("agent_start")(); // mid-turn: an async workflow's result notice stays pending until read
       const started = [];
       for (let i = 0; i < 32; i++) {
-        started.push((await flow({ async: true })).id); // four may run at once
+        started.push((await flow({ async: true })).id);
         await until(async () => (await retained()).every(([, state]) => state !== "running"));
       }
       assert.equal((await retained()).length, 32);
-      // Every one is finished and unread: nothing may be dropped.
-      await assert.rejects(flow({ async: false }), /32 retained per parent and every one is still running or unread/);
-      assert.equal((await retained()).length, 32);
+      // Every one is finished and unread: nothing is dropped, and another still starts.
+      const extra = await flow({ async: false });
+      assert.equal(extra.state, "complete");
+      assert.equal((await retained()).length, 33);
       // Reading the oldest makes it the one that gives way.
       assert.equal((await flow({ action: "status", id: started[0] })).state, "complete");
       const next = await flow({ async: false });
       assert.equal(next.state, "complete");
       const after = (await retained()).map(([id]) => id);
-      assert.equal(after.length, 32);
+      assert.equal(after.length, 33);
       assert.ok(!after.includes(started[0]) && after.includes(next.id) && after.includes(started[1]));
       await assert.rejects(flow({ action: "status", id: started[0] }), /Unknown workflow/);
+    } finally { await h.shutdown(); }
+  });
+});
+
+test("one workflow call starts as many helpers as it names, all at once", { timeout: 120000 }, async () => {
+  let live = 0, most = 0, release;
+  const together = new Promise((resolve) => { release = resolve; });
+  await withParent("wide", async () => {
+    most = Math.max(most, ++live);
+    if (live === 20) release();
+    await together;
+    return { text: "done" };
+  }, async (dir) => {
+    const h = await harness(dir);
+    try {
+      const script = `const all = await runs.all(Array.from({ length: 20 }, (_, i) => ({ key: "part-" + i, task: "part " + i }))); return all.filter((r) => r.ok).length;`;
+      const done = (await h.tools.get("shepherd_workflow").execute("call", { workflowScript: script, async: false }, undefined, undefined, h.ctx)).details;
+      assert.equal(done.output, 20, JSON.stringify(done));
+      assert.equal(most, 20, "none waited for another to finish");
     } finally { await h.shutdown(); }
   });
 });

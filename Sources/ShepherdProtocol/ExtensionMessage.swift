@@ -307,10 +307,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// A Project coordinator's read-only file, artifact and pull request reads (`ProjectContextRequest`), answered with
     /// `ExtensionReply.projectContext`. Served only to `projectID`'s coordinator.
     case projectContext(id: Int, agentID: AgentID, projectID: ProjectID, request: ProjectContextRequest)
-    /// An Orchestrator lead's or engineer's tool call (`OrchestratorTool`), answered with `ExtensionReply.orchestrator`. `agent` is the
+    /// An Orchestrator lead's or engineer's tool call (`OrchestratorCall`), answered with `ExtensionReply.orchestrator`. `agent` is the
     /// caller's own thread, on the wire as `agentID` like every message that speaks for one: the server serves it only on that
     /// thread's pi connection and takes the team and role from the live thread, never from the request.
-    case orchestrator(id: Int, agent: AgentID, request: OrchestratorTool)
+    case orchestrator(id: Int, agent: AgentID, request: OrchestratorCall)
     case registerProject(id: Int, agentID: AgentID, path: String, name: String)
     case refreshProjects(id: Int, agentID: AgentID)
     case addChildProject(id: Int, agentID: AgentID, parentPath: String, path: String, name: String, create: Bool)
@@ -360,7 +360,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
         case .orchestrator:
-            self = .orchestrator(id: try c.decode(Int.self, forKey: .id), agent: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(OrchestratorTool.self, forKey: .request))
+            self = .orchestrator(id: try c.decode(Int.self, forKey: .id), agent: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(OrchestratorCall.self, forKey: .request))
         case .projectContext:
             self = .projectContext(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 projectID: try c.decode(ProjectID.self, forKey: .projectID), request: try c.decode(ProjectContextRequest.self, forKey: .request))

@@ -165,7 +165,7 @@ struct ExperimentsSettings: View {
                         SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
                     }
                 } else if let orchestrators {
-                    SettingsRow(title: "Orchestrators", subtitle: "Manage a team of engineers in one conversation", problem: orchestrators.problem) {
+                    SettingsRow(title: "Orchestrators", subtitle: "One conversation that hands work to threads of its own", problem: orchestrators.problem) {
                         SettingsSwitch(label: "Orchestrators", isOn: Binding(get: { orchestrators.isOn }, set: orchestrators.set))
                             .disabled(!orchestrators.canChange)
                             .accessibilityHint(orchestrators.problem ?? "")

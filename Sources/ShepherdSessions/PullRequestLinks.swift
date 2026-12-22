@@ -100,7 +100,8 @@ public final class PullRequestLinks {
     /// Threads whose turn runs: the one that ends looks its link up again.
     private var working: Set<AgentID> = []
     private var closing: Set<AgentID> = []
-    private var lookups: Set<AgentID> = []
+    /// Lookups under way: a caller meanwhile gets that one's answer, not the link from before it.
+    private var lookups: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
     private var workspace: ShepherdState? { server?.state }
@@ -123,10 +124,13 @@ public final class PullRequestLinks {
     /// close the thread. Returns the link (nil: none, or gh couldn't say).
     @discardableResult
     public func refresh(_ id: AgentID) async -> ThreadPullRequest? {
-        guard !lookups.contains(id), let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return links[id] }
-        lookups.insert(id)
-        let found = await hosting.lookup(Self.cwd(of: agent, in: state))
-        lookups.remove(id)
+        if let running = lookups[id] { return await running.value }
+        guard let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return links[id] }
+        let (lookup, cwd) = (hosting.lookup, Self.cwd(of: agent, in: state))
+        let running = Task { await lookup(cwd) }
+        lookups[id] = running
+        let found = await running.value
+        lookups[id] = nil
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
         if links[id] != found {
             links[id] = found
@@ -135,6 +139,8 @@ public final class PullRequestLinks {
         if let found, found.isOpen { seenOpen[id] = found.ref }
         // A loop's Build thread: its pull request moves the cycle (review, then Reflect).
         server?.loopPullRequestSeen(id, found)
+        // An Orchestrator's worker: a merge settles its work and closes it, whatever Close threads on merge says.
+        server?.orchestratorDesk?.pullRequestSeen(id, found)
         await closeIfMerged(id)
         return found
     }

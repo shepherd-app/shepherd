@@ -171,7 +171,7 @@ struct FleetCornerPreviewTests {
     }
 
     /// Mounts the cast: This Mac's threads in the workspace, the mini as a connected Mac with its own.
-    func mount(_ cast: Cast, minimized: Bool = false, style: SHSidebarStyle = .activity, cap: Int = 3, selected: AgentID? = nil) async throws -> (PreviewWorkspace, ShepherdViewModel) {
+    func mount(_ cast: Cast, minimized: Bool = false, style: SHSidebarStyle = .activity, selected: AgentID? = nil) async throws -> (PreviewWorkspace, ShepherdViewModel) {
         let workspace = try PreviewWorkspace()
         let space = Space(name: "payments-api", path: workspace.dir.path)
         var tabs: [ShepherdCore.Tab] = []
@@ -194,7 +194,6 @@ struct FleetCornerPreviewTests {
             record.spaceID = space.id
             return record
         }
-        workspace.vm.fleetPage.threadCap = { cap }
         workspace.vm.fleetPage.update(snapshot)
         workspace.vm.fleetCornerMinimized = minimized
         workspace.settings.sidebarStyle = style
@@ -353,8 +352,7 @@ struct FleetCornerPreviewTests {
         thread(.done, "Bump Swift tools to 6.2", status: .done, at: 30)
         // A thread another of these started: it nests flat under the top one.
         cast.local.append(Self.thread("Shard UI tests", .working, in: space, at: 10, from: fixFlaky, senderHost: P.mini, senderHostName: "Mac mini"))
-        let live = cast.records.filter { $0.state.countsAgainstCap }.count
-        let (workspace, vm) = try await mount(cast, cap: live, selected: speed.id)
+        let (workspace, vm) = try await mount(cast, selected: speed.id)
         defer { workspace.stop() }
         let working = vm.presentedSidebarLists.working
         let lines = working.compactMap { $0.subtitle?.text }
@@ -402,7 +400,7 @@ struct FleetCornerPreviewTests {
             Self.record(.waitingWake, "Split slow UI tests", sender: sender, target: P.studio, host: "Mac Studio", minutes: 3),
         ]
         records[2].remoteAgentID = nil
-        let cards = FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot, cap: 3, locale: Locale(identifier: "en_US")))
+        let cards = FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot, locale: Locale(identifier: "en_US")))
             .sorted { $0.createdAt < $1.createdAt }
         #expect(cards.allSatisfy { $0.compact != nil })
         try await Preview.renderMatrix("fleet-corner-compact-rows", size: CGSize(width: 760, height: 220)) {

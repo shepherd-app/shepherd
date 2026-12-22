@@ -61,7 +61,7 @@
     `SHEPHERD_EXT_CHILDREN`, and `SHEPHERD_CHILD_*`. The retired `SHEPHERD_CHILD_SCOPE` is
     ignored; `SHEPHERD_SUBAGENTS_DIR` points at `<support>/agents`, the same profiles the
     host reads for Kestrel. `SHEPHERD_CHILD_MODEL`,
-    `SHEPHERD_CHILD_THINKING`, `SHEPHERD_CHILD_CONTEXT` and `SHEPHERD_CHILD_CONCURRENCY` retain
+    `SHEPHERD_CHILD_THINKING` and `SHEPHERD_CHILD_CONTEXT` retain
     their Settings ▸ Pi ▸ Subagents settings; `SHEPHERD_EXT_GOAL=1` loads the
     conversation-goal controller after the child controller, even while the experiment is off
     so it can switch live. `SHEPHERD_GOALS_ENABLED` is explicitly `0` by default, `1` only while
@@ -110,12 +110,9 @@
   for it instead of stripping it. **`SHEPHERD_VISION_MODELS`** (same shape as
   `SHEPHERD_TEXT_GENERATION_MODELS`) is the describer Settings ▸ Models ▸ Describe images for
   picked; unset is Automatic, the cheapest signed-in model that takes images.
-- **`SHEPHERD_ORCHESTRATOR_ROLE`** (`lead` or `engineer`; the installed `shepherd-orchestrator.ts`, an
-  Orchestrator's agents only) picks the tools it registers. A lead gets team, recall, report, assign,
-  follow-up and review tools plus host-checked, Space-scoped read, search, edit, write and read-only
-  shell operations, never pi's unrestricted builtins; an engineer gets progress and evidence for its own
-  attempt. Any other value registers nothing. It sends its requests to `SHEPHERD_SOCKET` as
-  `SHEPHERD_AGENT_ID`, and the host decides what that agent may do.
+- **`SHEPHERD_ORCHESTRATOR`** (`1`; an Orchestrator's own thread only) adds the `orchestrator_*` tools and its
+  way of working, both from the installed `shepherd-orchestrator.json`, on pi (`shepherd-orchestrator.ts`)
+  and Kestrel alike. The thread keeps every other tool. The threads it dispatches to never have it set.
 - **`SHEPHERD_PI_ENGINE`** (Debug builds only: `swift test` and the Dev scheme) names one
   executable that takes pi's arguments, which the launcher then starts instead of the engine the
   app ships (`PiEngine`). The tests point it at a stand-in. Release builds ignore it, and a set

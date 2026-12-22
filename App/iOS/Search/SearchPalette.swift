@@ -16,7 +16,6 @@ struct SearchPalette: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
-    @Environment(MobileOrchestrators.self) private var orchestrators
     @State private var store: MobileSearchStore
     @State private var preview = PalettePreviewStore()
     @FocusState private var focused: Bool
@@ -74,8 +73,7 @@ struct SearchPalette: View {
         .task(id: store.selected?.thread) {
             await preview.follow(store.selected?.thread, hosts: hosts)
         }
-        // Orchestrators replace Projects in Go to as everywhere else once a host serves them.
-        .onChange(of: orchestrators.entry == .projects ? projects.rows : [], initial: true) { _, rows in if goTo { store.goToProjects = rows } }
+        .onChange(of: projects.rows, initial: true) { _, rows in if goTo { store.goToProjects = rows } }
         .task(id: goTo ? navigator.selectedThread : nil) {
             guard goTo, let ref = navigator.selectedThread, let host = hosts.host(ref.host),
                   host.supports(RemoteProtocol.filesCapability), let client = host.connectedClient else { return }

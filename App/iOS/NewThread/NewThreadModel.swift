@@ -69,6 +69,8 @@ final class NewThreadModel {
     @ObservationIgnored private let navigator: MobileNavigator
     @ObservationIgnored private let preferredHost: UUID?
     @ObservationIgnored private let context: AgentRef?
+    /// The thread will be an Orchestrator: it works in the space itself and hands its work to threads with worktrees of their own.
+    let orchestrator: Bool
     @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID
     @ObservationIgnored private var began = false
     /// Each host's connection, so defaults that failed load again only on a new one.
@@ -80,7 +82,7 @@ final class NewThreadModel {
     /// The host and repo `branches` were read for.
     @ObservationIgnored private var branchesTarget: NewThreadBase.Target?
 
-    init(hosts: MobileHosts, threads: ThreadStores, navigator: MobileNavigator, preferredHost: UUID?, context: AgentRef?,
+    init(hosts: MobileHosts, threads: ThreadStores, navigator: MobileNavigator, preferredHost: UUID?, context: AgentRef?, orchestrator: Bool = false,
          create: @escaping (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID = { client, creation, images, id in
              try await client.createAgent(
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
@@ -93,7 +95,13 @@ final class NewThreadModel {
         self.navigator = navigator
         self.preferredHost = preferredHost
         self.context = context
-        self.create = create
+        self.orchestrator = orchestrator
+        self.create = !orchestrator ? create : { client, creation, images, id in
+            guard let made = try await client.orchestrators(.start(OrchestratorStart(
+                spaceID: creation.spaceID, prompt: creation.initialPrompt, images: images, model: creation.model,
+                thinking: creation.thinking, agentID: id))) else { throw RemoteHostClientError.rejected(code: "protocol", message: "The Orchestrator didn’t start.") }
+            return made
+        }
     }
 
     // MARK: Derived
@@ -109,7 +117,7 @@ final class NewThreadModel {
     var draft: NewThreadDraft {
         var defaults = defaults
         defaults.thinking = thinking
-        var draft = NewThreadDraft(prompt: prompt, host: host, space: space, defaults: defaults, worktree: worktreeWanted, branch: branch,
+        var draft = NewThreadDraft(prompt: prompt, host: host, space: space, defaults: defaults, worktree: worktreeWanted && !orchestrator, branch: branch,
                        base: base, attachments: attachments.count, starting: starting)
         draft.pendingImports = pendingImports
         draft.noSpace = noSpace

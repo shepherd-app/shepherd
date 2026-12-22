@@ -256,7 +256,15 @@ extension ShepherdViewModel {
             return false
         }
         do {
-            _ = try await remoteHosts.startThread(hostID: host.id, start)
+            if config.orchestrator {
+                guard let space else { throw AgentStartFailure(message: "An Orchestrator needs a space to send work to.") }
+                guard let client = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
+                try await client.orchestrators(.start(OrchestratorStart(
+                    spaceID: space.id, prompt: config.initialPrompt, images: config.initialImages, model: config.model,
+                    thinking: config.thinking, agentID: id)))
+            } else {
+                _ = try await remoteHosts.startThread(hostID: host.id, start)
+            }
         } catch {
             onPush.cancel()
             sidebarPreparingOpeningTurns.remove(id)

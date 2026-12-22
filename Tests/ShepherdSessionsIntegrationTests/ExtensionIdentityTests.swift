@@ -214,7 +214,7 @@ struct ExtensionIdentityTests {
             .designGet(id: 22, agentID: victim, reference: "shepherd-design-ref://local/d1@1", what: "outline"),
             .designNote(id: 23, agentID: victim, reference: "shepherd-design-ref://local/d1@1", text: "note"),
             .browser(id: 25, agentID: victim, request: .reload(note: nil)),
-            .orchestrator(id: 150, agent: victim, request: .team),
+            .orchestrator(id: 150, agent: victim, request: .status(work: nil)),
             .designEditBoard(id: 26, agentID: victim, designID: design, path: "A.dc.html",
                              edits: [DesignBoardEdit(find: "a", replace: "b")], baseRevision: nil),
             .designEditBoards(id: 27, agentID: victim, designID: design, request: DesignBatchEditRequest(

@@ -8,7 +8,7 @@ import ShepherdUI
 struct PhoneShell: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
-    @Environment(MobileOrchestrators.self) private var orchestrators
+    @Environment(MobileProjects.self) private var projects
 
     /// Home's badge in lantern, as the boards draw it (the system's red otherwise): SwiftUI has no tint for a tab's badge, so the
     /// tab bar's own appearance carries it, its background left to the system.
@@ -28,7 +28,7 @@ struct PhoneShell: View {
         @Bindable var navigator = navigator
         // Home's badge is the Needs you count (lantern: see `init`).
         let needsYou = SidebarThreads.of(hosts).groups(HomeFeed.of(hosts).model).needsYou.count
-        let entry = orchestrators.entry
+        let showsProjects = projects.isShown
         TabView(selection: $navigator.tab) {
             Tab("Home", systemImage: "house", value: MobileNavigator.Tab.home) {
                 NavigationStack(path: $navigator.homePath) {
@@ -41,19 +41,14 @@ struct PhoneShell: View {
                     DesignsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
-            // Orchestrators stand where Projects did while a host serves them; an older host's Projects stay as they were; a host
-            // with the Orchestrators switch off leaves neither.
-            if entry != .none {
+            // Only an older host still serves Projects. Orchestrators are threads, in Home's list.
+            if showsProjects {
                 Tab(value: MobileNavigator.Tab.projects) {
                     NavigationStack(path: $navigator.projectsPath) {
                         ProjectsTabRoot().modifier(DuoClosedColumn()).mobileDestinations()
                     }
                 } label: {
-                    if entry == .orchestrators {
-                        Label("Orchestrators", systemImage: "bubble.left.and.bubble.right")
-                    } else {
-                        Label("Projects", systemImage: "square.stack.3d.up")
-                    }
+                    Label("Projects", systemImage: "square.stack.3d.up")
                 }
             }
             Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
@@ -65,9 +60,9 @@ struct PhoneShell: View {
                 }
             }
         }
-        // The switch turned off (here or from another device) while its tab was open: back to Home, with nothing left pushed.
-        .onChange(of: entry, initial: true) { _, entry in
-            guard entry == .none else { return }
+        // The last host with Projects gone while the tab was open: back to Home, with nothing left pushed.
+        .onChange(of: showsProjects, initial: true) { _, shown in
+            guard !shown else { return }
             navigator.projectsPath = []
             if navigator.tab == .projects { navigator.tab = .home }
         }

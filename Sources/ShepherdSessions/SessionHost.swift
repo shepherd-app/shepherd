@@ -170,7 +170,8 @@ public enum SessionHost {
         server.holdFleetStartUntilListening()
         configure?(server)
         StartTimeline.mark("host.configured")
-        if let threads { server.serveThreads(threads(server)) }
+        let hosting = threads?(server)
+        if let hosting { server.serveThreads(hosting) }
         // The app's way in (`host.sock`), once its threads are served.
         do {
             try await server.listenLocal(path: socket)
@@ -196,6 +197,8 @@ public enum SessionHost {
         }
         StartTimeline.mark("host.recovered")
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
+        // After the respawn, so work a restart cut short is judged by the threads as they are now.
+        if let hosting, recovering { server.serveOrchestrators(hosting) }
         if automations != nil { await server.autoStartAutomations() }
         return observer
     }

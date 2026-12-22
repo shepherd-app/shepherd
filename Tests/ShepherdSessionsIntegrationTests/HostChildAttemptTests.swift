@@ -17,7 +17,7 @@ struct HostChildAttemptTests {
         try ChildProfiles.defaultFiles["worker.md"]?.write(to: profiles.appendingPathComponent("worker.md"), atomically: true, encoding: .utf8)
         let launcher = ChildLauncher(instructionsDirectory: root, userHome: root.path, environment: [:])
         let configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: .pi, owner: "fixture", cwd: root.path,
-            root: root, subagents: profiles, defaults: .init(concurrency: 1), userHome: root.path, display: false, launcher: launcher,
+            root: root, subagents: profiles, defaults: .init(), userHome: root.path, display: false, launcher: launcher,
             workflowWorker: [])
         let host = HostChildren.Host(parentModel: { ("fixture/model", nil) }, piModels: { [] }, parentMessages: parentMessages,
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
@@ -112,7 +112,6 @@ struct HostChildAttemptTests {
         try await eventually("fork preparation") { entered.isOpen }
         let run = try #require(runtime.lock.withLock { runtime.runs.values.first })
         let token = try #require(runtime.lock.withLock { run.token })
-        #expect(throws: HostChildren.Failure.self) { try runtime.capacity() }
         #expect(throws: HostChildren.Failure.self) { try runtime.lock.withLock { try runtime.takeWriter(run) } }
         #expect(runtime.lock.withLock { run.token } == token)
         let duplicate = Task.detached { try runtime.queueStart(requestID: "one", text: "test", images: []) }

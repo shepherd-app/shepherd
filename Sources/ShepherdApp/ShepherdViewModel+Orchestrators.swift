@@ -5,8 +5,8 @@ import ShepherdRemote
 
 // Orchestrators stand where Projects were. Whether they exist is the local host's to say: it advertises `.orchestrators` only
 // while its own switch is on (`.orchestratorsExperiment` says it has the switch), and nothing here is a local preference. An
-// older host keeps Projects as it was; an updated one never serves them. The page reuses the `.project` destination so no
-// sidebar module changes.
+// older host keeps Projects as it was; an updated one never serves them. An Orchestrator is a thread (`Agent.orchestrator`), so
+// it has no page of its own.
 
 /// What the background host on this Mac last said about Orchestrators and Projects. Nothing is drawn for either until it has.
 struct LocalHostOrchestrators: Equatable {
@@ -54,9 +54,6 @@ extension ShepherdViewModel {
         return host.known && host.projects && !host.switchable && !host.enabled
     }
 
-    /// The page behind `.project`: Orchestrators when on, else Projects while their experiment is on.
-    var projectPageAvailable: Bool { orchestratorsAvailable || projectsEnabled }
-
     /// The host's list changed (`remoteHosts.onProjectionChanged`). Orchestrators going off, or Projects ceasing to be served,
     /// closes the page that was on screen, as Projects going off does, so coming back on reopens nothing.
     func localHostOrchestratorsMayHaveChanged() {
@@ -66,35 +63,21 @@ extension ShepherdViewModel {
         if !now.enabled { projectsExperimentChanged() }
     }
 
-    /// The lead conversations and work, over the local host's connection. Nil until that connection exists.
-    var orchestrators: OrchestratorsModel? {
-        guard orchestratorsAvailable else { return nil }
-        guard let client = try? remoteHosts.thisMacHost() else { return madeOrchestrators }
-        if let made = madeOrchestrators, made.host === client { return made }
-        let model = OrchestratorsModel(client: OrchestratorClient(client: client), host: client, carrying: madeOrchestrators)
-        madeOrchestrators = model
-        return model
-    }
-
-    /// A lead in the main column.
-    func openOrchestrator(_ id: OrchestratorID) {
-        guard let model = orchestrators else { return }
-        model.select(id)
-        showOrchestrators()
-    }
-
-    /// New Orchestrator: a blank conversation. The host learns of it with the first message.
+    /// New Orchestrator: the New thread page, whose thread will dispatch its work to threads of its own.
     func newOrchestrator() {
-        guard let model = orchestrators else { return }
-        model.newLead()
-        showOrchestrators()
+        guard orchestratorsAvailable else { return }
+        openNewThread()
+        newThread.orchestrator = true
     }
 
-    private func showOrchestrators() {
-        if selectedRemoteAgent != nil {
-            remoteInspectingAgent = nil
-            selectedRemoteAgent = nil
+    /// Stop all work, and Resume: the Orchestrator and every thread it dispatched.
+    func setOrchestratorStopped(_ id: AgentID, _ stopped: Bool) {
+        Task {
+            do {
+                guard let host = try remoteHosts.thisMacHost() else { throw RemoteHostClientError.disconnected }
+                try await host.orchestrators(stopped ? .stop(id) : .resume(id))
+            }
+            catch { remoteActionError = "Couldn’t \(stopped ? "stop" : "resume") the work: \(error)" }
         }
-        if destination != .project { destination = .project }
     }
 }

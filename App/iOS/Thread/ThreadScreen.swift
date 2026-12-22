@@ -316,7 +316,6 @@ struct ThreadTranscript: View {
     var awaitsHistory = false
     /// A lead's sends go through the inbox, not the store's ordinary agent actions.
     var conversationSends: Int?
-    @Environment(\.orchestratorTranscript) private var orchestrator
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
@@ -363,7 +362,6 @@ struct ThreadTranscript: View {
                 // lazy stack made it estimate its height again, and a following view was thrown tens of thousands of points from its
                 // tail for a few frames (the host dropping and coming back).
                 VStack(alignment: .leading, spacing: MobileLayout.turnSpacing) {
-                    if let orchestrator { orchestrator.header }
                     if let banner {
                         Text(banner).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -698,7 +696,6 @@ struct PadTurnContent: View, Equatable {
     let hosts: MobileHosts
     let threads: ThreadStores
     let navigator: MobileNavigator
-    @Environment(\.orchestratorTranscript) private var orchestrator
 
     static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.ref == b.ref && a.running == b.running && a.thinking == b.thinking
@@ -740,7 +737,6 @@ struct PadTurnContent: View, Equatable {
                           changes: row.changes,
                           changesBusy: row.changes?.turnID.map { TurnUndoStore.shared.busy.contains($0) } ?? false,
                           proposals: proposals,
-                          workEntries: orchestrator == nil ? [:] : OrchestratorPresentation.noteEntries(in: row),
                           actions: actions(row, running: running)) {
                 if let proposals, let markupCanvas {
                     PadMarkupProposalsView(canvas: markupCanvas, proposals: proposals)
@@ -754,7 +750,7 @@ struct PadTurnContent: View, Equatable {
         let ref = ref
         let navigator = navigator
         var actions = AgentTurnActions()
-        guard !projectTranscript, orchestrator == nil else { return actions }
+        guard !projectTranscript else { return actions }
         if store.canRetry(row, running: running) {
             actions.retry = { [store] in Task { await store.retry(row) } }
         }

@@ -299,6 +299,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// (the thread moves there, `SessionServer+HarnessSwitch`). nil is pi. Persisted, written only when set, and sent to every
     /// client with the rest of the state.
     public var engine: AgentEngine? = nil
+    /// This thread is an Orchestrator: it dispatches work to threads of its own, listed here. Persisted, written only when set, and
+    /// sent to every client with the rest of the state. Nil for every other thread.
+    public var orchestrator: OrchestratorLead? = nil
 
     /// Whether pi runs this thread: Shepherd's extensions report its status and name it. Any other harness has neither.
     public var runsOnPi: Bool { engine == nil || engine == .pi }
@@ -309,8 +312,8 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         completedAt.map { $0 <= (seenCompletedAt ?? -.infinity) }
     }
 
-    /// How many threads started one another above this one: 0 for a thread the person started. One at `StartedBy.maxDepth`
-    /// starts no more, here or on another Mac. A thread another Mac's thread sent with no depth (an older Mac) counts as 1.
+    /// How many threads started one another above this one: 0 for a thread the person started. Any may
+    /// start more. A thread another Mac's thread sent with no depth (an older Mac) counts as 1.
     public var threadDepth: Int {
         if let startedBy { return startedBy.depth }
         guard let from = dispatchedFrom, from.agentID != nil else { return 0 }
@@ -376,7 +379,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine
+        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -433,6 +436,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         sideChatOf = try? c.decodeIfPresent(AgentID.self, forKey: .sideChatOf)
         group = try? c.decodeIfPresent(ThreadGroup.self, forKey: .group)
         engine = (try? c.decodeIfPresent(AgentEngine.self, forKey: .engine)) ?? nil
+        orchestrator = try? c.decodeIfPresent(OrchestratorLead.self, forKey: .orchestrator)
         // `runtime` is ignored: agents from the terminal era ("terminal") relaunch over RPC in
         // the same pi session, which is the whole migration.
     }
@@ -477,6 +481,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(sideChatOf, forKey: .sideChatOf)
         try c.encodeIfPresent(group, forKey: .group)
         try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(orchestrator, forKey: .orchestrator)
         // Older remote clients default a missing runtime to terminal and would try to attach a
         // PTY that does not exist.
         try c.encode(SessionRuntime.rpc, forKey: .runtime)

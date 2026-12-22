@@ -45,10 +45,6 @@ extension FleetDispatch {
         if create.kind == .agentDispatch, create.commitSHA == nil {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch from a thread names the commit it starts from.")))
         }
-        // The sender holds its threads to the depth limit; a second wall here.
-        if create.kind == .agentDispatch, let depth = create.from.depth, depth >= StartedBy.maxDepth {
-            return reply(.failure(.init(code: FleetDispatchCode.tooDeep, message: FleetDispatch.tooDeep)))
-        }
         if let subdir = create.subdir, !FleetDispatchGit.isSafeSubdirectory(subdir) {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That folder isn't inside the repository.")))
         }
@@ -56,16 +52,6 @@ extension FleetDispatch {
         // only before beginning transfer, clone or creation; named placement can't bypass this.
         if let free = freeWorktreeBytes(directory.deletingLastPathComponent().path), free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
-        }
-        let occupied = inbound.values.filter { [.preparing, .running].contains($0.record.state) }
-        guard occupied.count < FleetDispatchProtocol.admissionLimit else {
-            // Full: nothing is kept; the sender decides again when anything changes. Preparing
-            // dispatches take admission slots, but only running ones are included in the report.
-            var full = FleetDispatchRecord(id: create.dispatchID, kind: create.kind, parentAgentID: create.from.agentID, parentHostID: sender,
-                                           parentHostName: create.from.hostName, targetHostID: hostID, targetHostName: hostName(),
-                                           state: .waitingRoom, title: create.title, task: "", repoKey: create.repoKey, createdAt: now)
-            full.hostRunningDispatches = occupied.count { $0.record.state == .running }
-            return reply(.success(full))
         }
         // The repo: the spaces here that are this repository, by their origin.
         let matches = host.state().spaces.filter { space in

@@ -593,9 +593,6 @@ public final class NativeThreadStore {
     /// Presentations whose cost was worked out: one per reply built, none for a cached one or a user row.
     @ObservationIgnored private(set) var rowCostComputations = 0
     @ObservationIgnored private var messageIndex: [String: Int] = [:]
-    // Only local Orchestrator projections populate this index. Keep typed links for
-    // exactly the history this store retains, without extending the native wire format.
-    @ObservationIgnored var orchestratorNotes: [String: OrchestratorEntry] = [:]
     @ObservationIgnored private var toolCounts: [String: Int] = [:]
     @ObservationIgnored private var toolPositions: [String: [Int]] = [:]
     @ObservationIgnored private var historyDirty = 0
@@ -1195,10 +1192,8 @@ public final class NativeThreadStore {
         }
         let changed = start + equal
         guard changed < messages.count || equal < page.count else { return }
-        var replacedNotes: [String] = []
         for message in messages.dropFirst(changed) {
             messageIndex[message.entryID] = nil
-            if message.role == "custom", !orchestratorNotes.isEmpty { replacedNotes.append(message.entryID) }
             if let id = message.toolCallID {
                 let count = (toolCounts[id] ?? 1) - 1
                 toolCounts[id] = count == 0 ? nil : count
@@ -1220,7 +1215,6 @@ public final class NativeThreadStore {
                 toolPositions[id, default: []].append(index)
             }
         }
-        for id in replacedNotes where messageIndex[id] == nil { orchestratorNotes[id] = nil }
         historyDirty = min(historyDirty, changed)
     }
 

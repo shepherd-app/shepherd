@@ -49,7 +49,14 @@ extension SidebarDerivation {
     /// The tree facts of a thread another Mac or thread started; nil for any other. `host` is the connected host it runs on, nil for This Mac.
     public static func sentInfo(of agent: Agent, host: UUID? = nil, _ source: SidebarSource) -> SidebarSentInfo? {
         if let started = agent.startedBy {
-            return SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
+            var info = SidebarSentInfo(sender: startedByRow(started.agentID, near: host, source), at: started.at)
+            let threads = host.flatMap { id in source.hosts.first { $0.id == id }?.state.agents } ?? source.local.agents
+            // An Orchestrator's work says how far it is, not only whether its thread runs.
+            if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id), let words = outcome(work) {
+                info.line = words.text
+                info.tone = words.tone
+            }
+            return info
         }
         guard let from = agent.dispatchedFrom else { return nil }
         var info = SidebarSentInfo(sender: fleetSender(of: agent, source), at: from.at)
@@ -67,6 +74,38 @@ extension SidebarDerivation {
             if agent.status == .blocked { info.line = "From \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)"; info.tone = nil }
         }
         return info
+    }
+
+    /// What an Orchestrator's work has come to; nil while its thread's own state says it all.
+    static func outcome(_ work: OrchestratorWork) -> (text: String, tone: FleetSentStage.Mark?)? {
+        let pull = work.pullRequest.map { " · #\($0.number)" } ?? ""
+        switch work.state {
+        case .inReview: return ("In review" + pull, nil)
+        case .merged: return ("Merged" + pull, .done)
+        case .needsYou: return (work.detail.isEmpty ? "Needs you" : work.detail, nil)
+        case .failed: return (work.detail.isEmpty ? "Failed" : work.detail, .failed)
+        case .stopped: return ("Stopped", nil)
+        case .done: return ("Done", .done)
+        case .waiting, .working: return nil
+        }
+    }
+
+    static func mark(_ row: inout SidebarListRow, _ lead: OrchestratorLead) {
+        row.orchestrator = true
+        guard row.subtitle == nil, let words = summary(lead) else { return }
+        row.subtitle = .init(words)
+        row.accessibilityLabel += ", " + words
+    }
+
+    /// The Orchestrator's own line: what is running, waiting and yours. Nil with nothing open.
+    static func summary(_ lead: OrchestratorLead) -> String? {
+        if lead.stopped { return "Stopped" }
+        func part(_ state: OrchestratorWork.State, _ word: String) -> String? {
+            let count = lead.work.count { $0.state == state }
+            return count > 0 ? "\(count) \(word)" : nil
+        }
+        let parts = [part(.needsYou, "needs you"), part(.working, "working"), part(.inReview, "in review"), part(.waiting, "waiting"), part(.failed, "failed")].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// The row of the thread that started one with `agent_spawn`: on the same host, else wherever it is now (either may have moved to another

@@ -748,13 +748,11 @@ struct RemoteRequestTests {
         .fleetAction(id: 134, action: .update(hostID: RemoteSamples.dispatchID, .start(when: .now))),
         .fleetAction(id: 135, action: .update(hostID: RemoteSamples.dispatchID, .cancel)),
         .logicalProjectRuntime(id: 81, request: .action(projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read)),
-        .orchestrators(id: 83, request: .list),
-        .orchestrators(id: 86, request: .schedule(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 5,
-                                                 action: .pause(assignmentID: AssignmentID(rawValue: "work")))),
-        .orchestrators(id: 84, request: .message(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 3, text: "Ship it")),
-        .orchestrators(id: 85, request: .compose(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 4,
-                                               text: "Review", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))],
-                                               model: "sample/vision", thinking: "high", serviceTier: .fast)),
+        .orchestrators(id: 83, request: .start(OrchestratorStart(spaceID: SpaceID(rawValue: "s1"), prompt: "Ship it",
+                                                                 images: [NativeImage(mimeType: "image/png", data: Data([1, 2, 3]))],
+                                                                 model: "sample/vision", thinking: .low, agentID: AgentID(rawValue: "a9")))),
+        .orchestrators(id: 84, request: .stop(AgentID(rawValue: "a9"))),
+        .orchestrators(id: 85, request: .resume(AgentID(rawValue: "a9"))),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
         .nativeThread(id: 137, agentID: S.agent, request: .transcriptSnapshot(expectedSessionID: "s", beforeEntryID: "50")),
@@ -1050,7 +1048,7 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
@@ -1066,12 +1064,6 @@ struct RemoteReplyTests {
         .hostUpdate(id: 91, status: HostUpdateStatus(version: "1", build: "2", channel: "nightly", phase: .available,
                                                   offerID: S.op, offeredVersion: "2", busyThreads: 2, waitingForIdle: true)),
         .logicalProjectRuntime(id: 81, result: .project(Wire.project(named: "Owner"))),
-        .orchestrators(id: 83, result: OrchestratorResult()),
-        .orchestratorsChanged(stream: nil),
-        .orchestratorsChanged(stream: .init(lead: .init(rawValue: "lead"),
-                                            entry: .init(id: S.op, kind: .engineer, text: "Checking", assignmentID: .init(rawValue: "work"),
-                                                         attemptID: .init(rawValue: "attempt"), date: Date(timeIntervalSince1970: 100)), sequence: 3)),
-        .orchestrators(id: 84, result: OrchestratorResult(engineers: [OrchestratorEngineer(id: EngineerID(rawValue: "eng"), name: "Rowan", expertise: "Swift")])),
         .nativeThread(id: 80, result: .accepted(operationID: S.op)),
         .nativeThread(id: 136, result: .snapshot(value: NativeThreadSnapshot(
             piSessionID: "s", generation: "g", revision: 0, running: false, supportedActions: [],
@@ -1719,7 +1711,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability, RemoteProtocol.orchestratorThreadsCapability, RemoteProtocol.orchestratorSchedulerCapability,
+            RemoteProtocol.orchestratorsCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
@@ -1756,10 +1748,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetMoveHarnessCapability == "fleet.move.harness.v1")
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
-        #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
-        #expect(RemoteProtocol.orchestratorComposerCapability == "orchestrators.composer.v1")
-        #expect(RemoteProtocol.orchestratorThreadsCapability == "orchestrators.threads.v1")
-        #expect(RemoteProtocol.orchestratorSchedulerCapability == "orchestrators.scheduler.v1")
+        #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v2")
         #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")

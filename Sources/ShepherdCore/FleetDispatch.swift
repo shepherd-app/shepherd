@@ -37,9 +37,6 @@ public struct StartedBy: Codable, Hashable, Sendable {
     /// This thread's depth: its starter's plus one (`Agent.threadDepth`).
     public var depth: Int
 
-    /// The deepest a thread can be and still start threads is one less: a thread this deep starts none, here or on another Mac.
-    public static let maxDepth = 3
-
     public init(agentID: AgentID, agentTitle: String, at: Double, depth: Int) {
         self.agentID = agentID
         self.agentTitle = agentTitle
@@ -56,7 +53,7 @@ public enum FleetDispatchState: String, Codable, Hashable, Sendable, CaseIterabl
     case waitingRoom
     /// The named Mac is asleep or unreachable; it goes when it wakes.
     case waitingWake
-    /// The parent thread already has as many live dispatches as the cap allows.
+    /// Only from an older Mac, which held a thread to so many dispatches at once; this build sends it.
     case heldLimit
     /// The sending host restarted before this was placed. Nothing is sent again by itself.
     case heldRestart
@@ -71,8 +68,8 @@ public enum FleetDispatchState: String, Codable, Hashable, Sendable, CaseIterabl
     case failed
     case cancelled
 
-    /// Counts against the parent thread's cap: work in the air or on a Mac.
-    public var countsAgainstCap: Bool {
+    /// Work in the air or on a Mac.
+    public var isInFlight: Bool {
         switch self {
         case .placing, .waitingRoom, .waitingWake, .preparing, .running: true
         case .heldLimit, .heldRestart, .waitingTurn, .delivering, .done, .failed, .cancelled: false
@@ -95,8 +92,6 @@ public enum FleetDispatchCode {
     public static let sendOff = "send_off"
     /// A mission, project, coordinator, design or automation thread tried to dispatch.
     public static let fleetScope = "fleet_scope"
-    /// A thread `StartedBy.maxDepth` below one the person started tried to start another (dispatch or `agent_spawn`).
-    public static let tooDeep = "too_deep"
     public static let noSuchHost = "no_such_host"
     public static let hostNotReady = "host_not_ready"
     /// The Mac's pi has no such model (`FleetReadinessReport.models`): its provider isn't installed or signed in there. The detail is the model.

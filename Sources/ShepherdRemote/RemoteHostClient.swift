@@ -63,8 +63,6 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// PTY output (replay or live) for an attached session. Main queue.
     public var onNativeThreadChanged: ((AgentID) -> Void)?
     /// A connection can serve several surfaces. Observers must not keep a discarded surface alive.
-    @MainActor private lazy var orchestratorViewers = NSHashTable<OrchestratorClient>.weakObjects()
-    @MainActor func observeOrchestrators(_ viewer: OrchestratorClient) { orchestratorViewers.add(viewer) }
     public var onOutput: ((SessionID, Data) -> Void)?
     /// Completion must follow downstream parser consumption, including retirement on detach.
     public var onOutputConsumed: ((SessionID, Data, @escaping @Sendable () -> Void) -> Void)?
@@ -208,7 +206,6 @@ public final class RemoteHostClient: @unchecked Sendable {
         case exited(SessionID, Int32?)
         case designChanged(DesignID, UInt64?, UInt64?)
         case designSystemsChanged
-        case orchestratorsChanged(OrchestratorStream?)
         case fleetViewChanged
         case projectExecutionChanged(ProjectExecutionKey, UInt64)
         case capabilities(Set<String>)
@@ -1523,32 +1520,29 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
-    /// Reads or directs the host's Orchestrators. Refused before transmission by a host that doesn't offer them.
-    public func orchestrators(_ request: OrchestratorRequest) async throws -> OrchestratorResult {
+    /// Starts, stops or resumes an Orchestrator; a start answers its thread's id.
+    @discardableResult
+    public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {
         guard supports(.orchestrators) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to use Orchestrators.")
         }
-        if case .schedule = request, !supports(.orchestratorScheduler) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to schedule assignments.")
-        }
-        let outbound: OrchestratorRequest
-        if case let .compose(lead, operation, revision, text, images, model, thinking, tier) = request {
-            guard supports(.orchestratorComposer) else {
-                throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to send attachments or choose a lead model.")
+        var outbound = request
+        if case .start(var start) = request, !start.images.isEmpty {
+            let asked = start
+            start.images = try await Self.preparingImages(asked.images) { images in
+                var sized = asked
+                sized.images = images
+                return .orchestrators(id: Int.max, request: .start(sized))
             }
-            let compose: @Sendable ([NativeImage]) -> OrchestratorRequest = {
-                .compose(lead, operationID: operation, expectedRevision: revision, text: text, images: $0, model: model, thinking: thinking, serviceTier: tier)
-            }
-            outbound = compose(try await Self.preparingImages(images) { .orchestrators(id: Int.max, request: compose($0)) })
-        } else {
-            outbound = request
+            outbound = .start(start)
         }
-        guard !Self.overFrame(.orchestrators(id: Int.max, request: outbound)) else {
-            throw RemoteHostClientError.rejected(code: "too_large", message: "The request is too large for the remote connection. Nothing was sent.")
+        let sent = outbound
+        guard !Self.overFrame(.orchestrators(id: Int.max, request: sent)) else {
+            throw RemoteHostClientError.rejected(code: "too_large", message: "That message is too long to send.")
         }
-        let reply = try await self.request { .orchestrators(id: $0, request: outbound) }
-        switch reply {
-        case .orchestrators(_, let result): return result
+        switch try await self.request({ .orchestrators(id: $0, request: sent) }) {
+        case .agentCreated(_, let agentID): return agentID
+        case .ok: return nil
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
         default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected orchestrators reply.")
         }
@@ -1968,7 +1962,7 @@ public final class RemoteHostClient: @unchecked Sendable {
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .orchestrators(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)
@@ -1990,8 +1984,6 @@ public final class RemoteHostClient: @unchecked Sendable {
             push(.designChanged(designID, revision, commentsRevision))
         case .designSystemsChanged:
             push(.designSystemsChanged)
-        case .orchestratorsChanged(let stream):
-            push(.orchestratorsChanged(stream))
         case .fleetViewChanged:
             push(.fleetViewChanged)
         case .tunnel(let frame):
@@ -2062,7 +2054,6 @@ public final class RemoteHostClient: @unchecked Sendable {
         func replaces(_ previous: PushedEvent) -> Bool {
             switch (previous, event) {
             case (.nativeThreadChanged(let a), .nativeThreadChanged(let b)): return a == b
-            case (.orchestratorsChanged(let a), .orchestratorsChanged(let b)): return a?.entry.id == b?.entry.id
             case (.state, .state), (.capabilities, .capabilities), (.designSystemsChanged, .designSystemsChanged), (.fleetViewChanged, .fleetViewChanged), (.appsChanged, .appsChanged): return true
             case (.designChanged(let a, _, _), .designChanged(let b, _, _)): return a == b
             case (.projectExecutionChanged(let a, _), .projectExecutionChanged(let b, _)): return a == b
@@ -2170,10 +2161,6 @@ public final class RemoteHostClient: @unchecked Sendable {
                 guard self.connectionGeneration == generation else { finish(); return }
                 switch queued.event {
                 case .nativeThreadChanged(let agentID): self.onNativeThreadChanged?(agentID)
-                case .orchestratorsChanged(let stream):
-                    MainActor.assumeIsolated {
-                        for viewer in self.orchestratorViewers.allObjects { viewer.changed(stream) }
-                    }
                 case .state(let state):
                     self.adjustQueuedStates(by: -1)
                     self.onStateChanged?(state)

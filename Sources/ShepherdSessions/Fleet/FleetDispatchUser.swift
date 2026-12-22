@@ -135,11 +135,6 @@ extension FleetDispatch {
         let next = record.id
         outbound[next] = record
         save()
-        guard canStart(record) else {
-            outbound[next]?.state = .heldLimit
-            save()
-            return reply(.success((outbound[next] ?? record).summary))
-        }
         place(next) { result in reply(result.map(\.summary)) }
     }
 }

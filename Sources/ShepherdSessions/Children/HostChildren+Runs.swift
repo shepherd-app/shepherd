@@ -194,7 +194,7 @@ extension HostChildren {
             }
             for entry in entries where entry["kind"] as? String == "child" {
                 guard let data = entry["child"] as? [String: Any], let id = data["id"] as? String, id.wholeMatch(of: #/native-[\w-]+/#) != nil,
-                      let role = data["role"] as? String, runs.count < Self.maxRuns, dropped[id] == nil, runs[id] == nil else { continue }
+                      let role = data["role"] as? String, dropped[id] == nil, runs[id] == nil else { continue }
                 let dir = configuration.root.appendingPathComponent(id, isDirectory: true)
                 guard let raw = FileManager.default.contents(atPath: dir.appendingPathComponent("status.json").path),
                       let status = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { continue }

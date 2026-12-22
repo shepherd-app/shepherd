@@ -21,12 +21,10 @@ struct ProjectsDestination: View {
     }
 }
 
-/// The Projects tab's root, and the iPad's list screen: Orchestrators once a host serves them, else an older host's Projects.
+/// The Projects tab's root, and the iPad's list screen: an older host's Projects.
 struct ProjectsTabRoot: View {
-    @Environment(MobileOrchestrators.self) private var orchestrators
-
     var body: some View {
-        if orchestrators.replacesProjects { OrchestratorsScreen() } else { ProjectsScreen() }
+        ProjectsScreen()
     }
 }
 

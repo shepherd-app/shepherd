@@ -17,6 +17,8 @@ extension SidebarThreads {
         /// while any connected Mac serves Projects, as the Mac's section shows while Projects are on.
         var projects: [SidebarLogicalProject]
         var showsProjects: Bool
+        /// Any paired Mac has Orchestrators on: their section shows, where a new one starts.
+        var showsOrchestrators = false
         var archivedProjectsShown: Bool
         var selectedAutomation: AutomationKey?
         var forgePins: [SidebarForgePin]
@@ -67,7 +69,7 @@ extension SidebarThreads {
         let collapsed = Set(collapsedSections.compactMap(SidebarActivitySection.init(rawValue:)))
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
         // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections in the same order.
-        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects,
+        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects, showsOrchestrators: inputs.showsOrchestrators,
                                     archivedProjectsShown: inputs.archivedProjectsShown, selectedAutomation: inputs.selectedAutomation,
                                     forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem)
         let listing = Listing(items: items, done: presented.done)

@@ -340,10 +340,6 @@ struct SubagentDefaultRows: View {
     let change: (HostSettings.SubagentDefaults) -> Void
 
     var body: some View {
-        SettingsControlRow(piTitles ? "Run at most" : "Concurrency", note: piTitles ? "Per parent, workflows included" : "How many subagents run at once.") {
-            SettingsPicker("Concurrency", selection: defaults.concurrency, options: Array(HostSettings.SubagentDefaults.concurrencyRange),
-                           title: { String($0) }) { set(\.concurrency, $0) }
-        }
         SettingsControlRow("Model") {
             HarnessModelField(title: "Subagent model", selection: Binding(
                 get: { defaults.model ?? "" }, set: { set(\.model, $0.isEmpty ? nil : $0) }),

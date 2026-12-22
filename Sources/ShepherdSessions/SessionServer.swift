@@ -120,7 +120,6 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
-        var directCall: OrchestratorDirect?
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -190,9 +189,6 @@ public final class SessionServer: @unchecked Sendable {
         /// `designChanged` for these.
         var watchedDesigns: Set<DesignID> = []
         var watchedExecutions: Set<ProjectExecutionKey> = []
-        // Only a successful newest-page read subscribes this connection to replacements.
-        var watchedLead: OrchestratorID?
-        var watchedAssignment: AssignmentID?
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
@@ -670,7 +666,6 @@ public final class SessionServer: @unchecked Sendable {
     /// Ordinary turns and queues already have durable, bounded recovery. Other owners must
     /// settle first: restarting them is not permission to replay tools or resume automation.
     private var hostUpdateBlocker: String? {
-        if orchestratorRuntime?.busy == true { return "Stop active Orchestrator work before updating." }
         // The paused flag survives restart; run admission does not. A dormant Project is not busy.
         if let project = store.state.projects.first(where: { project in
             (!project.paused && projectRunStarts[project.id] != nil) || project.interruptPending
@@ -962,8 +957,6 @@ public final class SessionServer: @unchecked Sendable {
     }
     /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
     @MainActor var respawningAgents = Set<AgentID>()
-    /// Main actor: threads agent_spawn is starting now, by the thread that asked (the per-thread cap counts them).
-    @MainActor var spawning: [AgentID: Int] = [:]
     @MainActor var readingPeerCheckouts = false
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
@@ -1104,8 +1097,11 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
-    var orchestratorRuntime: OrchestratorRuntime?
-    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime?.enabled == true }
+    /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
+    @MainActor var orchestratorDesk: OrchestratorDesk?
+    /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
+    var orchestratorsEnabled: Bool?
+    var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -1450,11 +1446,8 @@ public final class SessionServer: @unchecked Sendable {
                 && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
-                && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
+                && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorThreadsCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorSchedulerCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -1529,48 +1522,25 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unavailable", message: "This host has no settings to share."))
                 return
             }
-            func apply(_ transition: OrchestratorRuntime? = nil) {
-                hopToMain { [weak self] in
-                    handler(request) { result in
-                        guard let self else { return }
-                        self.queue.async {
-                            if let transition {
-                                guard self.orchestratorRuntime === transition else { return }
-                                transition.changingExperiment = false
-                                if case .success(let settings) = result, transition.enabled != settings.orchestratorsEnabled {
-                                    transition.enabled = settings.orchestratorsEnabled
-                                    self.announceExperimentCapabilities()
-                                }
+            hopToMain { [weak self] in
+                handler(request) { result in
+                    guard let self else { return }
+                    self.queue.async {
+                        switch result {
+                        case .success(var settings):
+                            // Turning it off keeps the threads and their work list; only starting new ones goes.
+                            if self.orchestratorsEnabled != nil, self.orchestratorsEnabled != settings.orchestratorsEnabled {
+                                self.orchestratorsEnabled = settings.orchestratorsEnabled
+                                self.announceExperimentCapabilities()
                             }
-                            switch result {
-                            case .success(var settings):
-                                if self.retiresLogicalProjects { settings.projectsEnabled = false }
-                                settings.orchestratorsEnabled = self.orchestratorsAvailable
-                                send(.hostSettings(id: id, settings: settings))
-                            case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
-                            }
+                            if self.retiresLogicalProjects { settings.projectsEnabled = false }
+                            settings.orchestratorsEnabled = self.orchestratorsAvailable
+                            send(.hostSettings(id: id, settings: settings))
+                        case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
                         }
                     }
                 }
             }
-            guard case .change(.orchestratorsEnabled(let enabled)) = request else { apply(); return }
-            guard let runtime = orchestratorRuntime, !runtime.changingExperiment, !drainingForUpdate else {
-                send(.error(id: id, code: "settings_failed", message: "The host is busy. Try again.")); return
-            }
-            // Fence new submissions before checking the owner's queue. An already
-            // accepted message may still be waiting for a model, with no PID yet.
-            runtime.changingExperiment = true
-            if !enabled && runtime.enabled == true {
-                runtime.perform({ try $0.requireIdle() }) { result in
-                    guard self.orchestratorRuntime === runtime else { return }
-                    switch result {
-                    case .success: apply(runtime)
-                    case .failure(let error):
-                        runtime.changingExperiment = false
-                        send(.error(id: id, code: "settings_failed", message: String(describing: error)))
-                    }
-                }
-            } else { apply(runtime) }
         case .hostInventory(let id, let request):
             // Read-only, and only the GUI knows: hops as hostSettings does.
             guard let handler = onRemoteHostInventory else {
@@ -2594,9 +2564,6 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
-                if retiresLogicalProjects && !repair && !recovered {
-                    orchestratorRuntime = OrchestratorRuntime(server: self)
-                }
                 pushNotifications.load()
                 acceptOnQueue()
                 if !repair && !recovered { recoverCommittedProjectPublications() }
@@ -2636,18 +2603,13 @@ public final class SessionServer: @unchecked Sendable {
     public func stop(awaitingRemoteListener: Bool = true) {
         apps.stopAll()
         Task { await projects.stopMCP() }
+        Task { @MainActor in orchestratorDesk = nil }
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        let (owned, sweeps) = queue.sync {
+        let owned = queue.sync {
             let owned = isStarted && store.recoveryError == nil && !store.didRecover
-            let sweeps = orchestratorRuntime?.runner.sweeps
             stopOnQueue()
-            return (owned, sweeps)
-        }
-        // SessionHost exits immediately after stop returns. Wait here, off the server
-        // queue, for all private child sweeps in parallel before releasing ownership.
-        if sweeps?.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            ShepherdLog.warning("Host stopped without confirming every Orchestrator subprocess exited.")
+            return owned
         }
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
@@ -3082,8 +3044,6 @@ public final class SessionServer: @unchecked Sendable {
             session.signalProcessGroup(SIGKILL)
         }
         let reapDeadline = DispatchTime.now() + .seconds(2)
-        orchestratorRuntime?.shutdown(reapDeadline: reapDeadline)
-        orchestratorRuntime = nil
         for session in sessions.values {
             session.shutdown(reapDeadline: reapDeadline)
         }
@@ -4307,6 +4267,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .nativeThread(let id, let agentID, let request):
+            if case .send = request, store.state.agents.first(where: { $0.id == agentID })?.orchestrator?.stopped == true {
+                Task { @MainActor in self.orchestratorDesk?.personWrote(to: agentID) }
+            }
             if store.state.isProjectCoordinator(agentID), !client.clientCapabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability) {
                 send(.error(id: id, code: "project_scope", message: "Use a Project-capable client."), to: client); return
             }
@@ -4693,29 +4656,35 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .orchestrators(let id, let request):
-            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
-            if case .schedule = request, !offeredCapabilities(to: client).contains(RemoteProtocol.orchestratorSchedulerCapability) {
-                send(.error(id: id, code: "update_required", message: "This host doesn't offer scheduling."), to: client)
-                return
-            }
-            orchestratorRequest(request) { result in
-                // Already on the server queue. Register in this same turn so a delta behind
-                // the snapshot on the owner queue cannot overtake the registration.
-                guard self.clients[client.fd] === client else { return }
-                switch result {
-                case .success(var value):
-                    if client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
-                        switch request {
-                        case .read(let lead):
-                            if client.watchedLead != lead { client.watchedAssignment = nil }
-                            client.watchedLead = lead
-                        case .history(let lead, let assignment, nil) where client.watchedLead == lead:
-                            client.watchedAssignment = assignment
-                        default: break
-                        }
-                    } else { value.stream = nil }
-                    self.send(.orchestrators(id: id, result: value), to: client)
-                case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
+            switch request {
+            case .start(let start):
+                guard NativeImage.fitOneSend(start.images) else {
+                    send(.error(id: id, code: "invalid", message: "A new thread takes up to \(NativeImage.maxPerSend) images of \(NativeImage.maxBytes / 1024 / 1024) MiB each."), to: client)
+                    return
+                }
+                if let chosen = start.agentID, store.state.agents.contains(where: { $0.id == chosen }) {
+                    send(.error(id: id, code: "invalid", message: "A thread with that id already exists."), to: client)
+                    return
+                }
+                var made = RemoteCreateAgentRequest(spaceID: start.spaceID, cwd: nil, model: start.model, thinking: start.thinking,
+                                                    initialPrompt: start.prompt, initialImages: start.images)
+                made.agentID = start.agentID
+                made.orchestrator = true
+                remoteCreateAgent(id: id, request: made, client: client)
+            case .stop(let agentID), .resume(let agentID):
+                let stopping = if case .stop = request { true } else { false }
+                let connection = ChangesUnchecked(value: client)
+                Task { @MainActor in
+                    let reply: RemoteReply
+                    do {
+                        if stopping { try await self.stopOrchestrator(agentID) } else { try await self.resumeOrchestrator(agentID) }
+                        reply = .ok(id: id)
+                    } catch { reply = .error(id: id, code: "orchestrator_failed", message: String(describing: error)) }
+                    self.queue.async {
+                        guard self.clients[connection.value.fd] === connection.value else { return }
+                        self.send(reply, to: connection.value)
+                    }
                 }
             }
         case .projects(let id, let request):
@@ -6074,21 +6043,6 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Committed state invalidates every connected viewer's list. Only the reader of a lead
-    /// or its inspected assignment needs the transient assistant text. Server queue.
-    func orchestratorsChanged(_ stream: OrchestratorStream?) {
-        guard orchestratorsAvailable,
-              let payload = try? NDJSON.encode(RemoteReply.orchestratorsChanged(stream: stream)) else { return }
-        for client in clients.values where client.isRemote && client.authenticated && client.fleetPeerID == nil
-            && client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
-            if let stream {
-                guard client.watchedLead == stream.lead,
-                      stream.entry.assignmentID == nil || client.watchedAssignment == stream.entry.assignmentID else { continue }
-            }
-            enqueuePayload(payload, to: client)
-        }
-    }
-
     /// The design systems changed: the app lists them again, and so does each remote client
     /// that reads the push (`designSystemsCapability`). Any thread.
     func designSystemsDidChange() {
@@ -6627,7 +6581,6 @@ public final class SessionServer: @unchecked Sendable {
             ShepherdLog.connection("\(client.isLocal ? "local app" : "remote client") on fd \(client.fd) disconnected: \(reason) "
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
-        client.directCall?.cancel()
         hostUpdateRequests[.client(client.fd)] = nil
         let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
@@ -6716,17 +6669,10 @@ public final class SessionServer: @unchecked Sendable {
         }
         // A connection speaks only for the agent whose pi opened it, whatever the message says:
         // asked before anything is read, so a refused hello can neither register nor displace.
-        // Private processes are not ordinary peers, even if they handcraft another tool's envelope.
-        if let pid = client.peerPID, let runtime = orchestratorRuntime, let agent = runtime.agent(for: pid) {
-            guard case .orchestrator(_, let sender, _) = message, sender == agent else {
-                refuse(message, on: client)
-                return
-            }
-        }
-        // These legacy extension frames have no sender field. On a host that can
-        // run private teams, only an ordinary live pi can mutate unattended work;
+        // These legacy extension frames have no sender field. On a host that has
+        // Orchestrators, only an ordinary live pi can mutate unattended work;
         // never infer authority from a reachable socket or a child's parent ID.
-        if orchestratorRuntime != nil {
+        if orchestratorsEnabled != nil {
             switch message {
             case .createAutomation, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
                 let hostTools = client.hostTools.map { hostToolsBindingLive(agentID: $0.agentID, sessionID: $0.sessionID) } ?? false
@@ -6786,8 +6732,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         switch message {
         case .orchestrator(let id, let agent, let request):
-            // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
-            orchestratorTool(request, agent: agent, client: client) { result in
+            // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
+            orchestratorCall(request, from: agent) { result in
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
                     switch result {
@@ -7807,7 +7753,6 @@ public final class SessionServer: @unchecked Sendable {
     private func spawnProblem(sender: AgentID, cwd: String) -> (code: String, message: String)? {
         let state = store.state
         guard state.agents.contains(where: { $0.id == sender }) else { return ("no_such_agent", "unknown agent \(sender)") }
-        if let refusal = FleetDispatch.depthProblem(for: sender, in: state) { return (refusal.code, refusal.message) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: (cwd as NSString).expandingTildeInPath, isDirectory: &isDirectory),
               isDirectory.boolValue else { return ("no_such_directory", "\(cwd) is not a directory") }
@@ -8737,7 +8682,6 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
-        if before.spaces != state.spaces { orchestratorRuntime?.cancelDirectCalls() }
         refreshExecutionSpaceAuthority(before: before.spaces)
         refreshNativeRecoveryAuthority(before: before)
         for old in before.projects {
@@ -12929,7 +12873,6 @@ public final class SessionServer: @unchecked Sendable {
     /// while the app is still binding, and its hello must not be lost to that order.
     private func isPiProcess(_ pid: pid_t?, ofAgent agentID: AgentID) -> Bool {
         guard let pid else { return false }
-        if orchestratorRuntime?.runner.owns(agentID, pid: pid) == true { return true }
         if let session = rpcThread(forAgent: agentID)?.session, session.isAlive, session.processIdentifier == pid { return true }
         for case .rpc(let session, _) in sessions.values where session.isAlive && session.processIdentifier == pid {
             return session.launchAgentID == agentID && self.agentID(forSession: session.id) == nil

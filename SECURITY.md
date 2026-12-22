@@ -28,22 +28,11 @@ normally read and write whatever you can. The workflow runner in the native suba
 is restricted JavaScript execution, not an OS sandbox. Run untrusted work in an OS-contained
 environment.
 
-Orchestrator leads get no unrestricted pi coding tools. During a person's turn, direct coding
-requests name one registered, visible local Space, not a working directory. The host reserves
-it against other writers, opens relative text paths without following links, and limits changes
-to new files or exact edits. Search and short shell commands run read-only under a separate
-macOS sandbox with no network or forks. A stop or hold cancels running commands; it cannot
-undo an edit that already landed. As with engineers, concurrent filesystem changes by another
-process can race preflight checks.
-
-Orchestrator engineers are an exception for direct filesystem writes. On macOS each assignment
-runs under a write profile inherited by its child processes. It allows the assigned Space, the
-engineer's session and temporary directory, pi's settings lock, and `/dev/null`. An existing
-hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
-changes by another process. One writer runs per shared checkout, counting a Space inside another as the same checkout. Isolated writers use separate
-managed Git worktrees at the recorded commit: those the lead asks for, and, unless the lead chose
-the shared checkout, a writer that would otherwise wait for one at a Git checkout's root. They don't import uncommitted changes or modify
-the source checkout. Stop retains the worktree for review, manual integration and cleanup.
+An Orchestrator and the threads it dispatches to are ordinary threads, with the same access as any
+other. Each piece of work gets its own managed Git worktree and branch, which keeps changes apart
+but is not a sandbox. The Orchestrator is told to dispatch changes rather than make them; that is an
+instruction, not a restriction. The host decides which threads a call may act on: only those the
+calling Orchestrator dispatched, and none while the person has it stopped.
 An assignment the lead marks
 read-only gets the same profile without the Space, so it may run beside that writer; if the
 profile cannot be applied, the engineer does not start. The profile denies access to pi's active
@@ -81,7 +70,7 @@ Shepherd Nightly, or wherever `SHEPHERD_SUPPORT_DIR` points).
 - **What is not covered.** Automation requests name no agent. On the legacy host, any process
   running as the same macOS user that can reach the socket can list or change automations.
   On an Orchestrator host, listing stays unbound, but mutations require a live ordinary `pi`
-  connection. Private team processes cannot use the automation extension.
+  connection.
   A same-user process that takes over an agent's own `pi` (a debugger, injection) is that agent.
   This is same-user IPC, not a sandbox. Keep `SHEPHERD_SUPPORT_DIR` private and under your own
   control.

@@ -264,7 +264,6 @@ struct SettingsView: View {
                               autoDispatch: Binding(get: { vm.settings.autoDispatch(pairedMacs: vm.fleetPage.snapshot.peers.count) },
                                                     set: { vm.settings.fleetAutoDispatch = $0 }),
                               threadsCanSend: Binding(get: { vm.settings.fleetThreadsCanSend }, set: { vm.settings.fleetThreadsCanSend = $0 }),
-                              threadCap: Binding(get: { vm.settings.fleetThreadCap }, set: { vm.settings.fleetThreadCap = $0 }),
                               batteryCountsHalf: Binding(get: { vm.settings.fleetBatteryCountsHalf }, set: { vm.settings.fleetBatteryCountsHalf = $0 })))
                 .task { await vm.refreshRemoteListener() }
         case .advanced: AdvancedSettings(vm: vm)
@@ -553,7 +552,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .hooks: ["Add hook", "Yours", ".claude/settings.json", ".codex/hooks.json"]
         case .instructions: ["AGENTS.md", "History"]
         case .skills: ["Installed", "Browse skills.sh", "Add from repo", "Show in the / menu", "Update automatically"]
-        case .fleet: ["Auto", "Threads can send work to other Macs", "At most per thread", "On battery", "Uncommitted changes",
+        case .fleet: ["Auto", "Threads can send work to other Macs", "On battery", "Uncommitted changes",
                       "Ignored files", "Macs", "Add a Mac", "Join a fleet", "Phones and tablets", "Add a device", "Revoke", "Listener"]
         case .keyboard: ["Shortcuts", "Reset all shortcuts"]
         case .advanced: ["Share diagnostics", "Workspace state", "Extension socket", "Confirmations you skipped", "All settings"]
@@ -597,7 +596,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Load rarely used tools on demand": ["tool search", "tool_search", "deferred", "defer", "tokens", "codemode"],
                        "Codemode": ["javascript", "script", "batch", "tools", "space"],
                        "Load MCP tools on demand": ["mcp servers", "tool search", "codemode"],
-                       "Native subagents": ["children", "workflows"], "Run at most": ["parallel", "limit", "concurrency"],
+                       "Native subagents": ["children", "workflows"],
                        "Shepherd's pi": ["version", "engine", "home", "folder", "pi"]]
         case .agents: ["Send queued messages": ["queue", "follow-up", "one per turn", "all at once"],
                        "Threads can start threads": ["sub-threads", "subthreads", "agent_spawn", "spawn", "nested", "depth"],
@@ -641,7 +640,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                          "All settings": ["reset", "defaults"],
                          "Share diagnostics": ["telemetry", "privacy", "errors", "crash", "performance", "memory"]]
         case .experiments: ["Projects": ["coordinate", "project work", "new project"],
-                            "Orchestrators": ["team", "engineers", "manage", "lead", "delegate", "orchestrator"],
+                            "Orchestrators": ["team", "subthreads", "manage", "dispatch", "delegate", "orchestrator"],
                             "Suggested instructions": ["lessons", "learned"], "Learn from": ["threads", "automations"],
                             "Design tool": ["designs", "boards", "mockups"],
                             "Computer use": ["apps", "click", "type", "control", "desktop", "permissions"],

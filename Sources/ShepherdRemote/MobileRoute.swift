@@ -220,6 +220,8 @@ public enum HomeRoute: Hashable, Codable, Sendable {
 public enum NewThreadRoute: Hashable, Codable, Sendable {
     /// The prompt with its repo, host, model and thinking chips; `host` preselects one.
     case compose(host: UUID?)
+    /// The same form for an Orchestrator (`Agent.orchestrator`).
+    case orchestrator(host: UUID?)
 }
 
 /// Projects' screens (the Mac's ProjectLead behavior on iPhone, iPad and iPhone Duo). A Project is

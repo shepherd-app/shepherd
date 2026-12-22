@@ -511,7 +511,7 @@ final class FleetDispatch: @unchecked Sendable {
         source.resume()
     }
 
-    /// Looks again at every record that waits: a Mac with room, a Mac that woke, a place under the cap,
+    /// Looks again at every record that waits: a Mac with room, a Mac that woke,
     /// a result for a parent whose pi is back. Never re-sends a record the person has to decide on
     /// (`heldRestart`).
     func evaluate() {
@@ -523,8 +523,8 @@ final class FleetDispatch: @unchecked Sendable {
                 if !placing.contains(record.id) { place(record.id, completion: nil) }
             case .waitingWake:
                 if let target = record.targetHostID, isConnected(target) { send(record.id, completion: nil) }
-            case .heldLimit:
-                if canStart(record) { place(record.id, completion: nil) }
+            case .heldLimit: // Held by an older build, which had a limit.
+                if !placing.contains(record.id) { place(record.id, completion: nil) }
             case .delivering:
                 deliverResult(record.id)
             default: break
@@ -563,7 +563,6 @@ final class FleetDispatch: @unchecked Sendable {
         guard let agent = state.agents.first(where: { $0.id == agentID }), let space = state.spaces.first(where: { $0.id == agent.spaceID }) else {
             return reply(.failure(.init(code: FleetDispatchCode.repoMissing, message: "This thread's project isn't a repository another Mac can find.")))
         }
-        if let refusal = Self.depthProblem(for: agentID, in: state) { return reply(.failure(refusal)) }
         let depth = agent.threadDepth
         let cwd = ((state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.cwd ?? space.path) as NSString).expandingTildeInPath
         placing.insert(id)
@@ -603,14 +602,7 @@ final class FleetDispatch: @unchecked Sendable {
                     self.outbound[id] = record
                     self.save()
                     self.waiters[id] = waiting
-                    if self.canStart(record) {
-                        self.place(id) { [weak self] result in self?.finishPlacement(id, result) }
-                    } else {
-                        self.outbound[id]?.state = .heldLimit
-                        self.outbound[id]?.updatedAt = self.now
-                        self.save()
-                        self.finishPlacement(id, .success(self.outbound[id] ?? record))
-                    }
+                    self.place(id) { [weak self] result in self?.finishPlacement(id, result) }
                 }
             }
         }
@@ -633,14 +625,6 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// Whether the sender named the dispatch, as opposed to `title` taking the task's first line.
     static func titleGiven(_ given: String?) -> Bool { given?.fleetNonEmpty != nil }
-
-    /// Room under the thread's cap for one more dispatch.
-    func canStart(_ record: FleetDispatchRecord) -> Bool {
-        guard let parent = record.parentAgentID else { return true }
-        let cap = host.settings()?.fleetThreadCap ?? HostSettings.fleetThreadCapDefault
-        let live = outbound.values.filter { $0.parentAgentID == parent && $0.id != record.id && $0.state.countsAgainstCap }.count
-        return live < cap
-    }
 
     // MARK: Placement
 

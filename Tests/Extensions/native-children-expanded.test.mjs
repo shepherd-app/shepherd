@@ -54,9 +54,8 @@ test("a child's space always counts as trusted; only the home folder never does"
     assert.equal(config.childTargetContext(ctx, fs.realpathSync(other)).isProjectTrusted(), true);
     assert.equal(config.childTargetContext({ ...ctx, isProjectTrusted: () => false }, fs.realpathSync(cwd)).isProjectTrusted(), true);
     assert.equal(config.childTargetContext(ctx, fs.realpathSync(os.homedir())).isProjectTrusted(), false);
-    assert.deepEqual(config.childDefaults({}), { concurrency: 4, thinking: undefined, model: undefined, context: "fresh", scope: "shepherd" });
-    assert.equal(config.childDefaults({ SHEPHERD_CHILD_CONCURRENCY: "9", SHEPHERD_CHILD_MODEL: "x/y", SHEPHERD_CHILD_CONTEXT: "fork" }).concurrency, 9);
-    assert.throws(() => config.childDefaults({ SHEPHERD_CHILD_CONCURRENCY: "99" }), /1..16/);
+    assert.deepEqual(config.childDefaults({}), { thinking: undefined, model: undefined, context: "fresh", scope: "shepherd" });
+    assert.equal(config.childDefaults({ SHEPHERD_CHILD_MODEL: "x/y", SHEPHERD_CHILD_CONTEXT: "fork" }).context, "fork");
   } finally {
     if (old === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = old;
     fs.rmSync(dir, { recursive: true, force: true });

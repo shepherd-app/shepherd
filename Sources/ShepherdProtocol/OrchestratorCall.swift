@@ -1,0 +1,43 @@
+import Foundation
+import ShepherdCore
+
+/// What an Orchestrator's own thread asks its host (`orchestrator_*`, shepherd-orchestrator.ts), answered with text for the model.
+/// The host binds the caller to its connection, so a request never names an Orchestrator.
+public enum OrchestratorCall: Codable, Hashable, Sendable {
+    /// Everything in brief, or one piece of work with its thread's last message.
+    case status(work: Int?)
+    /// All of it or none.
+    case dispatch(work: [Dispatch])
+    case send(work: Int, text: String)
+    case finish(work: Int, outcome: Outcome, note: String)
+    case setFallbacks(models: [String])
+
+    public enum Outcome: String, Codable, Hashable, Sendable {
+        case done, stopped
+        case needsYou = "needs_you"
+    }
+
+    public struct Dispatch: Codable, Hashable, Sendable {
+        public var title: String
+        public var brief: String
+        public var kind: OrchestratorWork.Kind?
+        /// A Space's name or folder; nil is the Orchestrator's own.
+        public var project: String?
+        public var model: String?
+        public var thinking: ThinkingLevel?
+        public var after: [Int]?
+        public var reviews: Int?
+
+        public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
+                    thinking: ThinkingLevel? = nil, after: [Int]? = nil, reviews: Int? = nil) {
+            self.title = title
+            self.brief = brief
+            self.kind = kind
+            self.project = project
+            self.model = model
+            self.thinking = thinking
+            self.after = after
+            self.reviews = reviews
+        }
+    }
+}
