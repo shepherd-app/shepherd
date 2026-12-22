@@ -163,6 +163,22 @@ struct ClaudeAdapterTests {
         }
     }
 
+    @Test func completeAnswersOutsideTheConversationWithoutTools() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        case "$*" in *"--no-session-persistence"*"--tools  "*|*"--no-session-persistence"*) ;; *) exit 5 ;; esac
+        case "$*" in *"--resume"*) exit 6 ;; esac
+        cat > asked
+        echo '{"type":"result","is_error":false,"result":"Fix login bug"}'
+        """#)
+        try f.adapter.receive(["type": "complete", "id": "title", "prompt": "Task: the login form", "systemPrompt": "Name it"])
+        try await eventually("answer") { try f.events("response").contains { $0["command"] as? String == "complete" } }
+        let answer = try #require(try f.events("response").first { $0["command"] as? String == "complete" })
+        #expect(answer["success"] as? Bool == true)
+        #expect((answer["data"] as? Frame)?["text"] as? String == "Fix login bug")
+        #expect(try String(contentsOf: f.root.appendingPathComponent("asked"), encoding: .utf8) == "Task: the login form")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("messages.jsonl").path))
+    }
+
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac

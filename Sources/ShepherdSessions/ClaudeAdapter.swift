@@ -212,6 +212,42 @@ final class ClaudeAdapter: @unchecked Sendable {
             effort = value == "off" ? nil : value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()
+        case "complete":
+            // A one-off reply outside the conversation (a title when no title model is set): no tools, no session.
+            guard let executable = options["--executable"], let prompt = command["prompt"] as? String else {
+                return reply(error: "Claude Code needs a prompt.")
+            }
+            let chosen = (command["model"] as? String).map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? model
+            var args = ["-p", "--output-format", "json", "--model", chosen, "--tools", "", "--no-session-persistence",
+                        "--disable-slash-commands", "--setting-sources", "user", "--strict-mcp-config",
+                        "--settings", #"{"disableAllHooks":true,"autoMemoryEnabled":false}"#]
+            if let system = command["systemPrompt"] as? String, !system.isEmpty { args += ["--system-prompt", system] }
+            let env = (try? account?.environment()) ?? nil
+            let home = file.deletingLastPathComponent()
+            Thread.detachNewThread { [relay] in
+                var result: Frame = ["type": "response", "command": type, "id": command["id"] as Any]
+                let cli = Process(), stdin = Pipe(), stdout = Pipe()
+                cli.executableURL = URL(fileURLWithPath: executable)
+                cli.arguments = args
+                cli.environment = env ?? ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+                cli.currentDirectoryURL = home
+                cli.standardInput = stdin; cli.standardOutput = stdout; cli.standardError = FileHandle.nullDevice
+                var text: String?
+                if (try? cli.run()) != nil {
+                    let timer = DispatchWorkItem { if cli.isRunning { cli.terminate() } }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timer)
+                    try? stdin.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
+                    try? stdin.fileHandleForWriting.close()
+                    let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                    cli.waitUntilExit(); timer.cancel()
+                    if let answer = try? JSONSerialization.jsonObject(with: data) as? Frame, answer["is_error"] as? Bool != true {
+                        text = answer["result"] as? String
+                    }
+                }
+                result["success"] = text != nil
+                if let text { result["data"] = ["text": text] } else { result["error"] = "Claude Code couldn't answer." }
+                relay.emit(result)
+            }
         case "clear_queue":
             // Steering already went into the running CLI and can't be taken back.
             let messages = pending.compactMap { ($0["message"] ?? $0["content"]) as? String }
