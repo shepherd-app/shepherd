@@ -14,6 +14,19 @@ struct ModelSettingsSummaryTests {
     }
 
 
+    /// The button shows what the model's harness calls it, in each size; a name two providers share keeps its provider.
+    @Test func theButtonShowsTheModelsNameWhereItsHarnessGivesOne() {
+        func named(shortened: Bool = false, qualified: Bool = false) -> String {
+            ModelSettingsSummary(model: "anthropic/claude-opus-4-5-20251101", thinking: nil, thinkingOffered: false, speed: .standard,
+                                 speedOffered: false, shortenedName: shortened, qualified: qualified, displayName: "Claude Opus 4.5").name
+        }
+        #expect(named() == "Claude Opus 4.5")
+        #expect(named(shortened: true) == "Claude Opus 4.5")
+        #expect(named(qualified: true) == "Claude Opus 4.5 · Anthropic")
+        #expect(summary(speed: .standard, model: "anthropic/claude-opus-4-5-20251101", shortened: true).name == "claude-opus-4-5",
+                "without a name the id stays as it was")
+    }
+
     /// An agent can keep Fast for when it comes back to a model that takes it: on a model with no
     /// raised tier the button shows nothing of it.
     @Test func aModelWithoutAFastTierNeverShowsTheBolt() {

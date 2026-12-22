@@ -23,7 +23,7 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, model) = AgentEngine.parse(selection)
-        return HarnessModelPicker.name(of: engine) + " · " + model
+        return HarnessModelPicker.name(of: engine) + " · " + (listing.name(of: selection) ?? ModelNames.shared.name(of: selection) ?? model)
     }
 
     static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {

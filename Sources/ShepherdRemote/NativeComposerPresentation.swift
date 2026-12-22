@@ -349,6 +349,12 @@ public enum NativeModelChoices {
         return name.isEmpty ? model : name
     }
 
+    /// A model as people read it: the name its harness gives it (`ModelListing.names`), else the id after its provider.
+    public static func title(_ model: String, name: String?) -> String { name ?? shortName(model) }
+
+    /// A model as a narrow chip names it: the name its harness gives it, else `compactName`.
+    public static func compactTitle(_ model: String, name: String?) -> String { name ?? compactName(model) }
+
     /// "provider/model" → "provider" ("Other" without one).
     public static func provider(_ model: String) -> String {
         guard let slash = model.firstIndex(of: "/") else { return "Other" }

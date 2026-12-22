@@ -427,14 +427,15 @@ struct NewThreadPage: View {
         // The harness leads the chip on its own ("Kestrel gpt-6"): the name is the model as its harness knows it.
         let summary = ModelSettingsSummary(model: AgentEngine.parse(draft.model).model, thinking: draft.thinkingLevel(vm).rawValue, thinkingOffered: !levels.isEmpty,
                                            speed: draft.serviceTier, speedOffered: tiers.count > 1, shortenedName: short,
-                                           qualified: draft.catalog?.isAmbiguous(draft.model) ?? false)
+                                           qualified: draft.catalog?.isAmbiguous(draft.model) ?? false,
+                                           displayName: ModelNames.shared.name(of: draft.model))
         return Button { openModels() } label: {
             SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harness: draft.harnessName)
         }
         .buttonStyle(.shComposerChip(active: menu == .settings))
         .background { ComposerMenuRegion(dismissal: dismissal) }
         .help("Model settings: \(draft.model)")
-        .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : draft.model)")
+        .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : ModelNames.shared.name(of: draft.model) ?? draft.model)")
         .accessibilityValue(summary.value)
     }
 

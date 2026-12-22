@@ -1670,7 +1670,8 @@ public final class SessionServer: @unchecked Sendable {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
-                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses))
+                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
+                                 names: listing.names))
                 }
             }
         default:

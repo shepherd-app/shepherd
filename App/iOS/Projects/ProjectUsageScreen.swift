@@ -55,7 +55,8 @@ struct ProjectUsageScreen: View {
     private func reload() async {
         do {
             let read = try await projects.model.usage(ref)
-            usage = ProjectUsagePresentation(read, listed: Set(projects.model.project(ref)?.tasks.map(\.id) ?? []))
+            usage = ProjectUsagePresentation(read, listed: Set(projects.model.project(ref)?.tasks.map(\.id) ?? []),
+                                             names: ModelNames.shared.lookup)
             problem = nil
         } catch {
             problem = LogicalProjectsModel.usageMessage(error)

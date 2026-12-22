@@ -252,6 +252,12 @@ extension SessionServer {
         }
         if let sessionID = plan.sessionID { await waitForExit(sessionID) }
         let name = await enqueueValue { self.harnessName(plan.target) }
+        // What the target harness calls the model, for the thread's note. Its listing is cached from the move's check; read it
+        // off the queue beside the move rather than after it.
+        let harness = await enqueueValue { self.harnesses[plan.target] }
+        let modelName = Task.detached(priority: .utility) { [catalog = modelCatalog, offer = harnessOffer, target = plan.target, model = plan.model] in
+            (target == .pi ? catalog() : harness.map { offer.models(of: $0) })?.name(of: model)
+        }
         do {
             let seed = try await carryConversation(plan)
             try await enqueue {
@@ -272,7 +278,7 @@ extension SessionServer {
                 if let pick = plan.projectPick { try await saveProjectModelPick(pick) }
                 saveFailure = nil
             } catch { saveFailure = "The thread moved to \(name), but its Project model couldn't be saved: \(error)" }
-            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model)
+            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model, modelName: await modelName.value)
             await enqueueValue {
                 if let thread = self.rpcThread(forAgent: agentID) {
                     thread.recordHarnessSwitch(mark)

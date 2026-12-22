@@ -1347,12 +1347,14 @@ public final class NativeThreadStore {
         if failed != lastTurnFailed { lastTurnFailed = failed }
         // The meter and its details derive from the context, the model and whether the agent is
         // replying alone, so a streamed chunk (same context) formats nothing.
-        if contextInputs.unset || contextInputs.context != value?.context || contextInputs.model != value?.model
+        // The model as the details name it: a listing read since can name it.
+        let modelName = value?.model.flatMap { ModelNames.shared.name(of: $0) }
+        if contextInputs.unset || contextInputs.context != value?.context || contextInputs.model != (modelName ?? value?.model)
             || contextInputs.replying != running {
-            contextInputs = (value?.context, value?.model, running, false)
+            contextInputs = (value?.context, modelName ?? value?.model, running, false)
             let meter = NativeContextMeter(value?.context, replying: running)
             if meter != contextMeter { contextMeter = meter }
-            let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model) }
+            let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model, modelName: modelName) }
             if details != contextDetails { contextDetails = details }
         }
         let thinking = showsThinking(running: running, dialogs: dialogs)

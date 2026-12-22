@@ -102,8 +102,9 @@ struct SubagentList: Equatable {
 
     @MainActor init(_ store: NativeThreadStore) {
         let sections = nativeRunSections(store.subagents, placements: store.placements, turnOrder: store.rows.map(\.id))
-        current = sections.current.map(nativeRunSummary)
-        earlier = sections.earlier.map(nativeRunSummary)
+        let names = ModelNames.shared.lookup
+        current = sections.current.map { nativeRunSummary($0, names: names) }
+        earlier = sections.earlier.map { nativeRunSummary($0, names: names) }
     }
 }
 

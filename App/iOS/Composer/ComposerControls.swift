@@ -88,7 +88,9 @@ struct ModelChip: View {
     let open: () -> Void
 
     var body: some View {
-        let title = model.map(short ? NativeModelChoices.compactName : NativeModelChoices.shortName) ?? "Model"
+        // What its harness calls it, where a listing said; else the id without its provider.
+        let name = model.flatMap { ModelNames.shared.name(of: $0) }
+        let title = model.map { short ? NativeModelChoices.compactTitle($0, name: name) : NativeModelChoices.title($0, name: name) } ?? "Model"
         Button(action: open) {
             HStack(spacing: SH.Space.xs) {
                 Text(title).lineLimit(1).truncationMode(.middle)
@@ -103,7 +105,7 @@ struct ModelChip: View {
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
-        .accessibilityLabel("Model, \(model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
+        .accessibilityLabel("Model, \(name ?? model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
         .accessibilityHint(canChange ? "Choose the agent's model, thinking level and speed" : "")
     }
 }
