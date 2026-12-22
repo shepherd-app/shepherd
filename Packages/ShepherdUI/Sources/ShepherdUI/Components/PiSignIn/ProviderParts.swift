@@ -297,21 +297,18 @@ public struct SHUsageWindow: Equatable, Identifiable, Sendable {
     }
 }
 
-/// A subscription's usage on one quiet line: "5-hour ▬▬── 23% resets 3:40 PM   Week ▬▬▬─ 84% …",
-/// then "as of 2 hr. ago" when the reading is old. When the windows don't fit side by side they
+/// A subscription's usage on one quiet line: "5-hour ▬▬── 23% resets 3:40 PM   Week ▬▬▬─ 84% …".
+/// When the windows don't fit side by side they
 /// stack, their names in one column. The bar turns lantern from 80% and failed at the limit.
 public struct SHUsageStrip: View {
     let windows: [SHUsageWindow]
-    let asOf: String?
 
-    public init(_ windows: [SHUsageWindow], asOf: String? = nil) {
+    public init(_ windows: [SHUsageWindow]) {
         self.windows = windows
-        self.asOf = asOf
     }
 
     public var body: some View {
         let sh = Color.sh
-        let stamp = asOf.map { Text($0).foregroundStyle(sh.textTertiary).lineLimit(1) }
         ViewThatFits(in: .horizontal) {
             HStack(spacing: SH.Space.xl) {
                 ForEach(windows) { window in
@@ -322,7 +319,6 @@ public struct SHUsageStrip: View {
                     .fixedSize()
                     .accessibilityElement(children: .combine)
                 }
-                stamp?.fixedSize()
             }
             Grid(alignment: .leading, horizontalSpacing: SH.Space.s, verticalSpacing: SH.Space.xxs) {
                 ForEach(windows) { window in
@@ -332,7 +328,6 @@ public struct SHUsageStrip: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                if let stamp { stamp }
             }
         }
         .font(.shSans(SHPiSignInMetrics.noteSize))
