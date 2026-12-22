@@ -39,6 +39,13 @@ class PlanTests(unittest.TestCase):
         self.assertLess(names.index("ios/fixture"), names.index("iphone/screens"))
         self.assertIn("settings", next(c for c in checks if c.id == "iphone/screens").command)
 
+    def test_a_view_both_apps_draw_is_checked_on_the_mac_and_every_device(self):
+        checks, notes = verify.plan(["Sources/ShepherdViews/HostAwayBar.swift"])
+        names = [check.id for check in checks]
+        for name in ("mac/ShepherdAppUnitTests", "iphone/screens", "ipad/screens", "duo/screens-open"):
+            self.assertIn(name, names)
+        self.assertFalse([note for note in notes if note.startswith("no check covers")])
+
     def test_one_flow_on_three_devices_is_one_run(self):
         checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"], flows=["TapOpenThread"])
         self.assertEqual([c.id for c in checks if c.id.startswith("flows/")], ["flows/iphone,ipad-landscape,duo-open"])

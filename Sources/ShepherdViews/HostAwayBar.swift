@@ -10,6 +10,7 @@ public struct HostAwayBar: View {
     /// A try is under way: the words say so and Retry waits, in the same place.
     let connecting: Bool
     let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(banner: FleetOfflineBanner, connecting: Bool = false, retry: @escaping () -> Void) {
         self.banner = banner
@@ -27,15 +28,20 @@ public struct HostAwayBar: View {
 
     public var body: some View {
         let sh = Color.sh
+        // At the accessibility sizes the words take the whole width, with Retry under them.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: SH.Space.m))
+            : AnyLayout(HStackLayout(spacing: SH.Space.l))
         // The age moves on by itself.
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: SH.Space.l) {
-                Image(systemName: "wifi.slash")
-                    .font(.sh(.ui, weight: .medium))
-                    .accessibilityHidden(true)
-                Text(connecting ? banner.reconnecting : banner.message(now: context.date)).font(.sh(.ui, weight: .regular))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            layout {
+                HStack(spacing: SH.Space.l) {
+                    Image(systemName: "wifi.slash")
+                        .font(.sh(.ui, weight: .medium))
+                        .accessibilityHidden(true)
+                    Text(connecting ? banner.reconnecting : banner.message(now: context.date)).font(.sh(.ui, weight: .regular))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Button(action: retry) {
                     Text("Retry")
                         .font(.sh(.caption, weight: .medium))

@@ -150,7 +150,8 @@ struct SidebarItem: View, Equatable {
                 groupRow(group, open: open)
             case .row(let row):
                 threadRow(row)
-                if phone, row.section == .needsYou, case .remote(let ref) = row.id {
+                // Once, under Needs you: its row in its group says only that it waits.
+                if phone, row.section == .needsYou, !row.groupMember, case .remote(let ref) = row.id {
                     HomeAnswer(ref: FleetRef(host: ref.hostID, agent: ref.agentID))
                 }
             }

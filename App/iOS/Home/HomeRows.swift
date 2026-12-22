@@ -163,6 +163,22 @@ struct AttentionReplies: View {
     }
 }
 
+/// What a question is about (the command a confirm would run), whole and selectable.
+struct AttentionMessage: View {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+
+    var body: some View {
+        Text(message).shText(.code).foregroundStyle(Color.sh.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(SH.Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .shCard(radius: SHListMetrics.cardRadius, fill: Color.sh.bgSunken)
+    }
+}
+
 /// Under a Needs you row on the phone's Home: the question and its answers, as the iPad overview answers in place. Nothing where the
 /// answer needs the thread (typed words, a long list).
 struct HomeAnswer: View {
@@ -175,6 +191,8 @@ struct HomeAnswer: View {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 Text(item.question).shText(.body).foregroundStyle(Color.sh.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                // What is being approved: never an answer without it.
+                if let message = item.message { AttentionMessage(message) }
                 SHWrapStack(spacing: SH.Space.m, lineSpacing: SH.Space.m) {
                     AttentionReplies(item: item, busy: feed.answering.contains(item.id))
                 }
