@@ -223,12 +223,12 @@ for index, (shape, steps) in enumerate(groups.items()):
     if len(groups) > 1:
         sub = dict(log); sub["steps"] = steps; sub["window"] = steps[-1].get("window") or log["window"]
         json.dump(sub, open(name, "w"), indent=1)
-    print(name, round(shape[0]))
+    print(round(shape[0]), name)
 PY
 )
         : >"$run/report.txt"
         n=0
-        while read -r events width; do
+        while read -r width events; do # the path last: it may hold spaces ("Application Support")
             suffix=""; [[ "$events" == "$run/events.json" ]] || suffix="-$n"
             # One recording per device at a time: only the steps whose window ends on the recorded display can be analyzed (the Duo's
             # outer display is 466pt wide, the inner one wider); a flow that changes the pose is run once per display (-D).
@@ -236,8 +236,8 @@ PY
                 echo "not analyzed: steps ending on the ${width}pt-wide display (recording display $display; run with -D to record the other)"
                 n=$((n + 1)); continue
             fi
-            # The analyzer always ends with a verdict. Without one it crashed (AVFoundation can, on a busy machine): once more, then it is
-            # a failure, never an "ok".
+            # The analyzer always ends with a verdict. Without one it crashed: once more, then it is a failure,
+            # never an "ok".
             for _ in 1 2; do
                 "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
                     --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" </dev/null >"$run/analysis.txt" 2>&1 || true
