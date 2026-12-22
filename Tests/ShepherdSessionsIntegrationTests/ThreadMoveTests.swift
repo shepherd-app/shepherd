@@ -283,8 +283,10 @@ struct ThreadMoveTests {
         let message: [String: Any] = ["type": "message", "id": "m1", "parentId": NSNull(), "timestamp": "2026-01-01T00:00:01.000Z", "message": ["role": "user", "content": "Keep this conversation", "timestamp": 1767225601000]]
         try (JSONSerialization.data(withJSONObject: header) + Data([10]) + JSONSerialization.data(withJSONObject: message) + Data([10])).write(to: file)
         let environment = ["HOME": home.path, "TMPDIR": h.dir.path, "PATH": "/usr/bin:/bin", "PI_CODING_AGENT_DIR": home.path, "PI_OFFLINE": "1"]
+        let pi = PiHome(directory: home, engine: .bundled(engine))
+        try pi.install()
         func launch(_ cwd: URL) throws -> RPCProcess {
-            try RPCProcess(executable: engine.node.path, arguments: [engine.entry.path, "--mode", "rpc", "--approve", "--session-id", id,
+            try RPCProcess(executable: pi.launcher.path, arguments: ["--mode", "rpc", "--approve", "--session-id", id,
                            "--session-dir", root.appendingPathComponent(PiSessionFolder.name(forCwd: cwd.path)).path, "-e", probe.path],
                            directory: cwd, environment: environment)
         }

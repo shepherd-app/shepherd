@@ -1,6 +1,7 @@
 // The vision extension with in-memory model completions, then a real pi on the fake provider:
 // a text-only thread model is sent words, the session keeps the image. No network.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -180,7 +181,7 @@ test("a real pi: the blind model is sent the description, the session keeps the 
   fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify({ retry: { enabled: false }, compaction: { enabled: false } }));
   const vision = path.join(root, "Extensions/shepherd-vision.ts");
   const child = spawn(process.execPath,
-    [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+    [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
      "--session-id", "7f1d2c3a-0000-4000-8000-000000000001", "--model", "fake/blind", "-e", vision],
     { cwd: project, stdio: ["pipe", "pipe", "pipe"],
       env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", SHEPHERD_EXT_VISION: vision } });

@@ -11,8 +11,9 @@ extension MCPOAuth {
         static func endpoint(_ string: String?) throws -> URL {
             guard let string, let url = URL(string: string), let host = url.host, !host.isEmpty,
                   url.user == nil, url.password == nil, url.fragment == nil,
-                  url.scheme?.lowercased() == "https" || (url.scheme?.lowercased() == "http" && KestrelMCPCredentials.insecure(string) == nil)
+                  ["https", "http"].contains(url.scheme?.lowercased())
             else { throw Failure.endpoint }
+            if KestrelMCPCredentials.insecure(string) != nil { throw Failure.insecure(url) }
             return url
         }
 
@@ -25,9 +26,7 @@ extension MCPOAuth {
                 request.setValue(form ? "application/x-www-form-urlencoded" : "application/json", forHTTPHeaderField: "Content-Type")
             }
             if let basic { request.setValue("Basic " + basic, forHTTPHeaderField: "Authorization") }
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieStorage = nil
-            configuration.urlCredentialStorage = nil
+            let configuration = NativeMCP.ephemeralConfiguration()
             configuration.timeoutIntervalForResource = 15
             let session = URLSession(configuration: configuration)
             defer { session.invalidateAndCancel() }

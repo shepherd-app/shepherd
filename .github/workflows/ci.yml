@@ -6,14 +6,14 @@ name: CI
 # plus the Swift integration suites and previews on four lanes and
 # the Node tests that launch a real pi. Previews render light and dark; only a manual run with `larger_text` adds
 # the larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
-# when the engine pin or its patches change, or on request.
+# when the engine pin or the Shepherd adapter changes, or on request.
 # Diagnostics report `UI diagnostics`, never `CI`. The Swift lanes run on the owner's Mac mini, one after another
 # (the release runner, label `shepherd-release`, docs/testing.md#where-ci-runs); a fork's pull request runs them on
 # GitHub's xcode-27.
-# Other checks run on Ubuntu.
+# Node tests needing the native MCP helper share one Mac lane. Other checks run on Ubuntu.
 #
 # There are no path filters here: a filtered-out workflow never reports the `CI` check, so the
-# plan step decides instead, and `CI` always reports. A change to docs alone runs no Swift.
+# plan step decides instead, and `CI` always reports. Docs alone skip Swift tests, not Node coverage.
 # A failed Swift test is retried once by itself; one that passes the second time is reported as FLAKY
 # (scripts/ci_flaky.py), and one that keeps flaking fails the run.
 on:
@@ -115,7 +115,7 @@ jobs:
           ref: ${{ github.sha }}
       - uses: ./.github/actions/pi-package
       - name: Test extensions
-        run: python3 scripts/node_tests.py fast --test-concurrency=2 --test-reporter=spec
+        run: python3 scripts/node_tests.py fast --without-mcp --test-concurrency=2 --test-reporter=spec
 
   # The extension tests that launch a real pi against a fake provider. Full tier only.
   extensions-pi:
@@ -130,13 +130,9 @@ jobs:
           ref: ${{ github.sha }}
       - uses: ./.github/actions/pi-package
       - name: Test extensions with isolated fake providers
-        run: python3 scripts/node_tests.py pi --test-concurrency=2 --test-reporter=spec
-      # What the context costs. Informational: a growth is a decision for the pull request, not a failure.
-      - name: Context budget
-        continue-on-error: true
-        run: python3 scripts/context_budget.py --check --pi "$PI_PACKAGE_DIR"
+        run: python3 scripts/node_tests.py pi --without-mcp --test-concurrency=2 --test-reporter=spec
 
-  # pi's own upstream behaviour at the pinned version. Runs when the pin or its patches change.
+  # pi's own upstream behaviour at the pinned version. Runs when the pin or adapter changes.
   extensions-canary:
     name: extension tests (pin canary)
     needs: plan
@@ -149,12 +145,12 @@ jobs:
           ref: ${{ github.sha }}
       - uses: ./.github/actions/pi-package
       - name: Test the pinned pi's behaviour
-        run: python3 scripts/node_tests.py canary --test-concurrency=2 --test-reporter=spec
+        run: python3 scripts/node_tests.py canary --without-mcp --test-concurrency=2 --test-reporter=spec
 
   tests:
     name: swift tests (${{ matrix.lane }})
     needs: plan
-    if: ${{ needs.plan.outputs.swift == 'true' }}
+    # Even a no-Swift plan has one `selected` lane: build just the helper for Node there.
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -202,7 +198,11 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/tmp"
           echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
+      - name: Build only the Node test helper
+        if: ${{ needs.plan.outputs.swift == 'false' }}
+        run: swift build --product shepherd-kestrel-engine --force-resolved-versions --disable-index-store --manifest-cache local -Xswiftc -enable-incremental-file-hashing
       - uses: ./.github/actions/swift-build
+        if: ${{ needs.plan.outputs.swift == 'true' }}
         with:
           clean: ${{ inputs.clean == true }}
           save-cache: ${{ matrix.lane == 'selected' || matrix.lane == 'other' }}
@@ -211,6 +211,7 @@ jobs:
       # outlives the job gets it back from the last step. Write only when it is on: macOS refuses this domain to a
       # process without Full Disk Access, like the mini's runner, whose Mac already has it off.
       - name: Turn off Reduce Motion
+        if: ${{ needs.plan.outputs.swift == 'true' }}
         run: |
           before=$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null) || before=unset
           echo "$before" > "$RUNNER_TEMP/reduce-motion-before"
@@ -218,13 +219,14 @@ jobs:
             defaults write com.apple.universalaccess reduceMotion -bool false
           fi
       - name: Stage bundled pi and expose its pinned Node to test fixtures
+        id: staged
         run: |
           python3 scripts/pi_engine.py stage
           echo "$PWD/.build/pi-engine/Helpers" >> "$GITHUB_PATH"
       # The deterministic iOS checks: every one of run.sh but the pairing handshake, each against
       # loopback hosts. Not the rendered UI.
       - name: Check the mobile client with isolated loopback hosts
-        if: ${{ matrix.lane == 'other' || needs.plan.outputs.tier == 'fast' }}
+        if: ${{ needs.plan.outputs.swift == 'true' && (matrix.lane == 'other' || needs.plan.outputs.tier == 'fast') }}
         timeout-minutes: 10
         run: |
           set -o pipefail
@@ -232,6 +234,7 @@ jobs:
           grep -Fxq 'SIDEBAR CHECK COMPLETE' "$RUNNER_TEMP/mobile-sidebar-check.log"
       # The lane's record of which tests flaked in earlier runs; a test that keeps flaking fails the run.
       - name: Restore the flaky-test record
+        if: ${{ needs.plan.outputs.swift == 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/flaky-history
@@ -240,6 +243,7 @@ jobs:
       # A lane has the machine to itself. Never run process/server/UI tests concurrently
       # within it: it exhausts resources and times out unrelated tests.
       - name: Run tests
+        if: ${{ needs.plan.outputs.swift == 'true' }}
         env:
           CI: "true"
           SWIFT_FILTERS: ${{ needs.plan.outputs.filters }}
@@ -291,8 +295,30 @@ jobs:
           python3 scripts/ci_flaky.py settle --first "$first" --retry "$retried" --lane "$SWIFT_LANE" \
             --history "$RUNNER_TEMP/flaky-history/$SWIFT_LANE.json" "${record[@]}" --out "$RUNNER_TEMP/flaky" \
             --log "$RUNNER_TEMP/swift-test.log" || exit 1
+      # Run independently of Swift test failures. `selected` is the only lane on filtered plans.
+      - name: Test extensions with native MCP
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' && (matrix.lane == 'other' || matrix.lane == 'selected') }}
+        env:
+          PI_PACKAGE_DIR: ${{ github.workspace }}/.build/pi-engine/Resources/pi-engine
+          TIER: ${{ needs.plan.outputs.tier }}
+          CANARY: ${{ needs.plan.outputs.canary }}
+        run: |
+          test -x .build/debug/shepherd-kestrel-engine
+          tiers=(fast)
+          if [ "$TIER" = full ]; then tiers+=(pi); fi
+          if [ "$CANARY" = true ]; then tiers+=(canary); fi
+          status=0
+          for tier in "${tiers[@]}"; do
+            python3 scripts/node_tests.py "$tier" --mcp-only --test-concurrency=2 --test-reporter=spec || status=$?
+          done
+          exit "$status"
+      # The context harness also starts native MCP. Growth is informational, not a failure.
+      - name: Context budget
+        if: ${{ needs.plan.outputs.tier == 'full' && (matrix.lane == 'other' || matrix.lane == 'selected') }}
+        continue-on-error: true
+        run: python3 scripts/context_budget.py --check --pi "$PWD/.build/pi-engine/Resources/pi-engine"
       - name: Save the flaky-test record
-        if: ${{ always() && github.event_name == 'push' }}
+        if: ${{ always() && needs.plan.outputs.swift == 'true' && github.event_name == 'push' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/flaky-history
@@ -362,7 +388,8 @@ jobs:
     timeout-minutes: 5
     env:
       RESULTS: ${{ join(needs.*.result, ' ') }}
-      SWIFT_REQUIRED: ${{ needs.plan.outputs.swift }}
+      # At least one Mac lane is required, even when it runs only Node tests.
+      SWIFT_REQUIRED: 'true'
       SWIFT_RESULT: ${{ needs.tests.result }}
     steps:
       - run: |

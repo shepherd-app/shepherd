@@ -43,7 +43,7 @@ NO_SWIFT = (
 )
 
 # A change to the engine pin or its patches is the one reason to run the pin-canary tier.
-CANARY_PATHS = ("scripts/pi-engine-pin.json", "scripts/pi-engine-patches/*")
+CANARY_PATHS = ("scripts/pi-engine-pin.json", "Extensions/shepherd-pi/*")
 
 # The fast tier's Swift selection: every `*UnitTests` target, nothing that starts a process or a window.
 UNIT_TESTS = r"^[^.]*UnitTests\."

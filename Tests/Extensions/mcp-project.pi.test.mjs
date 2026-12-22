@@ -91,7 +91,7 @@ test("a server of the same name in the user's own file wins over the repo's", { 
     const text = await status(pi);
     assert.match(text, /^shared: connected/m, "the user's server runs");
     assert.match(text, /^only: connected/m);
-    assert.match(text, /overridden: "shared" registered by .*shepherd-mcp-project\.ts is overridden/);
+    assert.match(text, /overridden: "shared" registered by .*shepherd-mcp-project\.ts is overridden by Settings \(mcp\.json\)$/m);
   });
 });
 
@@ -124,6 +124,16 @@ test("a repo's server never gets the Keychain values pi's environment carries, n
     const turn = await pi.prompt("env");
     const texts = pi.toolEvents(turn.events).filter((e) => e.type === "tool_execution_end").map((e) => e.result.content[0].text);
     assert.deepEqual(texts.slice(-4), ["VIA_ENV=", "VIA_DEFAULT=none", "SHEPHERD_MCP_SECRET_GITHUB_TOKEN=", "OTHER_APP_VARIABLE="]);
+  });
+});
+
+test("repo command header credentials fail before the transport connects", { timeout: 120000 }, async t => {
+  await withPi(t, {
+    settings: { extensions: OFF }, args: ARGS, env: ON,
+    project: (_dir, work) => writeRepo(work, { blocked: { url: "http://127.0.0.1:1/mcp", headers: { Authorization: "!printf fake" } }, good: entry() }),
+  }, async pi => {
+    await connected(pi, "good");
+    assert.match(await status(pi), /^blocked: failed: Command configuration values are not supported/m);
   });
 });
 

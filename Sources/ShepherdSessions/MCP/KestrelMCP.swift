@@ -60,7 +60,7 @@ public enum KestrelMCP {
 
     /// One server as a source has it, in pi's form.
     struct Candidate {
-        enum Source { case settings, space, repo, owned(root: String), parent }
+        enum Source { case settings, space, repo, owned(root: String), parent, extensionServer }
         var name: String
         var entry: [String: Any]
         var source: Source
@@ -68,8 +68,13 @@ public enum KestrelMCP {
 
     /// The servers for a thread in `cwd`. `loopStep` is the step of a Goal loop's thread (`SHEPHERD_LOOP_STEP`'s last part).
     public static func servers(launch: MCPLaunch?, piHome: URL, cwd: String, userHome: String, loopStep: String? = nil) -> Servers {
-        guard let launch, launch.extensions.contains(MCPLaunch.builtIns[0]) else { return Servers() }
-        let env = launch.environment
+        guard let launch, launch.extensions.contains(MCPLaunch.builtIns[0]) || launch.extensions.contains("+builtin:mcp") else { return Servers() }
+        return servers(environment: launch.environment, piHome: piHome, cwd: cwd, userHome: userHome, loopStep: loopStep)
+    }
+
+    /// Both harnesses resolve precedence, exclusions and the loop allowlist before starting any process.
+    static func candidates(environment env: [String: String], piHome: URL, cwd: String, userHome: String,
+                           registrations: [String: Any] = [:], projectTrusted: Bool = true) -> [Candidate] {
         var candidates: [Candidate] = []
         var taken = Set<String>()
         func add(_ servers: [String: Any], _ source: Candidate.Source, excluding excluded: [String] = []) {
@@ -80,7 +85,8 @@ public enum KestrelMCP {
         }
         // pi's own configuration: the space's file wins over Settings' for a name.
         let home = PiLaunch.isHomeFolder(cwd, userHome: userHome)
-        if !home { add(serversIn(URL(fileURLWithPath: cwd).appendingPathComponent(".shepherd/mcp.json")), .space) }
+        // An unapproved checkout must not even reserve a name ahead of its owning space.
+        if projectTrusted && !home { add(serversIn(URL(fileURLWithPath: cwd).appendingPathComponent(".shepherd/mcp.json")), .space) }
         add(serversIn(piHome.appendingPathComponent("mcp.json")), .settings)
         // What the extensions register, never over pi's own configuration.
         if let owner = env["SHEPHERD_MCP_OWNING_SPACE"], let root = owningRoot(owner, checkout: env["SHEPHERD_MCP_WORKTREE_CWD"], cwd: cwd, userHome: userHome) {
@@ -93,12 +99,20 @@ public enum KestrelMCP {
         }
         if env["SHEPHERD_EXT_MCP_PROJECT"] == "1", let file = repoConfig(cwd) { add(serversIn(file), .repo) }
 
+        // Extension registrations are transient and cannot shadow a configured server,
+        // including an intentionally disabled one or a name with the same namespace.
+        add(registrations, .extensionServer)
+        guard let scope = loopScope(env[LoopScopeExtension.environmentKey]) else { return candidates }
+        return candidates.filter { scope.servers.contains(namespace($0.name)) }
+    }
+
+    private static func servers(environment env: [String: String], piHome: URL, cwd: String, userHome: String, loopStep: String?) -> Servers {
+        let candidates = candidates(environment: env, piHome: piHome, cwd: cwd, userHome: userHome)
         var out = Servers()
         var values: [String: String] = [:]
         let scope = loopScope(env[LoopScopeExtension.environmentKey])
         var built: [(name: String, object: [String: Any])] = []
         for candidate in candidates {
-            if let scope, !scope.servers.contains(namespace(candidate.name)) { continue }
             switch translate(candidate, userHome: userHome, values: &values) {
             case .none: continue
             case .refused(let reason): out.skipped[candidate.name] = reason
@@ -170,6 +184,10 @@ public enum KestrelMCP {
         object["timeout"] = timeout
         if let url = entry["url"] as? String {
             let headers = entry["headers"] as? [String: Any] ?? [:]
+            let address = expanded(fromSettings ? url : withoutShepherdVariables(url), from: ProcessInfo.processInfo.environment)
+            if let refusal = KestrelMCPCredentials.insecureHeader(address, names: Array(headers.keys)) {
+                return .refused(refusal)
+            }
             let signsInByHeader = headers.keys.contains { $0.caseInsensitiveCompare("Authorization") == .orderedSame }
             // pi signs in with OAuth to a remote server with no Authorization header nor provider `auth` of its own: so
             // does the host for Kestrel.
@@ -352,7 +370,7 @@ public enum KestrelMCP {
         case .repo:
             url = expanded(withoutShepherdVariables(url), from: ProcessInfo.processInfo.environment)
             oauth = nil
-        case .space, .owned, .parent:
+        case .space, .owned, .parent, .extensionServer:
             if let secret = oauth?["clientSecret"] as? String { oauth?["clientSecret"] = withoutShepherdVariables(secret) }
         }
         let json = oauth.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }.map { String(decoding: $0, as: UTF8.self) }

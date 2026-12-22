@@ -90,7 +90,9 @@ actor ProjectMCPService {
             let preparation = UUID()
             preparing[preparation] = Preparation(owner: owner, namespace: namespace)
             defer { preparing[preparation] = nil }
-            let package = pi.engine.version == nil ? nil : pi.engine.packageDirectory
+            // An explicitly injected single-file launcher may supply its own sign-in bridge.
+            // Bundled and managed Pi installations never load a Pi MCP extension.
+            let package = pi.engine.command.count == 1 ? pi.engine.packageDirectory : nil
             if package != nil, let problem = await Task.detached(operation: { [pi] in pi.prepare() }).value {
                 throw ProjectFileError("pi", problem.message)
             }
