@@ -265,20 +265,9 @@ struct ThreadComposer: View {
         .task(id: conversation?.model?.lead == nil ? nil : host?.modelCatalogID) { _ = await conversation?.model?.lead?.load() }
         .sheet(isPresented: Binding(get: { presentation.choosingModel && !pickerPopover },
                                     set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
-            NavigationStack {
-                modelPicker(.sheet, store: store, state: state, host: host, live: live)
-                    .navigationTitle("Model")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        // A symbol, as New thread's: iPhone Duo's closed display puts it in its column with the sheet's bars.
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button { presentation.choosingModel = false } label: { Label("Done", systemImage: "checkmark") }
-                        }
-                    }
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Color.sh.bgWindow)
+            modelPicker(.sheet, store: store, state: state, host: host, live: live)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.sh.bgRaised)
         }
     }
 
