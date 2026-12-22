@@ -20,6 +20,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var fast: Bool?
     /// Fast mode was asked for but Claude Code said why it didn't run; said once per reason.
     private var fastNotice: String?
+    /// The speeds the API reported for this turn's requests (`usage.speed`), and whether Claude Code
+    /// already said why fast mode didn't run.
+    private var speeds: Set<String> = []
+    private var fastExplained = false
     private var model: String
     private var process: Process?
     private var pending = [Frame]()
@@ -332,6 +336,12 @@ final class ClaudeAdapter: @unchecked Sendable {
     private func consume(_ event: Frame) throws {
         switch event["type"] as? String {
         case "rate_limit_event": ClaudeUsage.observe(event, environment: usageEnvironment)
+        case "system" where event["subtype"] as? String == "notification":
+            // Claude Code's own word when fast mode falls back ("Fast mode disabled · Out of usage credits").
+            guard fast == true, (event["key"] as? String)?.hasPrefix("fast-mode") == true,
+                  let text = event["text"] as? String, !text.isEmpty else { return }
+            fastExplained = true
+            try postFastNote(text.replacingOccurrences(of: " · ", with: ": ") + ". This turn ran at standard speed.")
         case "system" where event["subtype"] as? String == "init":
             if let id = event["session_id"] as? String, UUID(uuidString: id) != nil {
                 nativeID = id; try saveBinding()
@@ -343,6 +353,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(["type": "message_update", "assistantMessageEvent": change])
         case "assistant":
             guard let message = event["message"] as? Frame, let content = message["content"] as? [Frame] else { return }
+            if let speed = (message["usage"] as? Frame)?["speed"] as? String { speeds.insert(speed) }
             var blocks = [Frame]()
             for item in content {
                 if item["type"] as? String == "text", let text = item["text"] as? String { blocks.append(["type": "text", "text": text]) }
@@ -428,8 +439,19 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// When the Fast switch is on but Claude Code ran the turn at standard speed, say why in the
     /// thread, once per reason, instead of silently running slower.
     private func noteFastMode(_ event: Frame) throws {
-        guard fast == true, let state = event["fast_mode_state"] as? String, state != "on" else { fastNotice = nil; return }
-        let text = Self.fastModeNote(state: state, reason: event["fast_mode_disabled_reason"] as? String)
+        defer { speeds.removeAll(); fastExplained = false }
+        guard fast == true, !fastExplained else { return }
+        if let state = event["fast_mode_state"] as? String, state != "on" {
+            try postFastNote(Self.fastModeNote(state: state, reason: event["fast_mode_disabled_reason"] as? String))
+        } else if !speeds.isEmpty, !speeds.contains("fast") {
+            // Claude Code kept fast mode on, but the API answered at standard speed and said nothing more.
+            try postFastNote("Fast mode was on, but Anthropic answered at standard speed.")
+        } else {
+            fastNotice = nil
+        }
+    }
+
+    private func postFastNote(_ text: String) throws {
         guard text != fastNotice else { return }
         fastNotice = text
         try finish(["role": "custom", "customType": "claude-fast-mode", "display": true, "timestamp": now,

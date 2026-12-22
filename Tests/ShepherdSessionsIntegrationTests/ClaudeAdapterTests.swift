@@ -63,7 +63,9 @@ struct ClaudeAdapterTests {
         case "$*" in *'"fastMode":true'*) ;; *) exit 9 ;; esac
         IFS= read -r request
         printf '%s' "$request" > "ROOT/received"
-        echo '{"type":"result","is_error":false,"result":"ok","fast_mode_state":"off","fast_mode_disabled_reason":"extra_usage_disabled"}'
+        echo '{"type":"system","subtype":"notification","key":"fast-mode-overage-rejected","text":"Fast mode disabled · Out of usage credits"}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"speed":"standard"}}}'
+        echo '{"type":"result","is_error":false,"result":"ok","fast_mode_state":"on"}'
         """#.replacingOccurrences(of: "PROJECT", with: project.path).replacingOccurrences(of: "ROOT", with: root.path)
         try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
         let file = root.appendingPathComponent("messages.jsonl")
@@ -95,7 +97,9 @@ struct ClaudeAdapterTests {
         #expect(parsed.text == "Review the baseline.")
         #expect(parsed.words == "Check and \u{60}$taste\u{60} $HOME")
         let saved = try String(contentsOf: file, encoding: .utf8)
-        #expect(saved.contains("Fast mode needs usage credits"))
+        // Claude Code's own notification, said once, not the generic note too.
+        #expect(saved.contains("Fast mode disabled: Out of usage credits. This turn ran at standard speed."))
+        #expect(!saved.contains("answered at standard speed"))
         try adapter.receive(["type": "get_state", "id": "state"])
         let state = try #require(try lastResponse()["data"] as? [String: Any])
         #expect((state["model"] as? [String: Any])?["serviceTiers"] as? [String] == ["standard", "fast"])
