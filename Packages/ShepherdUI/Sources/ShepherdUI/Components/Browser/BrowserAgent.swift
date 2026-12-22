@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The Browser while the agent is using it (PaneStates › BrowserPane · the agent is using it): a `running` ring inset the page, a pointer where pi
+// The Browser while the agent is using it (PaneStates › BrowserPane · the agent is using it): a ring inset the page, a pointer where pi
 // points; the words and Take over are the bar under the page (BrowserTabs.swift). All of it is drawn
 // over or under the page by the app, never in it. The app supplies the words and the pointer's place.
 
@@ -20,52 +20,27 @@ public enum SHBrowserAgentMetrics {
     public static let cardOther: CGFloat = SH.Space.m
 }
 
-/// The 2pt ring inset the page: `running` blue, and on the Mac the board's gray (GXPaneBrowserAgent's `.web.driven`).
+/// The 2pt ring inset the page, the board's gray (GXPaneBrowserAgent's `.web.driven`).
 public struct SHAgentRing: View {
     public init() {}
 
-    private var color: Color {
-        #if os(macOS)
-        Color.sh.textSecondary
-        #else
-        Color.sh.running
-        #endif
-    }
-
     public var body: some View {
         Rectangle()
-            .strokeBorder(color, lineWidth: SHBrowserAgentMetrics.ringWidth)
+            .strokeBorder(Color.sh.textSecondary, lineWidth: SHBrowserAgentMetrics.ringWidth)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
 
-/// The pointer glyph: the board's arrow, `running` with a white edge; on the Mac the system cursor's look,
-/// a white arrow with a dark edge.
+/// The pointer glyph: the system cursor's look, a white arrow with a dark edge.
 public struct SHAgentPointer: View {
     public init() {}
 
-    private var fill: Color {
-        #if os(macOS)
-        Color.sh.selectionHandle
-        #else
-        Color.sh.running
-        #endif
-    }
-
-    private var edge: Color {
-        #if os(macOS)
-        // Dark in both appearances: the page under it is usually light.
-        Color.sh.textOnLantern
-        #else
-        Color.sh.selectionHandle
-        #endif
-    }
-
     public var body: some View {
         SHAgentPointerShape()
-            .fill(fill)
-            .overlay { SHAgentPointerShape().stroke(edge, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round)) }
+            .fill(Color.sh.selectionHandle)
+            // Dark in both appearances: the page under it is usually light.
+            .overlay { SHAgentPointerShape().stroke(Color.sh.textOnLantern, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round)) }
             .frame(width: SHBrowserAgentMetrics.pointerWidth, height: SHBrowserAgentMetrics.pointerHeight)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

@@ -4,9 +4,8 @@ import SwiftUI
 public enum SHSidePaneMetrics {
     /// Narrower than this, the tab strip drops its labels; glyphs, counts and dots stay.
     public static let labelsMinWidth: CGFloat = 480
-    /// The dot on a tab pi opened something in, and on the header button.
+    /// The dot on a tab pi opened something in.
     public static let tabDot: CGFloat = 6
-    public static let buttonDot: CGFloat = 8
     /// The branch chip: 24pt, its glyph 12pt, the host's 10pt, the chevron 9pt.
     public static let chipGlyph: CGFloat = 12
     public static let chipHostGlyph: CGFloat = 10

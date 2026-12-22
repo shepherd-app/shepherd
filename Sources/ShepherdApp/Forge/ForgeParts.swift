@@ -70,8 +70,6 @@ struct ForgeActivityRow: View, Equatable {
     let viewer: String?
     let kind: ForgeKind
     let now: Date
-    /// A review shows its line comments, each under its file, line and hunk (the side pane's PRPane).
-    var lineComments = false
     /// Drawn as the side pane's Activity (GXPanePR): events are plain rows, words sit in an outlined box.
     var pane = false
 
@@ -111,16 +109,13 @@ struct ForgeActivityRow: View, Equatable {
         let line = ForgePresentation.line(event, viewer: viewer)
         let age = ForgePresentation.age(event.at, now: now)
         return Group {
-            if lineComments, case .reviewed(let state, let body, let comments) = event.kind, !body.isEmpty || !comments.isEmpty {
-                ForgeReviewCard(event: event, state: state, words: body, comments: comments, you: isViewer, age: age, pane: pane)
+            if case .reviewed(let state, let body, let comments) = event.kind, !body.isEmpty || !comments.isEmpty {
+                ForgeReviewCard(event: event, state: state, words: body, comments: comments, you: isViewer, age: age)
             } else if let body = Self.words(event) {
                 VStack(alignment: .leading, spacing: SH.Space.s) {
                     HStack(spacing: SH.Space.m) {
                         ForgeAvatar(login: event.actor, you: isViewer)
                         Text(event.actor).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                        if case .reviewed = event.kind {
-                            Text(line.text).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
-                        }
                         Spacer(minLength: SH.Space.m)
                         Text(age).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     }
@@ -135,20 +130,19 @@ struct ForgeActivityRow: View, Equatable {
             } else {
                 HStack(spacing: SH.Space.m) {
                     Image(systemName: glyph).font(.sh(.caption)).foregroundStyle(glyphColor)
-                        .frame(width: pane ? AppLayout.prPaneEventGlyph : AppLayout.forgeRowAvatar)
-                    Text("\(Text(line.actor).font(.sh(.ui, weight: pane ? .medium : .semibold)).foregroundStyle(Color.sh.textPrimary)) \(line.text)")
+                        .frame(width: AppLayout.prPaneEventGlyph)
+                    Text("\(Text(line.actor).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)) \(line.text)")
                         .font(.sh(.ui, weight: .regular))
                         .foregroundStyle(Color.sh.textSecondary)
                         .lineLimit(2)
                     Spacer(minLength: SH.Space.m)
                     Text(age).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 }
-                .padding(.horizontal, pane ? 0 : SH.Space.l)
-                .frame(minHeight: pane ? AppLayout.prPaneEventHeight : SH.Height.controlL + SH.Space.xxs)
+                .frame(minHeight: AppLayout.prPaneEventHeight)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ForgeEventBox(pane: pane, plain: Self.words(event) == nil && !(lineComments && isReviewWithComments)))
+        .modifier(ForgeEventBox(plain: Self.words(event) == nil && !isReviewWithComments))
         .accessibilityElement(children: .combine)
     }
 
@@ -295,18 +289,13 @@ private struct ForgeCommentBox: View {
     }
 }
 
-/// An Activity entry's box: a raised card on the page; in the side pane an outlined box around words and none around a plain event.
+/// An Activity entry's box in the side pane: outlined around words, none around a plain event.
 private struct ForgeEventBox: ViewModifier {
-    let pane: Bool
     let plain: Bool
 
     func body(content: Content) -> some View {
-        if pane {
-            content.shBorder(plain ? .clear : Color.sh.lineSubtle, radius: AppLayout.prPaneBoxRadius)
-                .padding(.vertical, plain ? 0 : SH.Space.xs)
-        } else {
-            content.shCard()
-        }
+        content.shBorder(plain ? .clear : Color.sh.lineSubtle, radius: AppLayout.prPaneBoxRadius)
+            .padding(.vertical, plain ? 0 : SH.Space.xs)
     }
 }
 
@@ -319,7 +308,6 @@ private struct ForgeReviewCard: View {
     let comments: [ForgeLineComment]
     let you: Bool
     let age: String
-    var pane = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -363,7 +351,7 @@ private struct ForgeReviewCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ForgeEventBox(pane: pane, plain: false))
+        .modifier(ForgeEventBox(plain: false))
         .accessibilityElement(children: .combine)
     }
 

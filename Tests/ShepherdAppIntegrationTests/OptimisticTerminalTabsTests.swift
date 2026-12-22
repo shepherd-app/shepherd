@@ -55,17 +55,28 @@ struct OptimisticTerminalTabsTests {
         }
     }
 
+    /// A thread with its panel, on this Mac or on a paired host.
     @MainActor
-    private struct Local {
+    private struct Scene {
         let app: AppHarness
+        /// The paired host and its connection; nil for a thread on this Mac.
+        var remote: RemoteHostHarness?
+        var connection: RemoteHostStore.Connection?
         let vm: ShepherdViewModel
         let agent: AgentFixture
         let held = HeldRequests()
-        var key: TerminalPanelKey { TerminalPanelKey(host: nil, tab: agent.tab.id) }
+        var key: TerminalPanelKey { TerminalPanelKey(host: connection?.id, tab: agent.tab.id) }
         var thread: PaneID { agent.piPane.id }
-        var hostLayout: PaneNode? { app.server.state.tabs.first { $0.id == agent.tab.id }?.layout }
-        var focus: PaneID? { vm.focusedPaneID }
-        func setFocus(_ pane: PaneID?) { vm.focusedPaneID = pane }
+        /// The panes of the thread's layout on its host, and as last pushed to the client.
+        var hostPanes: [PaneID] { panes(in: (remote?.host ?? app).server.state) }
+        var pushedPanes: [PaneID] { panes(in: connection?.state ?? vm.state) }
+        private func panes(in state: ShepherdState) -> [PaneID] {
+            state.tabs.first { $0.id == agent.tab.id }?.layout.leaves.map(\.id) ?? []
+        }
+        var focus: PaneID? { connection == nil ? vm.focusedPaneID : vm.remoteFocusedPaneID }
+        func setFocus(_ pane: PaneID?) {
+            if connection == nil { vm.focusedPaneID = pane } else { vm.remoteFocusedPaneID = pane }
+        }
         /// The tabs the panel draws, brought up to date as a drawn panel does.
         func tabs() -> [PaneID] { vm.terminalTarget.map { vm.panelTabs($0).map(\.id) } ?? [] }
         func tabItems() -> [SHTerminalTab] {
@@ -83,17 +94,31 @@ struct OptimisticTerminalTabsTests {
             guard let target = vm.terminalTarget, let tab = vm.panelTabs(target).first(where: { $0.id == pane }) else { return }
             vm.closeTerminalTab(tab, target: target)
         }
-        var hostPanes: [PaneID] { hostLayout?.leaves.map(\.id) ?? [] }
         var pending: Bool { !vm.terminalPanels.overlay(key).pending.isEmpty }
+        func stop() {
+            app.stop()
+            remote?.stop()
+        }
     }
 
-    private func local(auxiliary: Int) async throws -> Local {
+    private func scene(auxiliary: Int, paired: Bool = false) async throws -> Scene {
         let app = try AppHarness()
-        let space = Fixture.space(path: app.dir.path)
+        let remote = try paired ? RemoteHostHarness() : nil
+        let space = Fixture.space(path: (remote?.host ?? app).dir.path)
         let agent = Fixture.agent(in: space, auxiliary: auxiliary)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let scene = Local(app: app, vm: vm, agent: agent)
+        let vm: ShepherdViewModel
+        var connection: RemoteHostStore.Connection?
+        if let remote {
+            vm = try await app.start()
+            try await remote.host.start(with: Fixture.state(spaces: [space], agents: [agent]))
+            let connected = try await remote.connect(app.remoteHosts)
+            vm.selectRemoteAgent(hostID: connected.id, agentID: agent.agent.id)
+            connection = connected
+        } else {
+            vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+            vm.selectAgent(agent.agent.id)
+        }
+        let scene = Scene(app: app, remote: remote, connection: connection, vm: vm, agent: agent)
         scene.held.install(on: vm)
         _ = vm.terminalTarget
         return scene
@@ -101,9 +126,10 @@ struct OptimisticTerminalTabsTests {
 
     // MARK: Opening, on this Mac
 
-    @Test func aNewTabOpensAtOnceSelectedAndStartingWithTheKeyboardOnNoShell() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func aNewTabOpensAtOnceSelectedAndStartingWithTheKeyboardOnNoShell(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 1, paired: paired)
+        defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.setFocus(shell)
 
@@ -113,12 +139,16 @@ struct OptimisticTerminalTabsTests {
         #expect(s.hostPanes.count == 2)
         let tabs = s.tabs()
         let placeholder = try #require(tabs.last)
-        #expect(tabs.count == 2 && tabs.first == shell)
+        #expect(tabs.count == 2)
         #expect(s.vm.isTerminalPanelShowing)
-        #expect(s.chosen == placeholder && s.selected == placeholder)
+        #expect(s.chosen == placeholder)
         #expect(s.focus == placeholder, "the keyboard is on no shell: the previous terminal is hidden and the new one has none")
-        #expect(s.tabItems().last?.activity == .starting)
-        #expect(s.vm.terminalPanels.isStarting(placeholder, in: s.key))
+        if !paired {
+            #expect(tabs.first == shell)
+            #expect(s.selected == placeholder)
+            #expect(s.tabItems().last?.activity == .starting)
+            #expect(s.vm.terminalPanels.isStarting(placeholder, in: s.key))
+        }
 
         try await s.held.releaseOpen()
         try await eventuallyOnMain("the host to make the terminal and the tab to become it") {
@@ -128,12 +158,12 @@ struct OptimisticTerminalTabsTests {
         let real = try #require(s.tabs().last)
         #expect(s.hostPanes.contains(real))
         #expect(s.chosen == real && s.focus == real, "the keyboard follows the tab onto its terminal")
-        #expect(s.tabItems().allSatisfy { $0.activity != .starting })
+        if !paired { #expect(s.tabItems().allSatisfy { $0.activity != .starting }) }
     }
 
     @Test func aTabAskedForWhileTheThreadHasNoTerminalOpensThePanelOnIt() async throws {
-        let s = try await local(auxiliary: 0)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 0)
+        defer { s.stop() }
         #expect(!s.vm.isTerminalPanelShowing)
 
         s.vm.toggleTerminalPanel()
@@ -150,28 +180,31 @@ struct OptimisticTerminalTabsTests {
         #expect(s.focus == s.tabs().first)
     }
 
-    @Test func aPushThatBeatsTheReplyNeverShowsTheTabTwice() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func aPushThatBeatsTheReplyNeverShowsTheTabTwice(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 1, paired: paired)
+        defer { s.stop() }
         s.held.holdsReply = true
         s.vm.newTerminalTab()
         let placeholder = try #require(s.tabs().last)
 
         try await s.held.releaseOpen()
-        try await eventuallyOnMain("the host's push to carry the new terminal") { s.vm.state.tabs.first?.layout.leaves.count == 3 }
-        let real = try #require(s.vm.state.tabs.first?.layout.leaves.map(\.id).first { ![s.thread, s.agent.auxiliary[0].id].contains($0) })
+        try await eventuallyOnMain("the host's push to carry the new terminal") { s.pushedPanes.count == 3 }
+        let real = try #require(s.pushedPanes.first { ![s.thread, s.agent.auxiliary[0].id].contains($0) })
 
         #expect(s.tabs().count == 2 && s.tabs().last == placeholder, "the terminal is the Starting tab, not another")
-        #expect(s.chosen == placeholder && s.focus == placeholder, "its arrival selects nothing")
+        #expect(s.focus == placeholder, "its arrival selects nothing")
+        if !paired { #expect(s.chosen == placeholder) }
         try await eventuallyOnMain("the reply to be waiting") { s.held.replies.count == 1 }
         try await s.held.releaseReply()
         try await eventuallyOnMain("the reply to settle the tab") { s.tabs().last == real && !s.pending }
-        #expect(s.tabs().count == 2 && s.chosen == real && s.focus == real)
+        #expect(s.tabs().count == 2 && s.focus == real)
+        if !paired { #expect(s.chosen == real) }
     }
 
     @Test func aTabAnotherDeviceOpensWhileOursStartsDoesNotTakeTheSelection() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 1)
+        defer { s.stop() }
         s.vm.newTerminalTab()
         let placeholder = try #require(s.tabs().last)
 
@@ -191,8 +224,8 @@ struct OptimisticTerminalTabsTests {
     }
 
     @Test func selectingAnotherTabWhileOneStartsKeepsTheKeyboardThere() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 1)
+        defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.vm.newTerminalTab()
 
@@ -205,14 +238,15 @@ struct OptimisticTerminalTabsTests {
         #expect(s.selected == shell)
     }
 
-    @Test func aRefusedOpenTakesTheTabBackAndGivesTheKeyboardBack() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func aRefusedOpenTakesTheTabBackAndGivesTheKeyboardBack(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 1, paired: paired)
+        defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.select(shell)
         s.vm.newTerminalTab()
         let placeholder = try #require(s.tabs().last)
-        #expect(s.focus == placeholder)
+        if !paired { #expect(s.focus == placeholder) }
 
         try await s.held.releaseOpen(.refuse)
         try await eventuallyOnMain("the refusal to take the tab back") { !s.pending }
@@ -220,12 +254,13 @@ struct OptimisticTerminalTabsTests {
         #expect(s.tabs() == [shell])
         #expect(s.chosen == shell && s.focus == shell)
         #expect(s.hostPanes.count == 2)
-        #expect(s.vm.actionError?.title == "Couldn’t open a terminal")
+        if !paired { #expect(s.vm.actionError?.title == "Couldn’t open a terminal") }
     }
 
-    @Test func aRefusedOpenLeavesTheKeyboardWhereThePersonWentMeanwhile() async throws {
-        let s = try await local(auxiliary: 2)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func aRefusedOpenLeavesTheKeyboardWhereThePersonWentMeanwhile(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 2, paired: paired)
+        defer { s.stop() }
         let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
         s.select(first)
         s.vm.newTerminalTab()
@@ -239,8 +274,8 @@ struct OptimisticTerminalTabsTests {
     }
 
     @Test func aRefusedFirstTabHidesThePanelAgain() async throws {
-        let s = try await local(auxiliary: 0)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 0)
+        defer { s.stop() }
         s.vm.newTerminalTab()
         #expect(s.vm.isTerminalPanelShowing)
 
@@ -252,8 +287,8 @@ struct OptimisticTerminalTabsTests {
     }
 
     @Test func closingAStartingTabWithTheKeyboardClosesTheTerminalTheHostMakes() async throws {
-        let s = try await local(auxiliary: 0)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 0)
+        defer { s.stop() }
         s.vm.newTerminalTab()
         let placeholder = try #require(s.tabs().last)
         #expect(s.focus == placeholder)
@@ -273,8 +308,8 @@ struct OptimisticTerminalTabsTests {
     }
 
     @Test func theStripsCloseOnAStartingTabGoesToo() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 1)
+        defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.vm.newTerminalTab()
         let placeholder = try #require(s.tabs().last)
@@ -290,31 +325,39 @@ struct OptimisticTerminalTabsTests {
 
     // MARK: Closing, on this Mac
 
-    @Test func closingTheFocusedTerminalLeavesAtOnceAndTheKeyboardGoesToTheThread() async throws {
-        let s = try await local(auxiliary: 2)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func closingTheFocusedTerminalLeavesAtOnceAndTheKeyboardGoesToTheThread(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 2, paired: paired)
+        defer { s.stop() }
         let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
-        s.setFocus(first)
+        if !paired { s.setFocus(first) }
         s.select(first)
+        #expect(s.focus == first)
 
         s.vm.closeFocusedTerminal()
 
         #expect(s.hostPanes.contains(first), "the host has not been asked yet")
         #expect(s.tabs() == [second])
         #expect(s.focus == s.thread)
-        try await eventuallyOnMain("the first request to be made") { s.held.closes.count == 1 }
-        s.vm.closeFocusedTerminal()
-        await s.app.settle()
-        #expect(s.held.closes.count == 1, "a second ⌘W is not a second request")
+        if !paired {
+            try await eventuallyOnMain("the first request to be made") { s.held.closes.count == 1 }
+            s.vm.closeFocusedTerminal()
+            await s.app.settle()
+            #expect(s.held.closes.count == 1, "a second ⌘W is not a second request")
+        }
         try await s.held.releaseClose()
         try await eventuallyOnMain("the host to close it") { !s.hostPanes.contains(first) }
-        _ = s.tabs()
+        if paired {
+            try await eventuallyOnMain("the overlay to settle") { _ = s.tabs(); return s.vm.terminalPanels.overlay(s.key).isEmpty }
+        } else {
+            _ = s.tabs()
+        }
         #expect(s.vm.terminalPanels.overlay(s.key).isEmpty && s.tabs() == [second] && s.focus == s.thread)
     }
 
     @Test func theStripsCloseLeavesAtOnceToo() async throws {
-        let s = try await local(auxiliary: 2)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 2)
+        defer { s.stop() }
         let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
         s.select(second)
 
@@ -325,28 +368,32 @@ struct OptimisticTerminalTabsTests {
         try await eventuallyOnMain("the host to close it") { !s.hostPanes.contains(first) }
     }
 
-    @Test func aRefusedCloseBringsTheTabBackWithoutTakingTheKeyboard() async throws {
-        let s = try await local(auxiliary: 2)
-        defer { s.app.stop() }
+    @Test(arguments: [false, true])
+    func aRefusedCloseBringsTheTabBackWithoutTakingTheKeyboard(paired: Bool) async throws {
+        let s = try await scene(auxiliary: 2, paired: paired)
+        defer { s.stop() }
         let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
-        s.setFocus(first)
+        if !paired { s.setFocus(first) }
         s.select(first)
         s.vm.closeFocusedTerminal()
-        #expect(s.focus == s.thread)
+        if !paired { #expect(s.focus == s.thread) }
 
         // The person goes to the other terminal while the host decides.
         s.select(second)
         try await s.held.releaseClose(.refuse)
         try await eventuallyOnMain("the refusal to bring the tab back") { Set(s.tabs()) == [first, second] }
 
-        #expect(s.focus == second && s.chosen == second && s.selected == second)
-        #expect(s.hostPanes.contains(first))
-        #expect(s.vm.actionError?.title == "Couldn’t close the terminal")
+        #expect(s.focus == second && s.chosen == second)
+        if !paired {
+            #expect(s.selected == second)
+            #expect(s.hostPanes.contains(first))
+            #expect(s.vm.actionError?.title == "Couldn’t close the terminal")
+        }
     }
 
     @Test func closingTheLastTerminalHidesThePanelAtOnceAndARefusalShowsItAgain() async throws {
-        let s = try await local(auxiliary: 1)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 1)
+        defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.setFocus(shell)
         #expect(s.vm.isTerminalPanelShowing)
@@ -360,8 +407,8 @@ struct OptimisticTerminalTabsTests {
     }
 
     @Test func aTerminalClosedWhileItWasNotFocusedLeavesTheKeyboardAlone() async throws {
-        let s = try await local(auxiliary: 2)
-        defer { s.app.stop() }
+        let s = try await scene(auxiliary: 2)
+        defer { s.stop() }
         let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
         s.select(first)
         s.setFocus(s.thread)
@@ -376,141 +423,8 @@ struct OptimisticTerminalTabsTests {
 
     // MARK: A paired host
 
-    @MainActor
-    private struct Paired {
-        let local: AppHarness
-        let remote: RemoteHostHarness
-        let vm: ShepherdViewModel
-        let agent: AgentFixture
-        let connection: RemoteHostStore.Connection
-        let held = HeldRequests()
-        var ref: RemoteAgentRef { RemoteAgentRef(hostID: connection.id, agentID: agent.agent.id) }
-        var key: TerminalPanelKey { TerminalPanelKey(host: connection.id, tab: agent.tab.id) }
-        var thread: PaneID { agent.piPane.id }
-        var hostPanes: [PaneID] { remote.host.server.state.tabs.first { $0.id == agent.tab.id }?.layout.leaves.map(\.id) ?? [] }
-        var focus: PaneID? { vm.remoteFocusedPaneID }
-        func tabs() -> [PaneID] { vm.terminalTarget.map { vm.panelTabs($0).map(\.id) } ?? [] }
-        var chosen: PaneID? { vm.terminalPanels.panel(key).chosenTab }
-        var pending: Bool { !vm.terminalPanels.overlay(key).pending.isEmpty }
-        func select(_ pane: PaneID) {
-            guard let target = vm.terminalTarget, let tab = vm.panelTabs(target).first(where: { $0.id == pane }) else { return }
-            vm.selectTerminalTab(tab, target: target)
-        }
-        func stop() { local.stop(); remote.stop() }
-    }
-
-    private func paired(auxiliary: Int) async throws -> Paired {
-        let local = try AppHarness(), remote = try RemoteHostHarness()
-        let space = Fixture.space(path: remote.host.dir.path)
-        let agent = Fixture.agent(in: space, auxiliary: auxiliary)
-        let vm = try await local.start()
-        try await remote.host.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        let connection = try await remote.connect(local.remoteHosts)
-        vm.selectRemoteAgent(hostID: connection.id, agentID: agent.agent.id)
-        let scene = Paired(local: local, remote: remote, vm: vm, agent: agent, connection: connection)
-        scene.held.install(on: vm)
-        _ = vm.terminalTarget
-        return scene
-    }
-
-    @Test func aPairedHostsNewTabOpensAtOnceThenBecomesTheHostsTerminal() async throws {
-        let s = try await paired(auxiliary: 1)
-        defer { s.stop() }
-        let shell = s.agent.auxiliary[0].id
-        s.vm.remoteFocusedPaneID = shell
-
-        s.vm.newTerminalTab()
-
-        let placeholder = try #require(s.tabs().last)
-        #expect(s.tabs().count == 2 && s.hostPanes.count == 2)
-        #expect(s.vm.isTerminalPanelShowing && s.chosen == placeholder && s.focus == placeholder)
-        try await s.held.releaseOpen()
-        try await eventuallyOnMain("the host's terminal to replace the Starting tab") {
-            !s.pending && s.tabs().count == 2 && s.tabs().last != placeholder
-        }
-        let real = try #require(s.tabs().last)
-        #expect(s.hostPanes.contains(real) && s.chosen == real && s.focus == real)
-    }
-
-    @Test func aPairedHostsPushBeforeTheReplyNeverShowsTheTabTwice() async throws {
-        let s = try await paired(auxiliary: 1)
-        defer { s.stop() }
-        s.held.holdsReply = true
-        s.vm.newTerminalTab()
-        let placeholder = try #require(s.tabs().last)
-
-        try await s.held.releaseOpen()
-        try await eventuallyOnMain("the push with the new terminal") {
-            s.connection.state.tabs.first { $0.id == s.agent.tab.id }?.layout.leaves.count == 3
-        }
-        #expect(s.tabs().count == 2 && s.tabs().last == placeholder && s.focus == placeholder)
-        try await eventuallyOnMain("the reply to wait") { s.held.replies.count == 1 }
-        try await s.held.releaseReply()
-        try await eventuallyOnMain("the tab to settle") { !s.pending && s.tabs().last != placeholder }
-        #expect(s.tabs().count == 2 && s.focus == s.tabs().last)
-    }
-
-    @Test func aPairedHostsRefusedOpenRestoresTheTabAndTheKeyboard() async throws {
-        let s = try await paired(auxiliary: 1)
-        defer { s.stop() }
-        let shell = s.agent.auxiliary[0].id
-        s.select(shell)
-        s.vm.newTerminalTab()
-
-        try await s.held.releaseOpen(.refuse)
-        try await eventuallyOnMain("the refusal") { !s.pending }
-
-        #expect(s.tabs() == [shell] && s.chosen == shell && s.focus == shell)
-        #expect(s.hostPanes.count == 2)
-    }
-
-    @Test func aPairedHostsRefusedOpenKeepsWhereThePersonWentMeanwhile() async throws {
-        let s = try await paired(auxiliary: 2)
-        defer { s.stop() }
-        let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
-        s.select(first)
-        s.vm.newTerminalTab()
-        s.select(second)
-
-        try await s.held.releaseOpen(.refuse)
-        try await eventuallyOnMain("the refusal") { !s.pending }
-
-        #expect(Set(s.tabs()) == [first, second] && s.focus == second && s.chosen == second)
-    }
-
-    @Test func aPairedHostsCloseLeavesAtOnceByKeyboardAndReturnsTheKeyboardToTheThread() async throws {
-        let s = try await paired(auxiliary: 2)
-        defer { s.stop() }
-        let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
-        s.select(first)
-        #expect(s.focus == first)
-
-        s.vm.closeFocusedTerminal()
-
-        #expect(s.hostPanes.contains(first))
-        #expect(s.tabs() == [second] && s.focus == s.thread)
-        try await s.held.releaseClose()
-        try await eventuallyOnMain("the host to close it") { !s.hostPanes.contains(first) }
-        try await eventuallyOnMain("the overlay to settle") { _ = s.tabs(); return s.vm.terminalPanels.overlay(s.key).isEmpty }
-        #expect(s.tabs() == [second] && s.focus == s.thread)
-    }
-
-    @Test func aPairedHostsRefusedCloseBringsTheTabBackWithoutTakingTheKeyboard() async throws {
-        let s = try await paired(auxiliary: 2)
-        defer { s.stop() }
-        let first = s.agent.auxiliary[0].id, second = s.agent.auxiliary[1].id
-        s.select(first)
-        s.vm.closeFocusedTerminal()
-        s.select(second)
-
-        try await s.held.releaseClose(.refuse)
-        try await eventuallyOnMain("the tab to come back") { Set(s.tabs()) == [first, second] }
-
-        #expect(s.focus == second && s.chosen == second)
-    }
-
     @Test func aPairedHostsStartingTabClosesWithTheKeyboardToo() async throws {
-        let s = try await paired(auxiliary: 1)
+        let s = try await scene(auxiliary: 1, paired: true)
         defer { s.stop() }
         let shell = s.agent.auxiliary[0].id
         s.vm.newTerminalTab()

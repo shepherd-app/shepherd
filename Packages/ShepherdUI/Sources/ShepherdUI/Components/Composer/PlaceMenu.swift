@@ -73,20 +73,6 @@ public enum SHPlaceMenuMetrics {
     static let searchGlyph: CGFloat = 12
 }
 
-extension SHFleetPlaceRow {
-    /// The board's words beside a Mac in the menu: "Has room", "Asleep"; Auto says what it does.
-    var menuWord: String {
-        if id == "auto" { return "Picks the Mac with room" }
-        switch roomWord {
-        case "asleep": return "Asleep"
-        case "most", "some": return "Has room"
-        case "little": return "Little room"
-        case "full": return "No room"
-        default: return roomWord
-        }
-    }
-}
-
 #if os(macOS)
 /// The workplace menu: a search field, sections of projects as trees (a check on the chosen one,
 /// its path trailing), "Add folder…" per host, and the worktree switch. Typing filters every

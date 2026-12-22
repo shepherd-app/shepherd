@@ -141,7 +141,8 @@ public enum DesignImport {
         return segment.utf8.allSatisfy { isWordByte($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
     }
 
-    private static func isWordByte(_ b: UInt8) -> Bool {
+    /// `[A-Za-z0-9_]`.
+    public static func isWordByte(_ b: UInt8) -> Bool {
         (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || b == UInt8(ascii: "_")
     }
 

@@ -125,41 +125,18 @@ extension ShepherdViewModel {
     /// first board.
     func referencePicture(_ reference: DesignReference) -> CGImage? {
         guard reference.host == .local, design(reference.designID) != nil else { return nil }
-        if reference.page != nil { return nil }
-        if let board = reference.board {
-            if let image = designRendering.host(for: reference.designID)?.image(board) { return image }
-            if let image = designRendering.boardPictures.image(reference.designID, board, requestIfMissing: true) { return image }
-        }
-        return designRendering.thumbnails.image(reference.designID, requestIfMissing: true)
+        return designRendering.referencePicture(reference)
     }
 
-    /// A picker row's picture: a design's first board, a board's own, an element cut from its
-    /// board at the catalog's revision (none until it is cut: never its board's picture).
     func mentionPicture(_ item: DesignMentionItem) -> CGImage? {
-        switch item.kind {
-        case .design:
-            return designRendering.thumbnails.image(item.reference.designID)
-        case .page:
-            return nil
-        case .board:
-            guard let board = item.reference.board else { return nil }
-            return designRendering.boardPictures.image(item.reference.designID, board)
-                ?? designRendering.host(for: item.reference.designID)?.image(board)
-        case .element:
-            guard let board = item.reference.board, let tid = item.reference.element?.tid, let revision = item.revision else { return nil }
-            return designRendering.elementCrops.crop(item.reference.designID, board, revision: revision, tid: tid)
-        }
+        designRendering.mentionPicture(item)
     }
 
     /// An element's row came on screen in the @ picker: its picture is cut from its board, drawn
     /// by the shared rasterizer at the catalog's revision.
     func wantMentionCrop(_ item: DesignMentionItem, board: DesignMentionItem, tids: [Int]) {
-        guard item.reference.host == .local, let path = item.reference.board, let tid = item.reference.element?.tid,
-              let revision = item.revision, let width = board.width, let height = board.height else { return }
-        let crops = designRendering.elementCrops
-        crops.landed = { [weak self] in self?.referencePicturesLanded() }
-        crops.want(tid, on: DesignElementCrops.Board(design: item.reference.designID, path: path, size: CGSize(width: width, height: height),
-                                                     revision: revision, tids: tids))
+        guard item.reference.host == .local else { return }
+        designRendering.wantMentionCrop(item, board: board, tids: tids) { [weak self] in self?.referencePicturesLanded() }
     }
 
     func mentionPictureVisibility(_ item: DesignMentionItem, visible: Bool, consumer: String) {
@@ -242,5 +219,47 @@ extension ShepherdViewModel {
         openDesign(reference.designID)
         if let page = reference.page { designScreen(reference.designID).reveal(page: page) }
         else if let board = reference.board { designScreen(reference.designID).reveal(board: board, element: reference.element) }
+    }
+}
+
+// MARK: Pictures
+
+/// A reference's pictures as one owner's renderers draw them, this Mac's or a host's.
+extension DesignRendering {
+    /// A piece's picture: its board as the canvas last drew it (cut to the element when the
+    /// canvas picked it), else the board's small picture, else the design's first board.
+    func referencePicture(_ reference: DesignReference) -> CGImage? {
+        if reference.page != nil { return nil }
+        if let board = reference.board {
+            if let image = host(for: reference.designID)?.image(board) { return image }
+            if let image = boardPictures.image(reference.designID, board, requestIfMissing: true) { return image }
+        }
+        return thumbnails.image(reference.designID, requestIfMissing: true)
+    }
+
+    /// A picker row's picture: a design's first board, a board's own, an element cut from its
+    /// board at the catalog's revision (none until it is cut: never its board's picture).
+    func mentionPicture(_ item: DesignMentionItem) -> CGImage? {
+        switch item.kind {
+        case .design:
+            return thumbnails.image(item.reference.designID)
+        case .page:
+            return nil
+        case .board:
+            guard let board = item.reference.board else { return nil }
+            return boardPictures.image(item.reference.designID, board) ?? host(for: item.reference.designID)?.image(board)
+        case .element:
+            guard let board = item.reference.board, let tid = item.reference.element?.tid, let revision = item.revision else { return nil }
+            return elementCrops.crop(item.reference.designID, board, revision: revision, tid: tid)
+        }
+    }
+
+    /// Cuts an element row's picture from its board at the catalog's revision.
+    func wantMentionCrop(_ item: DesignMentionItem, board: DesignMentionItem, tids: [Int], landed: @escaping () -> Void) {
+        guard let path = item.reference.board, let tid = item.reference.element?.tid,
+              let revision = item.revision, let width = board.width, let height = board.height else { return }
+        elementCrops.landed = landed
+        elementCrops.want(tid, on: DesignElementCrops.Board(design: item.reference.designID, path: path, size: CGSize(width: width, height: height),
+                                                            revision: revision, tids: tids))
     }
 }

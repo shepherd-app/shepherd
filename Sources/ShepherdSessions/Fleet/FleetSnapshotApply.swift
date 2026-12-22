@@ -141,7 +141,8 @@ struct FleetSnapshotApply {
         mark("start")
         let destination = GitWorktree.destination(repo: input.repo, branch: input.branch)
         let canonical = PiHome.canonical(input.repo)
-        let spare = input.spares.refresh(ifBuilt: canonical)
+        // The spare as it stands, without building one (a dispatch never waits for a build).
+        let spare = input.spares.current(repo: canonical)
         // The spare's commit as a listing already parsed: with it the commit's own tree is the spare's with the difference laid over,
         // and no git call lists the whole tree.
         let base = spare.flatMap { input.spares.listing(repo: canonical, commit: $0.commit) }
@@ -677,11 +678,6 @@ extension FileManager {
         var status = stat()
         if lstat(path, &status) == 0 { try removeItem(atPath: path) }
     }
-}
-
-extension FleetSpares {
-    /// The spare as it stands, without building one (a dispatch never waits for a build).
-    func refresh(ifBuilt repo: String) -> Ready? { current(repo: repo) }
 }
 
 /// The worktree `git worktree add --no-checkout --no-track -b <branch> <destination> <commit>` makes, written directly: the branch's ref, the

@@ -34,8 +34,9 @@ PLIST
 full_screen=true; if [[ "$windows" == true ]]; then full_screen=false; fi
 sed -i '' -e "s|<MULTIPLE_WINDOWS/>|<$windows/>|" -e "s|<FULL_SCREEN/>|<$full_screen/>|" "$app/Info.plist"
 # FluidAudio's C wrappers (ShepherdSpeech's dependency) are clang modules its Swift module names: their headers come from
-# the package checkout beside the products.
+# the package checkout: beside the products when they were built elsewhere, else this worktree's own.
 checkouts="$products/../../../SourcePackages/checkouts/FluidAudio/Sources"
+[[ -d "$checkouts" ]] || checkouts=.build/checkouts/FluidAudio/Sources
 wrappers=()
 for wrapper in MachTaskSelfWrapper FastClusterWrapper; do
     [[ -d "$checkouts/$wrapper/include" ]] && wrappers+=(-I "$checkouts/$wrapper/include")

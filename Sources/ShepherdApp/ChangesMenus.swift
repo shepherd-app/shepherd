@@ -265,7 +265,7 @@ private struct ChangesBasePicker: View {
                     }
                     list {
                         ForEach(options) { option in
-                            SHChangesMenuRow(option.name, systemImage: SHGlyph.gitBranch.symbolName, titleIsMono: true,
+                            SHChangesMenuRow(option.name, systemImage: SHGlyph.gitBranch.symbolName,
                                              trailing: option.tag.map { .text($0) } ?? .none, checked: option.selected) { choose(option.name) }
                         }
                     }

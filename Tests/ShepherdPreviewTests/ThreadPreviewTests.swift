@@ -67,7 +67,8 @@ struct ThreadPreviewTests {
         let store = fixture.store
         let size = CGSize(width: 1180, height: 760)
         try await Preview.render("thread-turn-hovered", size: size, ready: { store.ready && !store.rows.isEmpty }) {
-            HoveredReplyThread(store: store)
+            HoveredThread(store: store, caption: { $0.turn.messages.first?.timestamp.map { nativeClockText($0) } },
+                          retry: { _ in {} }, hovering: { $0 == store.rows.count - 1 })
                 .frame(width: size.width, height: size.height)
                 // No thread view drives this store here; feed it its fixture directly.
                 .task { await store.run(request: fixture.request) }
@@ -675,7 +676,8 @@ struct ThreadPreviewTests {
         let store = fixture.store
         let size = CGSize(width: 1180, height: 620)
         try await Preview.render("thread-retry-older-turn", size: size, ready: { store.ready && store.rows.count == 4 }) {
-            RetryFootersThread(store: store)
+            // Every reply hovered, each offering Retry only where the thread would.
+            HoveredThread(store: store, retry: { store.canRetry($0, running: false) ? {} : nil }, hovering: { _ in true })
                 .frame(width: size.width, height: size.height)
                 .task { await store.run(request: fixture.request) }
         }
@@ -1024,43 +1026,21 @@ struct ThreadPreviewTests {
 // MARK: Fixtures
 
 /// A thread's turns laid out in its column the way `ThreadView` lays them out, with the pointer
-/// seeded over the last reply.
-/// Every reply hovered, each offering Retry only where the thread would (`NativeThreadStore.canRetry`).
-private struct RetryFootersThread: View {
+/// seeded over the replies `hovering` picks.
+private struct HoveredThread: View {
     let store: NativeThreadStore
+    var caption: (NativeThreadRow) -> String? = { _ in nil }
+    let retry: (NativeThreadRow) -> (() -> Void)?
+    let hovering: (Int) -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.turnSpacing) {
-            ForEach(store.rows) { row in
+            ForEach(Array(store.rows.enumerated()), id: \.element.id) { index, row in
                 if row.isUser {
-                    UserTurn(messages: row.turn.messages, caption: nil)
+                    UserTurn(messages: row.turn.messages, caption: caption(row))
                 } else if let presentation = row.presentation {
-                    AgentTurn(presentation: presentation, live: row.live, startedAt: row.startedAt,
-                              retry: store.canRetry(row, running: false) ? {} : nil, review: { _ in },
-                              hover: MessageHover(hovering: true))
-                }
-            }
-        }
-        .frame(maxWidth: AppLayout.threadMaxWidth)
-        .padding(.horizontal, AppLayout.gutter)
-        .padding(.top, AppLayout.threadTop)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.sh.bgWindow)
-    }
-}
-
-private struct HoveredReplyThread: View {
-    let store: NativeThreadStore
-
-    var body: some View {
-        let rows = store.rows
-        VStack(alignment: .leading, spacing: AppLayout.turnSpacing) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if row.isUser {
-                    UserTurn(messages: row.turn.messages, caption: row.turn.messages.first?.timestamp.map { nativeClockText($0) })
-                } else if let presentation = row.presentation {
-                    AgentTurn(presentation: presentation, live: row.live, startedAt: row.startedAt, retry: {}, review: { _ in },
-                              hover: MessageHover(hovering: index == rows.count - 1))
+                    AgentTurn(presentation: presentation, live: row.live, startedAt: row.startedAt, retry: retry(row), review: { _ in },
+                              hover: MessageHover(hovering: hovering(index)))
                 }
             }
         }

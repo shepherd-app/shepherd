@@ -294,13 +294,8 @@ struct RemoteAutomationTests {
 
     // MARK: - Loops
 
-    /// Loops are on with no switch: a Goal loop is saved from any client, the experiment's switch is
-    /// no longer offered, and an edit from a client that knows nothing of loops (no `loop`, no
-    /// settings) keeps the host's definition; the journal and inbox requests change the loop's own
-    /// files, which go when the loop does.
-    @Test func aLoopIsSavedWithNoSwitchAndSurvivesAnOlderClientsEdit() async throws {
-        let remote = try RemoteHost()
-        defer { remote.stop() }
+    /// Automations served with no app, as a headless host does.
+    private func serveHeadless(_ remote: RemoteHost) async {
         await MainActor.run {
             let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
                 AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
@@ -308,6 +303,16 @@ struct RemoteAutomationTests {
             })
             remote.server.serveAutomations(hosting)
         }
+    }
+
+    /// Loops are on with no switch: a Goal loop is saved from any client, the experiment's switch is
+    /// no longer offered, and an edit from a client that knows nothing of loops (no `loop`, no
+    /// settings) keeps the host's definition; the journal and inbox requests change the loop's own
+    /// files, which go when the loop does.
+    @Test func aLoopIsSavedWithNoSwitchAndSurvivesAnOlderClientsEdit() async throws {
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        await serveHeadless(remote)
         let client = try await remote.typed()
         defer { client.disconnect() }
         #expect(client.capabilities.contains(RemoteProtocol.loopsCapability))
@@ -416,13 +421,7 @@ struct RemoteAutomationTests {
     @Test func aLoopsChangeReachesTheRemoteClientsThatReadIt() async throws {
         let remote = try RemoteHost()
         defer { remote.stop() }
-        await MainActor.run {
-            let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
-                AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                           worktreeFetchBeforeCreate: false, projectsEnabled: false)
-            })
-            remote.server.serveAutomations(hosting)
-        }
+        await serveHeadless(remote)
         let reader = try await remote.typed()
         defer { reader.disconnect() }
         let older = try await remote.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.loopsCapability })

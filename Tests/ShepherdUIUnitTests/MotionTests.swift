@@ -9,11 +9,6 @@ import Testing
 struct MotionTests {
     typealias Motion = SH.Motion
 
-    @Test func onlyTheGlowTheShimmerAndThePulseLoop() {
-        #expect(Motion.allCases.filter(\.isContinuous) == [.glow, .shimmer, .pulse])
-        #expect(Motion.allCases.filter(\.isContinuous).allSatisfy { $0.spring == nil })
-    }
-
     /// Anything that moves layout or slides from an edge is critically damped: a pane never
     /// pulls away from the window's edge, a row never overshoots its slot.
     @Test(arguments: [Motion.hover, .content, .disclosure, .list, .pane, .sheet, .scroll])
@@ -36,7 +31,7 @@ struct MotionTests {
 
     /// The anchor is when a change reads as done: by then every spring is within 5% of its
     /// target, and the tail settles well inside a second.
-    @Test(arguments: Motion.allCases.filter { !$0.isContinuous })
+    @Test(arguments: Motion.allCases.filter { $0.spring != nil })
     func springsReadAsDoneByTheirAnchor(_ motion: Motion) throws {
         let spring = try #require(motion.spring)
         #expect(abs(spring.value(target: 1.0, time: motion.duration) - 1) < 0.05)
@@ -84,8 +79,6 @@ struct MotionTests {
     @Test(arguments: [
         (SH.ContentMotion.numeric(), ContentTransition.numericText(countsDown: false), ContentTransition.opacity),
         (.numeric(countsDown: true), .numericText(countsDown: true), .opacity),
-        (.interpolate, .interpolate, .interpolate),
-        (.symbol, .symbolEffect(.replace), .opacity),
         (.crossFade, .opacity, .opacity),
     ])
     func contentChangesStopMovingUnderReduceMotion(_ motion: SH.ContentMotion, normal: ContentTransition, reduced: ContentTransition) {
@@ -118,10 +111,7 @@ struct MotionTests {
     /// before the text to past it at a constant pace, so each pass starts and ends on plain
     /// tertiary text and the loop has no seam.
     @Test func theShimmersHighlightCrossesItsTextAtAConstantPace() {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
         #expect(Motion.shimmer.animation(reduceMotion: false) == .linear(duration: 1.8).repeatForever(autoreverses: false))
-        #expect(SHPhase.shimmerCenter(start) == SHPhase.shimmerStart)
-        #expect(abs(SHPhase.shimmerCenter(start.addingTimeInterval(0.9)) - 0.5) < 1e-9)
         let first = SHPhase.shimmerPoints(center: SHPhase.shimmerStart), last = SHPhase.shimmerPoints(center: SHPhase.shimmerEnd)
         #expect(first.end.x <= 0 && last.start.x >= 1, "the text is outside the band at both ends of a pass")
     }

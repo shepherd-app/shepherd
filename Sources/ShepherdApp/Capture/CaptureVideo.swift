@@ -71,7 +71,7 @@ enum CaptureVideo {
         }
     }
 
-    /// Small gray samples every `1/fps` s (at most `maxSamples`), for `CaptureKeyframes.visualChanges`.
+    /// Small gray samples every `1/fps` s (at most `maxSamples`), for `CaptureKeyframes.changes`.
     static let sampleSize = (width: 48, height: 30)
     static let sampleFPS: Double = 4
     static let maxSamples = 600

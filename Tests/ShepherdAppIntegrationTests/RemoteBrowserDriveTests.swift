@@ -84,52 +84,6 @@ struct RemoteBrowserDriveTests {
         }
     }
 
-    /// A raw browser connection of the agent, as its extension keeps.
-    final class AgentConnection: @unchecked Sendable {
-        let client: ExtensionClient
-        let agentID: AgentID
-        private var next = 0
-        private let diagnostic: (@Sendable (String) -> Void)?
-
-        init(socketPath: String, agent: AgentID, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
-            self.diagnostic = diagnostic
-            diagnostic?("extension-socket.before")
-            client = try ExtensionClient(path: socketPath)
-            diagnostic?("extension-socket.after")
-            agentID = agent
-            diagnostic?("extension-hello.before")
-            try client.send(.helloBrowser(agentID: agent))
-            diagnostic?("extension-hello.after")
-        }
-
-        func ask(_ request: BrowserRequest) async throws -> ExtensionReply {
-            next += 1
-            diagnostic?("extension-request.before")
-            try client.send(.browser(id: next, agentID: agentID, request: request))
-            diagnostic?("extension-request.after")
-            let client = client
-            diagnostic?("extension-result.before")
-            let reply = try await Task.detached { try client.readReply(timeout: .seconds(60)) }.value
-            diagnostic?("extension-result.after")
-            return reply
-        }
-
-        func text(_ request: BrowserRequest) async throws -> String {
-            guard case .browserResult(_, let text, _) = try await ask(request) else { throw DriveError("not a result") }
-            return text
-        }
-
-        func failure(_ request: BrowserRequest) async throws -> (code: String, message: String) {
-            guard case .error(_, let code, let message) = try await ask(request) else { throw DriveError("not a failure") }
-            return (code, message)
-        }
-    }
-
-    struct DriveError: Error, CustomStringConvertible {
-        let description: String
-        init(_ description: String) { self.description = description }
-    }
-
     private func setup(pages: [String: String] = BrowserAgentTests.pages, live: Bool = false, grace: TimeInterval? = nil,
                        policy: BrowserViewerPolicy? = nil, capabilities: [String]? = nil,
                        diagnostic: (@Sendable (String) -> Void)? = nil) async throws -> Setup {
@@ -178,24 +132,11 @@ struct RemoteBrowserDriveTests {
         return s
     }
 
-    static func unusedPort() throws -> UInt16 {
-        let server = try LoopbackServer { _ in }
-        let port = server.port
-        server.stop()
-        return port
-    }
+    static func unusedPort() throws -> UInt16 { try unusedLoopbackPort() }
 
     private func pageText(_ session: BrowserSession, _ script: String) async throws -> String {
         let view = try #require(session.webView)
         return try await view.callAsyncJavaScript("return String(\(script))", arguments: [:], in: nil, contentWorld: .page) as? String ?? ""
-    }
-
-    /// The ref of the first snapshot line containing `needle`.
-    private func ref(in snapshot: String, _ needle: String) throws -> String {
-        let line = try #require(snapshot.split(separator: "\n").first { $0.contains(needle) && $0.contains("[e") }, "no ref line for \(needle)")
-        let start = try #require(line.range(of: "[e"))
-        let end = try #require(line[start.upperBound...].firstIndex(of: "]"))
-        return String(line[line.index(after: start.lowerBound)..<end])
     }
 
     // MARK: The agent drives the viewer's page
@@ -217,7 +158,7 @@ struct RemoteBrowserDriveTests {
 
         let snapshot = try await agent.text(.read(selector: nil, maxChars: nil))
         #expect(snapshot.contains("- heading \"Checkout\" [level=1]") && snapshot.contains("button \"Pay $148.00\""))
-        let email = try ref(in: snapshot, "textbox \"Email\""), apply = try ref(in: snapshot, "button \"Apply promo\"")
+        let email = try browserRef(in: snapshot, "textbox \"Email\""), apply = try browserRef(in: snapshot, "button \"Apply promo\"")
 
         let typed = try await agent.text(.type(ref: email, text: "alex@acme.dev", clear: true, submit: false, note: nil))
         #expect(typed.contains("Typed 13 characters"))
@@ -258,7 +199,7 @@ struct RemoteBrowserDriveTests {
         let agent = try s.extensionConnection()
         _ = try await agent.text(.open(url: s.url("/checkout"), note: nil))
         let snapshot = try await agent.text(.read(selector: nil, maxChars: nil))
-        let terms = try ref(in: snapshot, "link \"Terms of sale\"")
+        let terms = try browserRef(in: snapshot, "link \"Terms of sale\"")
         let clicked = try await agent.text(.click(ref: terms, double: false, note: nil))
         #expect(clicked.contains("The page navigated.") && clicked.contains("Page: Terms — \(s.url("/terms"))"))
         let back = try await agent.text(.back(note: nil))
@@ -341,7 +282,7 @@ struct RemoteBrowserDriveTests {
         try await s.showTab()
         let agent = try s.extensionConnection()
         let snapshot0 = try await agent.text(.open(url: s.url("/checkout"), note: nil)) + (try await agent.text(.read(selector: nil, maxChars: nil)))
-        let apply = try ref(in: snapshot0, "button \"Apply promo\"")
+        let apply = try browserRef(in: snapshot0, "button \"Apply promo\"")
 
         s.vm.takeOverBrowser(session)
         #expect(session.userHasControl && session.agentOverlay == nil)

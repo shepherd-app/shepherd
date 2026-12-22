@@ -135,11 +135,6 @@ struct BrowserAgentPresence: Equatable {
         lingerUntil = nil
     }
 
-    /// The action's words changed once its target was known ("clicking “Pay $148.00”").
-    mutating func describe(_ note: String) {
-        if inFlight > 0 { self.note = note }
-    }
-
     mutating func point(at point: CGPoint?) {
         pointer = point
     }
@@ -353,9 +348,6 @@ enum BrowserReport {
     static func dialog(kind: String, message: String, handled: String) -> String {
         "\(kind) “\(BrowserNote.clip(message.replacingOccurrences(of: "\n", with: " "), to: 200))” (\(handled))"
     }
-
-    /// A ref that is not in the page's current snapshot.
-    static func staleRef(_ ref: String) -> String { "ref \(ref) is stale; call browser_read again" }
 }
 
 // MARK: Limits

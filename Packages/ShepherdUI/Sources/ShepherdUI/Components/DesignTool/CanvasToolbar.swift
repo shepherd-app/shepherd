@@ -53,6 +53,7 @@ public struct SHCanvasToolbar: View {
     }
     #endif
 
+    #if !os(macOS)
     private var iosBar: some View {
         HStack(spacing: 0) {
             ForEach(SHCanvasTool.allCases, id: \.self) { item in
@@ -71,13 +72,10 @@ public struct SHCanvasToolbar: View {
         }
         .padding(SHDesignMetrics.toolbarPadding)
         .frame(height: SHDesignMetrics.toolbarHeight)
-        #if os(iOS)
         // The iPad boards' glass capsule (iPadDesign's tools).
         .glassEffect(.regular, in: Capsule())
-        #else
-        .shPopover(radius: SHDesignMetrics.toolbarRadius)
-        #endif
     }
+    #endif
 }
 
 private struct SHCanvasToolButton: View {

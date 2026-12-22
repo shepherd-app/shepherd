@@ -41,7 +41,7 @@ struct FleetDevicesFlowTests {
 
         let (phone, token) = Self.introduction()
         _ = try await Self.pair(phone, with: app, code: shown.code)
-        try await FleetSettingsFlowTests.waitFor("the device to be listed and the sheet to say so") {
+        try await eventuallyAsync("the device to be listed and the sheet to say so") {
             await app.model.refresh()
             return app.model.deviceCodeEnd == .added("iPhone") && app.model.deviceRows.map(\.title) == ["iPhone"]
         }
@@ -54,14 +54,14 @@ struct FleetDevicesFlowTests {
         let dropped = Locked(false)
         client.onDisconnected = { _ in dropped.withValue { $0 = true } }
         _ = try await client.connect(host: "127.0.0.1", port: try #require(app.port), token: token, clientName: "iPhone")
-        try await FleetSettingsFlowTests.waitFor("the device to show connected") {
+        try await eventuallyAsync("the device to show connected") {
             await app.model.refresh()
             return app.model.deviceRows.first?.detail.hasSuffix("connected here") == true
         }
 
         await app.model.revokeDevice(row.id)
         #expect(app.model.deviceRows.isEmpty)
-        try await FleetSettingsFlowTests.waitFor("the device's connection to end") { dropped.current }
+        try await eventuallyAsync("the device's connection to end") { dropped.current }
     }
 
     @Test func closingAddADeviceClosesItsCodeAndAnExpiredOneSaysSo() async throws {
@@ -113,7 +113,7 @@ struct FleetDevicesFlowTests {
         #expect(a.port != nil, "the code is shown once the listener it is entered against is open")
         let (phone, phoneToken) = Self.introduction()
         _ = try await Self.pair(phone, with: a, code: try #require(a.model.deviceCode).code)
-        try await FleetSettingsFlowTests.waitFor("the phone to be listed") {
+        try await eventuallyAsync("the phone to be listed") {
             await a.model.refresh()
             return a.model.deviceRows.map(\.title) == ["iPhone"] && a.model.deviceCodeEnd == .added("iPhone")
         }
@@ -123,7 +123,7 @@ struct FleetDevicesFlowTests {
         #expect(!onA.capabilities.contains(RemoteProtocol.fleetCapability))
         #expect(a.port != nil, "a paired device keeps the listener open")
         await a.model.revokeDevice(try #require(a.model.deviceRows.first).id)
-        try await FleetSettingsFlowTests.waitFor("the listener to close with the last device gone") { a.port == nil }
+        try await eventuallyAsync("the listener to close with the last device gone") { a.port == nil }
     }
 
 }

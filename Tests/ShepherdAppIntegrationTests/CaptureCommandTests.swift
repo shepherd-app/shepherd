@@ -32,13 +32,7 @@ struct CaptureCommandTests {
         #expect(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
         for index in 0..<frameCount {
-            var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, size.width, size.height, kCVPixelFormatType_32BGRA, nil, &buffer)
-            let pixels = try #require(buffer)
-            CVPixelBufferLockBaseAddress(pixels, [])
-            let gray = UInt8(20 + index * 10)
-            memset(CVPixelBufferGetBaseAddress(pixels), Int32(gray), CVPixelBufferGetDataSize(pixels))
-            CVPixelBufferUnlockBaseAddress(pixels, [])
+            let pixels = try grayPixels(UInt8(20 + index * 10))
             while !input.isReadyForMoreMediaData { await Task.yield() }
             adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: fps))
         }
@@ -46,6 +40,22 @@ struct CaptureCommandTests {
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frameCount), timescale: fps))
         await writer.finishWriting()
         #expect(writer.status == .completed)
+    }
+
+    /// A frame of the movie's size filled with one gray.
+    static func grayPixels(_ gray: UInt8) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, size.width, size.height, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let pixels = try #require(buffer)
+        CVPixelBufferLockBaseAddress(pixels, [])
+        memset(CVPixelBufferGetBaseAddress(pixels), Int32(gray), CVPixelBufferGetDataSize(pixels))
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+        return pixels
+    }
+
+    /// The command as the app runs it, with the app's ink and sheet chip.
+    static func run(_ arguments: [String], root: URL) async -> CaptureCommand.Outcome {
+        await CaptureCommand.run(arguments, root: root, ink: CaptureController.ink(), chip: CaptureController.sheetChip())
     }
 
     /// A captures folder holding one capture of that movie: a click at 0:00.5, a stroke ending at 0:01.2.
@@ -73,8 +83,7 @@ struct CaptureCommandTests {
 
     @Test func framesWritesEveryFrameInTheSpanAtItsTime() async throws {
         let (root, folder, _) = try await Self.makeCapture()
-        let outcome = await CaptureCommand.run(["frames", folder.path, "--from", "0:00.5", "--to", "0:01.5", "--fps", "4", "--full"],
-                                               root: root, ink: CaptureController.ink(), chip: CaptureController.sheetChip())
+        let outcome = await Self.run(["frames", folder.path, "--from", "0:00.5", "--to", "0:01.5", "--fps", "4", "--full"], root: root)
         #expect(outcome.code == 0, "\(outcome.err)")
         let lines = outcome.out.split(separator: "\n").map(String.init)
         #expect(lines.first == "5 frames from 0:00.50 to 0:01.50 at 4 fps, ink drawn on:")
@@ -97,8 +106,7 @@ struct CaptureCommandTests {
 
     @Test func zoomDrawsASheetAroundAPhrase() async throws {
         let (root, folder, _) = try await Self.makeCapture()
-        let outcome = await CaptureCommand.run(["zoom", "latest", "--at", "apply", "--span", "1", "--frames", "6"],
-                                               root: root, ink: CaptureController.ink(), chip: CaptureController.sheetChip())
+        let outcome = await Self.run(["zoom", "latest", "--at", "apply", "--span", "1", "--frames", "6"], root: root)
         #expect(outcome.code == 0, "\(outcome.err)")
         let lines = outcome.out.split(separator: "\n").map(String.init)
         let sheet = try #require(lines.first?.replacingOccurrences(of: "Sheet: ", with: ""))
@@ -111,12 +119,11 @@ struct CaptureCommandTests {
 
     @Test func onlyCapturesInTheFolderAreRead() async throws {
         let (root, folder, _) = try await Self.makeCapture()
-        let ink = CaptureController.ink(), chip = CaptureController.sheetChip()
         for name in ["/etc", root.appendingPathComponent("../elsewhere.capture").path, folder.appendingPathComponent("zoom").path] {
-            let outcome = await CaptureCommand.run(["timeline", name], root: root, ink: ink, chip: chip)
+            let outcome = await Self.run(["timeline", name], root: root)
             #expect(outcome.code == 2 && outcome.out.isEmpty, "\(name)")
         }
-        let timeline = await CaptureCommand.run(["timeline", "latest"], root: root, ink: ink, chip: chip)
+        let timeline = await Self.run(["timeline", "latest"], root: root)
         #expect(timeline.out == """
             Capture a1b2c3, 0:02 long, times from its start:
             0:00.50  clicked “Apply” at (20, 15) in Browser
@@ -135,16 +142,14 @@ struct CaptureCommandTests {
         try FileManager.default.copyItem(at: folder, to: moved)
         // The command's own support folder is another one, with a captures folder of the same name.
         let ownRoot = try makeScratchDirectory("own").appendingPathComponent(root.lastPathComponent, isDirectory: true)
-        let ink = CaptureController.ink(), chip = CaptureController.sheetChip()
-        let outcome = await CaptureCommand.run(["timeline", moved.path], root: ownRoot, ink: ink, chip: chip)
+        let outcome = await Self.run(["timeline", moved.path], root: ownRoot)
         #expect(outcome.code == 0 && outcome.out.contains("clicked “Apply”"), "\(outcome.err)")
     }
 
     @Test func aDeletedVideoSaysWhereTheFramesAre() async throws {
         let (root, folder, _) = try await Self.makeCapture()
         try FileManager.default.removeItem(at: folder.appendingPathComponent(CaptureManifest.videoFile))
-        let outcome = await CaptureCommand.run(["frames", "latest", "--from", "0", "--to", "1"], root: root,
-                                               ink: CaptureController.ink(), chip: CaptureController.sheetChip())
+        let outcome = await Self.run(["frames", "latest", "--from", "0", "--to", "1"], root: root)
         #expect(outcome.code == 1 && outcome.err.contains("The video was deleted"))
     }
 
@@ -216,7 +221,6 @@ struct CaptureCommandTests {
     /// `recording.mov` is refused; an output file that is a symlink is replaced, never followed.
     @Test func theCommandNeverFollowsASymlink() async throws {
         let (root, folder, _) = try await Self.makeCapture()
-        let ink = CaptureController.ink(), chip = CaptureController.sheetChip()
         // A newer capture that never finished (no capture.json): not latest.
         try await Task.yield()
         let unfinished = root.appendingPathComponent("ffffff.capture", isDirectory: true)
@@ -232,21 +236,21 @@ struct CaptureCommandTests {
         try Data("keep".utf8).write(to: outside)
         let zoom = try CapturePaths.directory("zoom", in: folder)
         try FileManager.default.createSymbolicLink(at: zoom.appendingPathComponent("frame-0m00.00s-full.png"), withDestinationURL: outside)
-        let written = await CaptureCommand.run(["frames", folder.path, "--from", "0", "--to", "0", "--full"], root: root, ink: ink, chip: chip)
+        let written = await Self.run(["frames", folder.path, "--from", "0", "--to", "0", "--full"], root: root)
         #expect(written.code == 0, "\(written.err)")
         #expect(try String(contentsOf: outside, encoding: .utf8) == "keep")
         #expect(CapturePaths.kind(zoom.appendingPathComponent("frame-0m00.00s-full.png")) == .file)
         // zoom/ itself a symlink: refused.
         try FileManager.default.removeItem(at: zoom)
         try FileManager.default.createSymbolicLink(at: zoom, withDestinationURL: outside.deletingLastPathComponent())
-        let refused = await CaptureCommand.run(["frames", folder.path, "--from", "0", "--to", "0"], root: root, ink: ink, chip: chip)
+        let refused = await Self.run(["frames", folder.path, "--from", "0", "--to", "0"], root: root)
         #expect(refused.code != 0 && refused.err.contains("zoom/"))
         // recording.mov a symlink: treated as no video.
         let movie = folder.appendingPathComponent(CaptureManifest.videoFile)
         try FileManager.default.moveItem(at: movie, to: outside.deletingLastPathComponent().appendingPathComponent("moved.mov"))
         try FileManager.default.createSymbolicLink(at: movie, withDestinationURL: outside.deletingLastPathComponent().appendingPathComponent("moved.mov"))
         try FileManager.default.removeItem(at: zoom)
-        let linked = await CaptureCommand.run(["frames", "latest", "--from", "0", "--to", "0"], root: root, ink: ink, chip: chip)
+        let linked = await Self.run(["frames", "latest", "--from", "0", "--to", "0"], root: root)
         #expect(linked.code == 1 && linked.err.contains("The video was deleted"))
     }
 
@@ -257,8 +261,7 @@ struct CaptureCommandTests {
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         let link = other.appendingPathComponent("a1b2c3.capture")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
-        let outcome = await CaptureCommand.run(["timeline", link.path], root: try makeScratchDirectory("own"),
-                                               ink: CaptureController.ink(), chip: CaptureController.sheetChip())
+        let outcome = await Self.run(["timeline", link.path], root: try makeScratchDirectory("own"))
         #expect(outcome.code == 2 && outcome.err.contains("symlink"))
     }
 
@@ -309,12 +312,7 @@ struct CaptureCommandTests {
     }
 
     static func sample(gray: UInt8, at time: CMTime) throws -> CMSampleBuffer {
-        var buffer: CVPixelBuffer?
-        CVPixelBufferCreate(nil, size.width, size.height, kCVPixelFormatType_32BGRA, nil, &buffer)
-        let pixels = try #require(buffer)
-        CVPixelBufferLockBaseAddress(pixels, [])
-        memset(CVPixelBufferGetBaseAddress(pixels), Int32(gray), CVPixelBufferGetDataSize(pixels))
-        CVPixelBufferUnlockBaseAddress(pixels, [])
+        let pixels = try grayPixels(gray)
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels, formatDescriptionOut: &format)
         var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: time, decodeTimeStamp: .invalid)

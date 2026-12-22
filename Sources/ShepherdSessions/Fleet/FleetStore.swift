@@ -14,6 +14,8 @@ struct FleetHistoryEntry: Codable, Equatable {
     /// Why: "superseded", "lost" (an older write arrived late), "replaced" (a copy this Mac held
     /// that the first sync replaced).
     var reason: String
+    /// True when the op set aside was a seed; nil otherwise, and in entries written before this was kept.
+    var seed: Bool? = nil
 }
 
 /// Fleet's store (`<support>/fleet/store/`): one append only op log per origin Mac, content
@@ -176,6 +178,13 @@ final class FleetStore {
     /// This Mac's newest op of `unit`, folded or in the tail.
     func lastOwnOp(of unit: String) -> FleetOp? {
         logs[mac]?.last { $0.unit == unit } ?? foldedOps.last { $0.mac == mac && $0.unit == unit }
+    }
+
+    /// Whether this Mac's newest op of `unit` was a seed. Compaction can drop that op before what
+    /// replaced it is written here, and then only its history entry still says so.
+    func lastOwnOpWasSeed(of unit: String) -> Bool {
+        if let op = lastOwnOp(of: unit) { return op.seed }
+        return history(of: unit).first { $0.mac == mac && $0.seq > 0 }?.seed == true
     }
 
     // MARK: Writing ops
@@ -470,7 +479,8 @@ final class FleetStore {
 
     private func record(_ op: FleetOp, reason: String) {
         let entry = FleetHistoryEntry(unit: op.unit, mac: op.mac, macName: op.macName, seq: op.seq, hlc: op.hlc, change: op.change,
-                                      recordedAt: (clock().timeIntervalSince1970 * 1000).rounded(), reason: reason)
+                                      recordedAt: (clock().timeIntervalSince1970 * 1000).rounded(), reason: reason,
+                                      seed: op.seed ? true : nil)
         let folder = historyFolder(op.unit)
         try? Self.makeDirectory(folder)
         let name = String(format: "%016llx-%08x", op.hlc.wallMs, op.hlc.counter) + "-\(op.mac.uuidString.prefix(8))-\(op.seq).json"

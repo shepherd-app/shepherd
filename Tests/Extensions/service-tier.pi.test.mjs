@@ -5,6 +5,7 @@
 // Everything runs in a temporary HOME against a local fake provider (fake-provider.mjs).
 import "./hermetic-env.mjs";
 import { piCLI } from "./fixtures/pi-cli.mjs";
+import { pkg, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -17,16 +18,9 @@ import { startProvider } from "./fake-provider.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
 const tierSource = path.join(root, "Extensions/shepherd-service-tier.ts");
 const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
 const { ruleFor, tiersFor, wireValue } = await createJiti(import.meta.url).import(tierSource);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 // What pi reads the ChatGPT account from: a token whose payload carries the claim.
 const codexToken = `${b64({ alg: "none" })}.${b64({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_fixture" } })}.sig`;
