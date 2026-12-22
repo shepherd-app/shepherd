@@ -301,7 +301,6 @@ public struct SHPhoneCommentThread: View {
 
     public var body: some View {
         let sh = Color.sh
-        let shape = RoundedRectangle(cornerRadius: SHPhoneDesignMetrics.threadRadius)
         VStack(alignment: .leading, spacing: SH.Space.s) {
             HStack(spacing: SH.Space.m) {
                 SHCommentPin(number, size: .card)
