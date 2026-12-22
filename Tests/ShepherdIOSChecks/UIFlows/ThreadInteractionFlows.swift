@@ -168,7 +168,10 @@ final class ThreadInteractionFlows: FlowCase {
         let kestrel = anyElement("recent-kestrel", beginning: "anthropic/claude-opus-5, Kestrel · Anthropic").find(app)
         let pi = anyElement("recent-pi", beginning: "anthropic/claude-opus-5, Pi · Anthropic").find(app)
         XCTAssertTrue(kestrel.waitForExistence(timeout: 5))
-        XCTAssertTrue(pi.waitForExistence(timeout: 5))
+        if !pi.waitForExistence(timeout: 5) {
+            dump("recent-sources")
+            return XCTFail("Missing Pi source in Recent")
+        }
         XCTAssertLessThan(kestrel.frame.minY, pi.frame.minY)
         kestrel.tap()
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))

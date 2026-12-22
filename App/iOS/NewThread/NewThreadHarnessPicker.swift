@@ -345,10 +345,16 @@ struct HarnessModelSheet: View {
                     } else if let empty = picker.query.isEmpty ? picker.empty : nil {
                         emptyCard(empty)
                     } else {
-                        ForEach(picker.sections) { section in
-                            if picker.tabID == "recent" && picker.query.isEmpty {
-                                ForEach(section.rows) { row in self.row(row, source: section.title) }
-                            } else {
+                        if picker.tabID == "recent" && picker.query.isEmpty {
+                            // Keep Recent separate from the lazy provider list. A current model can
+                            // appear in both; reusing its provider row loses the source subtitle.
+                            VStack(spacing: 0) {
+                                ForEach(picker.sections) { section in
+                                    ForEach(section.rows) { row in self.row(row, source: section.title) }
+                                }
+                            }
+                        } else {
+                            ForEach(picker.sections) { section in
                                 Text(section.title).shText(.caption).foregroundStyle(Color.sh.textSecondary)
                                     .padding(.horizontal, SH.Space.l).padding(.top, SH.Space.l)
                                     .accessibilityAddTraits(.isHeader)
@@ -389,7 +395,8 @@ struct HarnessModelSheet: View {
                     .opacity(row.isCurrent ? 1 : 0).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     Text(row.title).font(.shMono(MobileLayout.modelSheetNameSize)).foregroundStyle(Color.sh.textPrimary)
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(2).truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let source { Text(source).shText(.caption).foregroundStyle(Color.sh.textSecondary) }
                 }
                 Spacer(minLength: 0)
