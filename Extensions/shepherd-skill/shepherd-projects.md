@@ -40,7 +40,7 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 
 ## MCP
 
-- Servers for every thread: Settings ▸ MCP servers. A space's own: Settings ▸ Projects ▸ the space ▸ MCP servers, saved in
+- Servers for every thread: Settings ▸ Tools. A space's own: Settings ▸ Spaces ▸ the space ▸ MCP servers, saved in
   `<space>/.shepherd/mcp.json`. A project's `.pi/mcp.json` is standalone pi's and is never read. A repo's `.mcp.json` loads only with Also use a repo's .mcp.json on.
   Child spaces inherit their parents' servers; their own entry of the same name wins.
 - Most servers are on Search: codemode scripts call their tools (`tool_search` loads them where codemode is off). One set
@@ -49,8 +49,8 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 
 ## Skills
 
-- Shared skills: `<support>/pi/skills`, managed in Settings ▸ Skills (its state is in `<support>/skills`, which is not a
-  skill folder).
+- Shared skills: `<support>/skills/installed`, managed in Settings ▸ Skills. The rest of `<support>/skills` is its records,
+  not skills.
 - A space's own: `.shepherd/skills` and `.agents/skills` (a project's `.pi/skills` is standalone pi's and is never read). Child spaces inherit parents' skills; a worktree
   gets its owning space's.
 - To add one when the user asks, write it into the space's `.shepherd/skills/<name>/SKILL.md` or point them to Settings ▸
@@ -60,5 +60,5 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 
 - Settings ▸ Instructions holds the host-wide `AGENTS.md` and `APPEND_SYSTEM.md`, in `<support>/instructions/`. That
   `AGENTS.md` comes before the repository's own, and `APPEND_SYSTEM.md` follows the system prompt. A running thread keeps what it started with.
-- Shepherd's pi home is `<support>/pi`: its settings, sign-ins, sessions and agents. It is not the user's `~/.pi`. Never
+- Shepherd's pi home is `<support>/pi`: its settings, sign-ins and sessions. It is not the user's `~/.pi`. Never
   write to either, and never run the user's own `pi` or `npm`.
