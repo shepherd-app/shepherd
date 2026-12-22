@@ -7,10 +7,10 @@ extension RemoteHostClient {
     /// (`RemoteProtocol.fleetSnapshotCapability`). The answer says where the host's copy stands, and whether it
     /// needs everything again.
     public func fleetRepoManifest(_ update: FleetRepoManifestUpdate) async throws -> FleetRepoManifestAck {
-        switch try await request({ .fleetRepoManifest(id: $0, update: update) }) {
+        let reply = try await request { .fleetRepoManifest(id: $0, update: update) }
+        switch reply {
         case .fleetRepoManifestAck(_, let ack): return ack
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -28,8 +28,7 @@ extension RemoteHostClient {
     private static func snapshotAck(from reply: RemoteReply) throws -> FleetSnapshotAck {
         switch reply {
         case .fleetSnapshotAck(_, let ack): return ack
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 }

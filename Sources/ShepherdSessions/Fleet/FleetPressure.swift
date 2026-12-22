@@ -32,8 +32,6 @@ final class FleetPressure: @unchecked Sendable {
     static let missingRecheckInterval: TimeInterval = 60
     /// Check (`FleetCheck`) is made again after this long even if nothing it is made of changed.
     static let checkLifetime: TimeInterval = 24 * 60 * 60
-    /// Check now waits this long for the Macs' answers: each does its login shell, remotes and providers at once, each bounded.
-    static let checkNowTimeout: TimeInterval = 50
     /// A burst of changes reaches the app as one.
     static let notifyDelay: TimeInterval = 0.3
     /// What a peer's report is cut to.
