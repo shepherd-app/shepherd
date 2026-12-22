@@ -18,6 +18,9 @@ Use [ShepherdUI components and tokens](DESIGN.md) for colors, type, dimensions, 
 Run the narrowest checks that cover the behavior; widen for changes shared across clients or boundaries. Reuse existing tests and add one for new behavior or an unprotected regression. Unit tests contain no processes, sockets, windows, Git or sleeps. Integration tests use `ShepherdTestSupport` and `eventually`, not fixed delays. Don't weaken an assertion to pass.
 
 - Prefer Xcode MCP, when available, to inspect app targets, run selected tests and render SwiftUI previews, after confirming its workspace is this worktree and its scheme and destination match the task. Otherwise follow [build and run](docs/build-and-run.md).
+- **Before a PR, run `scripts/verify.py`.** It plans from your diff, checks Mac, iPhone, iPad and Duo as they apply, and shares the machine with other agents. `--plan` shows the plan; `--failed` reruns only what did not pass. If it is cut off, start it again: what passed is kept. See [verifying a change](docs/testing.md#verify-a-change).
+- **Reuse simulators; never `simctl create` one.** `scripts/simulator_device.py ensure <iphone|ipad|duo>` prints this Mac's shared device; `verify.py` and the simulator scripts use it and shut it down.
+- Don't write your own simulator or build scripts, or start a second copy because the first is slow. Queue any other heavy command: `scripts/machine_queue.py run build -- xcodebuild …`. `scripts/machine_queue.py status` says who has the machine.
 - Focused package tests: `scripts/check.py <TestTarget> '<suite or test>'`. For previews, set `SHEPHERD_PREVIEW_DIR` to a scratch directory you own.
 - Platform, extension and CI checks: [docs/testing.md](docs/testing.md). A named `scripts/validate.py` case is evidence only for its scenario.
 - Docs only: `python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'`, no Swift build. Fix docs made stale by the change. Don't add feature docs unless asked.

@@ -33,11 +33,13 @@ class SkipTests(unittest.TestCase):
         real = patch.object(check.build_storage, "make_room", lambda: self.cleanups.append(self.builds) or [])  # never this Mac's worktrees
         real.start()
         self.addCleanup(real.stop)
-        for name, value in (("ROOT", self.root), ("BUILD", self.root / ".build"), ("LOCK", self.root / ".build.lock"), ("build", self.build)):
-            patcher = patch.object(check, name, value)
+        queue = tempfile.TemporaryDirectory()  # its own queue, on a machine that is never busy
+        self.addCleanup(queue.cleanup)
+        for patcher in (patch.object(check, "ROOT", self.root), patch.object(check, "BUILD", self.root / ".build"),
+                        patch.object(check, "build", self.build), patch.dict(os.environ, SHEPHERD_QUEUE_DIR=queue.name),
+                        patch.object(check.machine_queue, "overloaded", lambda: False)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.write(".git/info/exclude", ".build.lock")
 
     def git(self, *arguments):
         subprocess.run(["git", "-C", str(self.root), *arguments], check=True, capture_output=True)

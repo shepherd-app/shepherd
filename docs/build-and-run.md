@@ -47,7 +47,7 @@ only use Kestrel: stage before the first build and whenever `scripts/pi-engine-p
 
 ```bash
 python3 scripts/pi_engine.py stage           # downloads to .build/pi-engine-cache, checks the pin
-xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
+scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
   -onlyUsePackageVersionsFromResolvedFile build
 ```
 
@@ -59,7 +59,7 @@ commit a bumped `Package.resolved` by accident.
 [simulator renders](testing.md#simulator-renders). For the simulator:
 
 ```bash
-xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
+scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/ios-dd -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
