@@ -49,6 +49,7 @@ struct SidebarGroupsTests {
         #expect(lists.groups.first?.rows.map(\.title) == ["window", "ci", "notes"])
         #expect(lists.groups.first?.word == "1 asks you")
         #expect(lists.groups.first?.rows.allSatisfy(\.groupMember) == true)
+        #expect(lists.groups.first?.rows.first { $0.title == "ci" }?.accessory == .text("Working"))
         #expect(lists.needsYou.map(\.title) == ["window"])
         #expect(lists.needsYou.first?.subtitle?.text == "In Checkout launch")
         #expect(lists.working.isEmpty)
