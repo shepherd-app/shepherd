@@ -120,6 +120,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// "Pi", "Kestrel"; another as its id, capitalized.
     public static func name(of engine: AgentEngine) -> String {
         if engine == .muse { return "Muse Code" }
+        if engine.rawValue == "claude" { return "Claude Code" }
         return engine == .pi ? "Pi" : engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst()
     }
 
@@ -181,7 +182,15 @@ public struct HarnessModelPicker: Equatable, Sendable {
                 guard seen.insert(id).inserted, let model = byID[id] else { return nil }
                 return model
             }
-            return group(picked, named: named, current: current)
+            // A recent row names its own source. Grouping by provider would move an older
+            // pick ahead of a newer one whenever a provider appears twice.
+            return picked.map { model in
+                let source = name(of: model.engine) + " · " + model.providerTitle
+                let bare = AgentEngine.parse(model.entry.id).model
+                let row = Row(id: model.entry.id, title: NativeModelChoices.shortName(bare), context: model.entry.context,
+                              fast: model.entry.fast, isCurrent: model.entry.id == current)
+                return Section(id: model.entry.id, title: source, rows: [row])
+            }
         }
     }
 
@@ -216,9 +225,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
         if engine == .muse { return "Sign in with Meta to use your Muse Code plan, or add an API key." }
-        return engine == .kestrel
-            ? "\(name) runs models from the providers you sign in to: OpenAI with ChatGPT, Google Cloud, or an API key."
-            : "\(name) runs models from the providers you sign in to, or an API key."
+        return "Sign in to use \(name) models here."
     }
 
     /// The empty page's action, and the list's last row.

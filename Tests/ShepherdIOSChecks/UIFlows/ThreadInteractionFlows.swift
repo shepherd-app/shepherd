@@ -127,6 +127,36 @@ final class ThreadInteractionFlows: FlowCase {
 
     // MARK: Menus
 
+    /// Exercise the real picker against a local host that accepts model changes.
+    func testModelLogoRail() {
+        app.launchEnvironment["FIXTURE_SCREEN"] = "flow-send"
+        app.launchEnvironment["FIXTURE_RESTORED"] = "1"
+        app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        app.launch()
+        let chip = model.find(app)
+        XCTAssertTrue(chip.waitForExistence(timeout: 20))
+        chip.tap()
+        let recent = app.buttons["Recent"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        recent.tap()
+        let pi = app.buttons["Pi"].firstMatch
+        XCTAssertTrue(pi.waitForExistence(timeout: 5))
+        pi.tap()
+        let search = app.textFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("missing-model")
+        let noMatch = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No match' OR label BEGINSWITH 'No model'")).firstMatch
+        XCTAssertTrue(noMatch.waitForExistence(timeout: 5))
+        pi.tap()
+        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet").find(app)
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+        sonnet.tap()
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'claude-sonnet'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+    }
+
     /// The picker sheet opens half height with the thinking levels first; a level is picked, then the list is scrolled to a model.
     func testModelMenu() {
         launch("flow-send", settle: 6)

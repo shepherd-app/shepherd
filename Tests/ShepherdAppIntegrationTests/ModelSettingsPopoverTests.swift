@@ -21,6 +21,39 @@ import Testing
 /// `fastAndStandardSwitchTheThread` presses the segment through to the host.
 @Suite("Model settings popover", .integrationTimeLimit)
 struct ModelSettingsPopoverTests {
+    @Test func logoRailKeepsSignInAndResetWithTheirOwner() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.pressLogoRail() }
+        }
+    }
+
+    @MainActor
+    static func pressLogoRail() async throws {
+        AccessibilityNode.enable()
+        let claude = AgentEngine(rawValue: "claude")
+        let catalog = HarnessModelPicker(entries: [.init(id: "anthropic/opus"), .init(id: "kestrel:anthropic/opus")],
+                                         on: [.init(.pi), .init(claude), .init(.kestrel)])
+        let state = HarnessPickerState(catalog, recent: ["kestrel:anthropic/opus"], current: "anthropic/opus")
+        var settings: AgentEngine?
+        var chosen: [String] = []
+        let window = OffscreenWindow(HarnessPicker(
+            state: state, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "", resetTitle: "Inherit from the thread",
+            choose: { chosen.append($0) }, chooseThinking: { _ in }, chooseSpeed: { _ in },
+            openSettings: { settings = $0 }, close: {}))
+        defer { window.close() }
+        try await eventuallyOnMain("the named Claude Code logo") { window.element("Claude Code") != nil }
+        try window.press("Claude Code")
+        try await eventuallyOnMain("the harness sign-in action") { window.element("Open Settings ▸ Claude Code") != nil }
+        try window.press("Open Settings ▸ Claude Code")
+        #expect(settings == claude && chosen.isEmpty)
+        try window.press("Recent")
+        try await eventuallyOnMain("the recent model with its source") { window.element("anthropic/opus, Kestrel · Anthropic") != nil }
+        try window.press("anthropic/opus, Kestrel · Anthropic")
+        try window.press("Inherit from the thread")
+        #expect(chosen == ["kestrel:anthropic/opus", ""])
+        #expect(!window.window.isKeyWindow)
+    }
+
     @Test func fastAndStandardSwitchTheThread() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.switchingSpeed() }
