@@ -929,11 +929,11 @@ private struct ThreadGoalHeader: View {
         if let store {
             if let goal = store.goal, goal.isActive {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-                SHGoalHeaderPill(time: goal.timeLabel, clockStart: goal.clockStart)
+                SHGoalStatusText(time: goal.timeLabel, clockStart: goal.clockStart)
             }
         } else if let time {
             Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            SHGoalHeaderPill(time: time)
+            SHGoalStatusText(time: time)
         }
     }
 }

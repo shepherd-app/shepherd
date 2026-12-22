@@ -17,7 +17,7 @@ private func shPreviewChip(_ state: SHGoalState, size: SHGoalSize = .desktop) ->
     SHPreviewBoth {
         VStack(spacing: SH.Space.l) {
             ForEach(SHGoalState.allCases, id: \.self) { shPreviewChip($0) }
-            SHGoalHeaderPill(time: "6m 40s")
+            SHGoalStatusText(time: "6m 40s")
         }
         .frame(width: 620)
         .environment(\.shMotionPaused, true)
