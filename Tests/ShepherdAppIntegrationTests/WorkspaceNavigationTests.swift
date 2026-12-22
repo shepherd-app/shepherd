@@ -97,7 +97,7 @@ struct WorkspaceNavigationTests {
         #expect(vm.shownDestination == .fleet)
         let extensions = try #require(vm.paletteItems.first { $0.title == "Open Extensions" })
         vm.runPaletteItem(extensions)
-        #expect(vm.showSettings && vm.settingsSection == .tools)
+        #expect(vm.showSettings && vm.settingsSection == .pi && vm.settingsScrollTarget == ExtensionsSettingsGroup.scrollID)
         vm.showSettings = false
         vm.openDestination(.newThread)
         #expect(vm.newThread.place == NewThreadPlace(host: nil, space: space.id), "New thread opens in the thread's project")
