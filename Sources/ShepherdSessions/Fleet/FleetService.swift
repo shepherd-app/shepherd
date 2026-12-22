@@ -122,7 +122,7 @@ final class FleetService: @unchecked Sendable {
     private func ownRoutes(_ port: UInt16) -> [FleetRoute] {
         routes?(port) ?? network.routes().map { FleetRoute(host: $0.host, port: port, kind: $0.kind, learned: false) }
     }
-    /// Write the presence record when the network changes (the host does; tests call `addressesChanged()` themselves).
+    /// Write the presence record when the network changes (the host does).
     var watchesNetwork = false
     /// How long a code window and its Join record last.
     var joinLifetime: TimeInterval = FleetProtocol.codeLifetime
@@ -374,9 +374,6 @@ final class FleetService: @unchecked Sendable {
     }
 
     // MARK: iCloud rendezvous (server queue)
-
-    /// This Mac's addresses may have changed: its presence record is written again if they did.
-    func addressesChanged() { refreshPresence() }
 
     /// Keeps one "where I am" record while this Mac is in a fleet with a peer and serving, updated when its routes change, and
     /// removes it when it isn't any more. A peer that can't reach this Mac on the routes it knows reads it (`lookUp`).
@@ -1797,9 +1794,6 @@ final class FleetService: @unchecked Sendable {
     }
 
     // MARK: - Tests
-
-    /// The Macs this host is paired with, as the records hold them.
-    var peerRecords: [FleetPeerRecord] { peers.peers }
 
     /// Whether the link to `hostID` is connected.
     func isConnected(_ hostID: UUID) -> Bool { links[hostID]?.phase == .connected }

@@ -159,6 +159,46 @@ public final class LoopbackServer: @unchecked Sendable {
     }
 }
 
+// MARK: Clients
+
+/// A port on the loopback nothing listens on.
+public func unusedLoopbackPort() throws -> UInt16 {
+    let server = try LoopbackServer { _ in }
+    let port = server.port
+    server.stop()
+    return port
+}
+
+/// A plain TCP connection to the loopback at `port`; -1 when it can't connect.
+public func connectLoopback(_ port: some BinaryInteger) -> Int32 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return -1 }
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = UInt16(port).bigEndian
+    address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
+    let status = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    if status != 0 { close(fd); return -1 }
+    return fd
+}
+
+/// Whether `fd`'s peer closed it: a read that ends (0 bytes, or a reset) and does not time out.
+public func peerClosed(_ fd: Int32) async -> Bool {
+    await Task.detached {
+        var byte: UInt8 = 0
+        while true {
+            let n = read(fd, &byte, 1)
+            if n < 0, errno == EINTR { continue }
+            return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+        }
+    }.value
+}
+
 // MARK: A dev server
 
 /// What a dev server answers, for tunnel tests. One request per connection unless the connection

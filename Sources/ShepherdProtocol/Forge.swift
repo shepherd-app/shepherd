@@ -142,12 +142,8 @@ public struct ThreadPullRequest: Codable, Hashable, Sendable {
         struct Read: Decodable { var url: String; var state: String; var isDraft: Bool?; var headRefName: String?; var headRefOid: String? }
         guard let read = try? JSONDecoder().decode(Read.self, from: Data(json.utf8)),
               let ref = ForgeItemRef(link: read.url), ref.kind == .pullRequest else { return nil }
-        let state: PullRequestState = switch read.state.uppercased() {
-        case "MERGED": .merged
-        case "CLOSED": .closed
-        default: read.isDraft == true ? .draft : .open
-        }
-        self.init(ref: ref, state: state, headRefName: read.headRefName ?? "", headRefOid: read.headRefOid ?? "")
+        self.init(ref: ref, state: PullRequestState(gitHub: read.state, isDraft: read.isDraft),
+                  headRefName: read.headRefName ?? "", headRefOid: read.headRefOid ?? "")
     }
 
     public init(ref: ForgeItemRef, state: PullRequestState, headRefName: String = "", headRefOid: String = "") {
@@ -164,6 +160,15 @@ public struct ThreadPullRequest: Codable, Hashable, Sendable {
 
 public enum PullRequestState: String, Codable, Hashable, Sendable, CaseIterable {
     case open, draft, merged, closed
+
+    /// From gh's `state` and `isDraft`.
+    public init(gitHub state: String, isDraft: Bool?) {
+        self = switch state.uppercased() {
+        case "MERGED": .merged
+        case "CLOSED": .closed
+        default: isDraft == true ? .draft : .open
+        }
+    }
 }
 
 public enum IssueState: String, Codable, Hashable, Sendable, CaseIterable {

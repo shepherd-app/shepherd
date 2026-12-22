@@ -24,26 +24,10 @@ struct ReviewCommitTests {
                 ghCommands.append(script)
                 return .init(status: 0, stdout: prURL + "\n", stderr: "")
             }
-            return Self.run(script, cwd: cwd)
+            return shRunner(script, cwd: cwd)
         }
 
         var closure: ReviewCommitGit.Runner { { await self($0, $1) } }
-
-        static func run(_ script: String, cwd: String?) -> LoginShell.Output {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", script]
-            if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-            let out = Pipe(), err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
-            do { try process.run() } catch { return .init(status: 127, stdout: "", stderr: "\(error)") }
-            let stdout = out.fileHandleForReading.readDataToEndOfFile()
-            let stderr = err.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return .init(status: process.terminationStatus, stdout: String(decoding: stdout, as: UTF8.self),
-                         stderr: String(decoding: stderr, as: UTF8.self))
-        }
     }
 
     private func write(_ text: String, _ path: String, in sandbox: WorktreeSandbox) throws {
@@ -419,7 +403,7 @@ struct ReviewCommitTests {
         // The host checks the checkout before it takes the commit: poll from inside that check.
         worktrees.commitRunner = { [weak vm] script, cwd in
             if let vm { await early.poll(store, host: vm, agentID: agentID) }
-            return Runner.run(script, cwd: cwd)
+            return shRunner(script, cwd: cwd)
         }
 
         await store.commit()

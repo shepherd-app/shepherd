@@ -9,12 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { root, startThread } from "./context-harness.mjs";
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 60000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
+import { until } from "./fixtures/pi-rpc-harness.mjs";
 
 test("a Project worker runs a skill that starts a reviewer helper and reads its findings in the same activation", { timeout: 120000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-pwh-"));
@@ -50,8 +45,8 @@ test("a Project worker runs a skill that starts a reviewer helper and reads its 
     assert.ok(thread.tools().active.includes("shepherd_child_start") || active.includes("shepherd_child_start"), "a Project worker has the helper tools");
     assert.ok(thread.frames.some((f) => f.type === "childScope"), "the start asked the host for the activation's scope");
     // The helper's completion wakes the worker with its findings: a continuation of the same activation.
-    await until("the worker to read the helper's findings", () => thread.fake.requests.some((r) => said(r.body).includes("FINDINGS_OK") && !said(r.body).includes("shepherd_parent_message")));
-    await until("the continuation to settle", () => thread.settled() >= 2);
+    await until("the worker to read the helper's findings", () => thread.fake.requests.some((r) => said(r.body).includes("FINDINGS_OK") && !said(r.body).includes("shepherd_parent_message")), 60000);
+    await until("the continuation to settle", () => thread.settled() >= 2, 60000);
     const last = (await thread.messages()).filter((m) => m.role === "assistant").at(-1);
     assert.match(JSON.stringify(last.content), /REVIEW_MERGED/);
   } finally {

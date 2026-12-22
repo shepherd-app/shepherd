@@ -38,12 +38,4 @@ enum Fixture {
         DiffFile(oldPath: path, newPath: path, displayPath: path, isNew: false, isDeleted: false,
                  isRenamed: false, isBinary: false, hunks: hunks)
     }
-
-    /// A scratch directory under the temporary directory, removed by the caller.
-    static func scratchDirectory(_ label: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("shepherd-unit-\(label)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
 }

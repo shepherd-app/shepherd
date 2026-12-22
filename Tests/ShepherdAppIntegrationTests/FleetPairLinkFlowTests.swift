@@ -64,7 +64,7 @@ struct FleetPairLinkFlowTests {
 
         #expect(await a.model.pair(at: target, code: link.code))
         #expect(a.model.pairing == .idle)
-        try await FleetSettingsFlowTests.waitFor("both Macs to list each other") {
+        try await eventuallyAsync("both Macs to list each other") {
             await a.model.refresh(); await b.model.refresh()
             return a.model.rows.map(\.state) == [.thisMac, .connected] && b.model.rows.map(\.state) == [.thisMac, .connected]
         }
@@ -155,7 +155,7 @@ struct FleetPairLinkFlowTests {
 
         let code = try #require(b.model.join).code
         #expect(await a.model.pair(at: found, code: code))
-        try await FleetSettingsFlowTests.waitFor("both Macs to list each other") {
+        try await eventuallyAsync("both Macs to list each other") {
             await a.model.refresh(); await b.model.refresh()
             return a.model.rows.map(\.state) == [.thisMac, .connected] && b.model.rows.map(\.state) == [.thisMac, .connected]
         }

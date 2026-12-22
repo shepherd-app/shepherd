@@ -535,11 +535,6 @@ public final class ClientSkills {
         }
     }
 
-    public func dismissInstall(_ key: String) {
-        installAttempts[key] = nil
-        installs[key] = nil
-    }
-
     // MARK: Private
 
     private func post(_ request: RemoteSkillsRequest, in hosts: [SkillsHost], then succeeded: (() -> Void)? = nil,

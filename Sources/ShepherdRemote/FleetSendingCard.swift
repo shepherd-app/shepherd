@@ -53,18 +53,4 @@ public struct FleetSendingCard: Equatable, Sendable, Identifiable {
         if value >= 1e6 { return String(format: "%.1f MB", value / 1e6) }
         return "\(Int((value / 1e3).rounded(.up))) KB"
     }
-
-    /// Why a dispatch was refused for its size, in words: "Too big to send (6.2 GB), mostly node_modules/big.bin (3.1 GB)".
-    /// `detail` is the record's `failureDetail` for `snapshot_too_large`: the total, then each of the biggest as `path:bytes`.
-    public static func tooLargeWords(_ detail: String?) -> String {
-        let fields = (detail ?? "").split(separator: ";").map(String.init)
-        guard let total = fields.first.flatMap(UInt64.init) else { return "Too big to send" }
-        var words = "Too big to send (\(size(total)))"
-        let biggest = fields.dropFirst().compactMap { field -> (String, UInt64)? in
-            guard let colon = field.lastIndex(of: ":"), let bytes = UInt64(field[field.index(after: colon)...]) else { return nil }
-            return (String(field[..<colon]), bytes)
-        }
-        if let first = biggest.first { words += ", mostly \(first.0) (\(size(first.1)))" }
-        return words
-    }
 }

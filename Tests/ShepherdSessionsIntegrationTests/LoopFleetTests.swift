@@ -27,27 +27,13 @@ struct LoopFleetTests {
 
     /// A serves its automations (once per server).
     private func serve(_ a: D.Mac) {
-        let hosting = a.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
-            AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeFetchBeforeCreate: false, projectsEnabled: false)
-        })
+        let hosting = a.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: { .stub })
         a.server.serveAutomations(hosting)
     }
 
     private func cycle(_ automation: Automation, on mac: D.Mac) async throws -> LoopCycle? {
         let server = mac.server
         return try await server.enqueue { @Sendable in try server.loopStore.cycles(automation.id).last }
-    }
-
-    /// A request on `mac`'s extension socket, as a thread's pi sends it.
-    private func ask(_ message: ExtensionMessage, on mac: D.Mac) async throws -> ExtensionReply {
-        let path = mac.host.socketPath
-        return try await Task.detached {
-            let client = try ExtensionClient(path: path)
-            defer { client.closeConnection() }
-            try client.send(message)
-            return try client.readReply()
-        }.value
     }
 
     private func launch(of id: AgentID) -> StubPi.Launch? {
@@ -76,14 +62,14 @@ struct LoopFleetTests {
         // Its report is checked on Mac mini, as the loop's Mac would check it, and goes back when its turn ends.
         guard case .error(_, let code, _) = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [
             LoopSuggestion(id: "1", title: "a"), LoopSuggestion(id: "2", title: "b"), LoopSuggestion(id: "3", title: "c"), LoopSuggestion(id: "4", title: "d"),
-        ]), on: b) else { Issue.record("four suggestions were taken"); return }
+        ]), socket: b.host.socketPath) else { Issue.record("four suggestions were taken"); return }
         #expect(code == "invalid_report")
         let suggestions = [LoopSuggestion(id: "x", title: "Cache tax rates per region", impact: "p95 −80 ms"),
                            LoopSuggestion(id: "y", title: "Batch inventory lookups")]
-        guard case .loopResult = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: suggestions), on: b) else {
+        guard case .loopResult = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: suggestions), socket: b.host.socketPath) else {
             Issue.record("the Suggest thread's report was refused"); return
         }
-        guard case .loopResult = try await ask(.loopNote(id: 3, agentID: suggest.id, text: "Tax lookups dominate the trace."), on: b) else {
+        guard case .loopResult = try await ask(.loopNote(id: 3, agentID: suggest.id, text: "Tax lookups dominate the trace."), socket: b.host.socketPath) else {
             Issue.record("the note was refused"); return
         }
         #expect(try await cycle(automation, on: a)?.phase == .suggesting, "nothing moves before the thread's turn ends")
@@ -108,7 +94,7 @@ struct LoopFleetTests {
         #expect(solutions.automationOrigin?.loopStep?.suggestionID == "s1")
         let options = [LoopOption(id: "a", suggestionID: "", letter: "", title: "In-memory cache per region", recommended: true),
                        LoopOption(id: "b", suggestionID: "", letter: "", title: "Precompute at deploy")]
-        guard case .loopResult = try await ask(.loopOptions(id: 4, agentID: solutions.id, options: options), on: b) else {
+        guard case .loopResult = try await ask(.loopOptions(id: 4, agentID: solutions.id, options: options), socket: b.host.socketPath) else {
             Issue.record("the Solutions thread's options were refused"); return
         }
         try b.report(solutions.id, .working)

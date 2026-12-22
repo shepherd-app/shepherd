@@ -10,6 +10,7 @@
 // Everything runs in a temporary HOME against a local fake provider.
 import "./hermetic-env.mjs";
 import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -20,11 +21,6 @@ import { spawn } from "node:child_process";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 
 // The call the model writes, cut into the fragments a provider streams it in.
 const CALL = { path: "src/big.txt", content: "line one\nline two\nline three" };
