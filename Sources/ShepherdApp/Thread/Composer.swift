@@ -1248,6 +1248,7 @@ struct Composer: View, Equatable {
     }
 
     private func adoptModels(_ loaded: ModelCatalog, _ listing: ModelListing?) {
+        SHRenderProbe.tick("composer.models")
         guard catalog?.models != loaded.models || listing != harnessListing else { return }
         catalog = loaded
         harnessListing = listing

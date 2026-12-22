@@ -970,7 +970,7 @@ struct ListPerformanceTests {
                 ListPerf.settle(thread.window)
             }
         }
-        #expect(rows["goal.card", default: 0] >= 5, "the five accounting updates were drawn: \(rows)")
+        #expect(rows["goal.chip", default: 0] >= 5, "the five accounting updates were drawn: \(rows)")
         for key in ["composer.body", "composer.chips", "queue.body", "queue.row", "thread.view", "thread.rowBuilder", "thread.agentTurn", "thread.userTurn"] {
             #expect(rows[key, default: 0] == 0, "\(key): \(rows)")
         }
@@ -989,7 +989,7 @@ struct ListPerformanceTests {
         SHRenderProbe.start()
         let rows: [String: Int]
         do {
-            try await eventuallyOnMain("two local card and header clock ticks", timeout: .seconds(10)) {
+            try await eventuallyOnMain("two local chip and header clock ticks", timeout: .seconds(10)) {
                 ListPerf.settle(thread.window)
                 let counts = SHRenderProbe.counts
                 return counts["goal.clock", default: 0] >= 2 && counts["goal.headerClock", default: 0] >= 2
@@ -999,7 +999,7 @@ struct ListPerformanceTests {
             _ = SHRenderProbe.stop()
             throw error
         }
-        for key in ["goal.card", "composer.body", "composer.chips", "queue.body", "queue.row", "thread.view", "thread.rowBuilder", "thread.agentTurn", "thread.userTurn"] {
+        for key in ["goal.chip", "composer.body", "composer.chips", "queue.body", "queue.row", "thread.view", "thread.rowBuilder", "thread.agentTurn", "thread.userTurn"] {
             #expect(rows[key, default: 0] == 0, "\(key): \(rows)")
         }
         #expect(thread.snapshot.revision == snapshot.revision, "client ticks need no server snapshot")
@@ -2070,6 +2070,8 @@ struct ListPerformanceTests {
         #expect(vm.remoteDesignReferenceChips(for: ref) != nil)
 
         vm.selectRemoteAgent(hostID: ref.hostID, agentID: ref.agentID)
+        SHRenderProbe.start()
+        defer { SHRenderProbe.stop() }
         let window = OffscreenWindow(size: CGSize(width: 900, height: 700), RemoteAgentPane(vm: vm, ref: ref))
         defer { window.close() }
         try await eventuallyOnMain("the remote thread to mount") {
@@ -2078,6 +2080,12 @@ struct ListPerformanceTests {
         }
         let store = vm.remoteThreadStores.store(for: ref)
         try await eventuallyOnMain("the remote thread to load") { store.ready }
+        // The composer reads the host's models after it mounts and redraws once when they land.
+        try await eventuallyOnMain("the composer to take the host's models") {
+            ListPerf.settle(window)
+            return SHRenderProbe.count("composer.models") > 0
+        }
+        SHRenderProbe.stop()
         ListPerf.settle(window)
 
         let reporter = try ExtensionClient(path: remote.host.scratch.socketPath)
@@ -2088,10 +2096,24 @@ struct ListPerformanceTests {
             }
             ListPerf.settle(window)
         }
+        let still = ["layout.remoteLayout", "layout.remotePaneTree", "thread.view", "composer.body"]
+        var step = 0
+        func push() async throws {
+            try await report(step.isMultiple(of: 2) ? .working : .done)
+            step += 1
+        }
+        // Until AttributeGraph has worked out how to compare a view type, every new value counts as changed (see the counter
+        // poll's test). Push until one redraws nothing; a layout that redraws for every push never gets there.
+        try await eventuallyAsync("a push that redraws nothing") {
+            SHRenderProbe.start()
+            try await push()
+            let counts = SHRenderProbe.stop()
+            return still.allSatisfy { counts[$0, default: 0] == 0 }
+        }
         SHRenderProbe.start()
-        for edge in 0..<6 { try await report(edge.isMultiple(of: 2) ? .working : .done) }
+        for _ in 0..<6 { try await push() }
         let pushes = SHRenderProbe.stop()
-        for key in ["layout.remoteLayout", "layout.remotePaneTree", "thread.view", "composer.body"] {
+        for key in still {
             #expect(pushes[key, default: 0] == 0, "\(key): \(pushes)")
         }
 
@@ -2466,7 +2488,7 @@ struct ListPerformanceTests {
     private struct NoCLI: MCPCLI {
         func run(_ arguments: [String], environment: [String: String], timeout: TimeInterval,
                  onLine: (@Sendable (String) -> Void)?) async -> MCPCLIResult {
-            MCPCLIResult(status: 1, stdout: "", stderr: "")
+            MCPCLIResult(status: 0, stdout: #"{"servers":[],"errors":[]}"#, stderr: "")
         }
     }
 
@@ -2494,6 +2516,13 @@ struct ListPerformanceTests {
         // About a dozen rows fit under the page's header; the lazy stack builds some ahead.
         #expect(opened["mcp.row", default: 0] > 0, "\(opened)")
         #expect(opened["mcp.row", default: 0] <= 80, "\(opened)")
+        // The page asks pi for every server's state as it appears, which redraws every row on screen once.
+        try await eventuallyOnMain("the page's first check to end") {
+            ListPerf.settle(window)
+            if case .done = store.listing { return true }
+            return false
+        }
+        ListPerf.settle(window)
 
         let changed = ListPerf.counting {
             ListPerf.time(window) {
