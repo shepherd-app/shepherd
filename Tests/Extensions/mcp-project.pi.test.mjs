@@ -9,26 +9,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withPi, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
+import { OFF, tool, status } from "./fixtures/mcp-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
 const extension = path.join(root, "Extensions/shepherd-mcp-project.ts");
-const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
 const ARGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search", "-e", extension];
 const ON = { SHEPHERD_EXT_MCP_PROJECT: "1" };
 const entry = (extra = {}) => ({ command: process.execPath, args: [stdio], ...extra });
-const tool = (name, args = {}) => ({ tool: { name, arguments: args } });
 const writeRepo = (dir, servers, file = ".mcp.json") => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, file), typeof servers === "string" ? servers : JSON.stringify({ mcpServers: servers }));
 };
-
-async function status(pi) {
-  const mark = pi.events.length;
-  await pi.request({ type: "prompt", message: "/mcp" });
-  await sleep(100);
-  return pi.events.slice(mark).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message).join("\n");
-}
 
 async function connected(pi, name) {
   await until(`${name} to connect`, async () => new RegExp(`^${name}: connected`, "m").test(await status(pi)));
