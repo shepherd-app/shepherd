@@ -24,6 +24,7 @@ final class ComposerThread {
     private(set) var snapshot: NativeThreadSnapshot
     /// Every request the thread sent its host, in order (its pulls included).
     private(set) var requests: [NativeThreadRequest] = []
+    var thinkingReply: Gate?
     /// The thread's own scroll view, found before any menu (which may bring its own) opens.
     private(set) var threadScroll: NSScrollView?
     private var hosted: (AgentEngine) -> AnyView = { _ in AnyView(EmptyView()) }
@@ -61,6 +62,7 @@ final class ComposerThread {
                 self.snapshot.revision += 1
                 return .accepted(operationID: operation)
             case .setThinking(_, _, let operation, let level):
+                await self.thinkingReply?.wait()
                 self.snapshot.thinking = level
                 self.snapshot.revision += 1
                 return .accepted(operationID: operation)

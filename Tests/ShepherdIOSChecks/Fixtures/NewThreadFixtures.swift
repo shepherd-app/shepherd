@@ -80,6 +80,16 @@ extension FixtureCatalog {
                               }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
+            FixtureScreen(name: "newthread-picker-changes", hosts: NewThreadFixtures.harnessHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in
+                              SidebarAutomationsCheck.enableAccessibility()
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("kestrel:openai-codex/gpt-6")
+                                  form.panel = .model
+                              }
+                              await NewThreadFixtures.exercisePicker()
+                          }),
             FixtureScreen(name: "newthread-models-recent", hosts: {
                 var hosts = NewThreadFixtures.harnessHosts()
                 hosts[0].enabledHarnesses = ["pi", "claude", "kestrel"]
@@ -256,6 +266,27 @@ enum NewThreadFixtures {
         if model.usesWorktree { model.setBranch(branch) }
         await FixtureWindows.wait("new thread worktree base", seconds: 5) { !model.usesWorktree || model.base.resolved }
         change(model)
+    }
+
+    @MainActor static func exercisePicker() async {
+        guard let model = NewThreadModel.active else { FixtureCheck.fail("New thread form disappeared") }
+        func check(_ level: ThinkingLevel, _ tier: ServiceTier) async {
+            await FixtureCheck.wait("picker and draft to agree on \(level.rawValue), \(tier.title)", seconds: 8) {
+                model.thinking == level && model.defaults.serviceTier == tier
+                    && TriggerFlowCheck.element(level.rawValue.capitalized)?.accessibilityTraits.contains(.selected) == true
+                    && TriggerFlowCheck.element("Fast")?.accessibilityValue == tier.title
+            }
+            FixtureCheck.report("FIXTURE CHECK ok: picker and draft \(level.rawValue), \(tier.title)")
+        }
+        await check(.medium, .standard)
+        await TriggerFlowCheck.press("High")
+        await check(.high, .standard)
+        await TriggerFlowCheck.press("Fast")
+        await check(.high, .fast)
+        await TriggerFlowCheck.press("Medium")
+        await check(.medium, .fast)
+        await TriggerFlowCheck.press("Fast")
+        await check(.medium, .standard)
     }
 
     /// A small screenshot-like image, prepared as an attached one is.
