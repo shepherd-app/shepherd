@@ -71,10 +71,11 @@
     coordinator and a side chat) is `<support>/hooks`, where the hooks runtime reads `settings.json`.
   - A Pi side chat (`/btw`, `Agent.sideChatOf`) launches with `--tools read,grep,find,ls --no-mcp` (pi registers no other tool, so
     no extension or codemode script can turn one on), no MCP extension, `SHEPHERD_GOALS_ENABLED=0` and an empty `SHEPHERD_HOOKS_DIR`.
-    For Settings ▸ Tools ▸ MCP servers (loaded on demand while Settings ▸ Pi ▸ Load MCP tools on demand is on), pi's own MCP
-    (`-e builtin:mcp`, no variable) and `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>`, one per Keychain
-    secret the derived `mcp.json` refers to, with `SHEPHERD_MCP_SECRETS` naming them (the launcher keeps them from the model's shell and the servers that don't name them), and `SHEPHERD_EXT_MCP_PROJECT=1` (the installed
-    `shepherd-mcp-project.ts`) while Settings ▸ Tools ▸ Also use a repo's .mcp.json is on.
+  - With MCP enabled, `SHEPHERD_MCP_EXECUTABLE` names the executable the Pi adapter starts
+    with `--thread-mcp`. `builtin:mcp` selects Shepherd's bridge, not Pi's own MCP client.
+    `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>` carries each Keychain secret referenced by the derived
+    `mcp.json`; `SHEPHERD_MCP_SECRETS` lists the names for removal from the model's shell.
+    `SHEPHERD_EXT_MCP_PROJECT=1` opts into a repository's `.mcp.json` in Settings ▸ Tools.
   - For Settings ▸ Pi ▸ Context and tools: `SHEPHERD_EXT_CONTEXT` (the installed `shepherd-context.ts`) while Trim old tool
     output is on, and `SHEPHERD_DEFER_TOOLS=1` while Defer rarely used tools is on, for a thread's and an automation's
     agent and never a design's (docs/context-budget.md). The extensions register the browser, other-thread,

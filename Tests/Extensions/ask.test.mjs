@@ -130,7 +130,7 @@ test("an image path outside the thread's folder and the temp folder is answered 
   const tool = load("1").get("ask_user");
   const ctx = { hasUI: true, cwd: "/tmp", ui: { input: async () => "Floating pill" } };
   const options = ["Words in the box", "Floating pill"];
-  const outside = await tool.execute("p", { question: "Which?", options, pictures: [process.execPath, ""] }, undefined, undefined, ctx);
+  const outside = await tool.execute("p", { question: "Which?", options, pictures: ["/bin/sh", ""] }, undefined, undefined, ctx);
   assert.match(outside.content[0].text, /^The person answered: Floating pill \(A picture from an image path shows only from/);
   const fs = await import("node:fs");
   const os = await import("node:os");

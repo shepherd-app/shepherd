@@ -143,20 +143,6 @@ jobs:
           fi
           mkdir -p build && echo "$VERSION" > "$marker"
 
-      # Save on a miss before compilation, so a slow build cannot prevent the next run from restoring it.
-      - name: Resolve pinned Swift packages
-        if: steps.spm.outputs.cache-hit != 'true'
-        run: |
-          xcodebuild -project Shepherd.xcodeproj -scheme "$SCHEME" -configuration "$CONFIGURATION" \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
-            -onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies
-      - name: Save Swift package checkouts
-        if: runner.environment == 'github-hosted' && steps.spm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/SourcePackages
-          key: ${{ steps.spm.outputs.cache-primary-key }}
-
       # Reuse compiler results, not the build graph or the assembled app. Tagged releases
       # stay cold: they build without the compilation cache.
       - name: Cache Nightly compiler results
@@ -179,8 +165,40 @@ jobs:
         with:
           path: .build/pi-engine-cache
           key: pi-engine-${{ hashFiles('scripts/pi-engine-pin.json') }}
-      - name: Stage the pi engine
-        run: python3 scripts/pi_engine.py stage
+      # Resolution uses build/SourcePackages, staging writes .build/pi-engine. Neither consumes
+      # the other's output. Join both before importing the certificate, even if one fails.
+      - name: Resolve pinned Swift packages and stage the pi engine
+        env:
+          SPM_CACHE_HIT: ${{ steps.spm.outputs.cache-hit }}
+        run: |
+          resolve() {
+            xcodebuild -project Shepherd.xcodeproj -scheme "$SCHEME" -configuration "$CONFIGURATION" \
+              -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
+              -onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies || return $?
+            echo "Swift package resolution: ${SECONDS}s"
+          }
+          resolver=
+          if [[ "$SPM_CACHE_HIT" != true ]]; then
+            if [[ "$CHANNEL" == nightly ]]; then
+              resolve &
+              resolver=$!
+            else
+              resolve
+            fi
+          fi
+          start=$SECONDS
+          stage_status=0
+          python3 scripts/pi_engine.py stage || stage_status=$?
+          echo "Pi staging: $((SECONDS - start))s (status $stage_status)"
+          if [[ -n "${resolver:-}" ]]; then wait "$resolver"; fi
+          exit "$stage_status"
+      # Save on a miss before compilation, so a slow build cannot prevent the next run from restoring it.
+      - name: Save Swift package checkouts
+        if: runner.environment == 'github-hosted' && steps.spm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/SourcePackages
+          key: ${{ steps.spm.outputs.cache-primary-key }}
 
       - name: Import Developer ID certificate
         id: cert
@@ -396,6 +414,9 @@ jobs:
         run: |
           STAGE=$(mktemp -d "$RUNNER_TEMP/release-dmg.XXXXXX")
           cp -R "$PRODUCTS/$PRODUCT" "$STAGE/"
+          if [[ "$CHANNEL" == nightly && '${{ steps.cert.outputs.identity }}' != '-' ]]; then
+            python3 scripts/release.py verify-signed-nightly "$STAGE/$PRODUCT"
+          fi
           ln -s /Applications "$STAGE/Applications"
           hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
           if [[ '${{ steps.cert.outputs.identity }}' != '-' ]]; then

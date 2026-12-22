@@ -71,6 +71,7 @@ struct HarnessModelPickerTests {
         #expect(pi.last?.rows.map(\.title) == ["anthropic/claude-opus-5"], "OpenRouter names none, so its row keeps its id")
         let kestrel = picker.sections(tab: .harness(.kestrel), current: nil)
         #expect(kestrel.first?.rows.map(\.title) == ["openai-codex/gpt-6", "openai-codex/gpt-6-mini"])
+        #expect(kestrel.first?.rows.allSatisfy { $0.name == nil } == true, "VoiceOver tells them apart too")
         #expect(kestrel.last?.rows.map(\.title) == ["Opus 5"])
         #expect(picker.rail(query: "opus 5").map(\.count) == [nil, 2, 1], "a search matches the name too")
         #expect(picker.rail(query: "claude-opus").map(\.count) == [nil, 2, 1], "and still the id")
@@ -89,6 +90,25 @@ struct HarnessModelPickerTests {
         let sections = picker.sections(tab: .recent, recent: recent, current: nil)
         #expect(sections.map(\.title) == ["Kestrel · OpenAI", "Pi · Anthropic"])
         #expect(sections.flatMap(\.rows).map(\.id) == ["kestrel:openai-codex/gpt-6", "anthropic/claude-opus-5"], "one no longer offered is left out")
+    }
+
+    @Test func recentDistinguishesProvidersThatShareADisplayName() {
+        let ids = ["openai/gpt-6", "openai-codex/gpt-6"]
+        let choices = Picker(entries: ids.map { .init(id: $0) })
+        let recent = choices.sections(tab: .recent, recent: ids, current: nil)
+        #expect(recent.flatMap(\.rows).map(\.title) == ids)
+    }
+
+    @Test func recentPreservesInterleavedSourcesAndTheExactHarness() {
+        let claude = AgentEngine(rawValue: "claude")
+        let ids = ["anthropic/opus", "claude:anthropic/opus", "anthropic/sonnet"]
+        let choices = Picker(entries: ids.map { .init(id: $0) }, on: [.init(.pi), .init(claude)])
+        let sections = choices.sections(tab: .recent, recent: ids + [ids[0]], current: ids[1])
+        #expect(sections.flatMap(\.rows).map(\.id) == ids)
+        #expect(sections.map(\.title) == ["Pi · Anthropic", "Claude Code · Anthropic", "Pi · Anthropic"])
+        #expect(sections.flatMap(\.rows).filter(\.isCurrent).map(\.id) == [ids[1]])
+        #expect(choices.openingTab(current: ids[1]) == .harness(claude))
+        #expect(!picker.tabs.contains(.harness(claude)))
     }
 
     @Test func aHarnessOnWithNothingSignedInSaysSignIn() {

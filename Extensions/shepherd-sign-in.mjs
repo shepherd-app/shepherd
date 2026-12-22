@@ -48,6 +48,7 @@
 //
 // It exits when stdin closes, and never throws: every failure is a line.
 import * as fs from "node:fs";
+import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
 import * as net from "node:net";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -85,11 +86,7 @@ export function clean(reason, secrets = []) {
 
 async function storedRuntime() {
   const sdk = await import(pathToFileURL(sdkPath).href);
-  return sdk.ModelRuntime.create({
-    authPath: path.join(home, "auth.json"),
-    modelsPath: path.join(home, "models.json"),
-    refreshOnCreate: false,
-  });
+  return createHelperRuntime(sdk, { agentDir: home, sdkPath });
 }
 
 let runtime;

@@ -1643,6 +1643,7 @@ public final class SessionServer: @unchecked Sendable {
     /// `modelListing` is.
     func offeredModels() -> ModelListing {
         var listing = modelCatalog()
+        defer { harnessOffer.remember(names: listing.names) }
         let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }

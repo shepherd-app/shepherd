@@ -1,4 +1,5 @@
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import { projectConfigHost } from "./fixtures/project-config-host.mjs";
 // A design agent's helpers use its design tools through it, with real processes: a real parent pi loads the design
 // extension and the children extension against a stand-in Shepherd socket, and starts real helper pis whose
@@ -114,7 +115,7 @@ function startParent({ dir, home, socketPath, design }) {
   delete env.SHEPHERD_CHILD; delete env.SHEPHERD_DESIGN_ID; delete env.SHEPHERD_CLIPROXYAPI_CONFIG; delete env.SHEPHERD_DEFER_TOOLS;
   if (design) env.SHEPHERD_DESIGN_ID = "d1";
   const extensions = design ? ["-e", designSource, "-e", childrenSource] : ["-e", childrenSource];
-  const proc = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates",
+  const proc = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates",
     "--no-themes", "--no-approve", ...extensions, "--session", path.join(dir, "parent.jsonl"), "--model", "fixture/parent"],
     { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { withPi, until } from "./fixtures/pi-rpc-harness.mjs";
 
-for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) for (const extensions of [false, true]) {
+for (const entrypoint of ["dist/index.js", "dist/bundle/index.js"]) for (const extensions of [false, true]) {
   const options = { entrypoint, args: ["-ne", "-ns", "-np", "-nc", "--no-themes", ...(extensions ? ["-e", "./guideline.ts"] : [])],
     settings: { retry: { enabled: true, baseDelayMs: 1 }, compaction: { enabled: false } },
     project: (_dir, work) => {

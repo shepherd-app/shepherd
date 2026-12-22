@@ -115,20 +115,9 @@ private struct NewThreadForm: View {
                 .presentationBackground(Color.sh.bgWindow)
         }
         .sheet(isPresented: pad ? .constant(false) : panel(.model)) {
-            NavigationStack {
-                NewThreadModelSheet(model: model, picker: harnessPicker)
-                    .navigationTitle("Model")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        // A symbol, so iPhone Duo's closed display puts it in its column with the sheet's bars.
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button { model.panel = nil } label: { Label("Done", systemImage: "checkmark") }
-                        }
-                    }
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Color.sh.bgWindow)
+            NewThreadModelSheet(model: model, picker: harnessPicker)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.sh.bgRaised)
         }
         .shAnimation(.disclosure, value: model.attachments.count)
         .shAnimation(.content, value: model.errorText)

@@ -47,6 +47,10 @@ public enum BoundedCommand {
     static func run(_ argv: [String], directory: URL? = nil, directoryFD: Int32?, environment: [String: String],
                     input: Data? = nil, timeout: TimeInterval, outputLimit: Int,
                     exchange: ((_ stdoutChunk: Data) throws -> Data?)? = nil,
+                    // Streaming mode: poll the owner's bounded mailbox, retain no stdout
+                    // history and only keep the unwritten part of stdin. The exchange
+                    // callback bounds each received record, rather than the whole session.
+                    streamInput: (() throws -> Data)? = nil,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
@@ -127,7 +131,13 @@ public enum BoundedCommand {
         var written = 0, inputOpen = true, outputOpen = true, errorsOpen = true, leaderExited = false
         while true {
             try Task.checkCancellation()
-            guard DispatchTime.now().uptimeNanoseconds < deadline else { throw Failure.timedOut }
+            if let streamInput {
+                precondition(exchange != nil)
+                if written > 0 { input.removeFirst(written); written = 0 }
+                let next = try streamInput()
+                guard next.count <= outputLimit - input.count else { throw Failure.outputTooLarge }
+                input.append(next)
+            } else if DispatchTime.now().uptimeNanoseconds >= deadline { throw Failure.timedOut }
             if exchange == nil && inputOpen && written == input.count {
                 Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
             }
@@ -145,12 +155,15 @@ public enum BoundedCommand {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {
                     if i == 0 {
-                        guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
-                        output.append(contentsOf: buffer.prefix(count))
+                        if streamInput == nil {
+                            guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
+                            output.append(contentsOf: buffer.prefix(count))
+                        }
                         if let exchange {
                             guard let next = try exchange(Data(buffer.prefix(count))) else {
                                 return Result(output: output, errors: errors, status: 0)
                             }
+                            if streamInput != nil, next.count > outputLimit - (input.count - written) { throw Failure.outputTooLarge }
                             input.append(next)
                         }
                     } else {

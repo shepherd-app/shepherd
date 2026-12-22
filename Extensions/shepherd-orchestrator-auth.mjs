@@ -3,6 +3,7 @@
 // Nothing from the worker selects a provider, file, URL, extension or refresh callback.
 import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
+import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
 
 const [sdkPath, home, selection] = process.argv.slice(2);
 const peer = new Socket({ fd: 3, readable: true, writable: true });
@@ -36,13 +37,10 @@ try {
   if (slash < 1 || slash === selection.length - 1) throw new Error();
   const provider = selection.slice(0, slash);
   const id = selection.slice(slash + 1);
-  runtime = await sdk.ModelRuntime.create({ refreshOnCreate: false });
+  runtime = await createHelperRuntime(sdk, { agentDir: home, sdkPath });
   // Compare the actual registrations, before any host-only overlays. The same
   // path can register a different kind of provider or endpoint in the sandbox.
   const registrations = [];
-  // Each registration otherwise starts an unawaited refresh of *all* providers.
-  // Batch them so the one checked, selected-provider refresh owns the snapshot.
-  runtime.refresh = async () => {};
   for (const { name, config, extensionPath } of loaded.runtime.pendingProviderRegistrations) {
     if (name !== provider) continue;
     const entry = config.models?.find(m => m.id === id && (!m.type || m.type === "chat"));
@@ -56,15 +54,10 @@ try {
     registrations.push([extensionPath, "native", native.name, native.baseUrl, entry?.provider, entry?.api, entry?.baseUrl]);
     runtime.registerNativeProvider(native);
   }
-  delete runtime.refresh;
-  const { aborted, errors } = await runtime.refresh({ allowNetwork: false, providers: [provider] });
-  if (aborted || errors.has(provider) || runtime.getError()) throw new Error();
-  const model = runtime.getModel(provider, id);
+  const { model, oauth, subscription } = await runtime.brokerSelection(provider, id);
   // Azure has an empty catalog URL; its actual endpoint comes from AuthResult.env.
-  if (!model || model.provider !== provider || !model.api || typeof model.baseUrl !== "string" ||
-      !runtime.getAvailableSnapshot().some(m => m.provider === provider && m.id === id)) throw new Error();
-  peer.write(JSON.stringify({ provider, id, registrations, model: snapshot(model),
-    oauth: runtime.isUsingOAuth(provider), subscription: runtime.isUsingSubscription(provider) }) + "\n");
+  if (!model.api || typeof model.baseUrl !== "string") throw new Error();
+  peer.write(JSON.stringify({ provider, id, registrations, model: snapshot(model), oauth, subscription }) + "\n");
   // Resolve each request, not only at launch: a long-running turn can cross expiry.
   // Pi rechecks under the same file lock ordinary threads take and persists rotation
   // before releasing it. Don't abort a refresh if a stop closes the other end.

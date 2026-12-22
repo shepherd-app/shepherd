@@ -17,9 +17,10 @@
   through `settings.json`, Kestrel through `--skills`. A space's `.agents/skills` is not the
   user's `$HOME/.agents/skills`, which pi's settings filter out and the children bridge never
   lists. Nothing of Shepherd's writes `~/.agents/skills` or `~/.pi`.
-- **pi's trust prompt:** Shepherd has none. Pi launches with `--approve`, so a space's
-  `.shepherd/` config, extensions and subagents always load (a project's `.pi/` is standalone
-  pi's and never loads); the home folder launches with `--no-approve`. Never write anything into the user's pi (`~/.pi/agent/`, or
+- **Pi project discovery:** The stock package says `.pi`. The [adapter](pi-engine.md#launch-and-ownership)
+  selects `.shepherd/` before importing Pi. Shepherd passes `--approve` for a space and
+  `--no-approve` for the home folder, without a trust prompt. Don't test this by launching
+  the upstream CLI directly. Never write anything into the user's pi (`~/.pi/agent/`, or
   wherever their `PI_CODING_AGENT_DIR` points), lock folders included: everything Shepherd
   writes for pi is in its own home, `<support>/pi`. `PiSessionFile` writes only session files
   there, which pi treats as data. Settings ▸ Instructions keeps its root files in

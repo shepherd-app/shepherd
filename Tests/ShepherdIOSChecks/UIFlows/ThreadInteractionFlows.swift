@@ -127,6 +127,60 @@ final class ThreadInteractionFlows: FlowCase {
 
     // MARK: Menus
 
+    /// Exercise the real picker against a local host that accepts model changes.
+    func testModelLogoRail() {
+        app.launchEnvironment["FIXTURE_SCREEN"] = "flow-send"
+        app.launchEnvironment["FIXTURE_RESTORED"] = "1"
+        app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        app.launch()
+        let chip = model.find(app)
+        XCTAssertTrue(chip.waitForExistence(timeout: 20))
+        chip.tap()
+        let recent = app.buttons["Recent"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        recent.tap()
+        let pi = app.buttons["Pi"].firstMatch
+        XCTAssertTrue(pi.waitForExistence(timeout: 5))
+        pi.tap()
+        let search = app.textFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("missing-model")
+        let noMatch = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No match' OR label BEGINSWITH 'No model'")).firstMatch
+        XCTAssertTrue(noMatch.waitForExistence(timeout: 5))
+        pi.tap()
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet").find(app)
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+        sonnet.tap()
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'Claude Sonnet'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+    }
+
+    func testRecentHarnessIdentity() {
+        app.launchEnvironment["FIXTURE_SCREEN"] = "newthread-models-recent"
+        app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        app.launch()
+        let chip = app.buttons.matching(NSPredicate(format: "label IN %@", ["Model", "Model and thinking"])).firstMatch
+        let recent = app.buttons["Recent"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 20))
+        recent.tap()
+        let kestrel = anyElement("recent-kestrel", beginning: "anthropic/claude-opus-5, Kestrel · Anthropic").find(app)
+        let pi = anyElement("recent-pi", beginning: "anthropic/claude-opus-5, Pi · Anthropic").find(app)
+        XCTAssertTrue(kestrel.waitForExistence(timeout: 5))
+        if !pi.waitForExistence(timeout: 5) {
+            dump("recent-sources")
+            return XCTFail("Missing Pi source in Recent")
+        }
+        XCTAssertLessThan(kestrel.frame.minY, pi.frame.minY)
+        kestrel.tap()
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+        chip.tap()
+        XCTAssertTrue(app.buttons["Kestrel"].firstMatch.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        app.buttons["Claude Code"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Settings ▸ Claude Code"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     /// The picker sheet opens half height with the thinking levels first; a level is picked, then the list is scrolled to a model.
     func testModelMenu() {
         launch("flow-send", settle: 6)
@@ -138,7 +192,7 @@ final class ThreadInteractionFlows: FlowCase {
         step("model-scroll", settle: 1.5, watching: watched) {
             app.collectionViews.firstMatch.swipeUp()
         }
-        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet")
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet")
         step("model-pick", settle: 2.5, watching: watched) { press(sonnet) }
         if has(model) {
             // A picker that stays up closes with its own button.

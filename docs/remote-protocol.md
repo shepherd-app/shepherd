@@ -388,7 +388,9 @@
     without the capability. `hostSettings.visionModel.v1` likewise takes the image reading
     model's change. A `models` reply may also carry `withoutImages`, the models whose catalog
     input kinds lack images (absent from a host that does not say: every model is then offered
-    where an image-capable one is picked).
+    where an image-capable one is picked), and `names`, what each harness calls its models
+    (qualified like `newThreadModels`, only where the name differs from the ID; absent from an
+    older host: clients then show the ID).
     `hostSettings.v2` adds Subagent defaults, Deleting a worktree agent, Skills in the / menu, a
     repo's `.mcp.json`, and the slash commands with their switches (missing from an older host:
     the Mac's defaults). `experiments.designTool.v1` switches the Design tool; it is offered while

@@ -2,14 +2,15 @@
 // words go back to the caller; Pi's own runtime owns credentials, renewal and provider I/O.
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createHelperRuntime } from "./shepherd-pi/provider.mjs";
 
 const [pkg, home] = process.argv.slice(2);
 try {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const { model, system, prompt, data, mimeType } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const { ModelRuntime } = await import(pathToFileURL(join(pkg, "dist/core/model-runtime.js")).href);
-  const runtime = await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: join(home, "models.json"), refreshOnCreate: false });
+  const sdk = await import(pathToFileURL(join(pkg, "dist/core/model-runtime.js")).href);
+  const runtime = await createHelperRuntime(sdk, { agentDir: home, packageDir: pkg });
   const slash = model.indexOf("/");
   const reader = slash > 0 && (await runtime.getAvailable(model.slice(0, slash))).find(candidate => candidate.id === model.slice(slash + 1));
   if (!reader?.input?.includes("image")) throw Error();

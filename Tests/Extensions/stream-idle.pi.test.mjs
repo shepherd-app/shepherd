@@ -1,7 +1,7 @@
 // A model request that stops producing content ends the turn with pi's ordinary "timed out" error (and its
 // automatic retry) instead of leaving the thread working. The fake provider keeps the response open with Anthropic
 // `ping` events, which an HTTP idle timeout does not see because it counts bytes.
-// PI_PACKAGE_DIR=<patched pinned package> node --test Tests/Extensions/stream-idle.pi.test.mjs
+// PI_PACKAGE_DIR=<stock pinned package> node --test Tests/Extensions/stream-idle.pi.test.mjs
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ const piOptions = (entrypoint, oauth, settings) => ({
   },
 });
 
-for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) {
+for (const entrypoint of ["dist/index.js", "dist/bundle/index.js"]) {
   for (const oauth of [false, true]) {
     const name = `${entrypoint}, ${oauth ? "subscription" : "API key"}`;
 
@@ -58,7 +58,7 @@ for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) {
 }
 
 test("a stream that keeps producing content is never timed out", { timeout: 60000 }, async t => {
-  await withPi(t, { ...piOptions("dist/cli.js", false, { httpIdleTimeoutMs: 500 }), onRequest: () => ({}) }, async pi => {
+  await withPi(t, { ...piOptions("dist/index.js", false, { httpIdleTimeoutMs: 500 }), onRequest: () => ({}) }, async pi => {
     const turn = await pi.prompt("hello", 20000);
     assert.equal(turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant").message.stopReason, "stop");
   });
@@ -91,7 +91,7 @@ const unreachableOptions = (entrypoint, baseUrl) => ({
 
 test("a connection reset before any response names the cause, the host and the elapsed time", { timeout: 60000 }, async t => {
   const baseUrl = await stubEndpoint(t, false);
-  await withPi(t, { ...unreachableOptions("dist/cli.js", baseUrl) }, async pi => {
+  await withPi(t, { ...unreachableOptions("dist/index.js", baseUrl) }, async pi => {
     const turn = await pi.prompt("hello", 30000);
     const error = turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant");
     assert.equal(error.message.stopReason, "error");
@@ -102,7 +102,7 @@ test("a connection reset before any response names the cause, the host and the e
 
 test("a request that never gets headers names where it was headed and how long it waited", { timeout: 60000 }, async t => {
   const baseUrl = await stubEndpoint(t, true);
-  await withPi(t, { ...unreachableOptions("dist/cli.js", baseUrl) }, async pi => {
+  await withPi(t, { ...unreachableOptions("dist/index.js", baseUrl) }, async pi => {
     const turn = await pi.prompt("hello", 30000);
     const error = turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant");
     assert.equal(error.message.stopReason, "error");
@@ -111,7 +111,7 @@ test("a request that never gets headers names where it was headed and how long i
 });
 
 test("Stop still ends a stalled request as aborted, not as a timeout", { timeout: 60000 }, async t => {
-  await withPi(t, { ...piOptions("dist/cli.js", false, { httpIdleTimeoutMs: 30000 }), onRequest: () => ({ stall: true }) }, async pi => {
+  await withPi(t, { ...piOptions("dist/index.js", false, { httpIdleTimeoutMs: 30000 }), onRequest: () => ({ stall: true }) }, async pi => {
     const mark = pi.events.length;
     await pi.request({ type: "prompt", message: "hello" });
     await until("the request", () => pi.provider.requests.length === 1);

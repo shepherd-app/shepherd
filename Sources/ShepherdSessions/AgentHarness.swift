@@ -230,6 +230,8 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     private var generation = 0
+    /// What the last listing sent to a picker called its models (`ModelListing.names`).
+    private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
     private let museRuntime: HarnessRuntimeStore
@@ -268,6 +270,12 @@ final class HarnessOffer: @unchecked Sendable {
             cache[id] = nil
         }
     }
+
+    func remember(names: [String: String]?) { lock.withLock { self.names = names ?? [:] } }
+
+    /// The name a picker was last given for `model` (`AgentEngine.qualified`). Never asks a harness, so a thread's move
+    /// doesn't wait on one; nil when no picker has read the models since the host started.
+    func name(of model: String) -> String? { lock.withLock { names[model] } }
 
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
     func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {

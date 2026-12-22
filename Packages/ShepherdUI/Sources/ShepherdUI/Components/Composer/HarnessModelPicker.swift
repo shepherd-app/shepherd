@@ -71,6 +71,14 @@ public struct SHHarnessEmpty: Equatable, Sendable {
 
 /// The picker's sizes: the Mac's (PickerMac), and the iPad's touch ones (PickerIPad).
 public enum SHHarnessPickerMetrics {
+    static func preferredHeight(tabs: Int, rows: Int, empty: Bool, settings: Int, reset: Bool) -> CGFloat {
+        let rail = CGFloat(tabs) * railItemHeight + 2 * railInset + SH.Space.s
+        let list = searchHeight + CGFloat(empty ? 3 : max(1, rows)) * rowHeight + 2 * listInset
+        let footer = settings == 0 ? 0 : settingsInsets.top + settingsInsets.bottom
+            + CGFloat(settings) * settingHeight + CGFloat(settings - 1) * settingsGap
+        return min(bodyHeight, max(rail, list) + footer + (reset ? rowHeight : 0))
+    }
+
     #if os(macOS)
     public static let width: CGFloat = 540
     public static let bodyHeight: CGFloat = 372
@@ -81,10 +89,9 @@ public enum SHHarnessPickerMetrics {
     static let searchInset: CGFloat = 14
     static let searchSize: CGFloat = 13
     static let searchGlyph: CGFloat = 12
-    static let railWidth: CGFloat = 148
+    static let railWidth: CGFloat = 56
     static let railInset: CGFloat = SH.Space.s
-    static let railItemHeight: CGFloat = 28
-    static let railItemInset: CGFloat = SH.Space.m
+    static let railItemHeight: CGFloat = 40
     static let railRadius: CGFloat = SH.Radius.s
     static let listInset: CGFloat = SH.Space.s
     static let rowHeight: CGFloat = SHComposerMetrics.menuRowHeight
@@ -110,10 +117,9 @@ public enum SHHarnessPickerMetrics {
     static let searchInset: CGFloat = SH.Space.xl
     static let searchSize: CGFloat = 15
     static let searchGlyph: CGFloat = 15
-    static let railWidth: CGFloat = 150
+    static let railWidth: CGFloat = 60
     static let railInset: CGFloat = SH.Space.m
-    static let railItemHeight: CGFloat = 40
-    static let railItemInset: CGFloat = SH.Space.l
+    static let railItemHeight: CGFloat = SH.Height.touch
     static let railRadius: CGFloat = SH.Radius.m
     static let listInset: CGFloat = SH.Space.m
     static let rowHeight: CGFloat = SH.Height.touch
@@ -145,6 +151,7 @@ struct SHHarnessListItem: Identifiable, Equatable {
 
     let id: String
     let kind: Kind
+    var source: String? = nil
 
     var selectable: Bool {
         if case .header = kind { return false }
@@ -230,14 +237,16 @@ public struct SHHarnessModelPicker: View {
         self.chooseThinking = chooseThinking
         self.chooseSpeed = chooseSpeed
         self.close = close
-        items = Self.items(sections, signIn: query.wrappedValue.isEmpty ? signIn : nil)
+        items = Self.items(sections, signIn: query.wrappedValue.isEmpty ? signIn : nil, recent: tab == "recent")
     }
 
-    static func items(_ sections: [SHHarnessModelSection], signIn: String?) -> [SHHarnessListItem] {
+    static func items(_ sections: [SHHarnessModelSection], signIn: String?, recent: Bool = false) -> [SHHarnessListItem] {
         var items: [SHHarnessListItem] = []
         for section in sections where !section.rows.isEmpty {
-            items.append(SHHarnessListItem(id: "#" + section.id, kind: .header(section.title)))
-            for row in section.rows { items.append(SHHarnessListItem(id: section.id + "/" + row.id, kind: .model(row))) }
+            if !recent { items.append(SHHarnessListItem(id: "#" + section.id, kind: .header(section.title))) }
+            for row in section.rows {
+                items.append(SHHarnessListItem(id: section.id + "/" + row.id, kind: .model(row), source: recent ? section.title : nil))
+            }
         }
         if let signIn { items.append(SHHarnessListItem(id: signInID, kind: .signIn(signIn))) }
         return items
@@ -263,9 +272,14 @@ public struct SHHarnessModelPicker: View {
     /// The lit row.
     private var lit: String? { highlighted ?? opening }
 
+    private var tabs: [SHHarnessRailItem] { rail.filter { $0.id != "reset" } }
+    private var reset: SHHarnessRailItem? { rail.first { $0.id == "reset" } }
+
     private var bodyHeight: CGFloat {
         let room = (maxHeight ?? .infinity) - SHHarnessPickerMetrics.searchHeight
-        return max(SHHarnessPickerMetrics.rowHeight * 4, min(SHHarnessPickerMetrics.bodyHeight, room))
+        let height = SHHarnessPickerMetrics.preferredHeight(tabs: tabs.count, rows: items.count, empty: showsEmpty,
+                                                            settings: [showsThinking, showsSpeed].filter { $0 }.count, reset: reset != nil)
+        return max(SHHarnessPickerMetrics.rowHeight * 4, min(height, room))
     }
 
     public var body: some View {
@@ -273,21 +287,37 @@ public struct SHHarnessModelPicker: View {
         let _ = actions.update(chooseModel: chooseModel, openSettings: openSettings, modelEnabled: modelEnabled)
         VStack(spacing: 0) {
             searchRow
-            HStack(spacing: 0) {
-                railColumn
-                SHHairline(.vertical)
-                VStack(spacing: 0) {
-                    if showsEmpty, let empty {
-                        emptyPage(empty)
-                    } else {
-                        list
-                    }
-                    if showsThinking || showsSpeed {
-                        SHHairline()
-                        settingsRows
-                    }
+            VStack(spacing: 0) {
+                if let reset {
+                    Button(reset.title) { chooseTab(reset.id) }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, minHeight: SHHarnessPickerMetrics.rowHeight, alignment: .leading)
+                        .padding(.horizontal, SH.Space.l)
+                    SHHairline()
                 }
-                .frame(maxWidth: .infinity)
+                HStack(spacing: 0) {
+                    SHHarnessRail(items: tabs, selected: tab, choose: chooseTab)
+                    SHHairline(.vertical)
+                    VStack(spacing: 0) {
+                        if let selected = tabs.first(where: { $0.id == tab }) {
+                            Text(selected.title).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.textPrimary)
+                                .frame(maxWidth: .infinity, minHeight: SHHarnessPickerMetrics.searchHeight, alignment: .leading)
+                                .padding(.horizontal, SH.Space.l)
+                                .accessibilityAddTraits(.isHeader)
+                            SHHairline()
+                        }
+                        if showsEmpty, let empty {
+                            ScrollView { emptyPage(empty) }.scrollBounceBehavior(.basedOnSize)
+                        } else {
+                            list
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                if showsThinking || showsSpeed {
+                    SHHairline()
+                    settingsRows
+                }
             }
             #if os(macOS)
             // A definite height (the composer passes the room it has): the lazy list builds its rows once, for one viewport.
@@ -371,25 +401,6 @@ public struct SHHarnessModelPicker: View {
         .overlay(alignment: .bottom) { SHHairline() }
     }
 
-    // MARK: Rail
-
-    private var railColumn: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xxs) {
-            ForEach(Array(rail.enumerated()), id: \.element.id) { index, item in
-                SHHarnessRailButton(item: item, selected: item.id == tab) { chooseTab(item.id) }
-                // Recent stands apart from the harnesses.
-                if index == 0 && rail.dropFirst().first?.id != "reset" || item.id == "reset" { Color.clear.frame(height: SH.Space.s) }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(SHHarnessPickerMetrics.railInset)
-        .frame(width: SHHarnessPickerMetrics.railWidth, alignment: .topLeading)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.sh.bgWindow)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Harnesses")
-    }
-
     // MARK: List
 
     private var list: some View {
@@ -402,8 +413,8 @@ public struct SHHarnessModelPicker: View {
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                             .id(Self.loadingID)
-                    } else if !query.isEmpty && items.isEmpty {
-                        Text("No matching models").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    } else if items.isEmpty {
+                        Text(query.isEmpty ? "No recent models" : "No matching models").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                     }
@@ -437,8 +448,6 @@ public struct SHHarnessModelPicker: View {
         let sh = Color.sh
         let lit = zone == .list && self.lit == Self.settingsID
         return VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text(empty.title).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.textPrimary)
-                .accessibilityAddTraits(.isHeader)
             Text(empty.message)
                 .font(.shSans(SHHarnessPickerMetrics.messageSize))
                 .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
@@ -446,7 +455,7 @@ public struct SHHarnessModelPicker: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(empty.action)
                 .font(.sh(.ui, weight: .medium))
-                .foregroundStyle(sh.textPrimary)
+                .foregroundStyle(sh.lanternText)
                 .padding(.horizontal, SH.Space.m)
                 .frame(height: SHHarnessPickerMetrics.railItemHeight)
                 .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
@@ -553,7 +562,41 @@ public struct SHHarnessModelPicker: View {
     }
 }
 
-/// A rail place: 28pt (40 on touch), its name, then its count, "Sign in", or nothing; the one showing on `bgSelected`, medium.
+/// Shared by the popover and compact sheet. The list and rail scroll independently.
+public struct SHHarnessRail: View {
+    let items: [SHHarnessRailItem]
+    let selected: String?
+    let choose: (String) -> Void
+
+    public init(items: [SHHarnessRailItem], selected: String?, choose: @escaping (String) -> Void) {
+        self.items = items
+        self.selected = selected
+        self.choose = choose
+    }
+
+    public var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        SHHarnessRailButton(item: item, selected: item.id == selected) { choose(item.id) }
+                            .padding(.bottom, item.id == "recent" ? SH.Space.s : 0)
+                    }
+                }
+                .padding(SHHarnessPickerMetrics.railInset)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: selected, initial: true) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+        }
+        .frame(width: SHHarnessPickerMetrics.railWidth)
+        .background(Color.sh.bgWindow)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Harnesses")
+    }
+}
+
 struct SHHarnessRailButton: View {
     let item: SHHarnessRailItem
     let selected: Bool
@@ -563,32 +606,27 @@ struct SHHarnessRailButton: View {
     var body: some View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.railRadius)
-        HStack(spacing: SH.Space.s) {
-            mark.frame(width: 16, height: 16).accessibilityHidden(true)
-            Text(item.title)
-                #if os(macOS)
-                .font(.sh(.ui, weight: selected ? .medium : .regular))
-                #else
-                .font(.shSans(SHHarnessPickerMetrics.searchSize, selected ? .medium : .regular))
-                #endif
-                .foregroundStyle(sh.textPrimary)
-                .lineLimit(item.id == "reset" ? nil : 1)
-                .fixedSize(horizontal: false, vertical: item.id == "reset")
-            Spacer(minLength: 0)
+        HStack(spacing: SH.Space.xxs) {
+            mark.frame(width: 22, height: 22)
             if let count = item.count {
-                Text("\(count)").font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit()
-            } else if item.signIn {
-                Text("Sign in").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                Text("\(count)").font(.sh(.caption)).monospacedDigit().foregroundStyle(sh.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
             }
         }
-        .padding(.horizontal, SHHarnessPickerMetrics.railItemInset)
-        .frame(minHeight: SHHarnessPickerMetrics.railItemHeight)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: SHHarnessPickerMetrics.railItemHeight)
+        .overlay(alignment: .bottomTrailing) {
+            if item.signIn && item.count == nil {
+                Image(systemName: "key").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
+                    .background(sh.bgWindow, in: Circle())
+            }
+        }
         .background(selected ? sh.bgSelected : hovering ? sh.bgHover : .clear, in: shape)
         .contentShape(shape)
         .onTapGesture(perform: choose)
         .onHover { hovering = $0 }
-        .accessibilityElement(children: .combine)
+        .help(item.signIn ? "\(item.title) · Sign in" : item.title)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityValue(item.signIn ? "Sign in" : item.count.map { "\($0) models" } ?? "")
         .accessibilityAction { choose() }
@@ -597,10 +635,15 @@ struct SHHarnessRailButton: View {
     @ViewBuilder private var mark: some View {
         switch item.id {
         case "recent": Image(systemName: "clock")
-        case "reset": Image(systemName: "sparkles")
         default:
-            SHHarnessLogo(id: String(item.id.dropFirst("harness:".count)))
-                .frame(width: item.id == "harness:pi" ? 14 : 18, height: item.id == "harness:pi" ? 14 : 18)
+            let id = String(item.id.dropFirst("harness:".count))
+            if SHHarnessLogo.names[id] != nil {
+                SHHarnessLogo(id: id)
+                    .frame(width: id == "pi" ? 17 : 22, height: id == "pi" ? 17 : 22)
+            } else {
+                Text(item.title.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
+                    .font(.sh(.ui, weight: .medium))
+            }
         }
     }
 }
@@ -608,10 +651,10 @@ struct SHHarnessRailButton: View {
 public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
-    private static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse"]
+    fileprivate static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse", "claude": "claude"]
     #if os(macOS)
     private static let logos: [String: NSImage] = names.compactMapValues { name in
-        Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
+        Bundle.module.url(forResource: name, withExtension: name == "claude" ? "png" : "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
     }
 
     #else
@@ -661,12 +704,13 @@ struct SHHarnessListRow: View, Equatable {
             case .model(let row):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {
-                    #if os(macOS)
                     check(row.isCurrent)
-                    #endif
                     Text(row.title).font(.shMono(M.idSize)).foregroundStyle(sh.textPrimary)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let source = item.source {
+                        Text(source).font(.sh(.caption)).foregroundStyle(sh.textSecondary).lineLimit(1)
+                    }
                     HStack(spacing: SH.Space.m) {
                         if row.fast {
                             SHGlyph.fastBolt.image.font(.system(size: M.boltSize, weight: .medium)).foregroundStyle(sh.textSecondary)
@@ -674,13 +718,11 @@ struct SHHarnessListRow: View, Equatable {
                         if let note = row.note { Text(note).font(.sh(.caption)).foregroundStyle(sh.textTertiary).monospacedDigit() }
                     }
                     .fixedSize()
-                    #if os(iOS)
-                    check(row.isCurrent)
-                    #endif
+
                 }
                 .shEnabledOpacity(enabled)
                 .help(row.name)
-                .accessibilityLabel(row.spoken + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
+                .accessibilityLabel(row.spoken + (item.source.map { ", \($0)" } ?? "") + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
             case .signIn(let title):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {
@@ -704,7 +746,7 @@ struct SHHarnessListRow: View, Equatable {
 
     private func check(_ on: Bool) -> some View {
         Image(systemName: "checkmark").font(.system(size: SHHarnessPickerMetrics.checkSize, weight: .semibold))
-            .foregroundStyle(Color.sh.textPrimary)
+            .foregroundStyle(Color.sh.lanternText)
             .frame(width: SHHarnessPickerMetrics.checkWidth)
             .opacity(on ? 1 : 0)
             .accessibilityHidden(true)

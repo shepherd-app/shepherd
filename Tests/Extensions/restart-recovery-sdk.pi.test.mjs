@@ -8,8 +8,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { until } from "./fixtures/pi-rpc-harness.mjs";
+import { recoveryExtension, recoverySession } from "./fixtures/recovery-session.mjs";
 const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to the verified patched SDK");
+if (!pkg) throw Error("Set PI_PACKAGE_DIR to the upstream Pi SDK");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-restart-sdk-"));
 for (const key of Object.keys(process.env)) if (!["PATH", "TMPDIR", "NODE_TEST_CONTEXT"].includes(key)) delete process.env[key];
 Object.assign(process.env, { HOME: root, PI_CODING_AGENT_DIR: path.join(root, "home"), PI_OFFLINE: "1", PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
@@ -43,13 +44,14 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: r
   async function open(manager, toolParameters = { type: "object", properties: {} }) {
     const loader = new sdk.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager: settings,
       noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
-      extensionFactories: [pi => pi.registerTool({ name: "effect", label: "effect", description: "FAKE durable side effect",
+      extensionFactories: [recoveryExtension, pi => pi.registerTool({ name: "effect", label: "effect", description: "FAKE durable side effect",
         parameters: toolParameters, async execute() {
           executions++; return { content: [{ type: "text", text: "already completed" }], details: undefined };
         } })] });
     await loader.reload();
-    const { session } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, sessionManager: manager,
+    const { session: stock } = await sdk.createAgentSession({ cwd: dir, agentDir: dir, sessionManager: manager,
       settingsManager: settings, resourceLoader: loader, modelRuntime: runtime, model, tools: ["effect"] });
+    const session = recoverySession(sdk, stock, dir);
     await session.bindExtensions({ mode: "rpc", onError: e => assert.fail(JSON.stringify(e)) });
     t.after(() => session.dispose());
     return session;

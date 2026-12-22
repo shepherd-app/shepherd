@@ -59,7 +59,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         /// As listed: what a pick passes on.
         public var id: String
         public var title: String
-        /// What its harness calls it, where it says (`Entry.name`).
+        /// What its harness calls it (`Entry.name`); nil where it says none or another of its section has the same name.
         public var name: String?
         public var context: String?
         public var fast: Bool
@@ -127,6 +127,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// "Pi", "Kestrel"; another as its id, capitalized.
     public static func name(of engine: AgentEngine) -> String {
         if engine == .muse { return "Muse Code" }
+        if engine.rawValue == "claude" { return "Claude Code" }
         return engine == .pi ? "Pi" : engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst()
     }
 
@@ -171,7 +172,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     }
 
     /// What the list shows. A search covers every harness, its sections led by their harness where more than one is on; else a
-    /// harness's models by provider, or Recent's (the `recent` ids still offered, newest first) by harness and provider.
+    /// harness's models by provider, or the still-offered recent models, newest first with each row's source.
     public func sections(tab: Tab, query: String = "", recent: [String] = [], current: String?) -> [Section] {
         let words = Self.words(query)
         let named = harnesses.count > 1
@@ -188,7 +189,13 @@ public struct HarnessModelPicker: Equatable, Sendable {
                 guard seen.insert(id).inserted, let model = byID[id] else { return nil }
                 return model
             }
-            return group(picked, named: named, current: current)
+            // A recent row names its own source. Grouping by provider would move an older
+            // pick ahead of a newer one whenever a provider appears twice.
+            let rows = group(picked, named: true, current: current).flatMap { section in
+                section.rows.map { row in (row.id, Section(id: row.id, title: section.title, rows: [row])) }
+            }
+            let byModel = Dictionary(uniqueKeysWithValues: rows)
+            return picked.compactMap { byModel[$0.entry.id] }
         }
     }
 
@@ -215,9 +222,9 @@ public struct HarnessModelPicker: Equatable, Sendable {
             return Section(id: key, title: titles[key] ?? key, rows: group.map { model in
                 let bare = AgentEngine.parse(model.entry.id).model
                 let shown = title(model)
-                return Row(id: model.entry.id, title: (counts[shown.lowercased()] ?? 0) > 1 ? bare : shown, name: model.entry.name,
-                           context: model.entry.context,
-                           fast: model.entry.fast, isCurrent: model.entry.id == current)
+                let shared = (counts[shown.lowercased()] ?? 0) > 1
+                return Row(id: model.entry.id, title: shared ? bare : shown, name: shared ? nil : model.entry.name,
+                           context: model.entry.context, fast: model.entry.fast, isCurrent: model.entry.id == current)
             })
         }
     }
@@ -227,9 +234,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
         if engine == .muse { return "Sign in with Meta to use your Muse Code plan, or add an API key." }
-        return engine == .kestrel
-            ? "\(name) runs models from the providers you sign in to: OpenAI with ChatGPT, Google Cloud, or an API key."
-            : "\(name) runs models from the providers you sign in to, or an API key."
+        return "Sign in to use \(name) models here."
     }
 
     /// The empty page's action, and the list's last row.

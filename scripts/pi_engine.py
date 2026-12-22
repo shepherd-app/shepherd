@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The pi engine Shepherd ships: Node, Pi's bundle and SDK, pinned by scripts/pi-engine-pin.json.
+"""The pi engine Shepherd ships: Node and Pi's stock SDK, pinned by scripts/pi-engine-pin.json.
 
 Staging downloads Node from nodejs.org and pi's tarballs from the npm registry, checks every
 download against the pin, and writes the tree the app carries:
@@ -11,9 +11,8 @@ download against the pin, and writes the tree the app carries:
                                     app bundle so its service can draw the agent's cursor
   Resources/pi-engine/              Pi's package.json, dist (bundle and modular SDK), assets,
                                     docs, examples and locked SDK dependencies, plus LICENSE,
-                                    NODE-LICENSE and THIRD-PARTY-NOTICES. dist/bundle is rebuilt
-                                    here from the patched modular dist (pi-engine-bundle.mjs, on
-                                    the pinned esbuild-wasm), so the patches reach the bundle
+                                    NODE-LICENSE and THIRD-PARTY-NOTICES. Published files are
+                                    copied byte-for-byte, including the manifest and exports
   pin.json                          a copy of the pin it was staged from (the Xcode phase's stamp)
   inputs.xcfilelist, outputs.xcfilelist
                                     helper/stamp paths for the sandboxed signing phase. Xcode copies
@@ -29,8 +28,8 @@ usage:
                                    download (or reuse), verify and stage the engine
   pi_engine.py verify <App.app|staged dir>
                                    check an app's (or a staged) engine against the pin
-  pi_engine.py patch-package DIR  apply verified shipping patches to an isolated test package
-                                   and rebuild its bundle from them
+  pi_engine.py stage-sdk --out DIR [--cache DIR] [--offline]
+                                   stage only the stock package in DIR for SDK tests
   pi_engine.py check-pin           check the pin file's shape, offline
 """
 from __future__ import annotations
@@ -67,13 +66,10 @@ COMPUTER_USE_APP = "Helpers/ShepherdComputerUse.app"
 COMPUTER_USE = f"{COMPUTER_USE_APP}/Contents/MacOS/computer-use"
 COMPUTER_USE_INFO = f"{COMPUTER_USE_APP}/Contents/Info.plist"
 ENGINE = "Resources/pi-engine"
-# What the app launches (BundledPiEngine.entryPath): pi's bundled CLI, rebuilt here from the patched modules.
-ENTRY = "dist/bundle/cli.js"
+# Pi's modular CLI. Keep its published bin and rpc-entry exports in dist/bundle intact too.
+ENTRY = "dist/cli.js"
 STAMP = "pin.json"
 LOCK = "pi-engine-lock/package-lock.json"
-# What rebuilds dist/bundle at staging: esbuild's WebAssembly build, at the version pi builds its
-# own bundle with, so no native binary runs. It never ships.
-BUNDLER = "esbuild-wasm"
 INPUTS = "inputs.xcfilelist"
 OUTPUTS = "outputs.xcfilelist"
 STAGED_IN_XCODE = "$(SRCROOT)/.build/pi-engine"
@@ -93,6 +89,7 @@ PI_KEEP = (
     "CHANGELOG.md",
     "docs/**",
     "examples/**",
+    "schemas/**",
     "dist/**",
 )
 
@@ -212,17 +209,10 @@ def pin_problems(pin: dict) -> list[str]:
         problems.append(f"computerUse.url {computer.get('url')!r}, expected {expected_url!r}")
     if not re.fullmatch(r"[0-9a-f]{64}", str(computer.get("sha256", ""))):
         problems.append("computerUse.sha256 is not a SHA-256")
-    if spec := pin.get("patch"):
-        if not isinstance(spec, dict) or spec.get("file") != "pi-engine-patches/skills.json" or not re.fullmatch(r"[0-9a-f]{64}", str(spec.get("sha256", ""))):
-            problems.append("patch must name pi-engine-patches/skills.json and its SHA-256")
-    if spec := pin.get("bundler"):
-        if not isinstance(spec, dict) or spec.get("name") != BUNDLER:
-            problems.append(f"bundler must be {BUNDLER}")
-        else:
-            problems += _package_problems("bundler", BUNDLER, spec)
-    elif pin.get("patch"):
-        # Without it the patches would reach the modular files but not the bundle pi runs.
-        problems.append(f"a patched engine needs the bundler ({BUNDLER}) to rebuild dist/bundle")
+    if "patch" in pin or "bundler" in pin:
+        problems.append("the stock SDK cannot have a patch or bundler")
+    if "lock" in pin and not re.fullmatch(r"[0-9a-f]{64}", str(pin.get("sdkSha256", ""))):
+        problems.append("sdkSha256 must pin the shipped SDK contents")
     if spec := pin.get("lock"):
         if not isinstance(spec, dict) or spec.get("file") != LOCK or not re.fullmatch(r"[0-9a-f]{64}", str(spec.get("sha256", ""))):
             problems.append(f"lock must name {LOCK} and its SHA-256")
@@ -353,14 +343,21 @@ def download_all(pin: dict, cache: str, offline: bool = False, opener=urllib.req
     downloads = os.path.join(cache, "downloads")
     fetch(node["dist"] + "SHASUMS256.txt", os.path.join(downloads, f"node-v{node['version']}-SHASUMS256.txt"),
           lambda path: not node_shasums_problems(pin, _text(path)), offline, opener)
-    result = {"modules": {}}
+    result = {}
     archive = node["archives"][ARCHITECTURE]
     result["node"] = fetch(node["dist"] + archive["file"], os.path.join(downloads, archive["file"]),
                            lambda path: sha256_of(path) == archive["sha256"], offline, opener)
     computer = pin["computerUse"]
     result["computerUse"] = fetch(computer["url"], os.path.join(downloads, os.path.basename(computer["url"])),
                                   lambda path: sha256_of(path) == computer["sha256"], offline, opener)
-    packages = [("pi", pin["pi"])] + [(name, module) for name, module in pin["modules"].items()]
+    result.update(download_sdk(pin, cache, offline, opener))
+    return result
+
+
+def download_sdk(pin: dict, cache: str, offline: bool = False, opener=urllib.request.urlopen) -> dict:
+    downloads = os.path.join(cache, "downloads")
+    result = {"modules": {}}
+    packages = [("pi", pin["pi"])] + list(pin["modules"].items())
     for name, package in packages:
         # Scoped packages can share a tarball basename (e.g. retry and @types/retry).
         filename = name.replace("/", "__") + "-" + os.path.basename(package["tarball"])
@@ -370,15 +367,7 @@ def download_all(pin: dict, cache: str, offline: bool = False, opener=urllib.req
             result["pi"] = path
         else:
             result["modules"][name] = path
-    if "bundler" in pin:
-        result["bundler"] = fetch_bundler(pin, downloads, offline, opener)
     return result
-
-
-def fetch_bundler(pin: dict, downloads: str, offline: bool = False, opener=urllib.request.urlopen) -> str:
-    bundler = pin["bundler"]
-    return fetch(bundler["tarball"], os.path.join(downloads, "bundler__" + os.path.basename(bundler["tarball"])),
-                 lambda p: integrity_of(p) == bundler["integrity"], offline, opener)
 
 
 # Unpacking
@@ -412,7 +401,7 @@ def package_files(archive: str, rules) -> dict[str, bytes]:
                 raise EngineError(f"{os.path.basename(archive)}: {name!r} is not a regular file")
             top, _, relative = name.partition("/")
             root = root or top
-            if top != root or not relative:
+            if top != root or not relative or relative.startswith("/"):
                 raise EngineError(f"{os.path.basename(archive)}: {name!r} is outside {root}/")
             # Some npm archives repeat a file as both dist/x and ./dist/x. Xcode treats
             # those as one output, so normalize before building its sandbox file lists.
@@ -540,147 +529,8 @@ def release_lock(pin: dict) -> dict | None:
     return {"packages": {"": {"name": pin["pi"]["name"]}, **packages}}
 
 
-def engine_patch(pin: dict) -> dict | None:
-    spec = pin.get("patch")
-    if spec is None:
-        return None
-    path = os.path.join(ROOT, "scripts", spec["file"])
-    if sha256_of(path) != spec["sha256"]:
-        raise EngineError("engine patch differs from the pin; update its hash and restage")
-    with open(path, encoding="utf-8") as f:
-        patch = json.load(f)
-    if patch["version"] != pin["pi"]["version"]:
-        raise EngineError("engine patch does not match the pinned pi version")
-    for change in patch["files"]:
-        if "source" in change:
-            source = os.path.join(os.path.dirname(path), change["source"])
-            if sha256_of(source) != change["after"]:
-                raise EngineError("engine patch source differs from its pinned hash")
-    return patch
-
-
-def apply_patch(files: dict[str, bytes], pin: dict, *, allow_patched: bool = False) -> None:
-    patch = engine_patch(pin)
-    for change in (patch or {}).get("files", []):
-        path = change["path"]
-        original = files.get(path, b"")
-        digest = hashlib.sha256(original).hexdigest()
-        if allow_patched and digest == change["after"]:
-            continue
-        if digest != change["before"]:
-            raise EngineError(f"engine patch source mismatch: {path}")
-        text = original.decode("utf-8")
-        if "source" in change:
-            text = _text(os.path.join(ROOT, "scripts", "pi-engine-patches", change["source"]))
-        for edit in change.get("edits", []):
-            if text.count(edit["old"]) != 1:
-                raise EngineError(f"engine patch anchor mismatch: {path}")
-            text = text.replace(edit["old"], edit["new"])
-        result = text.encode("utf-8")
-        if hashlib.sha256(result).hexdigest() != change["after"]:
-            raise EngineError(f"engine patch result mismatch: {path}")
-        files[path] = result
-
-
-def bundle_problems(inputs: dict[str, list[str]], pin: dict) -> list[str]:
-    """Each patched runtime file the rebuilt bundle doesn't contain. `inputs` is what
-    pi-engine-bundle.mjs reports: each output file and the package files it was built from."""
-    built = {source for sources in inputs.values() for source in sources}
-    problems = []
-    for change in (engine_patch(pin) or {}).get("files", []):
-        path = change["path"]
-        if path.endswith(".js") and path not in built:
-            problems.append(f"engine patch misses the bundle: {path} is not in dist/bundle")
-    return problems
-
-
-def rebuild_bundle(package: str, pin: dict, bundler_archive: str, node: str) -> None:
-    """Replaces `package`'s dist/bundle with one built from its (patched) modular dist, the way pi
-    builds its published bundle, and fails unless every patched file is in it."""
-    with tempfile.TemporaryDirectory(prefix="pi-bundler-") as scratch:
-        for relative, data in package_files(bundler_archive, ("**",)).items():
-            path = os.path.join(scratch, relative)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(data)
-        script = os.path.join(ROOT, "scripts", "pi-engine-bundle.mjs")
-        # A clean environment, so no NODE_OPTIONS or the like changes what node builds. esbuild-wasm
-        # starts its service as `node` from PATH: this node.
-        run = subprocess.run([node, script, scratch, package], capture_output=True, text=True,
-                             env={"PATH": os.path.dirname(os.path.abspath(node)) + ":/usr/bin:/bin", "HOME": scratch})
-    if run.returncode != 0:
-        raise EngineError(f"rebuilding pi's bundle failed: {run.stderr.strip()[-2000:]}")
-    try:
-        inputs = json.loads(run.stdout)
-    except ValueError as error:
-        raise EngineError(f"the bundler's report is unreadable: {error}") from error
-    problems = bundle_problems(inputs, pin)
-    if problems:
-        raise EngineError("; ".join(problems))
-
-
-def bundle_tree(files: dict[str, bytes], pin: dict, bundler_archive: str, node_binary: bytes) -> None:
-    """`rebuild_bundle` for the staged tree held in memory ({package path: bytes}), on the pinned node."""
-    with tempfile.TemporaryDirectory(prefix="pi-engine-bundle-") as scratch:
-        package = os.path.join(scratch, "package")
-        for relative, data in files.items():
-            if relative.startswith("dist/bundle/"):
-                continue
-            path = os.path.join(package, relative)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(data)
-        node = os.path.join(scratch, "node")
-        with open(node, "wb") as f:
-            f.write(node_binary)
-        os.chmod(node, 0o755)
-        rebuild_bundle(package, pin, bundler_archive, node)
-        for relative in [r for r in files if r.startswith("dist/bundle/")]:
-            del files[relative]
-        bundle = os.path.join(package, "dist", "bundle")
-        for directory, _, names in os.walk(bundle):
-            for name in names:
-                path = os.path.join(directory, name)
-                with open(path, "rb") as f:
-                    files[os.path.relpath(path, package)] = f.read()
-
-
-def patch_test_package(directory: str, pin: dict) -> None:
-    """Patch the isolated npm test install (Linux included), never a user's Pi home.
-
-    A cache may contain pristine or already-patched files. Validate every input and
-    compute every replacement before writing anything; unknown contents fail closed.
-    """
-    problems = _package_version(directory, pin["pi"]["name"], pin["pi"]["version"], directory)
-    if problems:
-        raise EngineError("; ".join(problems))
-    changes = (engine_patch(pin) or {}).get("files", [])
-    files = {}
-    for change in changes:
-        try:
-            with open(os.path.join(directory, change["path"]), "rb") as source:
-                files[change["path"]] = source.read()
-        except FileNotFoundError:
-            files[change["path"]] = b""
-    apply_patch(files, pin, allow_patched=True)
-    for relative, data in files.items():
-        path = os.path.join(directory, relative)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as output:
-            output.write(data)
-    if "bundler" in pin:
-        # The tests run the bundle as the app does, so it is rebuilt from the patched files here too,
-        # on the test's node (`$NODE`, else the one on PATH).
-        node = os.environ.get("NODE") or shutil.which("node")
-        if not node:
-            raise EngineError("rebuilding pi's bundle needs node: set NODE or put it on PATH")
-        archive = fetch_bundler(pin, os.path.join(DEFAULT_CACHE, "downloads"))
-        rebuild_bundle(directory, pin, archive, node)
-
-
-def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
-    """The staged tree as {relative path: bytes}, node included."""
-    tree: dict[str, bytes] = {}
+def build_sdk(pin: dict, downloads: dict) -> dict[str, bytes]:
+    """Stock package files shared by the app and isolated integration tests."""
     pi = package_files(downloads["pi"], PI_KEEP + ("npm-shrinkwrap.json",))
     manifest = json.loads(pi["package.json"])
     if (manifest.get("name"), manifest.get("version")) != (pin["pi"]["name"], pin["pi"]["version"]):
@@ -700,11 +550,8 @@ def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
     if set(pin["modules"]) != expected:
         raise EngineError(f"SDK modules differ from pi's shrinkwrap: missing {sorted(expected - set(pin['modules']))}, "
                           f"extra {sorted(set(pin['modules']) - expected)}")
-    # Keep Pi's environment names; only Shepherd's project configuration directory changes.
-    manifest.setdefault("piConfig", {}).update(name="pi", configDir=".shepherd")
-    pi["package.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
-    for relative, data in pi.items():
-        tree[f"{ENGINE}/{relative}"] = data
+    # Do not rewrite piConfig. The host owns project isolation, not the SDK.
+    tree = pi
 
     licences = {}
     for location, module in pin["modules"].items():
@@ -730,21 +577,20 @@ def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
             raise EngineError(f"{name} ships no licence text")
         for relative, data in files.items():
             if _kept(relative, keep):
-                tree[f"{ENGINE}/node_modules/{location}/{relative}"] = data
+                tree[f"node_modules/{location}/{relative}"] = data
 
-    # Runtime patches can also cover a pinned SDK dependency (MCP's stdio transport).
-    engine_files = {path.removeprefix(f"{ENGINE}/"): data for path, data in tree.items()}
-    apply_patch(engine_files, pin)
+    # pi's tarball carries no LICENSE; package.json says MIT and names the author.
+    tree["LICENSE"] = MIT.format(holder=_author(manifest)).encode()
+    tree["THIRD-PARTY-NOTICES"] = notices(pin, shrinkwrap, licences).encode()
+    return tree
+
+
+def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
+    tree = {f"{ENGINE}/{path}": data for path, data in build_sdk(pin, downloads).items()}
     node, node_licence = node_files(downloads["node"], pin["node"]["version"])
-    if "bundler" in pin:
-        bundle_tree(engine_files, pin, downloads["bundler"], node)
-    tree = {f"{ENGINE}/{path}": data for path, data in engine_files.items()}
     tree[NODE], tree[f"{ENGINE}/NODE-LICENSE"] = node, node_licence
     tree[COMPUTER_USE] = computer_use_file(downloads["computerUse"])
     tree[COMPUTER_USE_INFO] = computer_use_info(pin["computerUse"]["version"])
-    # pi's tarball carries no LICENSE; package.json says MIT and names the author.
-    tree[f"{ENGINE}/LICENSE"] = MIT.format(holder=_author(manifest)).encode()
-    tree[f"{ENGINE}/THIRD-PARTY-NOTICES"] = notices(pin, shrinkwrap, licences).encode()
     return tree
 
 
@@ -760,7 +606,7 @@ def file_lists() -> tuple[str, str]:
     return "\n".join(inputs) + "\n", "\n".join(outputs) + "\n"
 
 
-def write_tree(tree: dict[str, bytes], pin_text: str, out: str) -> None:
+def write_tree(tree: dict[str, bytes], pin: dict, out: str, pin_text: str | None = None) -> None:
     """Writes the tree beside `out` and swaps it in, so `out` is never half staged. Files are
     0644 and node 0755, whatever the archives said."""
     parent = os.path.dirname(os.path.abspath(out))
@@ -774,10 +620,16 @@ def write_tree(tree: dict[str, bytes], pin_text: str, out: str) -> None:
             with open(path, "wb") as f:
                 f.write(data)
             os.chmod(path, 0o755 if relative in (NODE, COMPUTER_USE) else 0o644)
-        inputs, outputs = file_lists()
-        for name, text in ((INPUTS, inputs), (OUTPUTS, outputs), (STAMP, pin_text)):
-            with open(os.path.join(staging, name), "w", encoding="utf-8") as f:
-                f.write(text)
+        if pin_text is None:
+            problems = verify_sdk(staging, pin, sdk_only=True)
+        else:
+            inputs, outputs = file_lists()
+            for name, text in ((INPUTS, inputs), (OUTPUTS, outputs), (STAMP, pin_text)):
+                with open(os.path.join(staging, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            problems = verify(staging, pin)
+        if problems:
+            raise EngineError("the staged engine fails verification: " + "; ".join(problems))
         old = None
         if os.path.exists(out):
             old = tempfile.mkdtemp(dir=parent, prefix=".pi-engine-old-")
@@ -792,15 +644,21 @@ def write_tree(tree: dict[str, bytes], pin_text: str, out: str) -> None:
 
 
 def stage(cache: str = DEFAULT_CACHE, out: str = DEFAULT_STAGED, offline: bool = False, pin_path: str = PIN,
-          opener=urllib.request.urlopen, sign: bool = sys.platform == "darwin") -> None:
+          opener=urllib.request.urlopen, sign: bool = sys.platform == "darwin", *, sdk_only: bool = False) -> None:
     with open(pin_path, encoding="utf-8") as f:
         pin_text = f.read()
     pin = json.loads(pin_text)
     problems = pin_problems(pin)
     if problems:
         raise EngineError("the pin is not usable: " + "; ".join(problems))
+    if sdk_only:
+        if os.path.exists(out) and os.listdir(out):
+            raise EngineError("stage-sdk requires a new or empty output directory")
+        downloads = download_sdk(pin, cache, offline, opener)
+        write_tree(build_sdk(pin, downloads), pin, out)
+        return
     downloads = download_all(pin, cache, offline, opener)
-    write_tree(build_tree(pin, downloads), pin_text, out)
+    write_tree(build_tree(pin, downloads), pin, out, pin_text)
     if sign:
         # The slice still carries its publisher's signature, which seals another Info.plist: macOS would call the
         # bundle damaged. Ad hoc here, so the staged copy runs; the app's build signs it again with Shepherd's identity.
@@ -847,14 +705,6 @@ def verify(root: str, pin: dict | None = None) -> list[str]:
     if os.path.isdir(os.path.join(root, "Contents")):
         root = os.path.join(root, "Contents")
     problems = []
-    try:
-        patch = engine_patch(pin)
-        for change in (patch or {}).get("files", []):
-            path = os.path.join(root, ENGINE, change["path"])
-            if not os.path.isfile(path) or sha256_of(path) != change["after"]:
-                problems.append(f"engine patch missing or modified: {change['path']}")
-    except (EngineError, OSError, KeyError, ValueError) as error:
-        problems.append(str(error))
     node = os.path.join(root, NODE)
     if not os.path.isfile(node):
         problems.append(f"{NODE} is missing")
@@ -881,21 +731,32 @@ def verify(root: str, pin: dict | None = None) -> list[str]:
             problems.append(f"{COMPUTER_USE} is not the pinned driver {pin['computerUse']['version']}")
         if not os.access(driver, os.X_OK):
             problems.append(f"{COMPUTER_USE} is not executable")
-    engine = os.path.join(root, ENGINE)
+    return problems + verify_sdk(os.path.join(root, ENGINE), pin)
+
+
+def sdk_digest(hashes: dict[str, str]) -> str:
+    """Pin every package path and byte, independent of the host filesystem's traversal order."""
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def verify_sdk(engine: str, pin: dict, *, sdk_only: bool = False) -> list[str]:
+    problems = []
     if not os.path.isdir(engine):
         return problems + [f"{ENGINE} is missing"]
     problems += _package_version(engine, pin["pi"]["name"], pin["pi"]["version"], ENGINE)
     try:
         with open(os.path.join(engine, "package.json"), encoding="utf-8") as f:
             config = json.load(f).get("piConfig", {})
-        if config.get("name") != "pi" or config.get("configDir") != ".shepherd":
-            problems.append("piConfig must keep name pi and use project configDir .shepherd")
+        if config != {"configDir": ".pi"}:
+            problems.append("piConfig differs from the published Pi package")
     except (OSError, ValueError):
         pass  # The package check above reports an unreadable manifest.
-    for entry in (ENTRY, "dist/index.js"):
+    for entry in (ENTRY, "dist/index.js", "dist/bundle/cli.js"):
         if not os.path.isfile(os.path.join(engine, entry)):
             problems.append(f"{ENGINE}/{entry} is missing")
     for name in LICENSES:
+        if sdk_only and name == "NODE-LICENSE":
+            continue
         if not os.path.isfile(os.path.join(engine, name)):
             problems.append(f"{ENGINE}/{name} is missing")
     modules = os.path.join(engine, "node_modules")
@@ -911,14 +772,23 @@ def verify(root: str, pin: dict | None = None) -> list[str]:
             for required in MODULE_REQUIRED.get(name, ()):
                 if not os.path.isfile(os.path.join(modules, location, required)):
                     problems.append(f"node_modules/{location}/{required} is missing")
+    hashes = {}
     for directory, dirs, files in os.walk(engine):
         for entry in dirs + files:
-            if any(fnmatch.fnmatchcase(entry, pattern) for pattern in FORBIDDEN_NAMES):
-                problems.append(f"{os.path.relpath(os.path.join(directory, entry), root)} must not ship")
+            path = os.path.join(directory, entry)
+            if os.path.islink(path) or any(fnmatch.fnmatchcase(entry, pattern) for pattern in FORBIDDEN_NAMES):
+                problems.append(f"{os.path.relpath(path, engine)} must not ship")
         for entry in files:
             path = os.path.join(directory, entry)
-            if not os.path.islink(path) and slices(path):
-                problems.append(f"{os.path.relpath(path, root)} is native code; only {NODE} may be")
+            if os.path.islink(path):
+                continue
+            relative = os.path.relpath(path, engine)
+            if slices(path):
+                problems.append(f"{relative} is native code; only {NODE} may be")
+            if relative != "NODE-LICENSE":
+                hashes[relative] = sha256_of(path)
+    if "sdkSha256" in pin and sdk_digest(hashes) != pin["sdkSha256"]:
+        problems.append("SDK files differ from the pinned stock package")
     return problems
 
 
@@ -948,8 +818,12 @@ def _package_version(directory: str, name: str, version: str, where: str) -> lis
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["stage"]:
+    if argv[:1] in (["stage"], ["stage-sdk"]):
+        sdk_only = argv[0] == "stage-sdk"
         args = argv[1:]
+        if sdk_only and "--out" not in args:
+            print(__doc__, file=sys.stderr)
+            return 64
         options = {"--cache": DEFAULT_CACHE, "--out": DEFAULT_STAGED}
         offline = "--offline" in args
         args = [a for a in args if a != "--offline"]
@@ -961,12 +835,15 @@ def main(argv: list[str]) -> int:
             args = args[2:]
         started = datetime.datetime.now()
         try:
-            stage(options["--cache"], options["--out"], offline)
+            stage(options["--cache"], options["--out"], offline, sdk_only=sdk_only)
         except (EngineError, OSError) as error:
             print(f"error: {error}", file=sys.stderr)
             return 1
         pin = load_pin()
         seconds = (datetime.datetime.now() - started).total_seconds()
+        if sdk_only:
+            print(f"staged stock pi {pin['pi']['version']} SDK in {options['--out']} ({seconds:.1f}s)")
+            return 0
         print(f"staged node {pin['node']['version']}, pi {pin['pi']['version']} and computer use "
               f"{pin['computerUse']['version']} in {options['--out']} ({seconds:.1f}s)")
     elif argv[:1] == ["verify"] and len(argv) == 2:
@@ -977,13 +854,6 @@ def main(argv: list[str]) -> int:
             return 1
         pin = load_pin()
         print(f"{argv[1]} carries node {pin['node']['version']} and pi {pin['pi']['version']}")
-    elif argv[:1] == ["patch-package"] and len(argv) == 2:
-        try:
-            patch_test_package(os.path.abspath(argv[1]), load_pin())
-        except (EngineError, OSError) as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-        print(f"verified shipping patches in {argv[1]}")
     elif argv == ["check-pin"]:
         problems = pin_problems(load_pin())
         for problem in problems:

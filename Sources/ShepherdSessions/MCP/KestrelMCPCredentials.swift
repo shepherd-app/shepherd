@@ -116,10 +116,23 @@ public enum KestrelMCPCredentials {
     /// pi's refusal to send a token to a plain http address other than this Mac's (Shepherd's engine patch), or nil.
     static func insecure(_ address: String) -> String? {
         guard let url = URL(string: address), let scheme = url.scheme?.lowercased(), scheme != "https" else { return nil }
-        let host = url.host ?? ""
-        if host == "localhost" || host == "::1" || host == "[::1]" || host.range(of: #"^127\.\d+\.\d+\.\d+$"#, options: .regularExpression) != nil { return nil }
+        let host = url.host?.lowercased() ?? ""
+        var ipv4 = in_addr()
+        let local = inet_pton(AF_INET, host, &ipv4) == 1 && UInt32(bigEndian: ipv4.s_addr) >> 24 == 127
+        if host == "localhost" || host == "::1" || host == "[::1]" || local { return nil }
         let named = url.port.map { "\(host):\($0)" } ?? (host.isEmpty ? address : host)
         return "\(named) uses an insecure \(scheme):// address. Sign-in needs https://. Change the server's address to https://, or sign out of it."
+    }
+
+    static func insecureHeader(_ address: String, names: [String]) -> String? {
+        guard let refusal = insecure(address) else { return nil }
+        for name in names.sorted() {
+            let key = name.lowercased()
+            if key == "cookie" || ["token", "key", "secret", "auth"].contains(where: { key.contains($0) }) {
+                return refusal.replacingOccurrences(of: "sign out of it.", with: "remove its \(name) header.")
+            }
+        }
+        return nil
     }
 
     // MARK: The store
@@ -146,7 +159,7 @@ public enum KestrelMCPCredentials {
             if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return Stored() }
             guard let states = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
             let keys = MCPOAuth.Store(signIn, piHome: piHome)
-            guard let state = (states[keys.key] ?? states[keys.legacy]) as? [String: Any] else { return Stored() }
+            guard let state = try? keys.state(in: states) else { return nil }
             let tokens = state["tokens"] as? [String: Any]
             let token = (tokens?["access_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return Stored(token: token, refreshable: (tokens?["refresh_token"] as? String).map { !$0.isEmpty } ?? false,
