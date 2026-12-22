@@ -60,7 +60,8 @@ struct ThreadScreen: View {
         let store = threads.store(for: ref)
         let supported = host?.supports(RemoteProtocol.nativeThreadCapability) == true
         let key = RunKey(ref: ref, session: supported && agent != nil ? host?.session : nil, active: visible && detailActive && scenePhase == .active)
-        let status = ThreadTitle.Status(store: store, agent: agent)
+        let away = agent == nil ? nil : host.flatMap(Self.awayBanner)
+        let status = ThreadTitle.Status(store: store, agent: agent, away: away != nil)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
         let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
@@ -110,6 +111,10 @@ struct ThreadScreen: View {
                         }
                     }
             }
+        }
+        // Over the thread, as on the Mac: a line at the top of the transcript is off screen for a reader at its tail.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let host, let away { ThreadAwayBar(banner: away, connecting: host.phase == .connecting) { hosts.retry(ref.host) } }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
@@ -270,24 +275,46 @@ struct ThreadScreen: View {
         return host.phase.isConnected ? supported : !host.answered
     }
 
+    /// The bar over a thread this device has while its Mac is away, once the Mac has answered or failed this launch.
+    private static func awayBanner(_ host: MobileHost) -> FleetOfflineBanner? {
+        guard !host.phase.isConnected, host.answered else { return nil }
+        return FleetOfflineBanner(host: host.name, lastSeen: (host.lastSeen ?? .now).timeIntervalSince1970 * 1000)
+    }
+
     /// One short line for the states that matter; the store keeps the full reason.
     private func banner(host: MobileHost?, agent: Agent?, store: NativeThreadStore, supported: Bool) -> String? {
         guard let host else { return "This host was forgotten." }
         // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
         // below (offline, no longer there) comes only if the host answers that way.
-        if agent != nil, !host.answered { return nil }
+        // A known thread of a Mac that is away has the bar over it (`awayBanner`).
+        if agent != nil, !host.phase.isConnected { return nil }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
-        if host.phase == .connecting {
-            return agent == nil ? "Connecting to \(host.name)…" : "Reconnecting to \(host.name) · showing the last known thread"
-        }
-        if !host.phase.isConnected {
-            return agent == nil ? "\(host.name) is offline · connect to load this thread" : "\(host.name) is offline · showing the last known thread"
-        }
+        if host.phase == .connecting { return "Connecting to \(host.name)…" }
+        if !host.phase.isConnected { return "\(host.name) is offline · connect to load this thread" }
         if agent == nil { return "This agent is no longer on \(host.name)." }
         if !supported { return "Update Shepherd on \(host.name) to open threads here." }
         // A stopped pi's problem is the composer's banner (`StartProblemBanner`), with Retry where the host takes it.
         return store.loadErrorLine
+    }
+}
+
+/// `HostAwayBar`, held back for a moment while the app is only reconnecting: coming back to the app reconnects every Mac, and most
+/// answer before a bar would be read. Once shown it stays through every try.
+private struct ThreadAwayBar: View {
+    let banner: FleetOfflineBanner
+    let connecting: Bool
+    let retry: () -> Void
+    @State private var shown = false
+
+    var body: some View {
+        Group {
+            if shown || !connecting { HostAwayBar(banner: banner, connecting: connecting, retry: retry) }
+        }
+        .task(id: connecting) {
+            if connecting { try? await Task.sleep(for: .seconds(1)) }
+            if !Task.isCancelled { shown = true }
+        }
     }
 }
 
@@ -847,8 +874,10 @@ struct ThreadTitle: View {
         var state: AgentState
         var label: String
 
-        @MainActor init(store: NativeThreadStore, agent: Agent?) {
-            if store.loadError != nil { state = .failed; label = "Error" }
+        /// `away`: the thread's Mac isn't connected, so what it was doing is only the last this device heard.
+        @MainActor init(store: NativeThreadStore, agent: Agent?, away: Bool = false) {
+            if away { state = .idle; label = "Offline" }
+            else if store.loadError != nil { state = .failed; label = "Error" }
             else if store.startProblem != nil { state = .failed; label = "Can't start" }
             else if !store.dialogs.isEmpty { state = .attention; label = AgentState.attention.label }
             else if store.running { state = .running; label = AgentState.running.label }
@@ -1026,7 +1055,7 @@ private struct ThreadOptionsItems: View {
             // Side chat while the thread has one (`/btw`).
             ForEach(PadSidePaneTab.allCases.filter { $0 != .sideChat || SideChats.of(ref, hosts: hosts) != nil }, id: \.self) { tab in
                 Button { navigator.open(.paneScreen(tab, thread: ref)) } label: {
-                    Label(tab.title, systemImage: SidePaneTabs.systemImage(tab))
+                    Label(tab.title, systemImage: tab.systemImage)
                     if let detail = detail(tab) { Text(detail) }
                 }
             }

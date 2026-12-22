@@ -1009,7 +1009,7 @@ private struct RemoteAgentLayoutView: View, Equatable {
                        publishesReserve: model.isVisible) {
                 VStack(spacing: 0) {
                     if let offline = model.offline {
-                        FleetOfflineBannerView(banner: offline) { [vm, ref] in vm.remoteHosts.reconnect(id: ref.hostID) }
+                        HostAwayBar(banner: offline) { [vm, ref] in vm.remoteHosts.reconnect(id: ref.hostID) }
                     }
                     RemotePaneTreeView(vm: vm, model: model)
                 }
