@@ -902,6 +902,107 @@ struct PushNotificationsTests {
         #expect(sent.count == 3 && sent[2].json["detail"] == nil, "from then on, no detail and no second try")
     }
 
+    @Test func eachPhoneGetsOnlyWhatItsSettingsAskForAndKeepsThemAcrossRestarts() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "push.preferences")
+        let file = dir.appendingPathComponent("push.json")
+        let pushes = PushNotifications(file: file, queue: queue)
+        let sent = Locked<[String]>([])
+        let idle = Locked<TimeInterval>(0)
+        let older = registration()
+        let quiet = RemotePushRegistration(id: UUID().uuidString, sendToken: String(repeating: "b", count: 64),
+            preferences: RemotePushPreferences(topics: [.questions, .blocked, .failures], awayOnly: true))
+        try queue.sync {
+            try pushes.register(older)
+            try pushes.register(quiet)
+            pushes.idleSeconds = { idle.current }
+            pushes.transport = { request, finished in
+                sent.withValue { $0.append(String(request.value(forHTTPHeaderField: "Authorization")!.suffix(1))) }
+                finished(202)
+                return {}
+            }
+        }
+        func send(_ kind: PushNotifications.Kind, topic: RemotePushPreferences.Topic? = nil) -> [String] {
+            sent.withValue { $0 = [] }
+            queue.sync { pushes.send(agentID: AgentID(), kind: kind, topic: topic) }
+            return sent.current.sorted()
+        }
+        #expect(send(.needsAnswer) == ["a"], "away-only: the Mac is in use, so only the older phone hears it")
+        idle.withValue { $0 = RemotePushPreferences.awayAfter }
+        #expect(send(.needsAnswer) == ["a", "b"])
+        #expect(send(.done) == ["a"], "Finished work is off")
+        #expect(send(.error, topic: .blocked) == ["a", "b"])
+        let restored = PushNotifications(file: file, queue: queue)
+        #expect(restored.registrations[UUID(uuidString: quiet.id)!.uuidString]?.preferences == quiet.preferences)
+    }
+
+    private func record(_ server: SessionServer, payloads: Locked<[[String: String]]>? = nil) throws -> Locked<[String]> {
+        let events = Locked<[String]>([])
+        try server.queue.sync {
+            try server.pushNotifications.register(registration())
+            server.pushNotifications.transport = { request, finished in
+                let body = try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+                events.withValue { $0.append(body?["kind"] as? String ?? "invalid") }
+                payloads?.withValue { $0.append(body?.compactMapValues { $0 as? String } ?? [:]) }
+                finished(nil)
+                return {}
+            }
+        }
+        return events
+    }
+
+    @Test func openingPromptQuestionsSettledCompletionAndProcessFailure() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let payloads = Locked<[[String: String]]>([])
+        let events = try record(host.server, payloads: payloads)
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        #expect(events.current.isEmpty, "startup history must not replay")
+        try await host.server.renameAgent(pi.agent.id, to: "Current thread title")
+        await host.server.sendOpeningPrompt(try #require(OpeningPrompt("ask", agentID: pi.agent.id)), sessionID: pi.sessionID)
+        let asked = try await pi.snapshot("opening prompt asks") { !$0.dialogs.isEmpty }
+        try await eventually("one needsAnswer") { events.current == ["needsAnswer"] }
+        #expect(payloads.current[0]["title"] == "Current thread title")
+        #expect(payloads.current[0]["preview"] == asked.dialogs.first?.title)
+        _ = try await pi.request(.answer(expectedSessionID: asked.piSessionID, generation: asked.generation, operationID: UUID(), dialogID: "uuid-2", answer: .confirm(value: true)))
+        try await eventually("settled answer") { events.current == ["needsAnswer", "done"] }
+        #expect(payloads.current[1]["preview"] == nil, "this legacy stub reply has no final stopReason")
+        _ = try await pi.snapshot()
+        #expect(events.current == ["needsAnswer", "done"], "status revisions do not duplicate")
+        _ = try await pi.send("provider-error", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running }
+        try Data().write(to: host.dir.appendingPathComponent("fail-turn"))
+        try await eventually("settled provider failure") { events.current == ["needsAnswer", "done", "error"] }
+        #expect(payloads.current[2]["preview"] == "529 overloaded")
+        _ = try? await pi.send("die", from: try await pi.ready())
+        try await eventually("unexpected process failure") { events.current == ["needsAnswer", "done", "error", "error"] }
+        #expect(payloads.current[3]["preview"] == nil, "never reuse the previous run's failure")
+    }
+
+    @Test func childQuestionExplicitlyAskedByParentUsesParentTitleAndQuestionOnce() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let payloads = Locked<[[String: String]]>([])
+        let events = try record(host.server, payloads: payloads)
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        try await host.server.renameAgent(pi.agent.id, to: "Parent thread")
+        host.server.queue.sync {
+            let thread = host.server.rpcThread(forAgent: pi.agent.id)!
+            thread.pushRunArmed = true
+            // Child attention alone isn't a human question. The parent's explicit dialog is.
+            thread.setSubagents([ChildRun(runID: "child", label: "Child", state: "running", needsAttention: true, attentionText: "Choose retention")])
+            #expect(events.current.isEmpty)
+            host.server.applyAgentQuestion(agentID: pi.agent.id, question: "Child asks: keep logs for 30 days?", reason: "retention?")
+            host.server.applyAgentQuestion(agentID: pi.agent.id, question: "Child asks: keep logs for 30 days?", reason: "retention?")
+        }
+        #expect(events.current == ["needsAnswer"])
+        #expect(payloads.current[0]["title"] == "Parent thread")
+        #expect(payloads.current[0]["preview"] == "Child asks: keep logs for 30 days?")
+    }
+
     /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
     @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
         let host = try ScratchServer.fresh()
