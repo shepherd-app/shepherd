@@ -11,13 +11,9 @@ struct CaptureTranscript: Codable, Equatable, Sendable {
     var words: [SpeechWord]
     /// Why there are no words ("The speech model for English (US) is still downloading…"); nil otherwise.
     var note: String?
+}
 
-    init(locale: String, words: [SpeechWord], note: String? = nil) {
-        self.locale = locale
-        self.words = words
-        self.note = note
-    }
-
+extension CaptureTranscript {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         locale = try c.decodeIfPresent(String.self, forKey: .locale) ?? ""

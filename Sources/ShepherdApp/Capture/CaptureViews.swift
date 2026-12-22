@@ -52,6 +52,18 @@ struct CaptureCapsuleStack: View {
     }
 }
 
+extension CaptureCapsule.State {
+    @MainActor init(_ controller: CaptureController) {
+        startedAt = controller.startedAt
+        showsModes = controller.showsModes
+        marks = controller.marks.summary
+        canUndo = !controller.marks.isEmpty
+        shortcut = controller.shortcutDisplay
+        level = controller.micLevel
+        heard = controller.heard
+    }
+}
+
 /// The light floating bar while recording: the time, the mode (P1 records the screen), the marks,
 /// undo, cancel, and Finish with the shortcut.
 struct CaptureCapsule: View {
@@ -65,26 +77,6 @@ struct CaptureCapsule: View {
         var level: Double?
         /// The last words heard.
         var heard: String?
-
-        @MainActor init(_ controller: CaptureController) {
-            startedAt = controller.startedAt
-            showsModes = controller.showsModes
-            marks = controller.marks.summary
-            canUndo = !controller.marks.isEmpty
-            shortcut = controller.shortcutDisplay
-            level = controller.micLevel
-            heard = controller.heard
-        }
-
-        init(startedAt: Date, showsModes: Bool, marks: String?, canUndo: Bool, shortcut: String, level: Double? = nil, heard: String? = nil) {
-            self.startedAt = startedAt
-            self.showsModes = showsModes
-            self.marks = marks
-            self.canUndo = canUndo
-            self.shortcut = shortcut
-            self.level = level
-            self.heard = heard
-        }
     }
 
     let state: State

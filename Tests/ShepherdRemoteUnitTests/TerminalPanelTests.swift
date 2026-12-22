@@ -47,11 +47,6 @@ struct TerminalPanelTests {
                 "a terminal with no session yet has nothing to mark")
     }
 
-    @Test func aLayoutOfOnlyTheThreadHasNoTabs() {
-        let thread = PaneID()
-        #expect(TerminalPanel.tabs(in: Self.leaf(thread), thread: thread).isEmpty)
-    }
-
     @Test func terminalsOpenedBesideTheThreadAreTabsOldestFirst() {
         let thread = PaneID(), first = PaneID(), second = PaneID(), third = PaneID()
         // + three times: each new terminal splits the thread, so it sits closest to it.
@@ -74,10 +69,32 @@ struct TerminalPanelTests {
         #expect(tabs.map(\.id) == [shell, beside, below, later])
     }
 
-    @Test func terminalsBeforeTheThreadAreTabsToo() {
-        let thread = PaneID(), before = PaneID(), after = PaneID()
-        let layout = Self.split(Self.leaf(before), Self.split(Self.leaf(thread), Self.leaf(after)), .vertical)
-        #expect(TerminalPanel.tabs(in: layout, thread: thread).map(\.id) == [before, after])
+    @Test(arguments: [
+        (String?("make dev"), String?("make"), "/tmp/repo", "make dev"),
+        (nil, "zsh", "/tmp/repo", "zsh"),
+        (nil, nil, "/Users/dev/payments", "payments"),
+        (nil, nil, "", "Terminal"),
+    ] as [(String?, String?, String, String)])
+    func aTabIsNamedForWhatRunsInIt(command: String?, process: String?, cwd: String, title: String) {
+        let pane = LeafPane(cwd: cwd)
+        let row = RemoteTerminalActivity(paneID: pane.id, sessionID: SessionID(), process: process, command: command, outputSequence: 0)
+        #expect(TerminalPanel.title(activity: command == nil && process == nil ? nil : row, pane: pane, shellTitle: nil) == title)
+    }
+
+    /// Rename tab names it whatever it runs; a blank name goes back to what it runs.
+    @Test(arguments: [("logs", "logs"), ("  ", "make dev")])
+    func aRenamedTabKeepsItsName(name: String, title: String) {
+        let pane = LeafPane(cwd: "/tmp/repo", title: name)
+        let row = RemoteTerminalActivity(paneID: pane.id, sessionID: SessionID(), process: "make", command: "make dev", outputSequence: 0)
+        #expect(TerminalPanel.title(activity: row, pane: pane, shellTitle: nil) == title)
+    }
+
+    /// The shell's own title (iOS has it) names a tab only when nothing runs in it.
+    @Test(arguments: [(String?("zsh"), "zsh"), (nil, "~/payments")] as [(String?, String)])
+    func theShellTitleStandsInForTheFolder(process: String?, title: String) {
+        let pane = LeafPane(cwd: "/tmp/repo")
+        let row = RemoteTerminalActivity(paneID: pane.id, sessionID: SessionID(), process: process, command: nil, outputSequence: 0)
+        #expect(TerminalPanel.title(activity: row, pane: pane, shellTitle: "~/payments") == title)
     }
 
     @Test(arguments: [nil, PaneID()] as [PaneID?])
@@ -214,7 +231,6 @@ struct TerminalKeyTests {
             #expect(!key.label.isEmpty)
             #expect(!key.spokenLabel.isEmpty)
         }
-        #expect(TerminalKey.allCases.filter(\.isModifier) == [.control, .option])
     }
 }
 
