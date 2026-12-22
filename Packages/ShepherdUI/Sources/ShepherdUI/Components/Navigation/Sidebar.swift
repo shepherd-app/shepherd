@@ -1001,7 +1001,7 @@ private struct SHSidebarAccessoryView: View {
             #if os(iOS)
             word(text == "ASK" ? "Asks you" : text, color: .sh.lanternText)
             #else
-            word(text, color: .sh.textSecondary)
+            word(text == "ASK" ? "asks you" : text, color: .sh.textSecondary)
             #endif
         case .elapsed(let since):
             TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in

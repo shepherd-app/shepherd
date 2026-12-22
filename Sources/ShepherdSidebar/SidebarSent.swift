@@ -165,6 +165,10 @@ public enum SidebarSent {
             guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
             row.subtitle = .init(line, tone: .init(info.tone))
+            if row.section == .needsYou {
+                row.accessibilityLabel += ", " + line
+                row.help += " · " + line
+            }
             if case .tag = row.accessory { row.accessory = .none }
             return row
         }
@@ -197,7 +201,7 @@ public enum SidebarSent {
                             nested.childHost = host
                             nested.childStatus = .init(nested.section == .needsYou ? "asks you" : status,
                                                        tone: nested.subtitle?.tone == .failed ? .failed : .quiet)
-                            if let summary = nested.subtitle { nested.help += " · " + summary.text }
+                            if nested.section != .needsYou, let summary = nested.subtitle { nested.help += " · " + summary.text }
                         }
                         nested.fleetNested = true
                         nested.sentRoot = id

@@ -112,7 +112,12 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var childHost: String?
     public var childStatus: SHSidebarRow.Subtitle?
 
+    public var contextDescription: String {
+        [childHost, context?.accessibilityValue].compactMap { $0 }.joined(separator: ", ")
+    }
+
     public var displayedSubtitle: SHSidebarRow.Subtitle? {
+        if section == .needsYou, subtitle?.text.hasPrefix("From ") == true { return nil }
         if let sentSummary {
             return showsBranch ? nil : .init(sentSummary)
         }

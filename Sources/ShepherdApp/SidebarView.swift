@@ -193,7 +193,7 @@ private struct SidebarItemView: View, Equatable {
                     .help(row.help)
                     .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
-                    .accessibilityValue(row.context?.accessibilityValue ?? "")
+                    .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                     .modifier(SentFoldAction(vm: vm, fold: row.fold))
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
@@ -311,6 +311,7 @@ private extension SidebarItemView {
     /// A working thread shows nothing after its title (its section says it works), but for the
     /// ⌘-digit while ⌘ is held. Reading nothing live, its row never redraws as the agent works.
     func accessory(_ row: SidebarListRow) -> SHSidebarRow.Accessory {
+        if row.fleetNested, case .reason = row.accessory { return .reason("asks you") }
         // Under its group a thread's section isn't said, so a working one keeps its activity.
         if row.section == .working, !row.fleetNested, !row.groupMember, case .local = row.id {
             if case .shortcut = row.accessory { return row.accessory }

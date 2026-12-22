@@ -89,7 +89,7 @@ struct SidebarContent: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
-                                cursor: phone ? nil : navigator.padListCursor)
+                                cursor: phone ? nil : navigator.padListCursor, listFocus: phone ? nil : $listFocused)
                         .equatable()
                         .background {
                             if phone, listing.isThread(at: index) {
@@ -118,7 +118,7 @@ struct SidebarContent: View {
         // Single-key list navigation (pad): engaged by a row tap, answered only while this
         // container holds focus — a focused composer, search field or presented screen keeps
         // every plain key (ListNavigation's gate, as on the Mac).
-        .focusable(!phone && navigator.padListEngaged)
+        .focusable(!phone)
         .focused($listFocused)
         .onChange(of: listFocused) { _, focused in
             if !focused, navigator.padListEngaged { navigator.padListEngaged = false }
