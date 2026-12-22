@@ -591,12 +591,6 @@ private enum Fixtures {
     static let models = [("anthropic/claude-opus-4-5", "200K"), ("anthropic/claude-haiku-4-5", "200K"), ("openai/gpt-5", "400K")]
         .map { PiModelCatalog.Entry(id: $0.0, context: $0.1) }
 
-    /// A build with three output lines; untimed, so no elapsed clock ticks while recording.
-    static func bash(status: String) -> NativeThreadMessage {
-        NativeThreadMessage(entryID: "t-b1", role: "toolResult", blocks: [NativeThreadBlock(kind: .text, text: "Compiling A\nCompiling B\nLinking")],
-                            toolName: "bash", toolCallID: "b1", argumentsText: "{\"command\":\"swift build\"}", status: status, truncated: false)
-    }
-
     static func history(_ count: Int) -> [NativeThreadMessage] {
         (0..<count).map { i in i % 2 == 0 ? ThreadFixture.user("m\(i)", "Question \(i)") : ThreadFixture.assistant("m\(i)", "Answer \(i).") }
     }
