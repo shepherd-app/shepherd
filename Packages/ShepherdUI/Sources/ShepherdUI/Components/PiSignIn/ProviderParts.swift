@@ -4,8 +4,6 @@ import SwiftUI
 /// PiImport* boards).
 public enum SHPiSignInMetrics {
     public static let badge: CGFloat = 30
-    public static let badgeSmall: CGFloat = 28
-    public static let badgeLarge: CGFloat = 38
     public static let badgeRadius: CGFloat = 8
     public static let badgeTextSize: CGFloat = 11
     public static let rowVertical: CGFloat = 12
@@ -26,8 +24,6 @@ public enum SHPiSignInMetrics {
     public static let cardRadius: CGFloat = 10
     /// The sheets.
     public static let sheetWidth: CGFloat = 500
-    public static let importWidth: CGFloat = 500
-    public static let importWideWidth: CGFloat = 440
     public static let sheetTile: CGFloat = 38
     public static let sheetTileRadius: CGFloat = 10
     public static let sheetTitleSize: CGFloat = 15
@@ -49,45 +45,21 @@ public enum SHPiSignInMetrics {
     public static let deviceCodeBottom: CGFloat = 14
     public static let failureRadius: CGFloat = 10
     public static let failureBar: CGFloat = 2
-    public static let sheetTrailing: CGFloat = 20
-    public static let closeButton: CGFloat = 28
-    public static let footerTop: CGFloat = 14
-    public static let footerBottom: CGFloat = 16
-    public static let footerTrailing: CGFloat = 18
     /// A sheet's body: 18 under the header, 20 over the footer, its blocks 14 apart.
     public static let bodyTop: CGFloat = 18
     public static let bodyBottom: CGFloat = 20
     public static let bodyGap: CGFloat = 14
-    /// A sheet's prose (13), the import's lead line (13.5) and note (12.5), and their leading.
+    /// A sheet's prose (13) and note (12.5), and their leading.
     public static let proseSize: CGFloat = 13
-    public static let leadSize: CGFloat = 13.5
     public static let noteProseSize: CGFloat = 12.5
     public static let proseLeading: CGFloat = 1.5
-    public static let leadLeading: CGFloat = 1.55
     /// Mono inside sheet prose ("~/.pi/agent", "github.com/login/device").
     public static let proseMonoSize: CGFloat = 12.5
-    public static let subtitleMonoSize: CGFloat = 12
-    /// Add an API key's row: its glyph, its words, the gap between.
-    public static let addGlyphSize: CGFloat = 12
-    public static let addGap: CGFloat = 10
-    /// The sheet's small print (a footer's note, the summary's info glyph).
-    public static let smallPrintSize: CGFloat = 12
-    /// A step: its mark, its least height, its words.
-    public static let stepMark: CGFloat = 18
-    public static let stepMinHeight: CGFloat = 40
+    /// A step's words.
     public static let stepTitleSize: CGFloat = 13
     public static let stepDetailSize: CGFloat = 12
-    public static let stepCountSize: CGFloat = 11.5
     public static let deviceCodeSize: CGFloat = 26
     public static let deviceCodeTracking: CGFloat = 0.12
-    public static let cardTitleSize: CGFloat = 14
-    public static let cardTile: CGFloat = 30
-    public static let cardGlyph: CGFloat = 18
-    public static let cardLineOpacity: Double = 0.28
-    public static let cardFillOpacity: Double = 0.05
-    public static let failureFillOpacity: Double = 0.5
-    public static let failureLineOpacity: Double = 0.25
-    public static let summaryLineHeight: CGFloat = 1.7
     public static let timeSize: CGFloat = 11
     /// The not-signed-in card: radius 14, 14 over and under and 16 in, 13pt words on 18pt lines, the line 3pt under its title and the
     /// actions 10pt under the line.
@@ -99,7 +71,6 @@ public enum SHPiSignInMetrics {
     public static let noticeLine: CGFloat = 18.0 / 13
     public static let noticeGap: CGFloat = 3
     public static let noticeActionsTop: CGFloat = 10
-    public static let fieldLabelSize: CGFloat = 11.5
 }
 
 /// A provider's monogram tile: "An", "Cx", "Gh" in Geist 11/600 `textSecondary`, on `bgRaised` in
