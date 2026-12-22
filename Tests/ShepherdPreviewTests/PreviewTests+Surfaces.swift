@@ -3,161 +3,86 @@ import Testing
 /// Every PreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
 /// and dark, which fails if the draw is blank. One test per family; `SHEPHERD_PREVIEW_ONLY=<name>` renders just the surfaces whose name has it.
 extension PreviewTests {
-    enum Surface: String, CaseIterable, Sendable {
-        case forgePullRequest
-        case forgePullRequestTeam
-        case forgeLineCommentBar
-        case forgeFiltered
-        case forgePullRequestMergeMenu
-        case forgePullRequestChanges
-        case forgePullRequestChecks
-        case forgeLoading
-        case forgeEmpty
-        case forgeSectionFailed
-        case forgeNarrowSidebarHidden
-        case forgeNarrowIssue
-        case forgeGhMissing
-        case forgeSidebarPinned
-        case automationEditorGitHub
-        case browserEmpty
-        case browserRemoteEmpty
-        case browserRemotePage
-        case browserRemoteWaitingAndRefused
-        case browserRemoteAgentIsUsingIt
-        case browserRemoteSuperseded
-        case browserPage
-        case browserFind
-        case browserViewportMenu
-        case browserAgentIsUsingIt
-        case browserAgentIsUsingItAtAPhonesWidth
-        case browserElementChips
-        case automationsPage
-        case automationsPageFiltered
-        case automationsPageEmpty
-        case automationEditor
-        case sidebarProjectsWithHosts
-        case sidebarProjectRows
-        case sidebarRemoteThreads
-        case remoteAgentHostReconnecting
-        case thisMacHostNotAnswering
-        case sidebarNeedsYouReasons
-        case sidebarPullRequestBadges
-        case sidebarCannotStart
-        case sidebarWaitingAndNotSignedIn
-        case sidebarPinnedDigits
-        case appWindowSidePaneNews
-        case appWindowMinimumWithSidebarOverlay
-        case appWindowReviewBesideASplitLayout
-        case appWindowTerminalRunningTab
-        case appWindowTerminalMenu
-        case terminalParts
-        case sidebarHiddenHeader
-        case newThreadSlashMenu
-        case newThreadPlaceMenu
-        case newThreadPlaceMenuOverflow
-        case commandPaletteIdle
-        case commandPaletteAgents
-        case commandPaletteGoTo
-        case loopCycle
-        case loopJournal
-        case loopEditor
-        case loopEditorNew
-        case commandPaletteTerminalCommands
-        case threadToolbar
-        case threadIdle
-        case threadRunning
-        case threadQuestion
-        case threadEmpty
-        case composerSlashMenu
-        case composerSlashLogin
-        case composerSlashLoginArguments
-        case composerModelPicker
-        case composerSpeedStandard
-        case composerSpeedFast
-        case composerSpeedMenuStandard
-        case composerSpeedMenuFast
-        case composerModelPickerLegacyScrollers
-        case componentGallery
-    }
+    nonisolated static let surfaces: [SurfaceRender<PreviewTests>] = [
+        .init("forgePullRequest") { try await $0.forgePullRequest() },
+        .init("forgePullRequestTeam") { try await $0.forgePullRequestTeam() },
+        .init("forgeLineCommentBar") { try await $0.forgeLineCommentBar() },
+        .init("forgeFiltered") { try await $0.forgeFiltered() },
+        .init("forgePullRequestMergeMenu") { try await $0.forgePullRequestMergeMenu() },
+        .init("forgePullRequestChanges") { try await $0.forgePullRequestChanges() },
+        .init("forgePullRequestChecks") { try await $0.forgePullRequestChecks() },
+        .init("forgeLoading") { try await $0.forgeLoading() },
+        .init("forgeEmpty") { try await $0.forgeEmpty() },
+        .init("forgeSectionFailed") { try await $0.forgeSectionFailed() },
+        .init("forgeNarrowSidebarHidden") { try await $0.forgeNarrowSidebarHidden() },
+        .init("forgeNarrowIssue") { try await $0.forgeNarrowIssue() },
+        .init("forgeGhMissing") { try await $0.forgeGhMissing() },
+        .init("forgeSidebarPinned") { try await $0.forgeSidebarPinned() },
+        .init("automationEditorGitHub") { try await $0.automationEditorGitHub() },
+        .init("browserEmpty") { try await $0.browserEmpty() },
+        .init("browserRemoteEmpty") { try await $0.browserRemoteEmpty() },
+        .init("browserRemotePage") { try await $0.browserRemotePage() },
+        .init("browserRemoteWaitingAndRefused") { try await $0.browserRemoteWaitingAndRefused() },
+        .init("browserRemoteAgentIsUsingIt") { try await $0.browserRemoteAgentIsUsingIt() },
+        .init("browserRemoteSuperseded") { try await $0.browserRemoteSuperseded() },
+        .init("browserPage") { try await $0.browserPage() },
+        .init("browserFind") { try await $0.browserFind() },
+        .init("browserViewportMenu") { try await $0.browserViewportMenu() },
+        .init("browserAgentIsUsingIt") { try await $0.browserAgentIsUsingIt() },
+        .init("browserAgentIsUsingItAtAPhonesWidth") { try await $0.browserAgentIsUsingItAtAPhonesWidth() },
+        .init("browserElementChips") { try await $0.browserElementChips() },
+        .init("automationsPage") { try await $0.automationsPage() },
+        .init("automationsPageFiltered") { try await $0.automationsPageFiltered() },
+        .init("automationsPageEmpty") { try await $0.automationsPageEmpty() },
+        .init("automationEditor") { try await $0.automationEditor() },
+        .init("sidebarProjectsWithHosts") { try await $0.sidebarProjectsWithHosts() },
+        .init("sidebarProjectRows") { try await $0.sidebarProjectRows() },
+        .init("sidebarRemoteThreads") { try await $0.sidebarRemoteThreads() },
+        .init("remoteAgentHostReconnecting") { try await $0.remoteAgentHostReconnecting() },
+        .init("thisMacHostNotAnswering") { try await $0.thisMacHostNotAnswering() },
+        .init("sidebarNeedsYouReasons") { try await $0.sidebarNeedsYouReasons() },
+        .init("sidebarPullRequestBadges") { try await $0.sidebarPullRequestBadges() },
+        .init("sidebarCannotStart") { try await $0.sidebarCannotStart() },
+        .init("sidebarWaitingAndNotSignedIn") { try await $0.sidebarWaitingAndNotSignedIn() },
+        .init("sidebarPinnedDigits") { try await $0.sidebarPinnedDigits() },
+        .init("appWindowSidePaneNews") { try await $0.appWindowSidePaneNews() },
+        .init("appWindowMinimumWithSidebarOverlay") { try await $0.appWindowMinimumWithSidebarOverlay() },
+        .init("appWindowReviewBesideASplitLayout") { try await $0.appWindowReviewBesideASplitLayout() },
+        .init("appWindowTerminalRunningTab") { try await $0.appWindowTerminalRunningTab() },
+        .init("appWindowTerminalMenu") { try await $0.appWindowTerminalMenu() },
+        .init("terminalParts") { try await $0.terminalParts() },
+        .init("sidebarHiddenHeader") { try await $0.sidebarHiddenHeader() },
+        .init("newThreadSlashMenu") { try await $0.newThreadSlashMenu() },
+        .init("newThreadPlaceMenu") { try await $0.newThreadPlaceMenu() },
+        .init("newThreadPlaceMenuOverflow") { try await $0.newThreadPlaceMenuOverflow() },
+        .init("commandPaletteIdle") { try await $0.commandPaletteIdle() },
+        .init("commandPaletteAgents") { try await $0.commandPaletteAgents() },
+        .init("commandPaletteGoTo") { try await $0.commandPaletteGoTo() },
+        .init("loopCycle") { try await $0.loopCycle() },
+        .init("loopJournal") { try await $0.loopJournal() },
+        .init("loopEditor") { try await $0.loopEditor() },
+        .init("loopEditorNew") { try await $0.loopEditorNew() },
+        .init("commandPaletteTerminalCommands") { try await $0.commandPaletteTerminalCommands() },
+        .init("threadToolbar") { try await $0.threadToolbar() },
+        .init("threadIdle") { try await $0.threadIdle() },
+        .init("threadRunning") { try await $0.threadRunning() },
+        .init("threadQuestion") { try await $0.threadQuestion() },
+        .init("threadEmpty") { try await $0.threadEmpty() },
+        .init("composerSlashMenu") { try await $0.composerSlashMenu() },
+        .init("composerSlashLogin") { try await $0.composerSlashLogin() },
+        .init("composerSlashLoginArguments") { try await $0.composerSlashLoginArguments() },
+        .init("composerModelPicker") { try await $0.composerModelPicker() },
+        .init("composerSpeedStandard") { try await $0.composerSpeedStandard() },
+        .init("composerSpeedFast") { try await $0.composerSpeedFast() },
+        .init("composerSpeedMenuStandard") { try await $0.composerSpeedMenuStandard() },
+        .init("composerSpeedMenuFast") { try await $0.composerSpeedMenuFast() },
+        .init("composerModelPickerLegacyScrollers") { try await $0.composerModelPickerLegacyScrollers() },
+        .init("componentGallery") { try await $0.componentGallery() },
+    ]
 
-    @Test(arguments: Surface.allCases)
-    func everySurfaceRenders(_ surface: Surface) async throws {
-        guard Preview.selects(surface.rawValue) else { return }
-        switch surface {
-        case .forgePullRequest: try await forgePullRequest()
-        case .forgePullRequestTeam: try await forgePullRequestTeam()
-        case .forgeLineCommentBar: try await forgeLineCommentBar()
-        case .forgeFiltered: try await forgeFiltered()
-        case .forgePullRequestMergeMenu: try await forgePullRequestMergeMenu()
-        case .forgePullRequestChanges: try await forgePullRequestChanges()
-        case .forgePullRequestChecks: try await forgePullRequestChecks()
-        case .forgeLoading: try await forgeLoading()
-        case .forgeEmpty: try await forgeEmpty()
-        case .forgeSectionFailed: try await forgeSectionFailed()
-        case .forgeNarrowSidebarHidden: try await forgeNarrowSidebarHidden()
-        case .forgeNarrowIssue: try await forgeNarrowIssue()
-        case .forgeGhMissing: try await forgeGhMissing()
-        case .forgeSidebarPinned: try await forgeSidebarPinned()
-        case .automationEditorGitHub: try await automationEditorGitHub()
-        case .browserEmpty: try await browserEmpty()
-        case .browserRemoteEmpty: try await browserRemoteEmpty()
-        case .browserRemotePage: try await browserRemotePage()
-        case .browserRemoteWaitingAndRefused: try await browserRemoteWaitingAndRefused()
-        case .browserRemoteAgentIsUsingIt: try await browserRemoteAgentIsUsingIt()
-        case .browserRemoteSuperseded: try await browserRemoteSuperseded()
-        case .browserPage: try await browserPage()
-        case .browserFind: try await browserFind()
-        case .browserViewportMenu: try await browserViewportMenu()
-        case .browserAgentIsUsingIt: try await browserAgentIsUsingIt()
-        case .browserAgentIsUsingItAtAPhonesWidth: try await browserAgentIsUsingItAtAPhonesWidth()
-        case .browserElementChips: try await browserElementChips()
-        case .automationsPage: try await automationsPage()
-        case .automationsPageFiltered: try await automationsPageFiltered()
-        case .automationsPageEmpty: try await automationsPageEmpty()
-        case .automationEditor: try await automationEditor()
-        case .sidebarProjectsWithHosts: try await sidebarProjectsWithHosts()
-        case .sidebarProjectRows: try await sidebarProjectRows()
-        case .sidebarRemoteThreads: try await sidebarRemoteThreads()
-        case .remoteAgentHostReconnecting: try await remoteAgentHostReconnecting()
-        case .thisMacHostNotAnswering: try await thisMacHostNotAnswering()
-        case .sidebarNeedsYouReasons: try await sidebarNeedsYouReasons()
-        case .sidebarPullRequestBadges: try await sidebarPullRequestBadges()
-        case .sidebarCannotStart: try await sidebarCannotStart()
-        case .sidebarWaitingAndNotSignedIn: try await sidebarWaitingAndNotSignedIn()
-        case .sidebarPinnedDigits: try await sidebarPinnedDigits()
-        case .appWindowSidePaneNews: try await appWindowSidePaneNews()
-        case .appWindowMinimumWithSidebarOverlay: try await appWindowMinimumWithSidebarOverlay()
-        case .appWindowReviewBesideASplitLayout: try await appWindowReviewBesideASplitLayout()
-        case .appWindowTerminalRunningTab: try await appWindowTerminalRunningTab()
-        case .appWindowTerminalMenu: try await appWindowTerminalMenu()
-        case .terminalParts: try await terminalParts()
-        case .sidebarHiddenHeader: try await sidebarHiddenHeader()
-        case .newThreadSlashMenu: try await newThreadSlashMenu()
-        case .newThreadPlaceMenu: try await newThreadPlaceMenu()
-        case .newThreadPlaceMenuOverflow: try await newThreadPlaceMenuOverflow()
-        case .commandPaletteIdle: try await commandPaletteIdle()
-        case .commandPaletteAgents: try await commandPaletteAgents()
-        case .commandPaletteGoTo: try await commandPaletteGoTo()
-        case .loopCycle: try await loopCycle()
-        case .loopJournal: try await loopJournal()
-        case .loopEditor: try await loopEditor()
-        case .loopEditorNew: try await loopEditorNew()
-        case .commandPaletteTerminalCommands: try await commandPaletteTerminalCommands()
-        case .threadToolbar: try await threadToolbar()
-        case .threadIdle: try await threadIdle()
-        case .threadRunning: try await threadRunning()
-        case .threadQuestion: try await threadQuestion()
-        case .threadEmpty: try await threadEmpty()
-        case .composerSlashMenu: try await composerSlashMenu()
-        case .composerSlashLogin: try await composerSlashLogin()
-        case .composerSlashLoginArguments: try await composerSlashLoginArguments()
-        case .composerModelPicker: try await composerModelPicker()
-        case .composerSpeedStandard: try await composerSpeedStandard()
-        case .composerSpeedFast: try await composerSpeedFast()
-        case .composerSpeedMenuStandard: try await composerSpeedMenuStandard()
-        case .composerSpeedMenuFast: try await composerSpeedMenuFast()
-        case .composerModelPickerLegacyScrollers: try await composerModelPickerLegacyScrollers()
-        case .componentGallery: try await componentGallery()
-        }
+    @Test(arguments: PreviewTests.surfaces)
+    func everySurfaceRenders(_ surface: SurfaceRender<PreviewTests>) async throws {
+        guard Preview.selects(surface.name) else { return }
+        try await surface.render(self)
     }
 }

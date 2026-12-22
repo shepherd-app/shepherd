@@ -54,7 +54,6 @@ public struct ProjectTaskRow: Identifiable, Equatable {
 public struct ProjectPagePresentation: Equatable {
     public let projectID: ProjectID
     public let name: String
-    public let conversationAgent: AgentID?
     /// The person paused it (ProjectLead-PausedV2): nothing new starts and messages wait for Resume. A stop the runtime made on its
     /// own is not drawn as Paused, since the person's next message restarts it.
     public let paused: Bool
@@ -102,7 +101,6 @@ public struct ProjectPagePresentation: Equatable {
     public init(_ project: Project) {
         projectID = project.id
         name = project.name
-        conversationAgent = project.coordinatorAgentID
         let paused = project.paused && project.pausedByPerson
         self.paused = paused
         archived = project.archived

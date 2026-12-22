@@ -127,7 +127,6 @@ struct BrowserAgentRulesTests {
         for request in Self.actions { #expect(presence.permits(request)) }
     }
 
-
     // MARK: The card's lifetime
 
     @Test func theCardShowsWhileAnActionRunsAndLingersAFewSecondsThenGoes() {
@@ -173,7 +172,6 @@ struct BrowserAgentRulesTests {
         #expect(!presence.isShown(now: now.addingTimeInterval(BrowserAgentPresence.linger + 1)))
     }
 
-
     // MARK: What the card says
 
     @Test(arguments: [
@@ -186,9 +184,6 @@ struct BrowserAgentRulesTests {
     func aNoteIsOneShortLine(input: String, expected: String?) {
         #expect(BrowserNote.sanitized(input) == expected)
     }
-
-
-
 
     // MARK: A result's words
 
@@ -223,7 +218,6 @@ struct BrowserAgentRulesTests {
         let long = BrowserReport.dialog(kind: "prompt", message: String(repeating: "x", count: 500) + "\nline", handled: "dismissed")
         #expect(long.count < 260 && !long.contains("\n"))
     }
-
 
     // MARK: Limits
 
@@ -323,7 +317,6 @@ struct BrowserAgentRulesTests {
         #expect(decoded.width == encoded.width && decoded.height == encoded.height)
         #expect(abs(Double(encoded.width) / Double(encoded.height) - 1.6) < 0.1, "the proportions hold")
     }
-
 
     private static func makeImage(_ bytes: [UInt8], width: Int, height: Int) -> CGImage? {
         var bytes = bytes

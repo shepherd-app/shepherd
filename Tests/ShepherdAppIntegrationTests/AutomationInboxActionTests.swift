@@ -239,7 +239,7 @@ struct AutomationInboxActionTests {
         let draft = RemoteAutomationDraft(name: "Every half hour", prompt: "p", cwd: app.dir.path, enabled: false, settings: form.settings)
         try await vm.saveAutomation(nil, host: PageHost.localID, draft: draft)
         let saved = try #require(app.server.state.automations.first)
-        #expect(saved.serviceTier == .fast && saved.model == form.model.nilIfEmpty)
+        #expect(saved.serviceTier == .fast && saved.model == (form.model.isEmpty ? nil : form.model))
         #expect(saved.limits == AutomationLimits(maxConcurrent: 2, maxPerDay: maxPerDay))
         #expect(saved.trigger == .schedule(AutomationSchedule(rrule: "FREQ=MINUTELY;INTERVAL=30")))
 
@@ -255,8 +255,4 @@ struct AutomationInboxActionTests {
         #expect(app.server.state.automations.first?.serviceTier == nil)
         #expect(app.server.state.automations.first?.limits.maxPerDay == maxPerDay)
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

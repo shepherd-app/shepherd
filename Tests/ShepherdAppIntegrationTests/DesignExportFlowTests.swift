@@ -146,7 +146,7 @@ struct DesignExportFlowTests {
         let w = try await workspace()
         defer { w.app.stop() }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let font = try Data(contentsOf: root.appendingPathComponent("Packages/ShepherdUI/Sources/ShepherdUI/Resources/Fonts/Geist-Regular.otf"))
+        let font = try Data(contentsOf: root.appendingPathComponent("Packages/ShepherdUI/Sources/ShepherdUI/Resources/Fonts/GeistMono-Regular.otf"))
         let project = try #require(w.app.server.designs.projectFolder(for: w.design.id))
         let system = project.appendingPathComponent("ds/acme", isDirectory: true)
         try FileManager.default.createDirectory(at: system.appendingPathComponent("fonts"), withIntermediateDirectories: true)

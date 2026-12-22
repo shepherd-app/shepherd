@@ -136,20 +136,8 @@ extension PreviewTests {
         let workspace = try PreviewWorkspace()
         let session = try remoteBrowser()
         session.load(try #require(URL(string: "http://localhost:5173/checkout")))
-        final class Pointed { var done = false }
-        let pointed = Pointed()
-        try await Preview.render("browser-remote-agent-using-it", size: Self.paneSize, ready: {
-            guard !session.isLoading else { return false }
-            if !pointed.done {
-                pointed.done = true
-                session.agentBegan(note: "clicking through checkout")
-                session.agentPointed(at: CGPoint(x: 316, y: 380))
-                return false
-            }
-            return session.agentOverlay?.pointer != nil
-        }) {
-            browserPane(workspace, session, store: NativeThreadStore())
-        }
+        try await renderWithAgent("browser-remote-agent-using-it", workspace, session, note: "clicking through checkout",
+                                  point: CGPoint(x: 316, y: 380), waitsForNetwork: false)
     }
 
     /// Another Mac claimed the agent's browser after this one: the notice under the toolbar says so.
@@ -239,22 +227,8 @@ extension PreviewTests {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#checkout")))
-        let store = NativeThreadStore()
-        // A new document takes the pointer away, so the agent points once the page is in.
-        final class Pointed { var done = false }
-        let pointed = Pointed()
-        try await Preview.render("browser-agent-using-it", size: Self.paneSize, ready: {
-            guard !session.isLoading, session.console.network > 0 else { return false }
-            if !pointed.done {
-                pointed.done = true
-                session.agentBegan(note: "clicking through checkout")
-                session.agentPointed(at: CGPoint(x: 316, y: 380))
-                return false
-            }
-            return session.agentOverlay?.pointer != nil
-        }) {
-            browserPane(workspace, session, store: store)
-        }
+        try await renderWithAgent("browser-agent-using-it", workspace, session, note: "clicking through checkout",
+                                  point: CGPoint(x: 316, y: 380))
     }
 
     /// The same at a phone's width in its frame, where the pointer follows the page's zoom, and a
@@ -264,15 +238,23 @@ extension PreviewTests {
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#cart")))
         session.viewport = .phone
+        try await renderWithAgent("browser-agent-using-it-phone", workspace, session,
+                                  note: "typing in “Card number” and checking that every field on the page took its value",
+                                  point: CGPoint(x: 120, y: 300))
+    }
+
+    /// Renders the pane once the page is in and the agent has pointed at it (a new document takes the pointer away).
+    private func renderWithAgent(_ name: String, _ workspace: PreviewWorkspace, _ session: BrowserSession, note: String, point: CGPoint,
+                                 waitsForNetwork: Bool = true) async throws {
         let store = NativeThreadStore()
         final class Pointed { var done = false }
         let pointed = Pointed()
-        try await Preview.render("browser-agent-using-it-phone", size: Self.paneSize, ready: {
-            guard !session.isLoading, session.console.network > 0 else { return false }
+        try await Preview.render(name, size: Self.paneSize, ready: {
+            guard !session.isLoading, !waitsForNetwork || session.console.network > 0 else { return false }
             if !pointed.done {
                 pointed.done = true
-                session.agentBegan(note: "typing in “Card number” and checking that every field on the page took its value")
-                session.agentPointed(at: CGPoint(x: 120, y: 300))
+                session.agentBegan(note: note)
+                session.agentPointed(at: point)
                 return false
             }
             return session.agentOverlay?.pointer != nil

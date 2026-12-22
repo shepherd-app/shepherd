@@ -44,7 +44,6 @@ struct BrowserTests {
         #expect(BrowserAddress.resolve(input)?.absoluteString == url)
     }
 
-
     @Test(arguments: [
         ("http://localhost:5173/checkout", "localhost:5173", "/checkout"),
         ("http://localhost:5173/", "localhost:5173", ""),
@@ -57,9 +56,7 @@ struct BrowserTests {
         #expect(shown.host == host && shown.path == path)
     }
 
-
     // MARK: Viewport
-
 
     @Test(arguments: [
         // viewport, available → width, zoom, framed
@@ -89,7 +86,6 @@ struct BrowserTests {
                                           source: "src/Checkout.tsx:88", width: 240, height: 44, html: "<button class=\"pay\">Pay</button>"))
         #expect(rect == CGRect(x: 10.4, y: 20, width: 240.2, height: 43.6))
     }
-
 
     @Test func theOtherReportsParse() {
         #expect(BrowserScriptMessage(picker: ["kind": "network", "count": 24], page: "") == .network(count: 24))
@@ -162,7 +158,6 @@ struct BrowserTests {
         #expect(log.lines.map(\.level) == [.warning])
     }
 
-
     // MARK: Popover
 
     @Test(arguments: [
@@ -230,7 +225,4 @@ struct BrowserTests {
         #expect(BrowserDataStores.identifier(for: run, in: state) == BrowserDataStores.identifier(for: thread, in: state))
         #expect(BrowserDataStores.identifier(for: other, in: state) == BrowserDataStores.identifier(for: other.id))
     }
-
-    // MARK: Nothing open
-
 }

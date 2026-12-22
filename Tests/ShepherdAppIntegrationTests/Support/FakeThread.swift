@@ -96,14 +96,13 @@ final class FakeThread {
          store: NativeThreadStore = NativeThreadStore(), size: CGSize = CGSize(width: 900, height: 800), dark: Bool = true,
          header: Bool = false, focused: Bool = false, reduceMotion: Bool? = nil, designCards: DesignCommentCards? = nil,
          projectCards: ProjectActionCards? = nil, subagentTray: Bool = false, windowVisible: Bool = true, deckHosting: Bool = false,
-         tailGuard: ThreadTailGuard? = nil, liveResizing: Bool = false) {
+         tailGuard: ThreadTailGuard? = nil) {
         self.snapshot = snapshot
         self.history = history
         self.starting = starting
         self.store = store
         visibility.focused = focused
         visibility.windowVisible = windowVisible
-        visibility.liveResizing = liveResizing
         window = OffscreenWindow(size: size, dark: dark, deckHosting: deckHosting)
         let request: NativeThreadStore.Request = { [weak self] value in
             guard let self else { return .failure(code: "gone", message: "harness released") }
@@ -255,41 +254,6 @@ enum MountedWorkspace {
     }
 }
 
-/// How long the main thread goes without waiting (one run-loop turn's work), watched by a
-/// run-loop observer while `work` runs: a mount or an update that stalls the app shows up here
-/// whichever run-loop turn it lands in.
-@MainActor
-final class MainTurnMonitor {
-    private var observer: CFRunLoopObserver?
-    private var turnStart: CFAbsoluteTime?
-    private(set) var durations: [Double] = []
-    var longest: Double { durations.max() ?? 0 }
-    var turns: Int { durations.count }
-
-    func start() {
-        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue,
-                                                          true, 0) { [weak self] _, activity in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = CFAbsoluteTimeGetCurrent()
-                if activity == .afterWaiting {
-                    self.turnStart = now
-                } else if let start = self.turnStart {
-                    self.durations.append(now - start)
-                    self.turnStart = nil
-                }
-            }
-        }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        self.observer = observer
-    }
-
-    func stop() {
-        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-        observer = nil
-    }
-}
-
 /// An off-screen window (as `OffscreenWindow`: borderless, far off every screen, ordered back)
 /// whose hosting view counts its layout passes: a view that animates through SwiftUI lays the
 /// host out on every frame, one the render server animates never does.
@@ -399,17 +363,6 @@ extension FakeThread {
             if push { store.revisionAvailable() }
             try await Task.sleep(for: .milliseconds(20))
         }
-    }
-}
-
-/// The whole process's CPU time, every thread (`getrusage`): what work moved off the main thread
-/// still costs.
-enum ProcessCPU {
-    static func now() -> Duration {
-        var usage = rusage()
-        getrusage(RUSAGE_SELF, &usage)
-        func duration(_ time: timeval) -> Duration { .seconds(time.tv_sec) + .microseconds(Int64(time.tv_usec)) }
-        return duration(usage.ru_utime) + duration(usage.ru_stime)
     }
 }
 

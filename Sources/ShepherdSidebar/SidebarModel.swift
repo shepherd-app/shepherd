@@ -1094,9 +1094,9 @@ public enum SidebarDerivation {
 
     /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Loops
     /// and Issues & PRs (with its Needs you count),
-    /// as every ProjectLead board draws them. Hosts, Design systems and Extensions have no sidebar row: the command palette
-    /// opens them ("Open Hosts", "Open Design systems", "Open Extensions"), Settings ▸ Remote and Settings ▸ Extensions hold the
-    /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown. The Mac and the touch sidebars
+    /// as every ProjectLead board draws them. Fleet, Design systems and Extensions have no sidebar row: the command palette
+    /// opens them ("Open Fleet", "Open Design systems", "Open Extensions"), Settings ▸ Fleet and Settings ▸ Pi hold the
+    /// same settings, and a notification still opens Fleet. Archive is not built, so it is not shown. The Mac and the touch sidebars
     /// (iPhone, iPhone Duo, iPad) both draw these rows: Designs, Projects and Loops are the sections under them.
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
                              automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {

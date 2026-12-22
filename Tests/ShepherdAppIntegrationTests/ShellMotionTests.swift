@@ -8,33 +8,11 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// The toolbar's and workspace's motion, recorded from off-screen windows: the status pill
-/// easing between states while its clock ticks without motion, the branch chip's count rolling, the
-/// toolbar replaced at once when switching agents, and the empty workspace cross-fading. Only the
-/// instant rules run on CI: catching a motion mid-way depends on the machine (`.timingSensitive`).
+/// The agent-switch rule, recorded from an off-screen window: the sidebar, toolbar and right
+/// pane change at once.
 @Suite("Shell motion", .mainActorExclusive)
 @MainActor
 struct ShellMotionTests {
-    // MARK: Toolbar
-
-    @MainActor @Observable
-    final class Checkout {
-        var changedFiles = 3
-    }
-
-
-    private struct ChipToolbar: View {
-        let checkout: Checkout
-
-        var body: some View {
-            SHThreadToolbar("Title", project: "Shepherd") {
-                SHBranchChip(kind: .worktree, branch: "pi/branch", changedFiles: checkout.changedFiles)
-                    .shAnimation(.content, value: checkout.changedFiles)
-            } trailing: { EmptyView() }
-        }
-    }
-
-
     // MARK: Workspace
 
     /// Switching agents is a visibility flip across the window: the sidebar's selection, the

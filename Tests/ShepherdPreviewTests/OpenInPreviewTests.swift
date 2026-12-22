@@ -44,7 +44,7 @@ struct OpenInPreviewTests {
         let size = CGSize(width: 820, height: 340)
         try await Preview.render("open-in-file-rows", size: size) {
             VStack(alignment: .leading, spacing: SH.Space.xxl) {
-                SHActivityCalls(rows, onSelect: { _ in }, onShowAll: { _ in })
+                SHActivityCalls(steps: rows.map(SHActivityStep.call), onSelect: { _ in }, onShowAll: { _ in }) { _ in EmptyView() }
                     .environment(\.shOpenInHoverPath, "docs/RELEASING.md")
                 SHChangesCard(title: "Edited 3 files", added: 71, removed: 9, files: files, onReview: {}, onOpen: { _ in })
                     .environment(\.shOpenInHoverPath, "src/components/PromoField.tsx")

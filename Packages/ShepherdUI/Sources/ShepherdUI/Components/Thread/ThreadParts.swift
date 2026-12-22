@@ -47,8 +47,6 @@ public enum SHThreadMetrics {
     public static let liveTailIndent: CGFloat = 21
     /// Mono 11 at the board's 1.6 line height.
     public static let tailLineSpacing: CGFloat = 4
-    /// Mono 11 lines in an expanded call's output.
-    public static let outputMaxLines = 12
     /// The most an opened sent command's text stands before it scrolls (SentCommandsA-open).
     public static let sentCommandTextHeight: CGFloat = 220
     /// The fade over the foot of an opened sent command's text.
@@ -56,7 +54,6 @@ public enum SHThreadMetrics {
     /// The changes card (the boards' `.ed`): rows 28pt, 14pt in from its sides, columns 14pt apart, radius 14, and a
     /// file's bar 4pt tall in a 56pt column.
     public static let changesRowHeight: CGFloat = touchable(28)
-    public static let changesTile: CGFloat = 30
     #if os(macOS)
     public static let changesRadius: CGFloat = SH.Radius.xl
     #else

@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdTestKit
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -13,7 +14,7 @@ struct ThemeMarkerTests {
     }
 
     @Test func installingWritesOnlyTheActiveVariantMarker() throws {
-        let directory = try Fixture.scratchDirectory("pi-theme")
+        let directory = try makeScratchDirectory("pi-theme")
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = directory.appendingPathComponent(ShepherdThemeMarker.filename)
 
@@ -27,7 +28,7 @@ struct ThemeMarkerTests {
 
     /// Rewriting identical bytes would trigger a pointless editor reload.
     @Test func reinstallingTheSameThemeLeavesTheMarkerAlone() throws {
-        let directory = try Fixture.scratchDirectory("pi-theme")
+        let directory = try makeScratchDirectory("pi-theme")
         defer { try? FileManager.default.removeItem(at: directory) }
         try ShepherdThemeMarker.install(for: .shepherdDesignDark, directory: directory)
         let path = directory.appendingPathComponent(ShepherdThemeMarker.filename).path

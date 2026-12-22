@@ -62,7 +62,7 @@ struct ChangesTurnTests {
         // The thread carries the turn, keyed by the message that started it.
         let snapshot = try await t.pi.snapshot("the turn in the thread") { $0.turnChanges?.last?.state == .ready }
         let user = try #require(snapshot.messages.last { $0.role == "user" })
-        #expect(changesTurn(forMessageAt: user.timestamp, in: snapshot.turnChanges)?.id == turn.id)
+        #expect(user.timestamp.flatMap { changesTurnsByMessage(snapshot.turnChanges)[$0] }?.id == turn.id)
     }
 
     /// Undo restores the modified, deleted and renamed files and trashes the created ones; the
@@ -633,7 +633,7 @@ struct ChangesTurnTests {
         let snapshot = try await pi.snapshot("the already-seeded thread's repaired card") {
             $0.turnChanges?.last?.id == turn.id && $0.turnChanges?.last?.canUndo == true
         }
-        #expect(changesTurn(forMessageAt: timestamp, in: snapshot.turnChanges)?.id == turn.id)
+        #expect(changesTurnsByMessage(snapshot.turnChanges)[timestamp]?.id == turn.id)
     }
 
     /// The next turn ends the last one's Undo; the engine's turns and their Undo also reach a

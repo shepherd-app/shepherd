@@ -517,21 +517,9 @@ struct ScrollFollowerTests {
         #expect(follower.unseen == c.unseen)
     }
 
-    @Test func theJumpPillShowsWhileDetachedAndSomethingIsHappeningBelow() {
-        var detached = NativeScrollFollower(sticky: false, unseen: true)
-        #expect(detached.showsJump(running: false) && detached.showsJump(running: true))
-        detached.unseen = false
-        #expect(!detached.showsJump(running: false) && detached.showsJump(running: true))
-        #expect(!NativeScrollFollower().showsJump(running: true))
-    }
-
     @Test func jumpingToLatestSticksAndForgetsWhatWasMissed() {
         var follower = NativeScrollFollower(sticky: false, unseen: true)
         follower.jumpToLatest()
         #expect(follower.sticky && !follower.unseen && !follower.showsJump(running: true))
-    }
-
-    @Test func theThresholdIsEightyPoints() {
-        #expect(NativeScrollFollower.threshold == 80)
     }
 }

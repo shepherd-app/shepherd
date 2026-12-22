@@ -16,9 +16,7 @@ struct BrowserRemoteReleaseTests {
         let forwarder = BrowserPortForwarder(queue: queue)
         let ref = RemoteAgentRef(hostID: UUID(), agentID: AgentID(rawValue: "agent"))
         let page = BrowserRemote(ref: ref, hosts: nil, ports: forwarder)
-        let server = try LoopbackServer { _ in }
-        let port = Int(server.port)
-        server.stop()
+        let port = Int(try unusedLoopbackPort())
         let url = try #require(URL(string: "http://localhost:\(port)/"))
         #expect(page.forward(url, tab: UUID()) == nil)
 
@@ -45,9 +43,7 @@ struct BrowserRemoteReleaseTests {
         let ref = RemoteAgentRef(hostID: UUID(), agentID: AgentID(rawValue: "agent"))
         let remote = BrowserRemote(ref: ref, hosts: nil, ports: forwarder)
         let session = BrowserSession(agentID: ref.agentID, dataStores: .ephemeral, remote: remote)
-        let server = try LoopbackServer { _ in }
-        let port = Int(server.port)
-        server.stop()
+        let port = Int(try unusedLoopbackPort())
         let url = try #require(URL(string: "http://localhost:\(port)/"))
 
         session.close()

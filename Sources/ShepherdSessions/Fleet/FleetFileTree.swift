@@ -164,9 +164,4 @@ final class FleetFileHasher {
         if age > 2 { cache[file.path] = Entry(size: file.size, modified: file.modified, hash: hash) }
         return hash
     }
-
-    /// Forgets every file not in `paths`.
-    func keep(_ paths: Set<String>) {
-        if cache.count > paths.count { cache = cache.filter { paths.contains($0.key) } }
-    }
 }

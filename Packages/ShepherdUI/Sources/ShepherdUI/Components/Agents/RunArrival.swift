@@ -47,12 +47,3 @@ private struct SHRunArrivalModifier: ViewModifier {
         return .zero
     }
 }
-
-/// Whether a view has been on screen, for the parts it creates later (`shRunArrival`). A
-/// reference, so noting the first appearance never renders.
-@MainActor
-public final class SHShownFlag {
-    public var appeared = false
-
-    public init() {}
-}
