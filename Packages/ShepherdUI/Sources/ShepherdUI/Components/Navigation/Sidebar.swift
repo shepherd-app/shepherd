@@ -780,6 +780,7 @@ public struct SHSidebarRow: View, Equatable {
         return trailingSubtitle != nil
     }
 
+    /// A child in its starter's project, whose name the lists leave out: one line, with the harness as its logo alone.
     private var compactChild: Bool { elbow && context?.space == nil }
     private var hasDetails: Bool { context != nil || childHost != nil }
     private var phoneThread: Bool { Self.touch && !card && hasDetails }
@@ -847,7 +848,7 @@ public struct SHSidebarRow: View, Equatable {
         let _ = SHRenderProbe.tick("sidebar.row")
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
-        let stacked = typeSize.isAccessibilitySize && !compactChild
+        let stacked = typeSize.isAccessibilitySize
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent

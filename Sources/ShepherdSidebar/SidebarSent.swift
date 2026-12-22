@@ -200,7 +200,7 @@ public enum SidebarSent {
                         var nested = lined(child.row, nested: true)
                         // Chains draw flat, but a child inherits its immediate starter's space, not the root's.
                         if let sender = infos[nested.id]?.sender, let space = spaces[sender],
-                           space == nested.threadSpace, let context = nested.context {
+                           nested.threadSpace?.isSameProject(as: space) == true, let context = nested.context {
                             nested.context = .init(space: nil, engine: context.engine)
                         }
                         nested.continuesBranch = index + 1 < kids.count
