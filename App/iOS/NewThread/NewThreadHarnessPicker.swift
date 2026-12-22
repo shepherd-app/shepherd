@@ -74,11 +74,10 @@ struct HarnessModelField: View {
 }
 
 extension MobileLayout {
-    /// The phone's model sheet (PickerPhone): mono names at 15, 52pt rows, the pinned settings' segments 36pt.
+    /// The compact model sheet uses 15pt mono names and 52pt rows.
     static let modelSheetNameSize: CGFloat = 15
     static let modelSheetRowHeight: CGFloat = 52
     static let modelSheetSegmentHeight: CGFloat = 36
-    static let modelSheetLabelSize: CGFloat = 13
     static let modelSheetBoltSize: CGFloat = 11
 }
 
@@ -425,30 +424,13 @@ struct HarnessModelSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Thinking and Speed pinned under the list, each label over its segments.
     private var settingsRows: some View {
-        VStack(alignment: .leading, spacing: SH.Space.m) {
-            if !settings.thinking.isEmpty {
-                label("Thinking")
-                NewThreadSegments("Thinking", selected: settings.currentThinking, options: settings.thinking.map { ($0.id, $0.title, false) },
-                                  choose: settings.chooseThinking)
-                    .disabled(!settings.enabled)
-            }
-            if !settings.speeds.isEmpty {
-                label("Speed")
-                NewThreadSegments("Speed", selected: settings.currentSpeed, options: settings.speeds.map { ($0.id, $0.title, $0.boosted) },
-                                  choose: settings.chooseSpeed)
-                    .disabled(!settings.enabled)
-            }
-        }
-        .padding(EdgeInsets(top: SH.Space.l, leading: MobileLayout.gutter, bottom: SH.Space.l, trailing: MobileLayout.gutter))
-        .background(Color.sh.bgWindow)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text).font(.shSans(MobileLayout.modelSheetLabelSize, .medium)).foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.xs)
-            .accessibilityHidden(true)
+        SHModelSheetControls(thinking: settings.thinking, currentThinking: settings.currentThinking,
+                             speeds: settings.speeds, currentSpeed: settings.currentSpeed, enabled: settings.enabled,
+                             chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed)
+            .padding(.vertical, SH.Space.l)
+            .padding(.horizontal, MobileLayout.gutter)
+            .background(Color.sh.bgWindow)
     }
 }
 
