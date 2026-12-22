@@ -40,7 +40,7 @@ public struct SHUserBubbleMetrics: Equatable, Sendable {
 }
 
 extension SHUserBubbleMetrics {
-    /// The bubble's corner: the redesign's on the Mac, the touch one on iPhone and iPad. Neither draws a line.
+    /// The bubble's corner: the redesign's on the Mac, the touch one on iPhone and iPad. Only a steered bubble draws a line.
     #if os(macOS)
     static let radius = SH.Radius.bubble
     #else
