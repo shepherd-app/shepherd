@@ -559,7 +559,7 @@ public struct FleetModel: Equatable, Sendable {
             // A hook's consent prompt is answered in its thread, and reads as the question dock words it, never as the card's JSON.
             let consent = NativeHookPrompt.isConsent(kind: question.kind.rawValue, title: question.title, options: question.options)
             let hook = consent ? NativeHookPrompt(NativeThreadDialog(id: question.dialogID, kind: question.kind, title: question.title,
-                                                                     message: question.message, options: question.options))?.readable : nil
+                                                                     options: question.options, message: question.message))?.readable : nil
             if !question.answerable || consent {
                 reply = .open
             } else {
