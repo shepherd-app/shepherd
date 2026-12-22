@@ -5,6 +5,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestSupport
 import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -168,7 +169,7 @@ struct FleetDispatchPreviewTests {
         surface.offline = offline != nil
         return VStack(spacing: 0) {
             ThreadHeader(store: fixture.store, project: "payments-api", title: "Fix flaky payment test", sentBy: sentBy, sentByOnline: online, openSender: sentBy.fromThread ? {} : nil)
-            if let offline { FleetOfflineBannerView(banner: offline, retry: {}) }
+            if let offline { HostAwayBar(banner: offline, retry: {}) }
             ThreadView(store: fixture.store, active: true, isFocused: false, request: fixture.request, commandKey: "preview", agentName: "Fix flaky payment test",
                        workingDirectory: "~/Developer/payments-api", inspectSubagent: nil, review: { _ in })
         }

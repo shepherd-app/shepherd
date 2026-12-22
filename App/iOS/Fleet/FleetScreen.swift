@@ -59,19 +59,19 @@ struct FleetScreen: View {
                     if !page.cards.isEmpty { FleetSubtitle(page: page).padding(.top, -MobileLayout.settingsLeadPull) }
                 }
                 if let problem = fleet.problem {
-                    SHBanner(.failed, title: problem) { Button("OK") { fleet.dismissProblem() }.buttonStyle(.settingsPill) }
+                    SHBanner(.failed, title: problem) { Button("OK") { fleet.dismissProblem() }.buttonStyle(.shTouchPill) }
                 }
                 if case .failed(let message) = fleet.phase {
-                    SHBanner(.failed, title: message) { Button("Try again") { Task { await fleet.refresh(store.hosts, watching: true) } }.buttonStyle(.settingsPill) }
+                    SHBanner(.failed, title: message) { Button("Try again") { Task { await fleet.refresh(store.hosts, watching: true) } }.buttonStyle(.shTouchPill) }
                 }
                 if let failure = forgetFailure {
-                    SHBanner(.failed, title: failure) { Button("OK") { forgetFailure = nil }.buttonStyle(.settingsPill) }
+                    SHBanner(.failed, title: failure) { Button("OK") { forgetFailure = nil }.buttonStyle(.shTouchPill) }
                 }
                 if rows.isEmpty {
                     empty()
                 } else {
                     if serves, !page.check.columns.isEmpty {
-                        SettingsSegments("Fleet view", selection: $tab, options: [(.macs, "Macs"), (.check, page.check.tabTitle)])
+                        SHTouchSegments("Fleet view", selection: $tab, options: [(.macs, "Macs"), (.check, page.check.tabTitle)])
                     }
                     if tab == .check, serves {
                         FleetCheckList(check: page.check, capitals: false,
@@ -157,7 +157,7 @@ struct FleetScreen: View {
     /// No Mac at all: the one thing to do is add one.
     private func empty() -> some View {
         SHEmptyState(Text("No Macs yet"), message: "Pair with a Mac running Shepherd, with the code it shows, to see its threads and room here.") {
-            Button("Add a Mac", action: addMac).buttonStyle(.settingsPill(.dark))
+            Button("Add a Mac", action: addMac).buttonStyle(.shTouchPill(.primary))
         }
         .frame(maxWidth: .infinity)
         .padding(.top, MobileLayout.sectionSpacing)
@@ -190,7 +190,7 @@ private struct Macs: View {
                 }
             }
         } else {
-            SettingsCard {
+            SHListCard {
                 ForEach(rows) { row in
                     FleetMacRow(card: row.card, style: closed ? .compact : open ? .duo : .phone).equatable().fleetRowActions(row, actions)
                 }

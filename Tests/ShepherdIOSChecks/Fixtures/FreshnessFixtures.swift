@@ -86,8 +86,7 @@ extension FixtureCatalog {
         try? await Task.sleep(for: .seconds(1))
         let labels = SidebarAutomationsCheck.labels()
         check(labels.contains { $0.hasPrefix("Reconnecting to Studio") }, "the notice says it is reconnecting")
-        check(labels.contains("Connecting…") && !labels.contains("Retry connection"), "the button waits while a try is under way")
-        check(!labels.contains { $0.contains("is offline") }, "a reconnect is not called offline")
+        check(!labels.contains { $0.contains("stopped answering") }, "a reconnect is not called offline")
     }
 
     /// The thread on screen; then its host disconnects (as after a failed try).
@@ -97,7 +96,8 @@ extension FixtureCatalog {
         SidebarAutomationsCheck.enableAccessibility()
         try? await Task.sleep(for: .seconds(1))
         let labels = SidebarAutomationsCheck.labels()
-        check(labels.contains { $0.contains("Studio is offline") } && labels.contains("Retry connection"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Studio stopped answering") } && labels.contains("Retry"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Offline") }, "the title does not call a thread it can't reach running")
     }
 
     /// iPad: preview, then another thread, then back and forth. Kept threads flip visibility:

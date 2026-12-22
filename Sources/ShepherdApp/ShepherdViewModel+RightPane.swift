@@ -29,27 +29,22 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .changes: "Changes"
-        case .browser: "Browser"
         case .pullRequest: "Pull request"
-        case .subagents: "Subagents"
-        case .files: "Files"
         case .design: "Design"
-        case .sideChat: "Side chat"
+        case .changes, .browser, .subagents, .files, .sideChat: shared?.title ?? ""
         }
     }
 
     var systemImage: String {
         switch self {
-        case .changes: "plus.forwardslash.minus"
-        case .browser: "globe"
         case .pullRequest: ForgeSymbol.pullRequest
-        case .subagents: "person.2"
-        case .files: "folder"
         case .design: "pencil.tip"
-        case .sideChat: "bubble.left.and.bubble.right"
+        case .changes, .browser, .subagents, .files, .sideChat: shared?.systemImage ?? ""
         }
     }
+
+    /// The same tab on iPhone and iPad, which its name and glyph come from; nil for a tab only the Mac has.
+    private var shared: PadSidePaneTab? { PadSidePaneTab(rawValue: rawValue) }
 
     /// The tabs a thread's pane shows: Changes, Pull request while the branch has one, Browser,
     /// Design while a board is open in it, Files (always, for local; the tab itself shows unavailable for remote), and

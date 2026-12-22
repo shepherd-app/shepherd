@@ -33,9 +33,6 @@ public enum SHTouchQuestionMetrics {
     /// Hide the question and Show the question: a 40pt circle, an 18pt chevron.
     public static let hideButton: CGFloat = 40
     public static let hideGlyph: CGFloat = 18
-    /// A pill button (Answer, a subagent's suggested reply): 36pt, 14pt at its sides.
-    public static let pillHeight: CGFloat = 36
-    public static let pillPadding: CGFloat = 14
     /// A yes or a no, side by side.
     public static let yesNoHeight: CGFloat = 48
 }
@@ -212,45 +209,5 @@ public struct SHQuestionNumber: View {
             .background(filled ? sh.lantern : Color.clear, in: shape)
             .shBorder(filled ? sh.lantern : sh.lineStrong, in: shape)
             .accessibilityHidden(true)
-    }
-}
-
-/// A pill button on touch (the boards' `.gt-btn`): 36pt tall, 14pt at its sides, 14 medium. `.primary` is the ink fill (Answer);
-/// `.secondary` is `bgSelected` (a suggested reply). It dims with its press and while disabled.
-public struct SHTouchPillStyle: ButtonStyle {
-    public enum Kind: Sendable { case primary, secondary }
-
-    let kind: Kind
-
-    public init(_ kind: Kind) { self.kind = kind }
-
-    public func makeBody(configuration: Configuration) -> some View {
-        SHTouchPill(configuration: configuration, kind: kind)
-    }
-}
-
-extension ButtonStyle where Self == SHTouchPillStyle {
-    public static func shTouchPill(_ kind: SHTouchPillStyle.Kind) -> SHTouchPillStyle { SHTouchPillStyle(kind) }
-}
-
-private struct SHTouchPill: View {
-    let configuration: ButtonStyleConfiguration
-    let kind: SHTouchPillStyle.Kind
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        let sh = Color.sh
-        let primary = kind == .primary
-        let M = SHTouchQuestionMetrics.self
-        configuration.label
-            .font(.sh(.ui))
-            .lineLimit(1)
-            .foregroundStyle(primary ? (enabled ? sh.textOnPrimary : sh.textTertiary) : sh.textPrimary)
-            .padding(.horizontal, M.pillPadding)
-            .frame(minHeight: M.pillHeight)
-            .background(primary ? (enabled ? sh.primary : sh.bgSelected) : sh.bgSelected, in: Capsule())
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .contentShape(Capsule())
-            .shTouchTarget(height: M.pillHeight)
     }
 }

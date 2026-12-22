@@ -24,7 +24,7 @@ struct AutomationsScreen: View {
                              message: "A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect. Make one here, or ask an agent on the Mac to.") {
                     if !store.editableHosts.isEmpty {
                         Button("New loop", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
