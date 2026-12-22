@@ -11456,7 +11456,15 @@ public final class SessionServer: @unchecked Sendable {
             thread.onGoalChanged = { [weak serverWeak, weak thread] goal in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       let index = server.store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
-                let previous = server.store.state.agents[index].goalState
+                let agent = server.store.state.agents[index]
+                let previous = agent.goalState
+                // An inline goal has no ordinary user message to fill an empty
+                // thread's label while the two title passes run.
+                if let goal, goal.isActive, previous == nil || previous == NativeGoalState.ready.rawValue,
+                   !agent.nameIsFinal, agent.name == NewAgentConfig.provisionalName(for: nil) {
+                    server.applyAgentName(agentID: agentID, name: NewAgentConfig.provisionalName(for: goal.text),
+                                          sessionID: nil, provisional: true)
+                }
                 server.store.updateLive { $0.agents[index].goalState = goal?.state.rawValue }
                 let question = RPCThreadState.question(in: thread?.dialogs ?? [])
                 // An open dialog already published its own title and short reason.

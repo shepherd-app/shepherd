@@ -46,6 +46,35 @@ test("the worker finishes the goal itself; goal_finish is offered only while the
   });
 });
 
+for (const inline of [true, false]) {
+  test(`goal titles use only the objective (${inline ? "inline" : "ready"}), once across rest and wake`, { timeout: 60000 }, async () => {
+    const titles = [];
+    const worker = [{ call: { name: "goal_rest", arguments: { minutes: 30, waitingFor: "CI" } } },
+      { text: "Waiting." }, { call: finish() }, { text: "Done." }];
+    const script = (body, { tools }) => {
+      if (!tools.includes("propose_title")) return worker.shift() ?? { text: "Done." };
+      titles.push(body.messages.at(-1).content[0].text);
+      return { call: { name: "propose_title", arguments: { title: "Verify sidebar fix" } } };
+    };
+    const env = { SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: "unused.sock", SHEPHERD_NEEDS_NAME: "1",
+      SHEPHERD_TEXT_GENERATION_MODELS: "fixture/small" };
+    await withPi({ script, env, extensions: [path.resolve("Extensions/shepherd-namer.ts")] }, async (pi) => {
+      const objective = "Verify the sidebar fix on CI";
+      if (!inline) {
+        await pi.request({ type: "prompt", message: "/goal" });
+        await until("ready", () => pi.goal()?.state === "ready");
+        assert.equal(pi.requests.length, 0);
+      }
+      await pi.request({ type: "prompt", message: inline ? "/goal " + objective : objective });
+      await until("rest and both title passes", () => pi.goal()?.restingUntil && pi.settled() === 1 && titles.length >= 2);
+      await pi.action({ action: "resume" });
+      await until("finished after waking", () => pi.goal()?.state === "met" && pi.settled() === 2);
+      assert.equal(titles.length, 2);
+      for (const title of titles) assert.match(title, /<task>\nVerify the sidebar fix on CI\n<\/task>/);
+    });
+  });
+}
+
 test("an active goal keeps continuing across settles until the worker finishes it", { timeout: 60000 }, async () => {
   const script = (_body, { workerNumber }) => [read, { text: "Read it." }, read, { text: "Read again." }, { call: finish() }][workerNumber - 1] ?? { text: "Done." };
   await withPi({ script }, async (pi) => {

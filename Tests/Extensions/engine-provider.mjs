@@ -59,7 +59,8 @@ const server = http.createServer(async (req, res) => {
   const finish = (reason) => { if (!closed) res.end(chunk({}, reason, usage) + "data: [DONE]\n\n"); };
 
   if (body.tools?.some((tool) => tool.function?.name === "propose_title")) {
-    const title = text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
+    const title = text.includes("<task>\nVerify sidebar totals\n</task>") ? "Verify sidebar totals on CI"
+      : text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
     res.write(chunk({ tool_calls: [{ index: 0, id: "call_title", type: "function",
       function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
     return finish("tool_calls");

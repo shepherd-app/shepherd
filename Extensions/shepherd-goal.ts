@@ -279,6 +279,9 @@ export default function shepherdGoal(pi: ExtensionAPI) {
       case "set":
         start(text);
         save(ctx, true);
+        // An inline goal starts a custom turn without a user prompt. Announce the
+        // accepted objective once, never from kickoff (which also wakes and resumes).
+        pi.events.emit("shepherd:goal-set:v1", text);
         pi.sendMessage({ customType: "shepherd.goal.set", display: true, content: "Goal set\n" + goal.text,
           details: { goalID: goal.id, text: goal.text } }, { triggerTurn: false });
         if (active(goal)) kickoff(ctx); break;
