@@ -28,6 +28,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var model: String
     private var process: Process?
     private var pending = [Frame]()
+    /// Steering sent into the running CLI that it has not echoed back yet (`--replay-user-messages`).
+    private var steers = [(sent: String, message: Frame)]()
+    /// Bumped whenever a held `result` (one that came before a steer landed) should stop waiting.
+    private var resultWait = 0
+    private var retrying = false
     private var aborted = false
     private var streaming = false
     private var finished = false
@@ -181,7 +186,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "tool_response": relay.answer(command); reply()
         case "get_state":
             reply(["sessionId": session, "sessionFile": file.path, "isStreaming": busy,
-                   "isCompacting": false, "pendingMessageCount": pending.count,
+                   "isCompacting": false, "pendingMessageCount": pending.count + steers.count,
                    "model": ["provider": "anthropic", "id": model, "serviceTiers": fast == nil ? [] : ["standard", "fast"]] as Frame,
                    "thinkingLevel": effort ?? "off"])
         case "set_service_tier":
@@ -208,9 +213,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()
         case "clear_queue":
-            let messages = pending.compactMap { $0["content"] as? String }
+            // Steering already went into the running CLI and can't be taken back.
+            let messages = pending.compactMap { ($0["message"] ?? $0["content"]) as? String }
             pending.removeAll()
             reply(["steering": [String](), "followUp": messages])
+            emitQueue()
         case "abort", "abort_retry": stop(); reply()
         case "prompt", "custom_message":
             if busy, type == "custom_message" {
@@ -219,7 +226,16 @@ final class ClaudeAdapter: @unchecked Sendable {
                 pending.append(command)
                 return reply()
             }
-            guard !busy else { return reply(error: "Wait for Claude Code to finish this turn.") }
+            if busy {
+                // Steering goes into the running CLI at its next step; a follow-up waits for the turn to end.
+                if command["streamingBehavior"] as? String == "steer", let input, process != nil, !finished {
+                    do { try steer(command, into: input) } catch {
+                        return reply(error: "This skill is no longer available. Remove it or reattach it and retry.")
+                    }
+                } else { pending.append(command) }
+                emitQueue()
+                return reply()
+            }
             func start(_ answer: Frame) {
                 do {
                     let rows = answer["messages"] as? [Frame] ?? []
@@ -244,8 +260,38 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
     }
 
+    private func steer(_ command: Frame, into input: FileHandle) throws {
+        let text = try ClaudeSkills(skillRoots).expanded(command["message"] as? String ?? "")
+        var blocks: [Frame] = [["type": "text", "text": text]]
+        for image in command["images"] as? [Frame] ?? [] {
+            guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { continue }
+            blocks.append(["type": "image", "source": ["type": "base64", "media_type": mime, "data": data]])
+        }
+        let frame: Frame = ["type": "user", "priority": "next", "parent_tool_use_id": NSNull(),
+                            "message": ["role": "user", "content": blocks] as Frame]
+        let line = try JSONSerialization.data(withJSONObject: frame) + Data([10])
+        writes.async { try? input.write(contentsOf: line) }
+        let message: Frame = ["role": "user", "timestamp": now,
+                              "content": [["type": "text", "text": command["message"] as? String ?? ""]] + (command["images"] as? [Frame] ?? [])]
+        steers.append((text, message))
+    }
+
+    private func endRetry(success: Bool) {
+        guard retrying else { return }
+        retrying = false
+        relay.emit(["type": "auto_retry_end", "success": success])
+    }
+
+    private func emitQueue() {
+        let steering = steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
+        let followUp = pending.compactMap { ($0["message"] ?? $0["content"]) as? String }
+        relay.emit(["type": "queue_update", "steering": steering, "followUp": followUp])
+    }
+
     private func stop() {
         aborted = true
+        steers.removeAll()
+        endRetry(success: false)
         let waiting = gates.values
         gates.removeAll()
         closeInput()
@@ -302,7 +348,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
-        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
                     "--model", model, "--disable-slash-commands", "--setting-sources", "user", "--settings", settings, "--strict-mcp-config", "--mcp-config", config,
                     "--append-system-prompt-file", system.path, "--tools", tools, "--permission-mode", "bypassPermissions"]
         // Full permissions, as on every harness. Leave out only what needs Claude Code to stay open
@@ -377,9 +423,17 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     private func endTurn() {
         relay.emit(["type": "agent_end"])
+        // Anything steered that the CLI never took is still the person's: deliver it as a follow-up.
+        for steer in steers.reversed() {
+            let content = steer.message["content"] as? [Frame] ?? []
+            pending.insert(["type": "prompt", "message": content.first?["text"] as? String ?? "", "images": Array(content.dropFirst())], at: 0)
+        }
+        steers.removeAll()
         while process == nil, !pending.isEmpty {
-            do { try prompt(pending.removeFirst(), custom: true) }
-            catch { try? failure("Could not deliver a helper response. Check Claude Code and retry.") }
+            let next = pending.removeFirst()
+            emitQueue()
+            do { try prompt(next, custom: next["type"] as? String == "custom_message") }
+            catch { try? failure("Could not deliver a queued message. Check Claude Code and retry.") }
         }
         if process == nil { relay.emit(["type": "agent_settled"]) }
     }
@@ -409,20 +463,34 @@ final class ClaudeAdapter: @unchecked Sendable {
                   let text = event["text"] as? String, !text.isEmpty else { return }
             fastExplained = true
             try postFastNote(text.replacingOccurrences(of: " · ", with: ": ") + ". This turn ran at standard speed.")
+        case "system" where event["subtype"] as? String == "api_retry":
+            // Claude Code retries the API itself; show it as Pi's retries show.
+            retrying = true
+            var retry: Frame = ["type": "auto_retry_start", "attempt": event["attempt"] as? Int ?? 1,
+                                "maxAttempts": event["max_retries"] as? Int ?? 0, "delayMs": event["retry_delay_ms"] as? Double ?? 0]
+            if let status = event["error_status"] as? Int { retry["errorMessage"] = "Anthropic returned HTTP \(status)." }
+            relay.emit(retry)
         case "system" where event["subtype"] as? String == "init":
             if let id = event["session_id"] as? String, UUID(uuidString: id) != nil {
                 nativeID = id; try saveBinding()
             }
         case "stream_event":
-            guard let update = event["event"] as? Frame, let delta = update["delta"] as? Frame, let text = delta["text"] as? String else { return }
+            endRetry(success: true)
+            guard let update = event["event"] as? Frame, let delta = update["delta"] as? Frame else { return }
+            // Claude's visible reasoning (its summarized thinking) streams like Pi's thinking.
+            let thinking = delta["type"] as? String == "thinking_delta"
+            guard let text = (thinking ? delta["thinking"] : delta["text"]) as? String, !text.isEmpty else { return }
             if !streaming { relay.emit(["type": "message_start", "message": assistant([])]); streaming = true }
-            let change: Frame = ["type": "text_delta", "contentIndex": update["index"] as? Int ?? 0, "delta": text]
+            let change: Frame = ["type": thinking ? "thinking_delta" : "text_delta", "contentIndex": update["index"] as? Int ?? 0, "delta": text]
             relay.emit(["type": "message_update", "assistantMessageEvent": change])
         case "assistant":
             guard let message = event["message"] as? Frame, let content = message["content"] as? [Frame] else { return }
             if let speed = (message["usage"] as? Frame)?["speed"] as? String { speeds.insert(speed) }
             var blocks = [Frame]()
             for item in content {
+                if item["type"] as? String == "thinking", let text = item["thinking"] as? String, !text.isEmpty {
+                    blocks.append(["type": "thinking", "thinking": text])
+                }
                 if item["type"] as? String == "text", let text = item["text"] as? String { blocks.append(["type": "text", "text": text]) }
                 if item["type"] as? String == "tool_use", let id = item["id"] as? String, let name = item["name"] as? String {
                     let label = name.hasPrefix("mcp__shepherd__") ? String(name.dropFirst("mcp__shepherd__".count)) : name.lowercased()
@@ -444,15 +512,49 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
             try finish(result)
         case "user":
-            guard let message = event["message"] as? Frame, let content = message["content"] as? [Frame] else { return }
+            guard let message = event["message"] as? Frame else { return }
+            // `--replay-user-messages` echoes what the CLI read from stdin: the turn's prompt, then each steer as it lands.
+            if event["isReplay"] as? Bool == true {
+                if let first = steers.first, Self.text(message) == first.sent {
+                    steers.removeFirst()
+                    resultWait += 1
+                    relay.emit(["type": "message_start", "message": first.message])
+                    try finish(first.message)
+                    emitQueue()
+                }
+                return
+            }
+            guard let content = message["content"] as? [Frame] else { return }
             for block in content where block["type"] as? String == "tool_result" {
                 guard let id = block["tool_use_id"] as? String, let name = tools.removeValue(forKey: id) else { continue }
                 let failed = block["is_error"] as? Bool ?? false
-                let result = block["content"] as? [Frame] ?? [["type": "text", "text": block["content"] as? String ?? ""]]
+                // Claude's image blocks carry a base64 `source`; Shepherd's carry `data` and `mimeType`, as Pi's do.
+                let result = (block["content"] as? [Frame] ?? [["type": "text", "text": block["content"] as? String ?? ""]]).map { item -> Frame in
+                    guard item["type"] as? String == "image", let source = item["source"] as? Frame,
+                          source["type"] as? String == "base64", let data = source["data"] as? String else { return item }
+                    return ["type": "image", "data": data, "mimeType": source["media_type"] as? String ?? "image/png"]
+                }
                 relay.emit(["type": "tool_execution_end", "toolCallId": id, "toolName": name, "isError": failed, "result": ["content": result]])
                 try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "content": result, "isError": failed, "timestamp": now])
             }
+        case "result" where !steers.isEmpty && event["is_error"] as? Bool != true:
+            // A steer that arrived as the model finished runs as the CLI's next turn on this same process.
+            // If the CLI hasn't taken it within 15 seconds, end here; `endTurn` sends it as a follow-up.
+            resultWait += 1
+            let wait = resultWait
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock {
+                    guard self.resultWait == wait, !self.aborted, self.process != nil, !self.finished else { return }
+                    let held = self.steers
+                    self.steers.removeAll()
+                    try? self.consume(event)
+                    self.steers = held
+                }
+            }
+            return
         case "result":
+            endRetry(success: event["is_error"] as? Bool != true)
             try noteFastMode(event)
             failed = event["is_error"] as? Bool == true
             if failed { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
@@ -513,6 +615,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         if toolResults { register("PostToolUse") }
         if settleGate { register("Stop") }
         return hooks
+    }
+
+    /// A user message's text as Claude Code echoes it: a string or the first text block.
+    private static func text(_ message: Frame) -> String? {
+        if let text = message["content"] as? String { return text }
+        return (message["content"] as? [Frame])?.first { $0["type"] as? String == "text" }?["text"] as? String
     }
 
     private static func contextText(_ rows: [Frame]) -> String {

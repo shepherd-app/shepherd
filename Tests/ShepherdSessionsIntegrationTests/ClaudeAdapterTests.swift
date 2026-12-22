@@ -163,6 +163,57 @@ struct ClaudeAdapterTests {
         }
     }
 
+    @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac
+        if [ -f turn-one ]; then
+          record
+          echo '{"type":"result","is_error":false}'
+          record
+          exit 0
+        fi
+        touch turn-one
+        record
+        echo '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":3,"retry_delay_ms":500,"error_status":529}'
+        echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"thinking_delta","thinking":"Considering"}}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Considering"},{"type":"tool_use","id":"shot","name":"mcp__shepherd__screenshot","input":{}}]}}'
+        record
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"shot","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBOR"}}]}]}}'
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"use tabs"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Using tabs."}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "format it"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "prompt", "message": "use tabs", "streamingBehavior": "steer"])
+        try f.adapter.receive(["type": "prompt", "message": "then commit", "streamingBehavior": "followUp"])
+        #expect(try await f.event("queue_update")["steering"] as? [String] == ["use tabs"])
+        try await f.event("queue_update", index: 1)
+        #expect(try f.events("queue_update").contains { $0["followUp"] as? [String] == ["then commit"] })
+        // The steer went into the running CLI as a next-priority user message.
+        try await eventually("steer written") {
+            (try? String(contentsOf: f.root.appendingPathComponent("received"), encoding: .utf8))?.contains(#""priority":"next""#) == true
+        }
+        try await eventually("follow-up ran") {
+            (try? f.read("messages.jsonl"))?.contains { ($0["content"] as? [Frame])?.first?["text"] as? String == "then commit" } == true
+        }
+        let rows = try f.read("messages.jsonl")
+        let users = rows.filter { $0["role"] as? String == "user" }.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String }
+        #expect(users == ["format it", "use tabs", "then commit"])
+        let thinking = rows.compactMap { $0["content"] as? [Frame] }.flatMap { $0 }.first { $0["type"] as? String == "thinking" }
+        #expect(thinking?["thinking"] as? String == "Considering")
+        let image = rows.first { $0["role"] as? String == "toolResult" }.flatMap { ($0["content"] as? [Frame])?.first }
+        #expect(image?["data"] as? String == "iVBOR")
+        #expect(image?["mimeType"] as? String == "image/png")
+        let retry = try f.events("auto_retry_start").first
+        #expect(retry?["attempt"] as? Int == 1)
+        #expect(try f.events("auto_retry_end").first?["success"] as? Bool == true)
+        #expect(try f.events("message_update").contains {
+            ($0["assistantMessageEvent"] as? Frame)?["type"] as? String == "thinking_delta"
+        })
+    }
+
     @Test func toolAndStopCallbacksRoundTripThroughHost() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
