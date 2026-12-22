@@ -528,7 +528,9 @@ struct ThreadTranscript: View {
                 }
                 #endif
                 let wants = follow { $0.observe(from: old.probe, to: new.probe, gesture: $0.userScrolling, nativeAnchor: nativeTail) }
-                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants,
+                // The follower asks only for a view above its tail; one past it is off it too.
+                let past = presentation.scrollFollower.sticky && NativeTailRepin.isPastEnd(new.probe)
+                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants || past,
                                 resized: new.resized(from: old), land: lander(proxy))
                 tailGuard.suspect(standAside: { [tailPin] in tailPin.standAside($0) }, status: { [store] in
                     .init(following: presentation.scrollFollower.sticky && !presentation.scrollFollower.userScrolling, hasRows: !store.rows.isEmpty,
