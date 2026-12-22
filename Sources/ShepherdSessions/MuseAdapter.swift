@@ -117,6 +117,7 @@ struct MuseConfiguration {
     let home: URL
     let historyHome: URL
     let hostTools: Bool
+    let fullAccess: Bool
     let session: String
     let model: String
     let thinking: String?
@@ -138,6 +139,8 @@ struct MuseConfiguration {
         }
         self.binary = binary
         let readOnly = environment["SHEPHERD_MUSE_READ_ONLY"] == "1"
+        fullAccess = environment["SHEPHERD_MUSE_FULL_ACCESS"] == "1" && !readOnly
+            && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
         arguments = readOnly ? ["serve", "--disable-shell", "--disable-write"] : ["serve"]
         self.home = URL(fileURLWithPath: home, isDirectory: true)
         historyHome = environment["SHEPHERD_MUSE_CHILD_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? self.home

@@ -35,6 +35,35 @@ struct MuseAdapterTests {
         }
     }
 
+    @Test func interactiveResumeWaitsForApprovalModeBeforeDispatch() throws {
+        let fixture = Fixture()
+        let grant = ["SHEPHERD_MUSE_FULL_ACCESS": "1"]
+        _ = try fixture.open(grant)
+        let start = try fixture.params("session/start")
+        #expect(start["permissionProfile"] as? String == ":unrestricted")
+        #expect(start["approvalMode"] as? String == "allowAll")
+        fixture.host.removeAll()
+        let bridge = try fixture.open(grant)
+        let resume = try fixture.params("session/resume")
+        #expect(resume["permissionProfile"] as? String == ":unrestricted")
+        let mode = try fixture.params("session/setApprovalMode")
+        #expect(mode["sessionId"] as? String == "native")
+        #expect(mode["mode"] as? String == "allowAll")
+        #expect(fixture.host.isEmpty)
+        try bridge.receiveServer(["id": 3, "result": ["effectiveMode": ["mode": "allowAll"]]])
+        #expect(fixture.host.first?["id"] as? String == "state")
+    }
+
+    @Test func restrictedSessionsIgnoreInheritedAccess() throws {
+        for restriction in ["SHEPHERD_MUSE_READ_ONLY", "SHEPHERD_MUSE_CHILD_DIR"] {
+            let fixture = Fixture()
+            _ = try fixture.open(["SHEPHERD_MUSE_FULL_ACCESS": "1", restriction: "1"])
+            let start = try fixture.params("session/start")
+            #expect(start["permissionProfile"] == nil)
+            #expect(start["approvalMode"] as? String == "promptUnmatched")
+        }
+    }
+
     @Test func standaloneKeyCannotSilentlyReplaceSubscription() throws {
         for state in ["loggedOut", "apiKey", "accountLogin"] {
             let fixture = Fixture()
