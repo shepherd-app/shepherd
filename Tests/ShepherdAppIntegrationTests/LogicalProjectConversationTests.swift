@@ -345,6 +345,20 @@ struct LogicalProjectConversationTests {
 
     private struct RigError: Error { let message: String; init(_ message: String) { self.message = message } }
 
+    /// The coordinator's turn can commit between a raw revisioned call's read and its write. Only a refusal that applied
+    /// nothing is tried again.
+    private static func landing(_ what: String, on server: SessionServer, _ action: @MainActor (Project) async throws -> Void) async throws {
+        try await eventuallyAsync(what) {
+            let project = try #require(server.state.projects.first)
+            do {
+                try await action(project)
+                return true
+            } catch let error as LogicalProjectsError where ["stale_project", "workspace_changed", "project_busy"].contains(error.code) {
+                return false
+            }
+        }
+    }
+
     // MARK: Conversation
 
     private static func conversation() async throws {
@@ -866,8 +880,9 @@ struct LogicalProjectConversationTests {
         input.add(urls: [png], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
         store.draft = "this one fails"
         try await eventuallyOnMain("the failing image is on the card") { input.attachments.items.count == 1 }
-        let shown = try #require(r.app.server.state.projects.first)
-        _ = try await r.app.server.logicalProjects(.delete(projectID: shown.id, expectedRevision: shown.revision))
+        try await landing("the owner deletes the Project under the composer", on: r.app.server) { shown in
+            _ = try await r.app.server.logicalProjects(.delete(projectID: shown.id, expectedRevision: shown.revision))
+        }
         try await eventuallyOnMain("the owner has no project, as this Mac sees it") { r.app.server.state.projects.isEmpty && r.vm.state.projects.isEmpty }
         let attempts = r.vm.logicalProjects.failure
         _ = attempts
@@ -1690,8 +1705,9 @@ private static func chipsAndLinks() async throws {
         try await eventuallyOnMain("the image is on the card and Send is offered") {
             window.layout(); return input.attachments.items.count == 1 && window.controls().contains { $0.label == "Send" && $0.isEnabled }
         }
-        let shown = try #require(r.app.server.state.projects.first)
-        _ = try await r.app.server.logicalProjects(.delete(projectID: shown.id, expectedRevision: shown.revision))
+        try await landing("the owner deletes the Project under the composer", on: r.app.server) { shown in
+            _ = try await r.app.server.logicalProjects(.delete(projectID: shown.id, expectedRevision: shown.revision))
+        }
         try await eventuallyOnMain("the owner has no project, as this Mac sees it") { r.app.server.state.projects.isEmpty && r.vm.state.projects.isEmpty }
         // The deleted coordinator's thread went with it: the page's composer is a fresh one, given the same words and image.
         store = r.vm.threadStores.store(for: coordinator)
@@ -2023,8 +2039,10 @@ private static func chipsAndLinks() async throws {
         func reopenOffers() -> [String] {
             window.elements().compactMap { node in [node.label, node.value].compactMap { $0 }.first { $0.localizedCaseInsensitiveContains("reopen") } }
         }
-        try await eventuallyOnMain("the settled worker's thread shows its steering composer") {
-            window.layout(); return window.element("Mark resolved") != nil && paneComposers() == 1
+        // The check is drawn for every task, disabled until the page's copy of the Project has it settled.
+        try await eventuallyOnMain("the settled worker's thread shows its steering composer and an enabled Mark resolved") {
+            window.layout()
+            return window.controls().contains { $0.label == "Mark resolved" && $0.isEnabled } && paneComposers() == 1
         }
         // Positive control: an unresolved (settled) task keeps every action it had, and none of them is Reopen.
         #expect(try #require(window.controls().first { $0.label == "Mark resolved" }).isEnabled, "a settled task can be resolved")
@@ -2074,7 +2092,8 @@ private static func chipsAndLinks() async throws {
         r.vm.logicalProjectPaneTask = task.id
         let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: r.vm))
         defer { window.close() }
-        try await eventuallyOnMain("the settled worker's detail") { window.layout(); return window.element("Mark resolved") != nil }
+        // The More menu offers Mark resolved only once the page's copy has the task settled, as the check is enabled.
+        try await eventuallyOnMain("the settled worker's detail") { window.layout(); return window.controls().contains { $0.label == "Mark resolved" && $0.isEnabled } }
         let offered = try await NativeMenuChoice.choose("Mark resolved", from: try detailMore(window))
         #expect(offered == ["Open as a thread", "Run on another host…", "Mark resolved"], "the settled task's More menu: \(offered)")
         try await eventuallyOnMain("resolved on the owner from the menu") { r.app.server.state.projects.first?.tasks.first?.phase == .resolved }
@@ -2116,8 +2135,9 @@ private static func chipsAndLinks() async throws {
         #expect(!(footer() ?? "").contains("best guess"))
 
         // Paused by the runtime: the footer's wording does not change (there is no Resume to wait for).
-        let running = try #require(r.app.server.state.projects.first)
-        _ = try await r.app.coordinator.perform(projectID: running.id, expectedRevision: running.revision, request: .pause)
+        try await landing("the runtime pause lands", on: r.app.server) { running in
+            _ = try await r.app.coordinator.perform(projectID: running.id, expectedRevision: running.revision, request: .pause)
+        }
         try await eventuallyOnMain("paused and acknowledged, and the page sees the owner's revision") {
             r.app.server.state.projects.first.map { $0.paused && !$0.interruptPending } == true
                 && r.vm.logicalProjects.project(r.ref)?.revision == r.app.server.state.projects.first?.revision
