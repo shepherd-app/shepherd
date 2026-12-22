@@ -26,7 +26,8 @@ final class ComposerThread {
     private(set) var requests: [NativeThreadRequest] = []
     /// The thread's own scroll view, found before any menu (which may bring its own) opens.
     private(set) var threadScroll: NSScrollView?
-    private var hosted: () -> AnyView = { AnyView(EmptyView()) }
+    private var hosted: (AgentEngine) -> AnyView = { _ in AnyView(EmptyView()) }
+    private var currentHarness: AgentEngine
 
     /// `focused` gives the thread the keyboard, so its field takes it as the app's does.
     /// `slashLogin` gives it a Mac agent's /login and /logout, which read the draft's first word.
@@ -40,6 +41,7 @@ final class ComposerThread {
          slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil, harnessListing: ModelListing? = nil,
          harness: AgentEngine = .pi) {
         self.size = size
+        currentHarness = harness
         snapshot = Self.snapshot(messages: messages, commands: commands, dialogs: dialogs, model: speed ? "openai/gpt-6-luna" : model, speed: speed)
         if images { snapshot.supportedActions.append("sendImages") }
         if fast { snapshot.serviceTier = "fast" }
@@ -69,7 +71,7 @@ final class ComposerThread {
             default: return .snapshot(value: self.snapshot)
             }
         }
-        hosted = { [store, input = self.input, commands = self.commands, modelDefaults] in
+        hosted = { [store, input = self.input, commands = self.commands, modelDefaults] harness in
             AnyView(ThreadView(store: store, active: true, isFocused: focused, request: request, commandKey: Self.key, listModels: { ModelCatalog(models) },
                             slashLogin: slashLogin ? SlashLoginActions(open: { _ in }, choices: { [] }) : nil, slashBtw: slashBtw,
                             retainedInput: input)
@@ -82,13 +84,18 @@ final class ComposerThread {
                 // Without motion, a change's first frame is all of its work.
                 .transaction { if !animated { $0.disablesAnimations = true } })
         }
-        window.show(hosted())
+        window.show(hosted(harness))
+    }
+
+    func updateHarness(_ harness: AgentEngine) {
+        currentHarness = harness
+        window.show(hosted(harness))
     }
 
     /// A new `ThreadView` on the same store, as the workspace remounts a remote agent's thread:
     /// its first frame has the store's snapshot and draft.
     func remount() {
-        window.show(hosted().id(UUID()))
+        window.show(hosted(currentHarness).id(UUID()))
         threadScroll = scrollViews().first
     }
 

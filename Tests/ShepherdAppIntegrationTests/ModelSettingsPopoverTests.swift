@@ -48,6 +48,38 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func theSameRunningModelFollowsItsHarnessAcrossSwitchAndRemount() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.sameModelIdentity() }
+        }
+    }
+
+    @MainActor private static func sameModelIdentity() async throws {
+        AccessibilityNode.enable()
+        let shared = "anthropic/claude-opus-5-6"
+        let thread = ComposerThread(model: shared, running: true, harness: .kestrel)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        func expectHarness(_ name: String) async throws {
+            try await eventuallyOnMain("the composer to identify " + name) {
+                thread.window.layout()
+                return thread.window.elements().contains {
+                    $0.label == "Model settings: " + shared && $0.help?.contains(name) == true
+                }
+            }
+        }
+        try await expectHarness("Kestrel")
+        thread.updateHarness(.pi)
+        try await expectHarness("Pi")
+        thread.updateHarness(.kestrel)
+        try await expectHarness("Kestrel")
+        thread.remount()
+        try await thread.waitUntilReady()
+        try await expectHarness("Kestrel")
+        await thread.setRunning(false)
+        try await expectHarness("Kestrel")
+    }
+
     @Test func anExistingThreadCannotAddItsDisabledHarnessBackToTheRail() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.disabledHarness() }

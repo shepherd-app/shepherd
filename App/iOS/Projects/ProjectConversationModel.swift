@@ -47,6 +47,12 @@ struct ProjectConversationModel {
         lead == nil && store.ready && store.supportedActions.contains("setModel")
     }
 
+    /// When paused the owner’s saved selection, not the previous coordinator, drives the chip.
+    func shownHarness(_ store: NativeThreadStore, engine: AgentEngine) -> AgentEngine {
+        if !serving(store), let saved = NativeModelChoices.selectedHarness(current) { return saved }
+        return engine
+    }
+
     func modelID(_ store: NativeThreadStore, engine: AgentEngine) -> String? {
         let live = Self.liveModel(store, engine: engine)
         return serving(store) ? live ?? current : current ?? live
