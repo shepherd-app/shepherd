@@ -249,11 +249,14 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                 config, flow = FLOWS[area]
                 if config.split("-")[0] in chosen_platforms and flow not in wanted.setdefault(config, []):
                     wanted[config].append(flow)
+        together: dict[tuple[str, ...], list[str]] = {}  # devices that run the same flows share one build of them
         for config, names in wanted.items():
-            checks.append(Check(f"{config.split('-')[0]}/flows-{config}",
-                                ["bash", f"{IOS}/run-ui-flows.sh", "-d", f"@{config.split('-')[0]}", "-c", config, "-s", "both" if full else "light",
+            together.setdefault(tuple(names), []).append(config)
+        for names, configs in together.items():
+            checks.append(Check("flows/" + ",".join(configs),
+                                ["bash", f"{IOS}/run-ui-flows.sh", "-c", ",".join(configs), "-s", "both" if full else "light",
                                  "-o", str(OUT / "flows"), "-p", str(PRODUCTS), "-a", str(FIXTURE), *(["-f", ",".join(names)] if names else [])],
-                                env={"SHEPHERD_UI_FLOWS_DERIVED_DATA": str(OUT / "flows-dd")}, needs=("ios/fixture",), minutes=90))
+                                env={"SHEPHERD_UI_FLOWS_DERIVED_DATA": str(OUT / "flows-dd")}, needs=("ios/fixture",), minutes=30 + 30 * len(configs)))
         if left := [p for p in PLATFORMS if p not in chosen_platforms]:
             notes.append(f"not planned: {', '.join(left)} (--platforms adds them)")
     if uncovered:
@@ -344,7 +347,7 @@ def run(check: Check, log: Path) -> tuple[str, str]:
             stop(process)
             raise
     text = log.read_text(errors="replace")
-    if check.id.split("/")[0] in PLATFORMS and (missing := re.search(r"^not run: .*", text, re.M)):
+    if check.id.split("/")[0] in (*PLATFORMS, "flows") and (missing := re.search(r"^not run: .*", text, re.M)):
         return "not run", missing[0][9:]
     if process.returncode:
         load = os.getloadavg()[0]
@@ -419,12 +422,12 @@ def main() -> int:
                 if check.lane == "build" and "build" not in machine_queue.held():
                     turn.enter_context(machine_queue.lane("build", "verify.py"))
                 started = time.monotonic()
-                status, why = run(check, OUT / "logs" / (check.id.replace("/", "-") + ".log"))
+                status, why = run(check, OUT / "logs" / (re.sub(r"[/,]", "-", check.id) + ".log"))
                 seconds = time.monotonic() - started
             outcome[check.id] = status
             print(f"  {status:8} {check.id} ({seconds:.0f}s){': ' + why if why else ''}", flush=True)
             if status == "failed":
-                print("    " + tail(OUT / "logs" / (check.id.replace("/", "-") + ".log"), 12).replace("\n", "\n    "), flush=True)
+                print("    " + tail(OUT / "logs" / (re.sub(r"[/,]", "-", check.id) + ".log"), 12).replace("\n", "\n    "), flush=True)
             results[check.id] = {"tree": state, "key": key, "status": status, "why": why, "seconds": round(seconds)}
             results_file.write_text(json.dumps(results, indent=1))
         turn.close()

@@ -39,6 +39,10 @@ class PlanTests(unittest.TestCase):
         self.assertLess(names.index("ios/fixture"), names.index("iphone/screens"))
         self.assertIn("settings", next(c for c in checks if c.id == "iphone/screens").command)
 
+    def test_one_flow_on_three_devices_is_one_run(self):
+        checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"], flows=["TapOpenThread"])
+        self.assertEqual([c.id for c in checks if c.id.startswith("flows/")], ["flows/iphone,ipad-landscape,duo-open"])
+
     def test_an_ipad_only_view_stays_on_ipad_and_says_so(self):
         checks, notes = verify.plan(["App/iOS/DesignPad/DesignPadView.swift"])
         self.assertEqual({c.id.split("/")[0] for c in checks if "/screens" in c.id}, {"ipad"})
@@ -79,6 +83,7 @@ class RunTests(unittest.TestCase):
 
     def test_a_skipped_platform_is_not_a_pass(self):
         self.assertEqual(self.outcome("echo 'not run: duo (no runtime)'"), "not run")
+        self.assertEqual(self.outcome("echo 'not run: duo-open (no runtime)'", id="flows/duo-open"), "not run")
         self.assertEqual(self.outcome("echo fine"), "passed")
         self.assertEqual(self.outcome("exit 1"), "failed")
 
