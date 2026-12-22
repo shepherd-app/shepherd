@@ -69,7 +69,7 @@ if [[ -z "$products" ]]; then
     ios_derived=${SHEPHERD_IOS_DERIVED_DATA:-$root/.build/ios-dd}
     echo "Building Shepherd iOS into $ios_derived"
     python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$ios_derived" -skipPackagePluginValidation -skipMacroValidation \
+        -derivedDataPath "$ios_derived" -clonedSourcePackagesDirPath .build -skipPackagePluginValidation -skipMacroValidation \
         -onlyUsePackageVersionsFromResolvedFile -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$ios_derived/Build/Products/Debug-iphonesimulator"
 fi
@@ -83,7 +83,7 @@ if [[ -z "$app" ]] && [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packa
     rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
 fi
 python3 scripts/machine_queue.py run build -- xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
-    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
+    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" -clonedSourcePackagesDirPath .build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
     || { grep -E "error:" "$work/flows-build.log" | head -20; exit 1; }
 
 # The analyzer, compiled once per change.
@@ -195,7 +195,7 @@ for config in "${configs[@]}"; do
         env TEST_RUNNER_FLOW_OUT="$run" TEST_RUNNER_FLOW_DEVICE="$platform" TEST_RUNNER_FLOW_POSE="${variant:-default}" \
             TEST_RUNNER_FLOW_SCHEME="$scheme" TEST_RUNNER_FLOW_ORIENTATION="$orientation" \
             xcodebuild test-without-building -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
-            -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$derived" -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$derived" -clonedSourcePackagesDirPath .build -parallel-testing-enabled NO \
             ${only[@]+"${only[@]}"} >"$run/xcodebuild.log" 2>&1 || {
                 echo "FAIL: the UI flows did not run cleanly (see $run/xcodebuild.log)"; grep -E "error:|failed|Failing" "$run/xcodebuild.log" | head -10
                 status=1

@@ -8,11 +8,6 @@ import ShepherdRemote
 /// local agent's go to the background host; a remote agent's to its host
 /// (`terminalControlCapability`), which serves them here for its own agents with the same rules.
 extension ShepherdViewModel {
-    struct TerminalControlError: Error, CustomStringConvertible {
-        let description: String
-        init(_ description: String) { self.description = description }
-    }
-
     // MARK: From the panel
 
     /// Whether the host of `target` takes the panel's own actions: this Mac always does.
@@ -24,7 +19,7 @@ extension ShepherdViewModel {
     /// Rename tab: asks for the name (`terminalRenameTarget`).
     func renameTerminalTab(_ tab: TerminalPanelTab, target: TerminalTarget) {
         guard terminalControlAvailable(target) else { NSSound.beep(); return }
-        let current = TerminalPanels.title(row: terminalPanels.activity[target.key]?[tab.id], pane: tab.leaf)
+        let current = TerminalPanel.title(activity: terminalPanels.activity[target.key]?[tab.id], pane: tab.leaf, shellTitle: nil)
         terminalRenameTarget = TerminalRenameTarget(paneID: tab.id, remote: target.remote, agentID: agentID(of: target),
                                                     name: current)
     }
@@ -57,23 +52,25 @@ extension ShepherdViewModel {
     /// Where a new tab opens, for the menu: "<space> on <host>" ("payments on build-01").
     func terminalPlace(_ target: TerminalTarget) -> String {
         if let remote = target.remote, let connection = remoteHosts.allConnections.first(where: { $0.id == remote.hostID }) {
-            let agent = connection.state.agents.first { $0.id == remote.agentID }
+            let agent = terminalAgent(target)
             let space = agent.flatMap { agent in connection.state.spaces.first { $0.id == agent.spaceID }?.name }
             return "\(space ?? "The thread's folder") on \(connection.config.name)"
         }
-        let agent = state.agents.first { $0.tabID == target.key.tab }
+        let agent = terminalAgent(target)
         let space = agent.flatMap { agent in state.spaces.first { $0.id == agent.spaceID }?.name }
         return "\(space ?? "The thread's folder") on This Mac"
     }
 
     /// The new-tab row's title: only a worktree thread's terminal opens "in the worktree".
     func newTerminalTitle(_ target: TerminalTarget) -> String {
-        let agent = if let remote = target.remote {
-            remoteHosts.allConnections.first { $0.id == remote.hostID }?.state.agents.first { $0.id == remote.agentID }
-        } else {
-            state.agents.first { $0.tabID == target.key.tab }
+        Self.newTerminalTitle(worktree: terminalAgent(target)?.worktreeBranch != nil)
+    }
+
+    private func terminalAgent(_ target: TerminalTarget) -> Agent? {
+        if let remote = target.remote {
+            return remoteHosts.allConnections.first { $0.id == remote.hostID }?.state.agents.first { $0.id == remote.agentID }
         }
-        return Self.newTerminalTitle(worktree: agent?.worktreeBranch != nil)
+        return state.agents.first { $0.tabID == target.key.tab }
     }
 
     nonisolated static func newTerminalTitle(worktree: Bool) -> String {

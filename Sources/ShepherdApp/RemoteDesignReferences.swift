@@ -51,11 +51,8 @@ extension ShepherdViewModel {
             catalog: { [weak self] in await self?.remoteMentionCatalog(host) ?? DesignMentionCatalog() },
             rowPicture: { [weak self] in self?.remoteMentionPicture($0, host: host) },
             wantCrop: { [weak self] item, board, tids in
-                guard let self, let rendering = self.remoteDesignRendering(host), let path = item.reference.board,
-                      let tid = item.reference.element?.tid, let revision = item.revision, let width = board.width, let height = board.height else { return }
-                rendering.elementCrops.landed = { [weak self] in self?.remoteReferencePicturesLanded(host) }
-                rendering.elementCrops.want(tid, on: DesignElementCrops.Board(design: item.reference.designID, path: path,
-                                                                              size: CGSize(width: width, height: height), revision: revision, tids: tids))
+                guard let self, let rendering = self.remoteDesignRendering(host) else { return }
+                rendering.wantMentionCrop(item, board: board, tids: tids) { [weak self] in self?.remoteReferencePicturesLanded(host) }
             },
             wantPictures: { [weak self] scope in self?.wantRemoteMentionPictures(scope, host: host) },
             rowVisibility: { [weak self] item, visible, consumer in
@@ -192,28 +189,12 @@ extension ShepherdViewModel {
         for (ref, chips) in remoteReferenceChips where ref.hostID == host { chips.picturesChanged() }
     }
 
-    /// A composer chip's picture: its board as drawn here, else the design's first board.
     private func remoteReferencePicture(_ reference: DesignReference, host: UUID) -> CGImage? {
-        guard let rendering = remoteDesignRenderings[host], reference.page == nil else { return nil }
-        if let board = reference.board {
-            if let image = rendering.host(for: reference.designID)?.image(board) { return image }
-            if let image = rendering.boardPictures.image(reference.designID, board, requestIfMissing: true) { return image }
-        }
-        return rendering.thumbnails.image(reference.designID, requestIfMissing: true)
+        remoteDesignRenderings[host]?.referencePicture(reference)
     }
 
     private func remoteMentionPicture(_ item: DesignMentionItem, host: UUID) -> CGImage? {
-        guard let rendering = remoteDesignRenderings[host] else { return nil }
-        switch item.kind {
-        case .design: return rendering.thumbnails.image(item.reference.designID)
-        case .page: return nil
-        case .board:
-            guard let board = item.reference.board else { return nil }
-            return rendering.boardPictures.image(item.reference.designID, board) ?? rendering.host(for: item.reference.designID)?.image(board)
-        case .element:
-            guard let board = item.reference.board, let tid = item.reference.element?.tid, let revision = item.revision else { return nil }
-            return rendering.elementCrops.crop(item.reference.designID, board, revision: revision, tid: tid)
-        }
+        remoteDesignRenderings[host]?.mentionPicture(item)
     }
 
     /// A host's designs changed: its threads' chips read how they stand again.

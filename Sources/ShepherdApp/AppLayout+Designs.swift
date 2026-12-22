@@ -51,14 +51,9 @@ extension AppLayout {
     static let designSystemPaddingVertical: CGFloat = 24
     static let designSystemPaddingHorizontal: CGFloat = 32
     static let designSystemSectionSpacing: CGFloat = 26
-    /// The name in mono 22 over its source in 12.5.
-    static let designSystemNameSize: CGFloat = 22
-    static let designSystemSourceSize: CGFloat = 12.5
-    /// Colors six to a row, 14pt apart; components three, 16pt apart.
+    /// Colors six to a row; components three.
     static let designSystemColorColumns = 6
-    static let designSystemColorGap: CGFloat = 14
     static let designSystemComponentColumns = 3
-    static let designSystemComponentGap: CGFloat = 16
     /// A type specimen is drawn at its size up to this (not drawn: a style larger than a row).
     static let designSystemSpecimenMaxSize: Double = 96
 

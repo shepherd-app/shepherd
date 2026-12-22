@@ -45,6 +45,19 @@ final class KestrelHooks {
     private var stopStreak = 0
     private var working = 0
 
+    /// What a run's hooks have done so far, as an update hands it to the next build. A hook still running is not handed
+    /// over: its command's answer is this process's (`isRunning`).
+    struct Handoff: Codable {
+        var ranThisRun: Set<HookEvent>
+        var stopStreak: Int
+    }
+    var isRunning: Bool { working > 0 }
+    var handoff: Handoff { Handoff(ranThisRun: ranThisRun, stopStreak: stopStreak) }
+    func adopt(_ saved: Handoff) {
+        ranThisRun = saved.ranThisRun
+        stopStreak = saved.stopStreak
+    }
+
     init(features: KestrelFeatures, settingsDirectory: URL, home: String) {
         self.features = features
         catalog = HookCatalog(home: home, support: settingsDirectory.deletingLastPathComponent())
@@ -515,7 +528,8 @@ final class KestrelHooks {
 
     /// `hook_propose`: tests the hook on a sample event (as the agent's own bash call, which the person's PreToolUse hooks
     /// see first), then asks the person where to add it.
-    func propose(id: String, arguments: JSONValue, answer: @escaping (String, Bool) -> Void) {
+    /// `tested`: the test an earlier build already ran for this card, which still waits on the person.
+    func propose(id: String, arguments: JSONValue, tested: [String: JSONValue]? = nil, answer: @escaping (String, Bool) -> Void) {
         let event = arguments["event"]?.stringValue.flatMap(HookEvent.init(rawValue:))
         let command = arguments["command"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
@@ -530,13 +544,16 @@ final class KestrelHooks {
         let root = self.root
         let spaceFile = catalog.spaceRoot(forCwd: features.cwd).map { $0 + "/.shepherd/hooks.json" }
         let macFile = catalog.home + "/.shepherd/hooks.json"
+        let finishTest: ([String: JSONValue]) -> Void = { [weak self] test in
+            guard let self else { return }
+            self.features.tested(id, test)
+            self.choose(event: event, matcher: matcher, command: command, statusMessage: statusMessage, timeout: timeout,
+                        name: arguments["name"]?.stringValue ?? "", scope: arguments["scope"]?.stringValue == "space" && spaceFile != nil ? "space" : "mac",
+                        spaceFile: spaceFile, macFile: macFile, test: test, id: id, answer: answer)
+        }
+        if let tested { finishTest(tested); return }
         beforeTool(name: "bash", callID: id, arguments: .object(["command": .string(command)])) { [weak self] verdict in
             guard let self else { return }
-            let finishTest: ([String: JSONValue]) -> Void = { test in
-                self.choose(event: event, matcher: matcher, command: command, statusMessage: statusMessage, timeout: timeout,
-                            name: arguments["name"]?.stringValue ?? "", scope: arguments["scope"]?.stringValue == "space" && spaceFile != nil ? "space" : "mac",
-                            spaceFile: spaceFile, macFile: macFile, test: test, id: id, answer: answer)
-            }
             guard verdict.allowed else {
                 finishTest(["ok": .bool(false), "blocked": .bool(true), "summary": .string("blocked by a PreToolUse hook: \(Self.clip(verdict.reason ?? ""))"),
                             "exit": .null, "ms": .number(0)])

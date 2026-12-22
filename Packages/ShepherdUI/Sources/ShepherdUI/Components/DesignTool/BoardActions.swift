@@ -6,15 +6,9 @@ import SwiftUI
 /// to a thread, and ••• (a circle). A `bgRaised` bar with the popover's line and
 /// shadow; each item a 13pt glyph in `textSecondary` beside its label in `textPrimary`.
 ///
-/// `.regular` is SHDesignTool's specimen; `.compact` is how DZCanvas draws it over a board.
 /// ••• holds Play for an interactive board, and is disabled otherwise: what else it lists is not
 /// drawn.
 public struct SHBoardActions: View {
-    public enum Size: Sendable {
-        case regular
-        case compact
-    }
-
     public struct Actions {
         public var comment: () -> Void
         public var tweak: () -> Void
@@ -36,19 +30,17 @@ public struct SHBoardActions: View {
         }
     }
 
-    let size: Size
     let actions: Actions
 
-    public init(size: Size = .regular, actions: Actions) {
-        self.size = size
+    public init(actions: Actions) {
         self.actions = actions
     }
 
     public var body: some View {
         #if os(macOS)
-        if size == .compact { macBar } else { regularBar }
+        macBar
         #else
-        regularBar
+        iosBar
         #endif
     }
 
@@ -59,12 +51,12 @@ public struct SHBoardActions: View {
         let M = SHDesignChrome.self
         let shape = Capsule()
         return HStack(spacing: M.barSpacing) {
-            SHBoardAction("Comment", symbol: "text.bubble", size: size, action: actions.comment)
-            SHBoardAction("Tweak", symbol: "slider.horizontal.3", size: size, action: actions.tweak)
-            SHBoardAction("Variations", symbol: "square.grid.2x2", size: size, action: actions.variations)
-            SHBoardAction("Duplicate", symbol: "doc.on.doc", size: size, action: actions.duplicate)
+            SHBoardAction("Comment", symbol: "text.bubble", action: actions.comment)
+            SHBoardAction("Tweak", symbol: "slider.horizontal.3", action: actions.tweak)
+            SHBoardAction("Variations", symbol: "square.grid.2x2", action: actions.variations)
+            SHBoardAction("Duplicate", symbol: "doc.on.doc", action: actions.duplicate)
             if let implement = actions.implement {
-                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", size: size, action: implement)
+                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", action: implement)
             }
             SHHairline(.vertical)
                 .frame(height: M.dividerHeight)
@@ -91,17 +83,16 @@ public struct SHBoardActions: View {
     }
     #endif
 
-    @ViewBuilder private var regularBar: some View {
+    #if !os(macOS)
+    private var iosBar: some View {
         let M = SHDesignMetrics.self
-        let compact = size == .compact
-        let itemHeight = compact ? M.compactActionItemHeight : M.actionItemHeight
-        HStack(spacing: M.actionsSpacing) {
-            SHBoardAction("Comment", symbol: "text.bubble", size: size, action: actions.comment)
-            SHBoardAction("Tweak", symbol: "slider.horizontal.3", size: size, action: actions.tweak)
-            SHBoardAction("Variations", symbol: "square.grid.2x2", size: size, action: actions.variations)
-            SHBoardAction("Duplicate", symbol: "doc.on.doc", size: size, action: actions.duplicate)
+        return HStack(spacing: M.actionsSpacing) {
+            SHBoardAction("Comment", symbol: "text.bubble", action: actions.comment)
+            SHBoardAction("Tweak", symbol: "slider.horizontal.3", action: actions.tweak)
+            SHBoardAction("Variations", symbol: "square.grid.2x2", action: actions.variations)
+            SHBoardAction("Duplicate", symbol: "doc.on.doc", action: actions.duplicate)
             if let implement = actions.implement {
-                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", size: size, action: implement)
+                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", action: implement)
             }
             Menu {
                 if let play = actions.play { Button("Play", systemImage: "play.fill", action: play) }
@@ -111,52 +102,49 @@ public struct SHBoardActions: View {
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
-            .buttonStyle(.shIcon(size: itemHeight))
+            .buttonStyle(.shIcon(size: M.compactActionItemHeight))
             .fixedSize()
             .disabled(actions.play == nil)
             .accessibilityLabel("More")
         }
         .padding(M.actionsPadding)
-        .frame(height: compact ? M.compactActionsHeight : nil)
-        .shPopover(radius: compact ? M.compactActionsRadius : M.actionsRadius)
+        .frame(height: M.compactActionsHeight)
+        .shPopover(radius: M.compactActionsRadius)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Board actions")
     }
+    #endif
 }
 
 /// One of the board actions: its glyph and label, the hover fill on `bgHover`.
 private struct SHBoardAction: View {
     let title: String
     let symbol: String
-    let size: SHBoardActions.Size
     let action: () -> Void
 
-    init(_ title: String, symbol: String, size: SHBoardActions.Size, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
-        self.size = size
         self.action = action
     }
 
     @State private var hovering = false
 
     var body: some View {
-        let M = SHDesignMetrics.self
-        let compact = size == .compact
         #if os(macOS)
-        let mac = compact
-        let radius = mac ? SHDesignChrome.barItemRadius : compact ? M.compactActionItemRadius : M.actionItemRadius
-        let glyph = mac ? SHDesignChrome.barGlyph : M.actionGlyph
-        let textSize = mac ? SHDesignChrome.barTextSize : compact ? M.compactActionTextSize : M.actionTextSize
-        let padding = mac ? SHDesignChrome.barItemPadding : compact ? M.compactActionItemPadding : M.actionItemPadding
-        let height = mac ? SHDesignChrome.barItemHeight : compact ? M.compactActionItemHeight : M.actionItemHeight
-        let gap = mac ? SHDesignChrome.barItemGap : M.actionItemGap
+        let radius = SHDesignChrome.barItemRadius
+        let glyph = SHDesignChrome.barGlyph
+        let textSize = SHDesignChrome.barTextSize
+        let padding = SHDesignChrome.barItemPadding
+        let height = SHDesignChrome.barItemHeight
+        let gap = SHDesignChrome.barItemGap
         #else
-        let radius = compact ? M.compactActionItemRadius : M.actionItemRadius
+        let M = SHDesignMetrics.self
+        let radius = M.compactActionItemRadius
         let glyph = M.actionGlyph
-        let textSize = compact ? M.compactActionTextSize : M.actionTextSize
-        let padding = compact ? M.compactActionItemPadding : M.actionItemPadding
-        let height = compact ? M.compactActionItemHeight : M.actionItemHeight
+        let textSize = M.compactActionTextSize
+        let padding = M.compactActionItemPadding
+        let height = M.compactActionItemHeight
         let gap = M.actionItemGap
         #endif
         Button(action: action) {

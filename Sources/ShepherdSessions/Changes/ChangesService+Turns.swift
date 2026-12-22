@@ -54,13 +54,14 @@ final class TurnStore: @unchecked Sendable {
     /// Per-instance test seam, installed before use. Runs on `io`, outside the record lock.
     var beforeWrite: (@Sendable ([String: [TurnRecord]]) throws -> Void)?
 
-    init(url: URL) {
+    /// `continuing`: the turns this host's last build was running still are (`HostHandoff`).
+    init(url: URL, continuing: Bool = false) {
         self.url = url
         // Host construction, before the server queue serves turn events or thread snapshots.
         switch PersistedFile<Records>.load(from: url) {
         case .loaded(var restored):
             // Only startup can say a running turn was interrupted by a quit.
-            for key in restored.keys {
+            for key in restored.keys where !continuing {
                 for i in restored[key]!.indices where restored[key]![i].turn.state == .running {
                     restored[key]![i].turn.state = .unavailable
                     restored[key]![i].turn.reason = "Shepherd quit before this turn ended."

@@ -13,11 +13,11 @@ import ShepherdProtocol
 /// without waiting for it still lands). pi's session keeps none of it, so the host keeps the
 /// rows and places them again on every history refresh, as it does for questions.
 extension RPCThreadState {
-    enum NoticeLevel: String {
+    enum NoticeLevel: String, Codable {
         case info, warning, error
     }
 
-    struct CommandNotice: Equatable {
+    struct CommandNotice: Equatable, Codable {
         let id: UUID
         let level: NoticeLevel
         let text: String

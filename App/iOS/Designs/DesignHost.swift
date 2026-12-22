@@ -155,7 +155,7 @@ final class DesignRendering {
     func export(_ ref: HostDesignRef, source: RemoteDesignSource, path: DesignPath, board: DesignIndex.Board, name: String,
                 format: DesignExportFormat) async throws -> URL {
         let size = CGSize(width: board.w, height: board.h)
-        let data: Data = try await exclusivelyThrowing {
+        let data: Data = try await exclusively {
             let view = self.makeView(ref, source: source, path: path, size: size)
             defer { self.release(view) }
             try await Self.load(view)
@@ -249,13 +249,7 @@ final class DesignRendering {
     }
 
     /// One board at a time through the renderer.
-    private func exclusively<T>(_ body: @MainActor () async -> T) async -> T {
-        await acquire()
-        defer { releaseTurn() }
-        return await body()
-    }
-
-    private func exclusivelyThrowing<T>(_ body: @MainActor () async throws -> T) async throws -> T {
+    private func exclusively<T>(_ body: @MainActor () async throws -> T) async rethrows -> T {
         await acquire()
         defer { releaseTurn() }
         return try await body()

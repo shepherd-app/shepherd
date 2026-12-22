@@ -31,6 +31,4 @@ extension AppLayout {
     /// The contents menu: 224pt, its button 16pt from the corner.
     static let referenceMenuWidth: CGFloat = 230
     static let referenceMenuInset: CGFloat = 48
-    /// The measure of Principles and Voice copy.
-    static let referenceProseLineSpacing: CGFloat = 4
 }

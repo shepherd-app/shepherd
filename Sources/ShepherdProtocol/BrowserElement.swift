@@ -99,40 +99,22 @@ public enum BrowserElementFence {
         var text = preamble + "\n"
         for element in elements.prefix(BrowserElement.maxPerMessage) {
             let json = (try? encoder.encode(element.clamped)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            text += "<browser-element nonce=\"\(nonce)\">\n\(json)\n</browser-element nonce=\"\(nonce)\">\n"
+            text += NonceFence.wrap(json, tag: "browser-element", nonce: nonce)
         }
         return text + "\n"
     }
 
     /// `text` starts with an elements fence.
     public static func opens(_ text: String) -> Bool {
-        text.hasPrefix(preamble + "\n<browser-element nonce=\"")
+        NonceFence.opens(text, preamble: preamble, tag: "browser-element")
     }
 
     /// The elements a message starts with, and the words after them; nil when it starts with no
     /// well-formed fence (every element between markers of one nonce, then a blank line).
     public static func parse(_ message: String) -> (elements: [BrowserElement], text: Substring)? {
-        let head = preamble + "\n"
-        let open = "<browser-element nonce=\""
-        guard message.hasPrefix(head + open) else { return nil }
-        var rest = message.dropFirst(head.count)
-        let nonce = rest.dropFirst(open.count).prefix { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
-        guard nonce.count == 12 else { return nil }
-        let start = "<browser-element nonce=\"\(nonce)\">\n"
-        let close = "\n</browser-element nonce=\"\(nonce)\">\n"
-        var elements: [BrowserElement] = []
-        while rest.hasPrefix(start) {
-            let body = rest.dropFirst(start.count)
-            guard let end = body.range(of: close),
-                  let element = try? JSONDecoder().decode(BrowserElement.self, from: Data(body[..<end.lowerBound].utf8)) else {
-                return nil
-            }
-            elements.append(element)
-            rest = body[end.upperBound...]
-            guard elements.count <= BrowserElement.maxPerMessage else { return nil }
-        }
-        guard !elements.isEmpty, rest.hasPrefix("\n") else { return nil }
-        return (elements, rest.dropFirst())
+        let found: (records: [BrowserElement], rest: Substring)? =
+            NonceFence.parseAll(message, preamble: preamble, tag: "browser-element", limit: BrowserElement.maxPerMessage)
+        return found.map { ($0.records, $0.rest) }
     }
 
     /// The words a message carries when the user sent elements and typed nothing, so it isn't

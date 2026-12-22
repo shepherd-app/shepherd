@@ -26,12 +26,13 @@ public final class ScratchServer: @unchecked Sendable {
     /// Starts on a fresh directory, or on `dir` to restart over an existing state file. The
     /// skills pi loads from elsewhere come from `piSkills`: none unless a test passes a reader,
     /// never this machine's pi.
+    /// `adopting`: what another server in this process handed over (`HostHandoff`), taken up by `server.adoptHandoff()`.
     /// `pi` is the process's (`PiSetup.app`: the scratch home and "your pi" the test isolation
     /// set) unless a test brings its own home and "your pi".
     public init(dir: URL? = nil, orchestrators: Bool = false, retireProjects: Bool = false, modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
                 piSkills: SkillsStore.PiSkillsReader? = nil, pi: PiSetup = .app,
                 triggerSource: AutomationTriggers.Source = ScratchServer.noGitHub,
-                forgeRunner: @escaping ForgeService.Runner = ScratchServer.noForge) throws {
+                forgeRunner: @escaping ForgeService.Runner = ScratchServer.noForge, adopting: HostHandoff? = nil) throws {
         self.dir = try dir ?? makeScratchDirectory("srv")
         // An Undo's trashed files land in the scratch directory, never the user's Trash.
         let trash = self.dir.appendingPathComponent("Trash", isDirectory: true)
@@ -42,7 +43,8 @@ public final class ScratchServer: @unchecked Sendable {
                                skillsDirectory: self.dir.appendingPathComponent("agent-skills", isDirectory: true),
                                piSkills: piSkills.map { .reader($0) } ?? .off,
                                trash: { url in try ScratchServer.moveToTrash(url, trash: trash) },
-                               triggerSource: triggerSource, forgeRunner: forgeRunner, retiresLogicalProjects: orchestrators || retireProjects)
+                               triggerSource: triggerSource, forgeRunner: forgeRunner, retiresLogicalProjects: orchestrators || retireProjects,
+                               adopting: adopting)
         let broadcasts = broadcasts
         server.onStateChanged = { state in broadcasts.withValue { $0.append(state) } }
         // A test's raw `ExtensionClient` is not an agent's pi, so it may speak as any agent here.

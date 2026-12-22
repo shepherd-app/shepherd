@@ -31,6 +31,25 @@ struct ThreadProcessSweep: Sendable {
         }
     }
 
+    /// Whether a command one of these launches started is still running, in the foreground or not: what stopping its agent would
+    /// end. Blocking (reads every process of this user): never on a queue others wait for.
+    static func runsCommand(markers: Set<String>) -> Bool {
+        let bytes = proc_listpids(UInt32(PROC_UID_ONLY), geteuid(), nil, 0)
+        guard bytes > 0 else { return true }
+        var pids = [pid_t](repeating: 0, count: Int(bytes) / MemoryLayout<pid_t>.stride + 64)
+        let used = proc_listpids(UInt32(PROC_UID_ONLY), geteuid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard used > 0 else { return true }
+        let wanted = markers.map { Data("\(threadKey)=\($0)".utf8) }, command = Data("\(bashKey)=".utf8)
+        return pids.prefix(Int(used) / MemoryLayout<pid_t>.stride).contains { pid in
+            guard pid > 1 else { return false }
+            var mib = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+            guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
+            var data = Data(count: size)
+            guard data.withUnsafeMutableBytes({ sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) }) == 0 else { return false }
+            return data.range(of: command) != nil && wanted.contains { data.range(of: $0) != nil }
+        }
+    }
+
     static func token(_ pid: pid_t) -> audit_token_t? {
         var port: mach_port_name_t = 0
         guard task_name_for_pid(mach_task_self_, pid, &port) == KERN_SUCCESS else { return nil }

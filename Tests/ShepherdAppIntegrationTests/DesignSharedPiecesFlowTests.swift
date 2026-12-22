@@ -77,19 +77,6 @@ struct DesignSharedPiecesFlowTests {
         return (vm, window, design, screen, host)
     }
 
-    /// The pixel at (x, y) of an image.
-    private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (Int, Int, Int) {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
-        return (Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
-    }
-
-    private func near(_ color: (Int, Int, Int), _ expected: (Int, Int, Int)) -> Bool {
-        abs(color.0 - expected.0) <= 12 && abs(color.1 - expected.1) <= 12 && abs(color.2 - expected.2) <= 12
-    }
-
     private func color(_ host: DesignHost, _ board: DesignPath, x: Int = 10, y: Int = 10) -> (Int, Int, Int)? {
         host.image(board).map { pixel($0, x, y) }
     }

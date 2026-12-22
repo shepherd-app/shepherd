@@ -65,11 +65,46 @@ actor WorktreeStorage {
         return try scan(state(), only: nil)
     }
 
-    private func git(_ path: String, _ args: [String]) throws -> String {
+    private func git(_ path: String, _ args: [String],
+                     environment: [String: String] = [:]) throws -> String {
+        // A partial clone would otherwise fetch, and write, any missing object it is asked about.
+        let variables = ProcessInfo.processInfo.environment.merging(environment) { $1 }.merging(["GIT_NO_LAZY_FETCH": "1"]) { $1 }
         let result = try BoundedCommand.run(["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false",
-                                             "-c", "core.untrackedCache=false", "-C", path] + args, timeout: 30)
+                                             "-c", "core.untrackedCache=false", "-C", path] + args,
+                                            environment: variables, timeout: 30)
         guard result.status == 0, result.errors.isEmpty, let text = String(data: result.output, encoding: .utf8) else { throw unavailable }
         return text
+    }
+
+    /// A squash merge leaves no ancestry, so HEAD also counts when merging it into a base would change nothing.
+    private func isMerged(_ path: String, into bases: [String]) -> Bool {
+        if bases.contains(where: { (try? git(path, ["merge-base", "--is-ancestor", "HEAD", $0])) != nil }) { return true }
+        // merge-tree writes the objects it makes, so they go to a folder of their own, not the repository.
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-merge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+            let objects = try git(path, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).trimmingCharacters(in: .newlines)
+            let environment = ["GIT_OBJECT_DIRECTORY": scratch.path, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+                               "GIT_ATTR_NOSYSTEM": "1"]
+            // A merge driver or attribute such as `merge=ours` can drop the branch's side and look merged.
+            // info/attributes is still read, so the built-in `union` and `merge.default` are overridden too.
+            var options = ["-c", "core.attributesFile=/dev/null", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                           "-c", "merge.union.driver=false", "-c", "merge.default=text"]
+            for key in try git(path, ["config", "--list", "--name-only", "-z"]).split(separator: "\0")
+            where key.hasPrefix("merge.") && key.hasSuffix(".driver") {
+                guard !key.contains("=") else { return false }
+                options += ["-c", "\(key)=false"]
+            }
+            return bases.contains { base in
+                guard let tree = try? git(path, ["rev-parse", "\(base)^{tree}"]),
+                      let merged = try? git(path, options + ["merge-tree", "--write-tree", base, "HEAD"], environment: environment)
+                else { return false }
+                return merged == tree
+            }
+        } catch {
+            return false
+        }
     }
 
     private func contains(_ paths: [String], under root: String) -> Bool {
@@ -132,14 +167,24 @@ actor WorktreeStorage {
                     let active = operation || inUse(path, state) || contains(paths ?? [], under: path) || contains(paths ?? [], under: admin)
                     let locked = fields.contains { $0.hasPrefix("locked") || $0.hasPrefix("prunable") }
                     let activity = active ? "In use" : paths == nil ? "Activity unknown" : locked ? "Locked" : "No activity detected"
-                    let base = try git(repo, ["rev-parse", "HEAD"]).trimmingCharacters(in: .newlines)
-                    let preserved = branch != nil && (try? git(path, ["merge-base", "--is-ancestor", "HEAD", base])) != nil
+                    var refs = ["HEAD", "refs/remotes/origin/HEAD"]
+                    // A local upstream, or a remote copy of this very branch, would only compare the branch with itself.
+                    if let branch, let upstream = (try? git(repo, ["rev-parse", "--symbolic-full-name", "@{upstream}"]))?
+                        .trimmingCharacters(in: .newlines),
+                       upstream.hasPrefix("refs/remotes/"), !upstream.hasSuffix("/" + branch) { refs.append(upstream) }
+                    var bases: [String] = []
+                    for ref in refs {
+                        guard let commit = (try? git(repo, ["rev-parse", "--verify", "-q", "\(ref)^{commit}"]))?
+                            .trimmingCharacters(in: .newlines), !bases.contains(commit) else { continue }
+                        bases.append(commit)
+                    }
+                    let preserved = branch != nil && isMerged(path, into: bases)
                     var warnings: [String] = []
                     if dirty > 0 { warnings.append("\(dirty) changed or untracked entries") }
-                    if !preserved { warnings.append("Detached or commits outside primary checkout") }
+                    if !preserved { warnings.append("Detached or unmerged commits") }
                     if changes.split(separator: "\0").contains(where: { $0.hasPrefix("!! ") }) { warnings.append("Ignored files present") }
-                    status = activity + " · " + (warnings.isEmpty ? "Clean, commits in primary checkout" : warnings.joined(separator: " · "))
-                    let fingerprint = Data(SHA256.hash(data: inventory.digest + Data((record + changes + base).utf8)))
+                    status = activity + " · " + (warnings.isEmpty ? "Clean, changes already in a base branch" : warnings.joined(separator: " · "))
+                    let fingerprint = Data(SHA256.hash(data: inventory.digest + Data((record + changes + bases.joined()).utf8)))
                     if !active, !locked, paths != nil, let branch {
                         try GitWorktree.verifyIdentity(worktree: path, repo: repo, branch: branch)
                         func offer(_ output: String?, _ size: Int64) {
@@ -147,10 +192,14 @@ actor WorktreeStorage {
                             tickets[id] = Target(repo: repo, path: path, output: output, fingerprint: fingerprint)
                             actions.append(.init(id: id, output: output, bytes: size))
                         }
+                        var offered: [String] = []
+                        // Sorted, so an outer folder comes before anything inside it.
                         for (output, size) in inventory.outputs.sorted(by: { $0.key < $1.key }) {
-                            guard (try? git(path, ["check-ignore", "-q", "--", output])) != nil,
+                            guard !offered.contains(where: { output.hasPrefix($0 + "/") }),
+                                  (try? git(path, ["check-ignore", "-q", "--", output])) != nil,
                                   try git(path, ["ls-files", "-z", "--", output]).isEmpty else { continue }
                             offer(output, size)
+                            offered.append(output)
                         }
                         if preserved, changes.isEmpty, try git(path, ["ls-files", "-v", "-z"]).split(separator: "\0").allSatisfy({ $0.hasPrefix("H ") }),
                            try git(path, ["ls-files", "--others", "-z"]).isEmpty {
@@ -180,9 +229,10 @@ actor WorktreeStorage {
         let root = URL(fileURLWithPath: path, isDirectory: true)
         var failed = false
         guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, errorHandler: { _, _ in failed = true; return false }) else { throw unavailable }
-        // Limit cleanup to compiler caches. SwiftPM checkouts, logs, archives and test bundles stay.
-        let markers = [".build": "workspace-state.json", "DerivedData": "info.plist"]
-        var markersFound = Set<String>(), unsafe = Set<String>()
+        // Only what a build tool makes again: its own output folders, and the old layout's compiler caches.
+        // Logs, archives, checkouts and test bundles beside them stay.
+        var sizes: [String: Int64] = [:], kinds: [String: mode_t] = [:]
+        var caches = Set<String>(), unsafe = Set<String>()
         let cacheExtensions: Set<String> = ["pcm", "pch", "swiftmodule", "swiftdoc", "swiftsourceinfo", "timestamp", "lock", "tmp", "hash", "idx", "o", "d", "dia", "swiftdeps"]
         for case let url as URL in files {
             var info = stat()
@@ -192,23 +242,41 @@ actor WorktreeStorage {
             inventory.total += size
             hash.update(data: Data("\(name)\0\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)\0".utf8))
             let parts = name.components(separatedBy: "/")
-            guard let top = parts.first, let marker = markers[top] else { continue }
+            guard let top = parts.first, top == ".build" || top == "DerivedData" else { continue }
             let kind = info.st_mode & S_IFMT
-            if name == top + "/" + marker, kind == S_IFREG { markersFound.insert(top) }
-            let cache: String
+            if parts.count <= 3 { kinds[name] = kind }
+            var cache: String?
             if top == "DerivedData", parts.dropFirst().first == "ModuleCache.noindex" {
                 cache = "DerivedData/ModuleCache.noindex"
             } else if top == ".build", parts.count >= 4, parts[1].contains("-apple-"),
                       ["debug", "release"].contains(parts[2]), parts[3] == "ModuleCache" {
                 cache = parts.prefix(4).joined(separator: "/")
-            } else { continue }
-            if kind != S_IFDIR && (kind != S_IFREG || !cacheExtensions.contains(url.pathExtension.lowercased())) {
-                unsafe.insert(cache)
             }
-            if kind == S_IFREG { inventory.outputs[cache, default: 0] += size }
+            if let cache {
+                caches.insert(cache)
+                if kind != S_IFDIR && (kind != S_IFREG || !cacheExtensions.contains(url.pathExtension.lowercased())) {
+                    unsafe.insert(cache)
+                }
+            }
+            guard kind == S_IFREG else { continue }
+            if let cache { sizes[cache, default: 0] += size }
+            if top == "DerivedData", parts.count > 1 { sizes[top, default: 0] += size }
+            if top == ".build", parts.count > 2 { sizes[parts.prefix(2).joined(separator: "/"), default: 0] += size }
         }
         guard !failed else { throw unavailable }
-        inventory.outputs = inventory.outputs.filter { markersFound.contains(String($0.key.prefix { $0 != "/" })) && !unsafe.contains($0.key) }
+        // `lstat` kinds, so a symlink is never the folder or marker asked for, and nothing is walked through one.
+        let swiftPM = kinds[".build/workspace-state.json"] == S_IFREG
+        let xcode = kinds["DerivedData/info.plist"] == S_IFREG
+        inventory.outputs = sizes.filter { output, _ in
+            if caches.contains(output) { return !unsafe.contains(output) && (output.hasPrefix(".build/") ? swiftPM : xcode) }
+            guard kinds[output] == S_IFDIR else { return false }
+            // Not `.build/artifacts`: workspace-state.json still lists them, so SwiftPM would not unpack them again.
+            // The marker is in every layout, so `out` must also look like SwiftPM's own.
+            if swiftPM, output == ".build/out" {
+                return kinds[output + "/Products"] == S_IFDIR || kinds[output + "/Intermediates.noindex"] == S_IFDIR
+            }
+            return kinds[output + "/info.plist"] == S_IFREG && kinds[output + "/Build"] == S_IFDIR
+        }
         inventory.digest = Data(hash.finalize())
         return inventory
     }
