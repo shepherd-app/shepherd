@@ -5,6 +5,19 @@ import ShepherdCore
 
 @Suite("Muse Code tools")
 struct MuseToolsTests {
+    @Test func onlyOrdinaryThreadsOptInToFullAccess() {
+        var agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
+        #expect(MuseHarness.fullAccess(for: agent, environment: [:]))
+        for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP"] {
+            #expect(!MuseHarness.fullAccess(for: agent, environment: [key: "1"]))
+        }
+        agent.sideChatOf = AgentID()
+        #expect(!MuseHarness.fullAccess(for: agent, environment: [:]))
+        agent.sideChatOf = nil
+        agent.coordinatorFor = ProjectID()
+        #expect(!MuseHarness.fullAccess(for: agent, environment: [:]))
+    }
+
     @Test func stableMCPConfigurationDoesNotWidenPolicies() throws {
         var launch = AgentHarnessLaunch(model: nil, thinking: nil, userHome: "/fixture", socketPath: "/fixture/socket",
                                         instructionsDirectory: URL(fileURLWithPath: "/fixture/instructions"))
