@@ -138,6 +138,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     /// The Work cards among this turn's notes. Prose, including the live tail, always draws normally.
     var workEntries: [String: UUID] = [:]
     @Environment(\.orchestratorTranscript) private var orchestrator
+    /// Optional: a transcript drawn outside the app's scenes has none, and shows the card.
+    @Environment(MobileAppearance.self) private var appearance: MobileAppearance?
     var actions = AgentTurnActions()
     @ViewBuilder var proposalsView: () -> Proposals
     @Environment(MobileNavigator.self) private var navigator
@@ -177,7 +179,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             if proposals != nil, !live { proposalsView() }
             if thinking { LiveWaitLine(wait: wait) }
             if !live, !presentation.items.isEmpty {
-                if let changes { changesCard(changes) }
+                if let changes, appearance?.showsEditedFiles != false { changesCard(changes) }
                 if !presentation.endsInError { footer }
             }
         }

@@ -173,5 +173,13 @@ struct FileViewerControlTests {
         #expect(viewed.count == 1 && reviewed.isEmpty)
         #expect(viewed.first?.0 == nil && viewed.first?.1 == "/toolkit/README.md")
         #expect(viewed.first?.2 == ["/toolkit/skills/retro/SKILL.md", "/toolkit/README.md"])
+
+        // Settings ▸ Appearance ▸ Edited files takes the card out of a thread that is open, and brings it back.
+        let saved = AppSettings.shared.showsEditedFiles
+        defer { AppSettings.shared.showsEditedFiles = saved }
+        AppSettings.shared.showsEditedFiles = false
+        try await eventuallyOnMain("the card gone") { window.layout(); return !window.controls().contains { $0.label == row } }
+        AppSettings.shared.showsEditedFiles = true
+        try await eventuallyOnMain("the card back") { window.layout(); return window.controls().contains { $0.label == row } }
     }
 }

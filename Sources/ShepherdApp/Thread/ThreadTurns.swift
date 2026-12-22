@@ -386,7 +386,7 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }

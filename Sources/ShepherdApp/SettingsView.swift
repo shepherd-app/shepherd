@@ -535,7 +535,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var items: [String] {
         switch self {
         case .general: ["Keep agents running", "Turn finished", "Open files in", "By file type", "Channel", "Check automatically", "Version"]
-        case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads",
+        case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads", "Edited files",
                            "Font", "Size", "Shell"]
         case .kestrel: ["Kestrel", "Subscriptions", "OpenAI", "Google Cloud", "API keys", "Add an API key"]
         case .muse: ["Muse Code", "Subscription", "Sign in with Meta", "Sign out", "API keys", "Add API key"]
@@ -579,7 +579,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                         "Check automatically": ["updates", "sparkle"], "Version": ["check for updates"]]
         case .appearance: ["Mode": ["dark", "light", "color", "shepherd design", "theme"], "Text size": ["font", "zoom", "scale"], "Sidebar rows": ["row height", "comfortable"], "Density": ["compact", "spacing"],
                            "Organize by": ["spaces", "activity", "folders", "sidebar style", "tree"],
-                           "Keep idle threads": ["archive", "idle"],
+                           "Keep idle threads": ["archive", "idle"], "Edited files": ["review", "changes", "diff", "undo"],
                            "Font": ["ghostty", "monospace", "terminal", "font family"], "Size": ["terminal", "font size"],
                            "Shell": ["zsh", "bash", "fish", "terminal"]]
         case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Titles and commit messages": ["name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],

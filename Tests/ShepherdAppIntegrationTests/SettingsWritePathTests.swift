@@ -418,6 +418,7 @@ struct SettingsWritePathTests {
             flip(K.implementOpensThread, \.implementOpensThread),
             flip(K.filesWordWrap, \.filesWordWrap),
             flip(K.filesMarkdownPreview, \.filesMarkdownPreview),
+            flip(K.showsEditedFiles, \.showsEditedFiles),
         ]
     }
 
