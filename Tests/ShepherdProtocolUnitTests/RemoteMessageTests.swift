@@ -1128,7 +1128,8 @@ struct RemoteReplyTests {
         .models(id: 10, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: "anthropic/claude-4",
                 withoutThinking: ["openai/gpt-5"]),
         .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
-                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"]),
+                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"],
+                names: ["kestrel:anthropic/claude-4": "Claude 4"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
@@ -1581,7 +1582,7 @@ struct RemoteReplyTests {
     /// A host from before `withoutThinking` does not say which models take no thinking level.
     @Test func aModelListingFromAnOlderHostSaysNothingAboutThinking() throws {
         #expect(try Wire.decode(RemoteReply.self, #"{"type":"models","id":4,"models":["a/b"],"defaultModel":"a/b"}"#)
-            == .models(id: 4, models: ["a/b"], defaultModel: "a/b", withoutThinking: nil))
+            == .models(id: 4, models: ["a/b"], defaultModel: "a/b", withoutThinking: nil, names: nil))
     }
 
     /// The thinking control goes only with a model that takes a level; a blank model is the

@@ -297,6 +297,7 @@ extension ModelListing {
         thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
         serviceTiers = merged(serviceTiers, other.serviceTiers)
         contexts = merged(contexts, other.contexts)
+        names = merged(names, other.names)
     }
 }
 

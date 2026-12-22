@@ -45,6 +45,17 @@ struct ModelSettingsSummaryTests {
         #expect(summary(speed: .standard, model: model, shortened: shortened).name == name)
     }
 
+    @Test func modelNamesAreLabelsNotSelectionIDs() {
+        let id = "anthropic/claude-opus-5-6"
+        let catalog = ModelCatalog([PiModelCatalog.Entry(id: id)], names: [id: "Opus 5.6"])
+        #expect(catalog.title(id) == "Opus 5.6")
+        for query in ["opus 5.6", id] {
+            let options = catalog.list(query: query, recent: [id], current: id).options
+            #expect(options.map(\.id) == [id])
+            #expect(options.map(\.title) == ["Opus 5.6"])
+        }
+    }
+
     // MARK: The catalog's Fast flag
 
     private static let entries = [

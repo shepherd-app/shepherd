@@ -177,7 +177,7 @@ final class HarnessPickerState {
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model)
+                                  name: $0.name)
             })
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {

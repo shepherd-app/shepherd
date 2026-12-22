@@ -6,6 +6,13 @@ import Testing
 @testable import ShepherdSessions
 
 struct ClaudeHarnessTests {
+    @Test func modelNamesAreScopedToTheirHarness() {
+        let id = "anthropic/claude-opus-5-6"
+        var listing = ModelListing(models: [id], defaultModel: id, names: [id: "Other name"])
+        listing.add(ModelListing(models: [id], defaultModel: id, names: [id: "Opus 5.6"]), of: .claude)
+        #expect(listing.names == [id: "Other name", "claude:" + id: "Opus 5.6"])
+    }
+
     @Test func noFallbackToPersonalCLIOrPiProvider() throws {
         let root = try makeScratchDirectory("missing-claude")
         defer { try? FileManager.default.removeItem(at: root) }

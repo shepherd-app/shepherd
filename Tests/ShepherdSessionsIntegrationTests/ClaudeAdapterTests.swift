@@ -23,16 +23,16 @@ struct ClaudeAdapterTests {
         read -r request
         case "$request" in *'"subtype":"initialize"'*) ;; *) exit 3 ;; esac
         echo '{"type":"system","subtype":"noise"}'
-        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"fable","resolvedModel":"claude-fable-5-2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"opus[1m]","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":false},{"value":"--dangerous"},{"value":"sonnet","resolvedModel":"--model=x"},{"value":"opus; rm"}]}}}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-models","response":{"models":[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"fable","displayName":"Fable 5.2","resolvedModel":"claude-fable-5-2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"opus[1m]","displayName":"Opus 5.6 (1M)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":false},{"value":"--dangerous"},{"value":"sonnet","resolvedModel":"--model=x"},{"value":"opus; rm"}]}}}'
         read -r never
         """#.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
         let models = try account.availableModels()
         // Rows are named by the model they run; `default` only picks the first row.
-        #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"]),
-                           .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"]),
-                           .init(id: "opus[1m]", effortLevels: ["high"]),
+        #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
+                           .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2"),
+                           .init(id: "opus[1m]", effortLevels: ["high"], name: "Opus 5.6 (1M)"),
                            .init(id: "claude-opus-5", effortLevels: []),
                            .init(id: "sonnet", effortLevels: [])])
     }
