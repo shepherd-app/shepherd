@@ -153,7 +153,8 @@ struct EditorSettings: View {
     private var byType: String {
         settings.editorsByType.sorted { $0.key < $1.key }.map { type, id in
             let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map(EditorOpener.name(of:)) ?? id
-            return "\(type): \(name)"
+            // The thread details card's Open in keeps its folder pick here too.
+            return "\(type == AppSettings.checkoutType ? "Folders" : type): \(name)"
         }
         .joined(separator: " · ")
     }

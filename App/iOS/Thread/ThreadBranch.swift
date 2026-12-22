@@ -13,6 +13,8 @@ import ShepherdRemote
 @MainActor
 @Observable
 final class BranchStatusStore {
+    /// How often an on-screen thread's details card reads its git again.
+    static let interval: Duration = .seconds(30)
     private static var stores: [AgentRef: BranchStatusStore] = [:]
 
     static func of(_ ref: AgentRef) -> BranchStatusStore {
