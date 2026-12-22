@@ -373,7 +373,11 @@ public struct SHDesignPaneTabs: View {
     }
 
     public var body: some View {
-        if size == .touch { segmented } else { regular }
+        #if os(macOS)
+        if size == .touch { segmented } else { pills }
+        #else
+        segmented
+        #endif
     }
 
     /// iPadDesign: the tabs as a segmented capsule on `bgSelected`, 36pt tall with 3pt around its
@@ -407,14 +411,6 @@ public struct SHDesignPaneTabs: View {
         .padding(SH.Space.l)
     }
 
-    @ViewBuilder private var regular: some View {
-        #if os(macOS)
-        pills
-        #else
-        underlined
-        #endif
-    }
-
     #if os(macOS)
     private var pills: some View {
         let M = SHDesignChrome.self
@@ -433,40 +429,6 @@ public struct SHDesignPaneTabs: View {
         .accessibilityLabel("Design chat tabs")
     }
     #endif
-
-    private var underlined: some View {
-        HStack(spacing: SHDesignMetrics.paneTabSpacing) {
-            ForEach(tabs) { tab in
-                let current = tab.id == selection
-                Button { select(tab.id) } label: {
-                    HStack(spacing: SH.Space.xs) {
-                        Text(tab.title)
-                            .font(.shSans(SHDesignMetrics.paneTabTextSize, current ? .semibold : .regular))
-                            .foregroundStyle(current ? Color.sh.textPrimary : Color.sh.textSecondary)
-                        if let count = tab.count {
-                            Text("\(count)")
-                                .font(.shMono(SHDesignMetrics.paneTabCountSize))
-                                .foregroundStyle(Color.sh.textTertiary)
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                    .overlay(alignment: .bottom) {
-                        if current {
-                            Rectangle().fill(Color.sh.textPrimary).frame(height: SHDesignMetrics.paneTabUnderline)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(current ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, SHDesignMetrics.paneTabsLeading)
-        .padding(.trailing, SH.Space.l)
-        .frame(height: SHDesignMetrics.paneTabsHeight, alignment: .bottom)
-        .overlay(alignment: .bottom) { SHHairline() }
-    }
 }
 
 #if os(macOS)

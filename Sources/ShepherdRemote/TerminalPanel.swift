@@ -35,6 +35,20 @@ public enum TerminalPanel {
         return tabs.last
     }
 
+    /// The name Rename tab gave it, else the running command ("make dev"), else the program at
+    /// the prompt ("zsh"), else the shell's own title, else the folder the terminal started in.
+    public static func title(activity: RemoteTerminalActivity?, pane: LeafPane?, shellTitle: String?) -> String {
+        if let title = pane?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        if let command = activity?.command, !command.isEmpty { return String(command.prefix(40)) }
+        if let process = activity?.process, !process.isEmpty { return process }
+        if let shellTitle { return String(shellTitle.prefix(40)) }
+        if let cwd = pane?.cwd, !cwd.isEmpty {
+            let name = (cwd as NSString).lastPathComponent
+            if !name.isEmpty, name != "/" { return name }
+        }
+        return "Terminal"
+    }
+
     /// The tab `delta` places from the selected one, wrapping at the ends; nil with fewer than
     /// two tabs (there is nowhere to go).
     public static func adjacent(to selected: TerminalPanelTab?, in tabs: [TerminalPanelTab], delta: Int) -> TerminalPanelTab? {
@@ -171,9 +185,6 @@ public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
         case .dash: "Hyphen"
         }
     }
-
-    /// Ctrl and ⌥ change the next key instead of sending anything.
-    public var isModifier: Bool { self == .control || self == .option }
 
     /// The bytes for this key. Arrows follow the terminal's cursor-key mode (`applicationCursor`:
     /// `ESC O A`, else `ESC [ A`) and xterm's modifier form with Ctrl or ⌥ (`ESC [ 1 ; 5 A`).

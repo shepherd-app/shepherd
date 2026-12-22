@@ -10,12 +10,6 @@ import Testing
 @MainActor
 @Suite("Page capture", .mainActorExclusive)
 struct PageCaptureTests {
-    private func folder() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("page-capture-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     @Test func capturesThePageDownItsLength() async throws {
         let html = "<!doctype html><body style='margin:0'><div style='height:2000px;background:#4f46e5'></div></body>"
         let image = try await PageCapture.snapshot { $0.loadHTMLString(html, baseURL: nil) }
@@ -33,7 +27,7 @@ struct PageCaptureTests {
     }
 
     @Test func aPDFGoesAsItsFirstPage() throws {
-        let dir = try folder()
+        let dir = try makeScratchDirectory("page-capture")
         defer { try? FileManager.default.removeItem(at: dir) }
         let pdf = dir.appendingPathComponent("checkout-export.pdf")
         let data = NSMutableData()

@@ -76,11 +76,11 @@ public final class ChangesService: @unchecked Sendable {
     /// How long a pull request lookup (gh, over the network) is reused.
     static let pullRequestTTL: TimeInterval = 60
 
-    public init(directory: URL, trash: @escaping Trash = ChangesService.systemTrash) {
+    public init(directory: URL, trash: @escaping Trash = ChangesService.systemTrash, continuing: Bool = false) {
         self.directory = directory
         self.trash = trash
         recents = ChangesRecents(url: directory.appendingPathComponent("bases.json"))
-        turnStore = TurnStore(url: directory.appendingPathComponent("turns.json"))
+        turnStore = TurnStore(url: directory.appendingPathComponent("turns.json"), continuing: continuing)
         turnStore.onAvailabilityChanged = { [weak self] agents in
             for agent in agents { self?.publish(agent) }
         }

@@ -71,6 +71,32 @@ final class KestrelNamer {
     private var work: [String] = []
     private var lastFailed = false
 
+    /// How far naming got, as an update hands it to the next build. A title being written is not handed over (`isNaming`).
+    struct Handoff: Codable {
+        var opening: String?
+        var done: Bool
+        var named: Bool
+        var tries: Int
+        var turns: Int
+        var reply: String?
+        var work: [String]
+        var lastFailed: Bool
+    }
+    var isNaming: Bool { naming }
+    var handoff: Handoff {
+        Handoff(opening: opening, done: done, named: named, tries: tries, turns: turns, reply: reply, work: work, lastFailed: lastFailed)
+    }
+    func adopt(_ saved: Handoff) {
+        opening = saved.opening
+        done = saved.done
+        named = saved.named
+        tries = saved.tries
+        turns = saved.turns
+        reply = saved.reply
+        work = saved.work
+        lastFailed = saved.lastFailed
+    }
+
     /// `models` is Settings ▸ Models ▸ Titles and commit messages; `threadModel` the thread's own.
     init(features: KestrelFeatures, models: String, threadModel: String?) {
         self.features = features

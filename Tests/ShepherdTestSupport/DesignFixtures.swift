@@ -23,6 +23,20 @@ public enum DesignFixtures {
         }
     }
 
+    /// The design-system tests' project stylesheet.
+    public static let acmeStylesheet = """
+        :root {
+          --bg: #f8fafc;
+          --surface: #ffffff;
+          --border: #e2e8f0;
+
+          --accent: #4f46e5;
+          --space-4: 16px;
+          --radius-md: 8px;
+        }
+
+        """
+
     /// Three directions and a phone version of the first, as the skill draws them.
     public static let checkout: [Board] = [
         Board(path: "A.dc.html", title: "A · Funnel first", width: 1280, height: 800, accent: "#4f46e5"),

@@ -88,12 +88,8 @@ public struct DesignPath: Hashable, Comparable, Sendable, CustomStringConvertibl
     public static func < (lhs: DesignPath, rhs: DesignPath) -> Bool { lhs.rawValue < rhs.rawValue }
 
     static func isSegment(_ segment: Substring) -> Bool {
-        guard let first = segment.utf8.first, isWordByte(first) else { return false }
-        return segment.utf8.allSatisfy { isWordByte($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
-    }
-
-    private static func isWordByte(_ byte: UInt8) -> Bool {
-        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A) || byte == 0x5F
+        guard let first = segment.utf8.first, DesignImport.isWordByte(first) else { return false }
+        return segment.utf8.allSatisfy { DesignImport.isWordByte($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
     }
 
     /// Whether `name` may be a design system's folder under `ds/`: `[a-z0-9][a-z0-9_-]{0,63}`.
@@ -109,7 +105,7 @@ public struct DesignPath: Hashable, Comparable, Sendable, CustomStringConvertibl
     public static func isIndexID(_ id: String) -> Bool {
         let bytes = Array(id.utf8)
         guard (1...40).contains(bytes.count) else { return false }
-        return bytes.allSatisfy { isWordByte($0) || $0 == UInt8(ascii: "-") }
+        return bytes.allSatisfy { DesignImport.isWordByte($0) || $0 == UInt8(ascii: "-") }
     }
 }
 

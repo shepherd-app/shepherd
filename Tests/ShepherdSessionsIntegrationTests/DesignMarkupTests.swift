@@ -17,20 +17,6 @@ struct DesignMarkupIntegrationTests {
     static let cardID = DesignElementID(board: "A.dc.html", tid: 2, path: [1])!
     static let totalID = DesignElementID(board: "A.dc.html", tid: 4, path: [1, 1])!
 
-    private func design(_ h: ScratchServer, agentID: AgentID?) async throws -> DesignID {
-        let id = DesignID()
-        _ = try await h.server.createDesign(Design(id: id, name: "Checkout funnel", agentID: agentID, createdAt: 1_000))
-        _ = try await h.server.writeDesignBoard(id, path: Self.board, source: DesignTests.board(root: Self.card))
-        _ = try await h.server.updateDesignIndex(id, patch: .object(["boards": .object([Self.board.rawValue: .object([
-            "x": .number(0), "y": .number(0), "w": .number(390), "h": .number(844), "title": .string("A · Funnel first"),
-        ])])]))
-        return id
-    }
-
-    private func prompts(_ pi: PiAgent) -> [String] {
-        pi.stdin("prompt").compactMap { $0["message"] as? String }
-    }
-
     static let markup = DesignMarkup(strokes: [
         DesignMarkupStroke(kind: .circle, board: "A.dc.html", element: cardID, label: "whatever the iPad says", note: "thicker bars on phone"),
         DesignMarkupStroke(kind: .mark, board: "A.dc.html"),
@@ -42,7 +28,7 @@ struct DesignMarkupIntegrationTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, agentID: pi.agent.id)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
         _ = try await pi.ready()
 
         // "tools:0" has the stub answer the turn the way pi's agent loop does.
@@ -52,7 +38,7 @@ struct DesignMarkupIntegrationTests {
         let done = try await pi.snapshot("the markup's turn to settle") { s in
             !s.running && s.messages.contains { $0.origin == .designMarkup(strokes: 2, notes: 1) } && s.messages.last?.role == "assistant"
         }
-        let prompt = try #require(prompts(pi).last)
+        let prompt = try #require(DesignCommentIntegrationTests.prompts(pi).last)
         let parsed = try #require(DesignMarkupFence.parse(prompt))
         #expect(parsed.text == "Pencil markup · 2 strokes · 1 note")
         #expect(parsed.markup.strokes.map(\.kind) == [.circle, .mark])
@@ -70,7 +56,7 @@ struct DesignMarkupIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, agentID: nil)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: nil)
         #expect(try await h.server.sendDesignMarkup(designID, markup: Self.markup) == "The design has no agent.")
     }
 
@@ -91,16 +77,16 @@ struct DesignMarkupIntegrationTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, agentID: pi.agent.id)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
         _ = try await pi.ready()
-        let before = prompts(pi).count
+        let before = DesignCommentIntegrationTests.prompts(pi).count
         do {
             _ = try await h.server.sendDesignMarkup(designID, markup: markup)
             Issue.record("\(name) was sent")
         } catch let error as DesignStoreError {
             #expect(error.code == "invalid_markup", "\(name)")
         }
-        #expect(prompts(pi).count == before)
+        #expect(DesignCommentIntegrationTests.prompts(pi).count == before)
     }
 
     // MARK: Proposals
@@ -165,32 +151,32 @@ struct DesignMarkupIntegrationTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, agentID: pi.agent.id)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
         _ = try await pi.ready()
-        let before = prompts(pi).count
+        let before = DesignCommentIntegrationTests.prompts(pi).count
         let proposed = try await propose(h, designID, call: "c1")
-        #expect(prompts(pi).count == before, "proposing sends the agent nothing")
+        #expect(DesignCommentIntegrationTests.prompts(pi).count == before, "proposing sends the agent nothing")
 
         let kept = try await h.server.settleDesignProposals(designID, proposals: ["c1#0", "c1#1"], deliver: false, baseRevision: 1)
         #expect(kept.undelivered == nil)
         #expect(kept.comments.map(\.id) == proposed.map(\.id))
         #expect(kept.comments.allSatisfy { $0.proposalSettledAt != nil })
         #expect(try await h.server.designComments(designID).revision == 2, "both settled as one change")
-        #expect(prompts(pi).count == before, "keeping sends the agent nothing")
+        #expect(DesignCommentIntegrationTests.prompts(pi).count == before, "keeping sends the agent nothing")
 
         // Applied after all, or kept again from another device: nothing changes or is sent.
         let again = try await h.server.settleDesignProposals(designID, proposals: ["c1#0", "c1#1"], deliver: true)
         #expect(again.comments == kept.comments)
         let all = try await h.server.designComments(designID)
         #expect(all.comments.count == 2 && all.revision == 2)
-        #expect(prompts(pi).count == before)
+        #expect(DesignCommentIntegrationTests.prompts(pi).count == before)
     }
 
     @Test func appliedProposalsGoToTheAgentAsCommentsDo() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         let pi = try await PiAgent.launch(on: h)
-        let designID = try await design(h, agentID: pi.agent.id)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
         _ = try await pi.ready()
 
         _ = try await propose(h, designID, call: "c2", texts: ["tools:0 Thicker bars on phone.", "tools:0 Show counts here too."])
@@ -200,7 +186,7 @@ struct DesignMarkupIntegrationTests {
         _ = try await pi.snapshot("both comments' turns to settle") { s in
             !s.running && ids.allSatisfy { id in s.messages.contains { $0.origin?.designComment == id } } && s.messages.last?.role == "assistant"
         }
-        let fences = prompts(pi).compactMap { DesignCommentFence.parse($0) }
+        let fences = DesignCommentIntegrationTests.prompts(pi).compactMap { DesignCommentFence.parse($0) }
         #expect(fences.map(\.fence.comment) == ids)
         #expect(fences.map { String($0.text) } == ["tools:0 Thicker bars on phone.", "tools:0 Show counts here too."])
     }
@@ -219,7 +205,7 @@ struct DesignMarkupIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, agentID: nil)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: nil)
         _ = try await propose(h, designID, call: "ok")
         do {
             _ = try await h.server.settleDesignProposals(designID, proposals: proposals, deliver: false)
@@ -237,7 +223,7 @@ struct DesignMarkupIntegrationTests {
         defer { h.stop() }
         let space = Fixture.space()
         try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await design(h, agentID: nil)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: nil)
         do {
             _ = try await h.server.proposeDesignComments(designID, call: "c", proposals: [
                 DesignMarkupProposal(element: Self.cardID.description, text: "Thicker bars."),

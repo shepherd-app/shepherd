@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // A canvas's pages, notes and a duplicated board's place: what a
@@ -23,6 +24,23 @@ extension DesignIndex {
     public func isOnPage(_ path: DesignPath, _ page: String?) -> Bool {
         guard let page else { return true }
         return self.page(of: path) == page
+    }
+
+    /// The boards shown on `page`, by path, at their canvas frames.
+    public func boardFrames(on page: String?) -> [String: CGRect] {
+        Dictionary(uniqueKeysWithValues: boards.filter { isOnPage($0.key, page) }.map {
+            ($0.key.rawValue, CGRect(x: $0.value.x, y: $0.value.y, width: $0.value.w, height: $0.value.h))
+        })
+    }
+
+    /// The titles and stickies a canvas draws on `page`, by id, each with its place and its words
+    /// trimmed (drawings aren't drawn yet).
+    public func drawnNotes(on page: String?) -> [(id: String, note: Note, origin: CGPoint, text: String)] {
+        (notes ?? [:]).sorted { $0.key < $1.key }.compactMap { id, note in
+            guard self.page(of: note) == page, note.shown != .drawing, let x = note.x, let y = note.y,
+                  let text = note.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return (id, note, CGPoint(x: x, y: y), text)
+        }
     }
 
     /// The page a canvas opens on: `launch.page` when the index has it, else the first page.
