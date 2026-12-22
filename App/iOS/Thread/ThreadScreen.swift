@@ -528,9 +528,7 @@ struct ThreadTranscript: View {
                 }
                 #endif
                 let wants = follow { $0.observe(from: old.probe, to: new.probe, gesture: $0.userScrolling, nativeAnchor: nativeTail) }
-                // The follower asks only for a view above its tail; one past it is off it too.
-                let past = presentation.scrollFollower.sticky && NativeTailRepin.isPastEnd(new.probe)
-                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants || past,
+                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants || leftPastEnd(new.probe),
                                 resized: new.resized(from: old), land: lander(proxy))
                 tailGuard.suspect(standAside: { [tailPin] in tailPin.standAside($0) }, status: { [store] in
                     .init(following: presentation.scrollFollower.sticky && !presentation.scrollFollower.userScrolling, hasRows: !store.rows.isEmpty,
@@ -659,6 +657,11 @@ struct ThreadTranscript: View {
         let result = change(&next)
         if next != presentation.scrollFollower { presentation.follow(next) }
         return result
+    }
+
+    /// The follower asks only for a view above its tail; a followed one past the end is off it too.
+    private func leftPastEnd(_ probe: NativeScrollProbe) -> Bool {
+        presentation.scrollFollower.sticky && NativeTailRepin.isPastEnd(probe)
     }
 
     private static func reading(_ geometry: ScrollGeometry) -> TailReading {
