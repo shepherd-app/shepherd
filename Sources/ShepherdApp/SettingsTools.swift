@@ -8,9 +8,10 @@ struct ToolsSettings: View {
     var vm: ShepherdViewModel
     var store: MCPStore
     @Bindable var settings: AppSettings
+    @Binding var toast: SHToast?
 
     var body: some View {
-        MCPSettings(vm: vm, store: store, initiallyExpanded: nil, title: "Tools") {
+        MCPSettings(vm: vm, store: store, initiallyExpanded: nil, title: "Tools", toast: $toast) {
             ShepherdToolsSettings(settings: settings)
         }
         .shControlScale(.settings)

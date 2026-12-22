@@ -475,8 +475,6 @@ struct DesignGitCanvasLayer: View {
                         .shTransition(.sheet, edge: .top)
                 }
             }
-            .padding(.top, SHGitMetrics.noticeTop)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .shAnimation(.sheet, value: git.openedNotice)
         }
     }

@@ -757,13 +757,19 @@ struct DesignPreviewTests {
 
     /// DesignDeleted: gone from Designs and Recents, the Undo toast over the page; DesignDeleteFailed:
     /// back, with the reason and Try again.
-    @Test(arguments: ["deleted", "failed"])
+    @Test(arguments: ["deleted", "failed", "thread"])
     func designDeletedToast(_ state: String) async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
-        vm.openDestination(.designs)
-        if state == "deleted" {
+        if state == "thread" {
+            let thread = try #require(vm.state.agents.first { $0.designID == nil })
+            vm.selectAgent(thread.id)
+            vm.threadStores.store(for: thread.id).draft = "Show me the empty state"
+        } else {
+            vm.openDestination(.designs)
+        }
+        if state != "failed" {
             // This Mac's designs are its host's: deleted through it, as the card's menu does.
             await vm.deleteDesign(.remote(try #require(vm.hostDesign(checkout.id))), name: checkout.name)
             try await eventuallyOnMain("the host deletes it") { !vm.state.designs.contains { $0.id == checkout.id } }
@@ -772,8 +778,9 @@ struct DesignPreviewTests {
                                            reason: "build-01, where it’s saved, didn’t answer, so it’s back."))
         }
         await vm.loadDesignThumbnails()
-        try await Preview.render("app-window-design-\(state)", size: Self.windowSize, ready: {
-            vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil } && vm.designToast != nil
+        let size = state == "thread" ? CGSize(width: 1000, height: 606) : Self.windowSize
+        try await Preview.render("app-window-design-\(state)", size: size, ready: {
+            vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil } && !vm.designToasts.isEmpty
         }) {
             RootView(vm: vm)
         }

@@ -16,6 +16,7 @@ struct MCPSettings<Extras: View>: View {
     /// A row open when the page appears (a search hit, a preview).
     var initiallyExpanded: String?
     var title = "MCP servers"
+    @Binding var toast: SHToast?
     @ViewBuilder var extras: Extras
     @Bindable private var projectSettings = AppSettings.shared
     private var projectConfig: Binding<Bool> { $projectSettings.mcpProjectConfig }
@@ -27,7 +28,6 @@ struct MCPSettings<Extras: View>: View {
     @State private var sheet: MCPSheet?
     @State private var removing: String?
     @State private var importing: [MCPServerEntry]?
-    @State private var toast: SHToast?
 
     var body: some View {
         let all = store.rows(filter: .all, query: "")
@@ -122,7 +122,6 @@ struct MCPSettings<Extras: View>: View {
                             DialogAction("Replace them", kind: .prominent) { finishImport(batch.entries, replace: true) },
                         ]) { EmptyView() }
         }
-        .shToast(item: $toast)
     }
 
     /// The hint's color: lantern while it wants you or starts, failed when it broke.
@@ -323,7 +322,7 @@ private struct MCPImportBatch: Identifiable {
 
 extension MCPSettings where Extras == EmptyView {
     init(vm: ShepherdViewModel, store: MCPStore, initiallyExpanded: String? = nil) {
-        self.init(vm: vm, store: store, initiallyExpanded: initiallyExpanded, extras: { EmptyView() })
+        self.init(vm: vm, store: store, initiallyExpanded: initiallyExpanded, toast: .constant(nil), extras: { EmptyView() })
     }
 }
 
