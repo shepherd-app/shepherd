@@ -164,6 +164,8 @@ public final class SessionServer: @unchecked Sendable {
         var hostTools: (agentID: AgentID, sessionID: SessionID)?
         /// What a remote client said it understands in its `hello`.
         var clientCapabilities: Set<String> = []
+        /// The sidebar thumbnails last pushed to it (`iconRevision`); nil when it holds none it can reuse.
+        var sentIconRevision: UUID?
         /// A client from before minimal, xhigh and max: it decodes only `ThinkingLevel.legacy`.
         var knowsLegacyThinkingOnly: Bool { !clientCapabilities.contains(RemoteProtocol.thinkingLevelsCapability) }
         var lineBuffer = LineBuffer()
@@ -1504,6 +1506,65 @@ public final class SessionServer: @unchecked Sendable {
     /// Who is owed the workspace as it now stands, because a commit changed it since the last push
     /// (`scheduleRemoteState`). Server queue.
     private var remoteStateOwed = false
+
+    // MARK: Sidebar icons (server queue, except `iconResolver`: `iconQueue` only)
+    private var iconScan: DispatchSourceTimer?
+    private var iconScanBusy = false
+    private let iconQueue = DispatchQueue(label: "shepherd.sidebar-icons", qos: .utility)
+    private let iconResolver = SidebarIconResolver()
+    private var sidebarIcons: [String: Data]?
+    /// Names what `sidebarIcons` holds now, so a push can refer to thumbnails a client already has.
+    private var iconRevision = UUID()
+
+    // Scan only while someone can see the result. A serial worker owns the file cache;
+    // no filesystem or image work runs on the session queue.
+    private func startIconScan() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in self?.scanIcons() }
+        iconScan = timer
+        timer.resume()
+    }
+
+    private func scanIcons() {
+        guard iconScan != nil, !iconScanBusy,
+              clients.values.contains(where: { $0.isRemote && $0.authenticated && $0.fleetPeerID == nil }) else { return }
+        let spaces = store.state.spaces
+        iconScanBusy = true
+        iconQueue.async { [weak self, iconResolver] in
+            let icons = iconResolver.icons(for: spaces)
+            self?.queue.async { [weak self] in
+                guard let self else { return }
+                self.iconScanBusy = false
+                guard self.iconScan != nil else { return }
+                let folders = Self.iconFolders(self.store.state.spaces)
+                if self.setSidebarIcons(Self.icons(icons, from: spaces, stillIn: folders)) { self.scheduleRemoteState() }
+                // A space added or moved while the scan ran waits for no timer.
+                if folders != Self.iconFolders(spaces) { self.scanIcons() }
+            }
+        }
+    }
+
+    /// The folder each space's icon is read from.
+    private static func iconFolders(_ spaces: [Space]) -> [String: String] {
+        Dictionary(spaces.lazy.filter { !$0.hidden }.map { ($0.id.rawValue, $0.path) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// `icons`, read for `spaces`, less any whose space is gone or now names another folder. A rename
+    /// or a reorder keeps them, so no row blinks back to its initials.
+    private static func icons(_ icons: [String: Data], from spaces: [Space], stillIn folders: [String: String]) -> [String: Data] {
+        let read = iconFolders(spaces)
+        return icons.filter { folders[$0.key] != nil && folders[$0.key] == read[$0.key] }
+    }
+
+    private func setSidebarIcons(_ icons: [String: Data]) -> Bool {
+        let next = icons.isEmpty ? nil : icons
+        guard next != sidebarIcons else { return false }
+        sidebarIcons = next
+        iconRevision = UUID()
+        return true
+    }
+
     private var remoteStateFlushQueued = false
 
     private var sessions: [SessionID: ServerSession] = [:]
@@ -2594,6 +2655,7 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
+                if !repair && !recovered { startIconScan() }
                 if retiresLogicalProjects && !repair && !recovered {
                     orchestratorRuntime = OrchestratorRuntime(server: self)
                 }
@@ -3039,6 +3101,9 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        iconScan?.cancel()
+        iconScan = nil
+        sidebarIcons = nil
         // Statuses and completions are kept live only (`updateLive`): write them for the next host.
         if isStarted { try? store.update { _ in } }
         // A stopped host holds no links and watches no files: its fleet ends with it.
@@ -4795,7 +4860,10 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: RemoteProtocol.workspaceRepairRequiredCode, message: "Workspace state.json on this Mac needs repair. Workspace writes are disabled."), to: client)
                 return
             }
-            let state = remoteState(store.state, for: client)
+            var state = remoteState(store.state, for: client)
+            state.sidebarIcons = sidebarIcons
+            // The first reader need not wait for the timer.
+            if sidebarIcons == nil { scanIcons() }
             send(.state(id: id, state: client.knowsLegacyThinkingOnly ? state.legacyThinkingLevels() : state), to: client)
         case .attach(let id, let sessionID, let cols, let rows, let viewportGeneration):
             remoteAttach(
@@ -6318,6 +6386,11 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard payload.count - 1 <= maxPayloadBytes(for: client) else {
+            if case .state(let id, var state) = reply, state.sidebarIcons != nil {
+                state.sidebarIcons = nil
+                send(.state(id: id, state: state), to: client)
+                return
+            }
             if case .nativeThread(let id, _) = reply {
                 send(.nativeThread(id: id, result: .failure(code: "too_large",
                     message: "The thread exceeds the remote transport capacity. View it on the host Mac.")), to: client)
@@ -6369,26 +6442,44 @@ public final class SessionServer: @unchecked Sendable {
     private func broadcastRemoteState(_ full: ShepherdState, to remotes: [ExtensionConnection]) {
         guard !remotes.isEmpty else { return }
         var payloads: [RemoteStateView: Data?] = [:]
+        let revision = sidebarIcons != nil ? iconRevision : nil
         var skipped = false
         for client in remotes {
             let designs = seesDesigns(client) && !full.designs.isEmpty
             let legacy = client.knowsLegacyThinkingOnly
             let whole = takesWholeWorkspace(client)
             let summaries = wantsProjectSummaries(client, whole: whole)
-            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries)
+            let includeIcons = revision != nil && client.sentIconRevision != revision
+            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries, includeIcons: includeIcons)
             if payloads[view] == nil {
                 encodedStateFramesLock.withLock { encodedStateFramesCount += 1 }
                 // A thread that moved to another Mac is this host's tombstone, never a thread a client sees.
                 let shown = (designs ? full : full.withoutDesigns).withoutMoved
                 var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
                 if summaries { state = state.withProjectSummaries }
+                state.sidebarIconRevision = revision
+                state.sidebarIcons = includeIcons ? sidebarIcons : nil
                 payloads[view] = .some(Self.stateChangedPayload(legacy && !state.usesOnlyLegacyThinkingLevels
                     ? state.legacyThinkingLevels() : state))
             }
             // Over a paired client's frame cap, its last state stands; the local app's cap holds it.
-            if let data = payloads[view] ?? nil, data.count - 1 <= maxPayloadBytes(for: client) {
+            var payload = payloads[view] ?? nil
+            var deliveredRevision = revision
+            if revision != nil, let data = payload, data.count - 1 > maxPayloadBytes(for: client) {
+                // A decoration must not displace a workspace near this reader's frame cap.
+                var plain = remoteState(full, for: client)
+                plain.sidebarIcons = nil
+                plain.sidebarIconRevision = nil
+                payload = Self.stateChangedPayload(legacy ? plain.legacyThinkingLevels() : plain)
+                deliveredRevision = nil
+            }
+            if let data = payload, data.count - 1 <= maxPayloadBytes(for: client) {
                 dropUnsentStateFrames(for: client)
-                enqueuePayload(data, to: client, state: true)
+                // Retain the first frame carrying new pixels until written. Otherwise a
+                // coalesced successor could reference an image set the reader never saw.
+                let baseline = deliveredRevision != nil && includeIcons
+                client.sentIconRevision = deliveredRevision
+                enqueuePayload(data, to: client, state: true, retainBaseline: baseline)
             } else if !skipped {
                 skipped = true
                 ShepherdLog.error("state broadcast of \((payloads[view] ?? nil)?.count ?? 0) B exceeds a client's frame cap; skipped for it")
@@ -8282,7 +8373,7 @@ public final class SessionServer: @unchecked Sendable {
     /// by `maxQueuedReplyBytes`. Shared by extension replies and remote
     /// replies/broadcasts.
     private func enqueuePayload(_ payload: Data, to client: ExtensionConnection, limit: Int? = nil,
-                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false) {
+                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false, retainBaseline: Bool = false) {
         guard clients[client.fd] === client else { return }
         if client.isRemote, client.authenticated, !state, remoteStateOwed {
             flushRemoteState()
@@ -8293,7 +8384,7 @@ public final class SessionServer: @unchecked Sendable {
             disconnect(client, reason: "reply queue overflow (\(client.queuedReplyBytes) B queued, \(payload.count) B more, limit \(limit) B)")
             return
         }
-        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state))
+        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state && !retainBaseline))
         client.queuedReplyBytes += payload.count
         drainReplies(for: client)
     }
@@ -8737,7 +8828,11 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
-        if before.spaces != state.spaces { orchestratorRuntime?.cancelDirectCalls() }
+        if before.spaces != state.spaces {
+            orchestratorRuntime?.cancelDirectCalls()
+            _ = setSidebarIcons(Self.icons(sidebarIcons ?? [:], from: before.spaces, stillIn: Self.iconFolders(state.spaces)))
+            scanIcons()
+        }
         refreshExecutionSpaceAuthority(before: before.spaces)
         refreshNativeRecoveryAuthority(before: before)
         for old in before.projects {
@@ -13015,6 +13110,7 @@ private struct RemoteStateView: Hashable {
     var whole: Bool
     /// Project summaries instead of full records (a client that listed `logicalProjects.summaries.v1`).
     var summaries: Bool
+    var includeIcons: Bool
 }
 
 /// The id of a remote request the host could not decode, so it can refuse it.

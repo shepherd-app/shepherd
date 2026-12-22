@@ -489,6 +489,11 @@
     Space validation. Delete retains the project directory and all ordinary threads and worktrees.
     Existing `projects.v1` and
     `Project*` directory configuration remain wire-compatible.
+  - **Sidebar icons** (no capability; older clients ignore the keys): `ShepherdState.sidebarIcons` holds a 48px PNG per space ID,
+    drawn by the owning host from `.shepherd/icon.png`, `.shepherd/icon.svg` or a conventional favicon or app icon inside the space
+    (`SidebarIconResolver`), and never saved to `state.json`. A push that changes them carries the images and a
+    `sidebarIconRevision`; later pushes on that connection carry the revision alone and the client reuses what it holds. A state that
+    would pass the reader's frame limit goes without them.
   - `logicalProjects.summaries.v1`: a client that lists it is pushed (and fetches) state with full
     `Project` records replaced by `ShepherdState.projectSummaries` (`LogicalProjectSummary`: identity,
     settings, links, task rows, artifacts, open decisions; no messages, memory or brief texts, no

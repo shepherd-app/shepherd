@@ -1247,6 +1247,17 @@ struct RemoteReplyTests {
     // Exact NDJSON cannot pin the order of this multi-member Set.
     static let roundTripOnly = [suggestionsWithMultipleFiles]
 
+    @Test func sidebarIconsTravelInFetchAndPushButNotSavedState() throws {
+        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
+        let legacy = state
+        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
+        for reply in [RemoteReply.state(id: 1, state: state), .stateChanged(state: state)] {
+            #expect(try Wire.roundTrip(reply) == reply)
+        }
+        #expect(state.persisted == legacy)
+        #expect(try JSONDecoder().decode(ShepherdState.self, from: JSONEncoder().encode(legacy)).sidebarIcons == nil)
+    }
+
     @Test(arguments: wireSamples + roundTripOnly)
     func roundTripsThroughNDJSON(_ reply: RemoteReply) throws {
         #expect(try Wire.roundTrip(reply) == reply)

@@ -618,7 +618,8 @@ public enum SidebarDerivation {
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
-            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -677,7 +678,8 @@ public enum SidebarDerivation {
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
                 row.group = agent.group
-                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                    icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {

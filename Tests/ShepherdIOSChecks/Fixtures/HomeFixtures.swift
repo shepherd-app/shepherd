@@ -11,6 +11,20 @@ extension FixtureCatalog {
     static var home: [FixtureScreen] {
         let settle: @MainActor (MobileApp) async -> Void = { app in await HomeFeed.of(app.hosts).refresh() }
         let fleet = HomeFixtureData.fleet()
+        var icons = FixtureData.hosts()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let logo = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48), format: format).pngData { _ in
+            UIColor.systemTeal.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 48, height: 48), cornerRadius: 12).fill()
+            UIColor.white.setFill()
+            let mountain = UIBezierPath()
+            mountain.move(to: CGPoint(x: 6, y: 36))
+            mountain.addLine(to: CGPoint(x: 24, y: 9))
+            mountain.addLine(to: CGPoint(x: 42, y: 36))
+            mountain.fill()
+        }
+        icons[0].state.sidebarIcons = [FixtureData.shepherdSpace.id.rawValue: logo]
         var family = ThreadFixtures.hosts()[0]
         family.state.automations = []
         family.state.agents.removeAll { $0.id == FixtureData.dock }
@@ -21,6 +35,7 @@ extension FixtureCatalog {
         }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            FixtureScreen(name: "sidebar-icons", hosts: icons, prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
