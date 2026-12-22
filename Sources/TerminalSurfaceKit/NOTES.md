@@ -1,168 +1,86 @@
 # TerminalSurfaceKit: GhosttyTerminal integration notes
 
-TerminalSurfaceKit adapts `GhosttyTerminal` (the vendored `Vendor/libghostty-spm`, libghostty
-1.3.x) behind a small, stable API: `TerminalSurfaceModel` and `TerminalSurfaceView`. Shepherd uses
-it for one thing: the terminals under an agent's thread, one tab each, which the user opens with
-⌘D or ⌘J or an agent opens with its `terminal_*` tools. Agents themselves render as native
-threads and never get a surface.
+TerminalSurfaceKit adapts `GhosttyTerminal` (vendored in `Vendor/libghostty-spm`) behind
+`TerminalSurfaceModel` and `TerminalSurfaceView`. It serves only the terminal tabs under a thread
+(⌘D, ⌘J or an agent's `terminal_*` tools). Agents render natively and never get a surface.
 
-The kit spawns no process. `ShepherdSessions` owns every PTY, and the host-managed I/O backend
-carries those bytes to and from the surface. Only `Sources/ShepherdApp/TerminalHost.swift` imports
-this module; it wraps it as `AppTerminalModel` and `AppTerminalView`.
+The kit spawns no process: `ShepherdSessions` owns every PTY, and Ghostty's host-managed I/O
+(`InMemoryTerminalSession`, chosen as the surface's `.inMemory` backend) carries the bytes. The app
+wraps the module in `Sources/ShepherdApp/TerminalHost.swift`; keep engine-facing calls there.
 
-## GhosttyTerminal API used
+Ghostty also exports `TerminalSurfaceView` and `TerminalSurface`. Inside this module the unqualified
+names are ours, and Ghostty's view is `GhosttyTerminal.TerminalSurfaceView`.
 
-### Host-managed I/O: `InMemoryTerminalSession`
+## Appearance and configuration
 
-```swift
-InMemoryTerminalSession(
-    write:  @Sendable (Data) -> Void,                     // terminal → host: encoded keystrokes/paste
-    resize: @Sendable (InMemoryTerminalViewport) -> Void  // grid changes (columns/rows + pixel metrics)
-)
-session.receive(_ data: Data)   // host → terminal (PTY output), serialized on an internal queue
-```
-
-Choosing this session as the surface backend
-(`viewState.configuration = TerminalSurfaceOptions(backend: .inMemory(session))`) is what switches
-Ghostty to its host-managed I/O mode. No process or exec is needed. `readViewportText()` is used
-to confirm a surface is ready (below).
-
-### Hosting: `TerminalViewState` + `GhosttyTerminal.TerminalSurfaceView`
-
-`TerminalViewState(theme:terminalConfiguration:)` is an `@MainActor` `ObservableObject`, and
-`GhosttyTerminal.TerminalSurfaceView(context:)` is the SwiftUI view. The representable sets the
-NSView's delegate to the view state, which receives title, resize, focus, and lifecycle callbacks.
-On macOS it wraps an NSView whose `layout()` calls `fitToSize()`: a view resize becomes a surface
-resize, then the session's `resize` closure.
-
-`viewState.surface` is a weak pointer. It is not safe as the adapter's lifecycle authority: during
-a SwiftUI structural replacement, the old view can detach after the new one attaches and clear it.
-The in-memory session still keeps the new surface, because its detach checks identity.
-
-### Appearance and configuration
-
-`TerminalConfiguration` renders to a ghostty.conf. Keys apply in order: base defaults, then
-`terminalConfiguration`, then the theme, and the last key wins.
-
-- **`shepherdSurface(fontSize:fontFamily:extraUnbinds:)`:** the font family and size from
-  Settings ▸ Terminal (default SF Mono 12.5), `font-thicken`, 10×8pt window padding, and the
-  keybind unbinds (below).
-- **The theme** (`TerminalAppearance`): background, foreground, cursor, selection, and the
-  16-color ANSI palette. `TerminalHost.swift` fills it from the resolved theme variant's
-  `TerminalColors` (ShepherdUI). The background equals the theme's `bgWindow`, so terminals sit on
-  the thread surface. Shepherd has already resolved light or dark, so both of Ghostty's nested
+- `TerminalConfiguration.shepherdSurface` sets font (Settings ▸ Appearance, default SF Mono 12.5),
+  `font-thicken`, padding and keybind unbinds. The theme, applied last, sets colors and the ANSI
+  palette from the ShepherdUI variant. Light or dark is already resolved, so both of Ghostty's
   schemes get the same values.
+- `updateAppearance` and `updateConfiguration` mutate the live surface. Never rebuild or replay a
+  surface to recolor it, change its font or rebind a key: a TUI repaints at the same moment, and the
+  replay can leave stale cell colors or a duplicated prompt.
+- A focused surface consumes any key equivalent it has a binding for. So every app chord is unbound
+  in `appOwnedChords`, and the user's rebound chords arrive as `extraUnbinds`. Leave Ghostty's copy
+  and paste bindings, and ⌘F (it searches scrollback), alone.
 
-`updateAppearance` (a live `setTheme`) and `updateConfiguration` (a live
-`setTerminalConfiguration`) mutate the existing surface. The NSView, grid, scrollback, and
-attachment all survive. Never rebuild or replay a surface just to recolor it, change its font, or
-rebind a key. A TUI in the shell (pi run by hand, an editor) repaints at the same moment, and
-replaying that transition can leave stale per-cell colors or a duplicated prompt.
+## Local patches to keep when refreshing the vendored copy
 
-### App-owned chords
+`git diff 5bf478f5b HEAD -- Vendor/libghostty-spm` shows every change since the import.
 
-A focused Ghostty surface consumes any key equivalent that matches one of its bindings.
-`appOwnedChords` lists every chord the app chrome uses, and each is written as `keybind = <chord>=unbind`:
+- `AppTerminalView.onSelectionChange` and `selectionSnapshot()` (text, origin and line height), for
+  the Add to message bar.
+- `AppTerminalView`'s host-drop callbacks `acceptsHostDrop` and `onHostDrop`.
+- Plain Space stays with the focused terminal, so it can't activate a control elsewhere in the
+  window.
+- A publicly readable `TerminalViewState.attachedView`. Focus and rendering use it instead of
+  searching every mounted layout; the model still checks window attachment and delegate ownership.
+- A surface is freed through `InMemoryTerminalSession.retireSurface` once no output call uses it.
+  The main thread never waits for that, because the output call can be waiting for the main thread.
+- `InMemoryTerminalSession.receive(_:completion:)` calls its completion exactly once, even when the
+  surface was replaced, and writes output in 32 KiB slices.
 
-- new agent, options, and new space
-- close terminal, delete agent, and rename
-- new terminal (⌘D)
-- ⇧⌘[ and ⇧⌘], the app's Previous and Next Terminal, which Ghostty would swallow as no-op tab
-  switches
-- ⇧⌘D and ⌥⌘←/→, which the app no longer binds (terminals are tabs only) but Ghostty's own
-  split and goto bindings would swallow as no-ops
-- agent navigation and turn jumps
-- sidebar, right pane, model picker, stop, and inspect
-- ⌘1–9, in both logical and physical spellings
-- ⌘, (both spellings), ⌘Q, and ⌘K
+The model also relies on `InMemoryTerminalSession`'s `suppressesPixelOnlyResizes`. Check that a new
+copy still has it.
 
-`extraUnbinds` carries the user's rebound chords from `KeybindingsStore`. Leave Ghostty's
-copy and paste bindings alone.
+## Adapter rules
 
-### Selection (a local patch to the vendored copy)
+- **Byte order.** Session callbacks arrive on background threads and always hop with
+  `DispatchQueue.main.async` (FIFO). Running one immediately could reorder keystrokes.
+- **Surface lifetime.** `viewState.surface` is weak and is not the lifecycle authority: an old view
+  can detach after its replacement attached and clear it. The adapter tracks a per-view generation.
+- **Before attach.** `InMemoryTerminalSession.receive` silently drops data with no surface, so
+  `feed` waits for a confirmed one. It buffers the bytes, unless the host set
+  `onSurfaceAttachmentChanged`, in which case the host's replay replaces them.
+- **Replay.** A replacement view (with that callback, also the first) waits for the host's snapshot
+  (`replaceWithReplay(_:generation:)`). The generation stops a late snapshot landing in a newer
+  surface.
+- **Readiness.** A same-grid replacement may emit no resize, so after a view appears the model also
+  polls `readViewportText()` (every 10 ms, up to 500 ms).
+- **Focus** goes through AppKit (`TerminalFocusBridge`), not SwiftUI focus state. Every layout stays
+  mounted, and SwiftUI discards programmatic focus in inactive parts of the hierarchy.
+- **Model identity.** `TerminalSurfaceView` is keyed on the model because libghostty assigns the
+  NSView delegate only in `makeNSView`; a reused view would stay wired to the old terminal.
 
-The terminal's Add to message bar needs what is selected and where. Upstream keeps both
-internal, so the vendored `AppTerminalView` carries a small Shepherd patch: `onSelectionChange`
-(called after a click or drag ends, a key, and Select All) and `selectionSnapshot()` (the text
-from `ghostty_surface_read_selection`, its top-left corner in view points, and a line's height
-from the surface's cell size). `TerminalSurfaceModel` hooks the current surface view whenever one
-becomes ready and forwards `Selection` values; `copySelection()` uses the view's own Copy. Keep the
-patch when the vendored copy is refreshed.
+## Hidden-terminal rendering
 
-`TerminalViewState.attachedView` is also publicly readable in the vendored copy. Focus and
-rendering use that weak reference instead of searching every mounted layout. Keep this access
-when refreshing the vendor; the model still checks window attachment and delegate ownership.
+Hidden layouts and tabs stay mounted until cold parking drops them. `setRenderingActive` sets
+Ghostty's surface visibility, which stops or restarts its display link.
 
-## Adapter design decisions
+- **Desired state plus retry, never fire-and-forget**: the view may not be in a window yet. A
+  dropped reveal shows stale content; a dropped hide leaves a render loop competing for the GPU.
+- **On reveal, set `needsLayout`, deferred.** Metal must not render inside an open SwiftUI layout
+  transaction.
 
-- **Byte ordering.** Session callbacks arrive on background threads. `SessionCallbackBridge` always
-  hops with `DispatchQueue.main.async`, which is FIFO. It never runs a callback immediately,
-  because that could reorder keystrokes.
-- **Buffering before attach.** `InMemoryTerminalSession.receive` silently drops data while no
-  surface is attached. `feed(_:)` therefore tracks a per-view generation, not `viewState.surface`,
-  and buffers until the in-memory surface is confirmed ready.
-- **Replacement replay.** Every new view generation after the first stays buffered until the
-  host's screen snapshot is applied (`replaceWithReplay(_:generation:)`). Replays carry their
-  generation, so a delayed snapshot cannot land in a newer surface. A late disappear from the old
-  view is ignored by identity.
-- **Readiness and resize.** `onResize` comes from the session's `resize` closure (deduplicated
-  inside GhosttyTerminal), not from the view delegate. A same-grid replacement may emit no resize
-  at all. So after a view appears, the model also checks readiness with `readViewportText()` every
-  10 ms for up to 500 ms. If a surface cannot attach in that time, the model keeps buffering
-  rather than dropping bytes.
-- **Focus.** Focus is applied through AppKit, not SwiftUI focus state. Every shown layout stays mounted,
-  and SwiftUI discards programmatic focus for views in inactive parts of the hierarchy, so both
-  `FocusState` approaches still needed a click. Instead, a zero-size `TerminalFocusBridge`
-  (`NSViewRepresentable`) behind each terminal calls `takeKeyboardFocus()` or
-  `releaseKeyboardFocus()`. It acts only when the value changes, on the next run-loop turn, once
-  the view has a window.
-- **Model identity.** `TerminalSurfaceView` keys its subtree on the model's identity. libghostty
-  assigns the NSView delegate only in `makeNSView`, so a reused NSView would otherwise stay wired
-  to the previous terminal.
-- **Drops.** `TerminalSurfaceDrop` registers on the actual `AppTerminalView`, through its
-  host-drop callbacks (a small vendored patch). AppKit owns drag lifetime and foreground
-  hit-testing; the adapter rejects hidden/non-rendering surfaces and resolves only the sender's
-  pasteboard. There is no window overlay or window-wide surface search per drag update.
-  - `TerminalFileDrop` inserts shell-escaped absolute paths.
-  - `TerminalImageDrop` resizes images to a 2000 px longest edge before they are referenced. JPEG
-    stays JPEG and everything else becomes PNG. The copies live in a drop directory and are
-    pruned after 24 h.
-  - Remote terminals upload dropped files to the host, up to 32 MiB each.
-- **Links.** A local event monitor makes a plain ⌘-click on a surface take Ghostty's link path.
-  URLs open through the view state's `terminalDidRequestOpenURL`.
+## Drops and links
 
-## Name collisions
+- Drops register on the native view; there is no window overlay. Hidden surfaces reject them.
+  Files insert as shell-escaped absolute paths.
+- Images are capped at a 2000 px longest edge. JPEG stays JPEG; other re-encoded images become PNG.
+  Copies go in a temporary drop directory, pruned after a day.
+- Remote terminals upload dropped files to the host, up to `RemoteProtocol.uploadMaxBytes` (32 MiB).
+- A plain ⌘-click opens a link, even under mouse capture. Only `http`, `https` and `mailto` open.
 
-`GhosttyTerminal` also exports `TerminalSurfaceView` (a SwiftUI view) and `TerminalSurface` (the
-surface class). Inside this module the unqualified names mean ours, and Ghostty's view is written
-`GhosttyTerminal.TerminalSurfaceView`. Code that imports both modules would need to qualify them,
-which is one reason the app imports only TerminalSurfaceKit, and only in `TerminalHost.swift`.
+## Caveat
 
-## Hidden-terminal rendering (`setRenderingActive`)
-
-Every mounted layout stays in the view tree: a hidden agent's layout is a hidden hosting view
-(`AgentLayoutDeck`), and a hidden terminal inside a layout is `opacity(0)`. Their surfaces stay alive
-until cold parking drops them. `setRenderingActive` drives Ghostty's display
-visibility, which handles occlusion and stops or restarts the display link.
-
-Two rules came out of real switching artifacts:
-
-- **Desired state plus retry, never fire-and-forget.** Applying visibility means finding the
-  Ghostty NSView through the window's view tree, and during a SwiftUI update the view may not be
-  in a window yet.
-  - A dropped *reveal* leaves the surface occluded, showing stale content until something forces
-    a repaint.
-  - A dropped *hide* leaves a background render loop competing for the GPU.
-
-  `applyRenderingActive` retries up to 8 times, 40 ms apart, until the view is reachable.
-- **On reveal, request layout (`needsLayout = true`), deferred.** The engine's `layout()` →
-  `fitToSize()` reconciles metrics and requests an immediate tick, so the first visible frame is
-  current and correctly sized. Never do this synchronously inside a SwiftUI update, because Metal
-  must not render against an open layout transaction. The apply defers to the next main-queue
-  turn.
-
-## Caveats
-
-- "SF Mono" resolves through CoreText only if it is registered on the system (Terminal and Xcode
-  ship it). If the lookup fails, Ghostty silently falls back to its bundled font, with no config
-  diagnostic.
+If CoreText can't find the chosen font, Ghostty silently uses its bundled one, with no diagnostic.
