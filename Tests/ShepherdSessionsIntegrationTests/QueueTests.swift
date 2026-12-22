@@ -1027,6 +1027,8 @@ struct QueueTests {
         func counting() async throws -> Bool { try await h.server.enqueue { h.server.rpcThread(forAgent: pi.agent.id)?.runDisagreement.since != nil } }
 
         _ = try await startRun(pi)
+        // The count is sampled as a snapshot request arrives, and the poll's last one can predate the run.
+        _ = try await pi.request(.snapshot())
         #expect(try await counting(), "the run is caught before its Working report")
         try status.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
         try await eventually("working") { agentStatus() == .working }
@@ -1039,6 +1041,7 @@ struct QueueTests {
         try await eventually("done") { agentStatus() == .done }
         _ = try await pi.send("tools:1 again", from: try await pi.ready())
         _ = try await pi.snapshot("the second run's tool") { $0.running && $0.provisional.contains { $0.status == "running" } }
+        _ = try await pi.request(.snapshot())
         #expect(try await counting())
         pi.finishTool(2)
         _ = try await pi.snapshot("the second run to settle") { !$0.running }
