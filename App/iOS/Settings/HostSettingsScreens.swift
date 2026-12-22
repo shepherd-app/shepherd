@@ -396,7 +396,7 @@ enum BundledSwitch {
 
     static func note(_ id: String) -> String? {
         switch id {
-        case "panes": "Panes, notifications, automations"
+        case "panes": "Panes, notifications, loops"
         case "codemode": "Batch tool calls in one script"
         case "mcp": "Tool search or codemode"
         case "usage": "Weekly limits beside each plan"
@@ -619,7 +619,7 @@ private struct SlashCommandsSection: View {
                         }
                     }
                 }
-                SettingsFootnote("Off leaves a command out of the / menu; typing it still runs it.")
+                SettingsFootnote("Off removes a command from the / menu and refuses it if typed.")
             }
         }
     }
