@@ -275,7 +275,10 @@ struct OrchestratorFlowTests {
         // dismisses it, but an accessibility press on Send need not do so.
         rig.window.layout()
         if rig.window.element("Model, thinking and speed") == nil { try rig.press("Model settings: \(pick)") }
-        try await eventuallyOnMain("the Speed segments") { rig.window.layout(); return !rig.window.buttons(in: "Speed").isEmpty }
+        try await eventuallyOnMain("the Fast switch") {
+            rig.window.layout()
+            return ControlPress.controls(in: "Speed", under: rig.window.host).first?.label == "Fast"
+        }
         try rig.window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the tier") { rig.client.composerServiceTier == .fast }
         #expect(host.sent.count == 2, "choosing speed sends nothing")
