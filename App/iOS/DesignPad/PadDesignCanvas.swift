@@ -99,7 +99,7 @@ final class PadDesignCanvas {
         host.redrawn = { [weak self] path in self?.relocate(on: path) }
         host.rasterized = { [weak self] _ in self?.placeUnplacedPins() }
         host.linked = { [weak self] from, to in self?.follow(link: to, from: from) }
-        tweak.previewed = { [weak self] path in self?.remeasure(path) }
+        tweak.previewed = { [weak self] path in self?.relocate(on: path) }
     }
 
     /// Tweak's reads and writes through `designs.v1`: the same server mutations and checks as the
@@ -150,7 +150,7 @@ final class PadDesignCanvas {
         let tokens = host.tokens
         let whole = selectedWhole
         var top: Double = 0
-        return Self.canvasOrder(snapshot.index).compactMap { path in
+        return DesignReferenceReading.canvasOrder(snapshot.index).compactMap { path in
             guard let board = snapshot.index.boards[path], snapshot.index.isOnPage(path, page) else { return nil }
             let title = board.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             var frame = CGRect(x: board.x, y: board.y, width: board.w, height: board.h)
@@ -172,16 +172,9 @@ final class PadDesignCanvas {
     /// The page's title and sticky notes (drawings aren't drawn yet).
     var notes: [SHCanvasNote] {
         guard let index = snapshot?.index else { return [] }
-        return (index.notes ?? [:]).sorted { $0.key < $1.key }.compactMap { id, note in
-            guard index.page(of: note) == page, let x = note.x, let y = note.y,
-                  let text = note.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-            let kind: SHCanvasNote.Kind
-            switch note.shown {
-            case .title: kind = .title
-            case .sticky: kind = .sticky
-            case .drawing: return nil
-            }
-            return SHCanvasNote(id: id, kind: kind, origin: CGPoint(x: x, y: y), width: note.width.map { CGFloat($0) }, text: text)
+        return index.drawnNotes(on: page).map { id, note, origin, text in
+            SHCanvasNote(id: id, kind: note.shown == .title ? .title : .sticky, origin: origin,
+                         width: note.width.map { CGFloat($0) }, text: text)
         }
     }
 
@@ -189,12 +182,6 @@ final class PadDesignCanvas {
     func title(_ path: DesignPath) -> String {
         let title = snapshot?.index.boards[path]?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         return title?.isEmpty == false ? title! : path.stem
-    }
-
-    static func canvasOrder(_ index: DesignIndex) -> [DesignPath] {
-        let listed = index.order.filter { index.boards[$0] != nil }
-        let rest = index.boards.keys.filter { !listed.contains($0) }.sorted()
-        return listed + rest
     }
 
     /// The boards on screen, nearest the middle of the view first.
@@ -282,7 +269,7 @@ final class PadDesignCanvas {
             page = shown
         }
         if pageChanged || previous?.boards != next.index.boards || previous?.pages != next.index.pages {
-            labelRooms = Self.labelRooms(next.index, page: page)
+            labelRooms = SHLabelRoom.rooms(next.index.boardFrames(on: page))
         }
         snapshot = next
         let kept = picks.filter { next.index.boards[$0.board] != nil && next.index.isOnPage($0.board, page) }
@@ -430,11 +417,6 @@ final class PadDesignCanvas {
         guard let pick = picks.last else { return nil }
         guard let element = pick.element else { return DesignTweakTarget(board: pick.board, element: nil, kind: .other, tag: nil) }
         return DesignTweakTarget(board: pick.board, element: element.id, kind: element.kind, tag: element.tag)
-    }
-
-    /// Where a tweak previewed on a board moved its selected elements.
-    func remeasure(_ board: DesignPath) {
-        relocate(on: board)
     }
 
     // MARK: Comments
@@ -678,7 +660,7 @@ final class PadDesignCanvas {
         picking = nil
         present(nil)
         page = id
-        labelRooms = Self.labelRooms(index, page: id)
+        labelRooms = SHLabelRoom.rooms(index.boardFrames(on: id))
         let kept = picks.filter { index.isOnPage($0.board, id) }
         if kept != picks { picks = kept }
         closeComment()
@@ -694,13 +676,6 @@ final class PadDesignCanvas {
     /// screen, and as it comes back: an iPhone Duo closed or opened, a window narrowed).
     func followChosenPage() {
         if let chosen = chosenPage, chosen != page { showPage(chosen) }
-    }
-
-    private static func labelRooms(_ index: DesignIndex, page: String?) -> [String: SHLabelRoom] {
-        let shown = index.boards.filter { index.isOnPage($0.key, page) }
-        return SHLabelRoom.rooms(Dictionary(shown.map { ($0.key.rawValue, CGRect(x: $0.value.x, y: $0.value.y,
-                                                                                width: $0.value.w, height: $0.value.h)) },
-                                            uniquingKeysWith: { a, _ in a }))
     }
 
     // MARK: Board actions
@@ -828,7 +803,7 @@ final class PadDesignCanvas {
     func handoff() async -> (images: [(data: Data, name: String)], text: String)? {
         guard let index = snapshot?.index else { return nil }
         let picked = selectedWhole.union(selectedElements.map(\.board))
-        let paths = DesignSpecHandoff.boards(order: Self.canvasOrder(index), onPage: { index.isOnPage($0, self.page) }, picked: picked)
+        let paths = DesignSpecHandoff.boards(order: DesignReferenceReading.canvasOrder(index), onPage: { index.isOnPage($0, self.page) }, picked: picked)
         let images = await host.pngs(paths)
         guard !images.isEmpty else {
             problem = "Nothing is drawn yet to send."
@@ -864,21 +839,13 @@ final class PadDesignCanvas {
         if let presented {
             return DesignViewRecord(mode: .focused, visibleBoards: [presented.viewName])
         }
-        let order = Self.canvasOrder(snapshot.index)
+        let order = DesignReferenceReading.canvasOrder(snapshot.index)
         let shown = viewport.visibleRect(in: canvasSize)
         let visible = Set(canvasSize.width > 0 ? boards.filter { $0.frame.intersects(shown) }.compactMap { DesignPath($0.id) } : [])
-        let elements = Array(selectedElements.suffix(DesignViewRecord.maxSelected))
-        let holding = Set(elements.map(\.board))
-        let whole = selectedWhole
-        let selectedBoards = order.filter { holding.contains($0) || whole.contains($0) }.prefix(DesignViewRecord.maxBoards)
-        let page = page.flatMap { DesignPath.isIndexID($0) ? $0 : nil }
-        return DesignViewRecord(
-            mode: .canvas, page: page, pageName: page == nil ? nil : pageName.flatMap(DesignViewRecord.label),
-            visibleBoards: Array(order.filter(visible.contains).prefix(DesignViewRecord.maxBoards)).map(\.viewName),
-            selectedBoards: selectedBoards.map(\.viewName),
-            selected: elements.map(\.id),
-            selection: elements.suffix(DesignViewRecord.maxSelection).map { .init(id: $0.id, kind: $0.kind, label: $0.label) },
-            dirty: false)
+        return DesignViewRecord.canvas(
+            order: order, visible: visible,
+            elements: selectedElements.map { .init(id: $0.id, kind: $0.kind, label: $0.label) },
+            whole: selectedWhole, page: page, pageName: pageName)
     }
 
     // MARK: Live views

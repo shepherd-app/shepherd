@@ -581,13 +581,7 @@ extension DesignReferenceReading {
         let styles = DesignStyleEdit.styles(in: source)
         var tids: [Int] = template.elements.map(\.tid)
         if let element, let found = template.element(for: element) {
-            var inside: Set<Int> = [found.tid]
-            tids = []
-            for candidate in template.elements where candidate.tid >= found.tid {
-                guard candidate.tid == found.tid || candidate.parent.map(inside.contains) == true else { continue }
-                inside.insert(candidate.tid)
-                tids.append(candidate.tid)
-            }
+            tids = template.subtree(of: found.tid).map(\.tid)
         }
         var seen = Set<String>()
         var out: [String] = []
@@ -714,14 +708,7 @@ extension DesignReferenceReading {
 
     private static func descendants(of tid: Int?, in template: DesignTemplate) -> [Int] {
         guard let tid else { return [] }
-        var inside: Set<Int> = [tid]
-        var out: [Int] = []
-        for element in template.elements where element.tid > tid {
-            guard element.parent.map(inside.contains) == true else { continue }
-            inside.insert(element.tid)
-            out.append(element.tid)
-        }
-        return out
+        return template.subtree(of: tid).dropFirst().map(\.tid)
     }
 
     /// Elements matched by their path under the piece: added, removed, and changed (their style,

@@ -15,8 +15,6 @@ enum MobileDesignLayout {
     static let boardBottom: CGFloat = 80
     /// The comment card's sides and the room it keeps above the toolbar.
     static let cardInset: CGFloat = SH.Space.l
-    /// The Boards sheet's tiles: a board's label and size under its image.
-    static let boardsTileHeight: CGFloat = 140
     /// A drag this far sideways on an unzoomed board moves to the next board.
     static let swipeDistance: CGFloat = 60
     /// Tweak's sheet rests at this part of the screen, the board still showing (and taking taps) above it.

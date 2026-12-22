@@ -72,6 +72,29 @@ public struct DesignViewRecord: Codable, Hashable, Sendable {
         self.dirty = dirty
     }
 
+    /// What a canvas shows: the boards on screen in canvas order (`order`), the boards selected
+    /// `whole` or holding a selected element, and the elements, most recent last.
+    public static func canvas(order: [DesignPath], visible: Set<DesignPath>, elements: [Selection], whole: Set<DesignPath>,
+                              page: String?, pageName: String?) -> DesignViewRecord {
+        let elements = Array(elements.suffix(maxSelected))
+        let holding = Set(elements.map(\.id.board))
+        var selectedBoards = order.filter { holding.contains($0.viewName) }
+        for path in order where whole.contains(path) && !holding.contains(path.viewName) && selectedBoards.count < maxBoards {
+            selectedBoards.append(path)
+        }
+        selectedBoards = order.filter(Set(selectedBoards).contains)
+        let page = page.flatMap { DesignPath.isIndexID($0) ? $0 : nil }
+        return DesignViewRecord(
+            mode: .canvas,
+            page: page,
+            pageName: page == nil ? nil : pageName.flatMap(label),
+            visibleBoards: Array(order.filter(visible.contains).prefix(maxBoards)).map(\.viewName),
+            selectedBoards: selectedBoards.map(\.viewName),
+            selected: elements.map(\.id),
+            selection: Array(elements.suffix(maxSelection)),
+            dirty: false)
+    }
+
     /// Whether the record keeps view-state.md's grammar: its limits, every board a view name,
     /// every selection among `selected`, every selected element on a selected board, labels
     /// short and on one line, a page named by an index id (and a name only with a page), and

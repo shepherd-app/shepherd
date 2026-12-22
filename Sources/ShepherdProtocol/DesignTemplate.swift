@@ -51,6 +51,18 @@ public struct DesignTemplate: Sendable {
         return element.path == id.path ? element : nil
     }
 
+    /// The element at `tid` and every element under it, in tid order.
+    public func subtree(of tid: Int) -> [DesignTemplateElement] {
+        var inside: Set<Int> = [tid]
+        var out: [DesignTemplateElement] = []
+        for element in elements where element.tid >= tid {
+            guard element.tid == tid || element.parent.map(inside.contains) == true else { continue }
+            inside.insert(element.tid)
+            out.append(element)
+        }
+        return out
+    }
+
     /// Where the fragment lies: after the first `<x-dc>` open tag, up to the last `</x-dc>`.
     static func fragmentRange(in bytes: [UInt8]) -> Range<Int>? {
         let open = Array("<x-dc".utf8)

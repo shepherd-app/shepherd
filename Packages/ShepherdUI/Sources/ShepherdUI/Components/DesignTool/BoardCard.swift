@@ -366,9 +366,11 @@ private struct SHBoardLink: View {
 }
 #endif
 
-/// A board open beside the thread, in the side pane's Design tab (ThreadBoardPane): the board's
-/// name as a tag with zoom out, the zoom, zoom in and Open in design on the right; the board on
-/// the sunken canvas, fitted until you zoom; and its footer line with the pane's actions.
+#if os(macOS)
+/// A board open beside the thread, in the Mac side pane's Design tab, as GXBoardPane draws it: the
+/// design's name, the board and its revision, and Open in design over a canvas of its own (radius
+/// 10, 12pt in from the pane), fitted until you zoom, the zoom a pill in the canvas's corner; and
+/// its footer line with the pane's actions.
 public struct SHBoardPane<Actions: View>: View {
     let design: String
     let board: String
@@ -397,18 +399,6 @@ public struct SHBoardPane<Actions: View>: View {
     }
 
     public var body: some View {
-        #if os(macOS)
-        macPane
-        #else
-        oldPane
-        #endif
-    }
-
-#if os(macOS)
-    /// The Mac pane as GXBoardPane draws it: the design's name, the board and its revision, and
-    /// Open in design over a canvas of its own (radius 10, 12pt in from the pane); the zoom is a
-    /// pill in the canvas's corner.
-    private var macPane: some View {
         let sh = Color.sh
         return GeometryReader { proxy in
             let M = SHBoardCardMetrics.self
@@ -483,75 +473,18 @@ public struct SHBoardPane<Actions: View>: View {
         .shBorder(sh.lineSubtle, in: shape)
         .padding(SH.Space.m)
     }
+}
 #endif
 
-    private var oldPane: some View {
-        let sh = Color.sh
-        return GeometryReader { proxy in
-            let M = SHBoardCardMetrics.self
-            let canvas = CGSize(width: proxy.size.width, height: max(proxy.size.height - M.paneBars, 1))
-            let fit = M.fitScale(size, in: canvas)
-            let scale = zoom ?? fit
-            VStack(spacing: 0) {
-                HStack(spacing: SH.Space.xs) {
-                    Text(board)
-                        .font(.sh(.ui, weight: .semibold))
-                        .foregroundStyle(sh.textPrimary)
-                        .lineLimit(1)
-                        .padding(.horizontal, SH.Space.m)
-                        .frame(height: SH.Height.controlM)
-                        .background(sh.bgSelected, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-                    Spacer(minLength: SH.Space.m)
-                    Button { zoom = M.zoomed(scale, by: -1) } label: { Image(systemName: "minus") }
-                        .buttonStyle(.shIcon).help("Zoom out").accessibilityLabel("Zoom out").disabled(scale <= M.zoomRange.lowerBound)
-                    Text("\(Int((scale * 100).rounded()))%")
-                        .font(.shMono(SHBoardCardMetrics.metaSize))
-                        .foregroundStyle(sh.textTertiary)
-                        .monospacedDigit()
-                        .frame(minWidth: M.zoomLabelWidth)
-                        .onTapGesture { zoom = nil }
-                        .help("Fit")
-                    Button { zoom = M.zoomed(scale, by: 1) } label: { Image(systemName: "plus") }
-                        .buttonStyle(.shIcon).help("Zoom in").accessibilityLabel("Zoom in").disabled(scale >= M.zoomRange.upperBound)
-                    Button("Open in design", action: open).buttonStyle(.sh(.ghost, size: .s))
-                }
-                .padding(.horizontal, SH.Space.m)
-                .frame(height: M.paneToolbar)
-                SHHairline()
-                ScrollView([.horizontal, .vertical]) {
-                    let drawn = CGSize(width: (size?.width ?? M.tallest) * scale, height: (size?.height ?? M.tallest) * scale)
-                    Group {
-                        if let picture { picture.resizable().interpolation(.high) } else { sh.bgHover }
-                    }
-                    .frame(width: drawn.width, height: drawn.height)
-                    .shadow(color: .black.opacity(M.boardShadow), radius: SH.Space.m, y: SH.Space.xxs)
-                    .padding(M.panePadding)
-                    .frame(minWidth: canvas.width, minHeight: canvas.height)
-                }
-                .scrollIndicators(.automatic)
-                .background(sh.bgSunken)
-                SHHairline()
-                SHBoardFooterLine(design: design, board: board, meta: meta) { actions }
-                    .padding(.horizontal, SH.Space.l)
-                    .frame(height: M.paneFooter)
-            }
-        }
-        .background(sh.bgWindow)
-    }
-}
-
 public enum SHBoardCardMetrics {
-    /// The pane's toolbar and footer (ThreadBoardPane).
+    /// The pane's footer (ThreadBoardPane).
     public static let badgeHeight: CGFloat = 20
-    public static let paneToolbar: CGFloat = 45
     public static let paneFooter: CGFloat = 52
-    static let paneBars: CGFloat = paneToolbar + paneFooter
     /// The pane's canvas keeps this much room around the board.
     public static let panePadding: CGFloat = 24
     public static let zoomLabelWidth: CGFloat = 40
     public static let zoomRange: ClosedRange<CGFloat> = 0.1...4
     public static let zoomStep: CGFloat = 1.25
-    public static let boardShadow: Double = 0.18
     /// The scale that fits a board of `size` points inside `canvas`, less the pane's padding, and
     /// never past its own size.
     public static func fitScale(_ size: CGSize?, in canvas: CGSize) -> CGFloat {
