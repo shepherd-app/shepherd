@@ -1022,6 +1022,9 @@ public final class SessionServer: @unchecked Sendable {
     public var onProjectPlacement: (@Sendable (ProjectHostReference, ProjectExecutionRequest, @escaping @Sendable (Result<ProjectExecutionResult, Error>) -> Void) -> Void)?
     var projectPlacementReads: Set<ProjectExecutionKey> = []
     var projectPlacementAgain: Set<ProjectExecutionKey> = []
+    /// Placements whose execute is reserved or on its way. A read now could answer that no receipt exists
+    /// and refuse them, so their snapshots wait for the execute's reply, which reads again.
+    var projectPlacementExecutes: Set<ProjectExecutionKey> = []
     /// First transport failure for a placement whose outcome never arrived, keyed by execution.
     /// When the bound passes with still no receipt, the reservation becomes a definite refusal
     /// instead of occupying the task forever (a task this Mac restarted has no receipt either).
@@ -3063,6 +3066,7 @@ public final class SessionServer: @unchecked Sendable {
         executionUnconfirmedStops.removeAll()
         executionConsumed.removeAll()
         projectPlacementReads.removeAll(); projectPlacementAgain.removeAll(); projectPlacementUnavailableSince.removeAll()
+        projectPlacementExecutes.removeAll()
         projectRunStarts.removeAll(); projectRestartWakes.removeAll(); projectReminderAlarm = nil
         // A drain for an update belongs to the run that began it; the host that starts next is not draining.
         drainingForUpdate = false

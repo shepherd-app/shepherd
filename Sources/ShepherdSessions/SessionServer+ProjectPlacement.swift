@@ -151,22 +151,29 @@ extension SessionServer {
     }
 
     func requestProjectPlacement(_ task: ProjectTask, request: ProjectExecutionRequest) {
+        var sent = false
+        // An execute that never leaves must not go on holding back its snapshots.
+        defer { if !sent, case .execute = request { projectPlacementExecutes.remove(request.key) } }
         guard (try? requireProjectPlacementAdmission(request)) != nil else { return }
         guard let assignment = task.executionAssignment, let transport = onProjectPlacement else { return }
         let key = assignment.key, epoch = logicalProjectEpoch
         // Coalesce hints, not mutations: Pause must overtake an in-flight execute immediately.
         if case .snapshot = request {
+            guard !projectPlacementExecutes.contains(key) else { return }
             guard projectPlacementReads.insert(key).inserted else { projectPlacementAgain.insert(key); return }
         }
         if case .execute = request {
             guard let project = store.state.projects.first(where: { $0.id == key.projectID }), !project.paused,
                   projectRunStarts[project.id] != nil,
                   (try? validateProjectPlacement(project, host: task.destination, spaceID: task.spaceID)) != nil else { return }
+            projectPlacementExecutes.insert(key)
         }
+        sent = true
         hopToMain { transport(task.destination, request) { result in
             self.queue.async {
                 guard self.logicalProjectEpoch == epoch else { return }
                 if case .snapshot = request { self.projectPlacementReads.remove(key) }
+                if case .execute = request { self.projectPlacementExecutes.remove(key) }
                 let refusal: (code: String, message: String)?
                 if case .failure(let error) = result { refusal = Self.placementRefusal(error) } else { refusal = nil }
                 if case .answer = request {
@@ -187,11 +194,12 @@ extension SessionServer {
                 case .failure(let error):
                     // A definite refusal was decided before anything was sent: an execute error
                     // reply, or a snapshot answer that the executor holds no receipt for this key
-                    // (and none ever reached this owner). The task leaves its reservation now.
+                    // (and none ever reached this owner, nor is its execute on the way). The task leaves its reservation now.
                     let definite: String?
                     if let refusal, case .execute = request {
                         definite = refusal.message
                     } else if let refusal, refusal.code == "no_such_execution", case .snapshot = request,
+                              !self.projectPlacementExecutes.contains(key),
                               let current = self.store.state.projects.first(where: { $0.id == key.projectID })?.tasks.first(where: { $0.id == task.id && $0.operationID == key.operationID }),
                               current.executionReceipt == nil {
                         definite = current.error.map(Self.unavailableDetail) ?? refusal.message
