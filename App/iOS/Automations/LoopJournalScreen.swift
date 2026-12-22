@@ -35,7 +35,7 @@ struct LoopJournalScreen: View {
                 if record == nil {
                     Text("Reading the journal…").shText(.caption).shShimmer(active: true)
                 } else if entries.isEmpty {
-                    SettingsFootnote(filter == .all ? "Nothing yet. Cycles, picks, readings and lessons land here." : "No \(filter.title.lowercased()) yet.")
+                    SettingsFootnote(filter == .all ? LoopWords.noEntries : "No \(filter.title.lowercased()) yet.")
                 } else {
                     SettingsCard {
                         ForEach(entries) { entry in

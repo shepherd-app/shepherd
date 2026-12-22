@@ -9,7 +9,7 @@ import Foundation
 /// such as a tool one of the user's extensions registers, is "other tools".
 enum ContextToolGroups {
     static let labels: [String: String] = [
-        "pi": "pi tools", "terminal": "terminal tools", "agent": "agent tools", "fleet": "fleet tools", "automation": "automation tools",
+        "pi": "pi tools", "terminal": "terminal tools", "agent": "agent tools", "fleet": "fleet tools", "automation": "loop tools",
         "review": "review tool", "subagents": "subagent tools", "browser": "browser tools", "computer": "computer use tools", "mcp": "MCP", "design": "design tools",
         "instructions": "instruction suggestions", "other": "other tools",
     ]

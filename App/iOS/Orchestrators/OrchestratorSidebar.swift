@@ -29,9 +29,8 @@ struct OrchestratorSidebarSection: View {
             let drafts = session.drafts.map {
                 Row(host: owner.id, lead: $0.id, name: $0.preview, summary: "Draft", selected: shown && client.selected == $0.id)
             }
-            return drafts + client.leads.sorted { $0.updatedAt > $1.updatedAt }.map {
-                Row(host: owner.id, lead: $0.id, name: OrchestratorPresentation.name($0),
-                    summary: OrchestratorPresentation.summary($0), selected: shown && client.selected == $0.id)
+            return drafts + OrchestratorLeadRow.ordered(client.leads).map(OrchestratorLeadRow.init).map {
+                Row(host: owner.id, lead: $0.id, name: $0.name, summary: $0.summary, selected: shown && client.selected == $0.id)
             }
         }
         VStack(alignment: .leading, spacing: 0) {

@@ -221,8 +221,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                 ReceivedImages(refs: images)
             }
         case .note(let id, let text):
-            if let orchestrator, let entry = workEntries[id], let card = orchestrator.card(entry) {
-                orchestrator.view(for: card)
+            if let orchestrator, let entry = workEntries[id], let event = orchestrator.event(entry) {
+                orchestrator.view(for: event)
             } else {
                 Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     .lineLimit(3).truncationMode(.tail).textSelection(.enabled)

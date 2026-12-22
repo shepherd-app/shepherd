@@ -52,7 +52,7 @@ struct ProjectSettingsScreen: View {
                                 .disabled(!editable || deleting)
                             }
                         }
-                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and loops. Threads and branches stay.") {
                             Button("Delete…", role: .destructive) { confirmingDelete = true }
                                 .buttonStyle(.settingsLink(.failed))
                                 .disabled(!editable || deleting)
@@ -80,7 +80,7 @@ struct ProjectSettingsScreen: View {
             Button("Delete project", role: .destructive) { delete() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(project?.name ?? "the project")’s conversation, memory and automations from \(host?.name ?? "its host"). "
+            Text("Removes \(project?.name ?? "the project")’s conversation, memory and loops from \(host?.name ?? "its host"). "
                  + "Threads stay in their spaces; branches and pull requests are untouched. "
                  + "The project’s files stay on that host: Shepherd does not delete them.")
         }
@@ -288,10 +288,10 @@ struct ProjectSettingsScreen: View {
     @ViewBuilder private func automations(_ project: Project, host: MobileHost?, editable: Bool) -> some View {
         let rows = (host?.state.automations ?? []).filter { $0.projectID == project.id }
         let manageable = host?.supports(RemoteProtocol.logicalProjectAutomationsCapability) == true
-        SettingsSection("Automations") {
+        SettingsSection("Loops") {
             SettingsCard {
                 if rows.isEmpty {
-                    SettingsControlRow("No automations yet") { EmptyView() }
+                    SettingsControlRow("No loops yet") { EmptyView() }
                 }
                 ForEach(rows) { automation in
                     SettingsSwitchRow(automation.name, note: automation.prompt.split(whereSeparator: \.isNewline).first.map(String.init),

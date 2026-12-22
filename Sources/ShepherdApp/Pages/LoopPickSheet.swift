@@ -5,42 +5,6 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSidebar
 
-/// What the pick sheet shows of a cycle waiting on its Pick (LoopPick).
-struct LoopPickModel: Equatable {
-    /// "Pick how to cache tax rates per region".
-    var title: String
-    /// "Checkout latency · cycle 7 · suggestion 1 of 3. The tax service is called on every cart update."
-    var subtitle: String
-    var options: [LoopOption]
-    /// The option chosen when the sheet opens: the recommended one.
-    var preselected: String?
-    /// The cycle the pick answers, and the revision it was read at.
-    var cycle: LoopCycle
-
-    /// Nil unless the cycle waits on a pick with options.
-    static func make(loop name: String, cycle: LoopCycle?) -> LoopPickModel? {
-        guard let cycle, cycle.phase == .picking, !cycle.options.isEmpty else { return nil }
-        let solved = cycle.suggestions.filter { suggestion in cycle.options.contains { $0.suggestionID == suggestion.id } }
-        let options = cycle.options.sorted { a, b in
-            let ia = solved.firstIndex { $0.id == a.suggestionID } ?? .max, ib = solved.firstIndex { $0.id == b.suggestionID } ?? .max
-            return ia != ib ? ia < ib : a.letter < b.letter
-        }
-        let title: String
-        var subtitle = "\(name) · cycle \(cycle.number)"
-        if solved.count == 1, let suggestion = solved.first {
-            title = "Pick how to " + suggestion.title.prefix(1).lowercased() + suggestion.title.dropFirst()
-            let index = (cycle.suggestions.firstIndex { $0.id == suggestion.id } ?? 0) + 1
-            subtitle += " · suggestion \(index) of \(cycle.suggestions.count)."
-            if !suggestion.impact.isEmpty { subtitle += " " + suggestion.impact }
-        } else {
-            title = "Pick what to build"
-            subtitle += " · \(solved.count) suggestions solved."
-        }
-        return LoopPickModel(title: title, subtitle: subtitle, options: options,
-                             preselected: options.first(where: \.recommended)?.id, cycle: cycle)
-    }
-}
-
 /// The pick (LoopPick): the cycle's options side by side, the recommended one chosen, your own
 /// words instead, Not now, and Build. The pick carries the cycle's revision; a cycle that moved
 /// on is read again and the sheet says so.
@@ -69,8 +33,8 @@ struct LoopPickSheet: View {
                             })
         } else {
             VStack(alignment: .leading, spacing: SH.Space.l) {
-                Text("Nothing to pick").font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)
-                Text(errorText ?? "This cycle isn't waiting on a pick any more.")
+                Text(LoopPickModel.goneTitle).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)
+                Text(errorText ?? LoopPickModel.gone)
                     .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
                 HStack {
                     Spacer()
@@ -115,14 +79,7 @@ struct LoopPickContent: View {
     let openDesign: (String) -> Void
 
     private var buildTitle: String {
-        if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Build this" }
-        let letter = model.options.first { $0.id == chosen }?.letter
-        return letter.map { "Build \($0)" } ?? "Build"
-    }
-
-    /// Scope, Risk and Expect, where the option says them.
-    static func facts(_ option: LoopOption) -> [LoopFact] {
-        [("Scope", option.scope), ("Risk", option.risk), ("Expect", option.expect)].filter { !$0.1.isEmpty }.map { LoopFact($0.0, $0.1) }
+        model.buildTitle(chosen: chosen, ownWords: !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -136,7 +93,7 @@ struct LoopPickContent: View {
             HStack(alignment: .top, spacing: SH.Space.l) {
                 ForEach(model.options) { option in
                     LoopOptionCard(letter: option.letter, title: option.title, summary: option.summary, pros: option.pros, cons: option.cons,
-                                   facts: Self.facts(option), recommended: option.recommended,
+                                   facts: LoopPickModel.facts(option).map { LoopFact($0.label, $0.value) }, recommended: option.recommended,
                                    selected: chosen == option.id && words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                    mockup: option.designRef == nil ? nil : "A design for this option",
                                    openMockup: option.designRef.map { ref in { openDesign(ref) } },
@@ -157,7 +114,7 @@ struct LoopPickContent: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(sending || (chosen == nil && words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
-            Text(errorText ?? (sending ? "Sending your pick…" : "Building opens a thread in a new worktree and ends at a pull request. Nothing merges until you review it."))
+            Text(errorText ?? (sending ? "Sending your pick…" : LoopPickModel.footnote))
                 .font(.sh(.caption))
                 .foregroundStyle(errorText == nil ? Color.sh.textTertiary : Color.sh.failed)
                 .fixedSize(horizontal: false, vertical: true)

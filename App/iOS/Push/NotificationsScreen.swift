@@ -25,7 +25,7 @@ struct NotificationsScreen: View {
         SettingsPageScaffold("General") {
                 SettingsSection("Send me") {
                     SettingsCard {
-                        topic(.questions, "Questions and approvals", note: "Subagent and automation questions, plans, reviews")
+                        topic(.questions, "Questions and approvals", note: "Subagent and loop questions, plans, reviews")
                         topic(.failures, "Failures", note: "Failed turns and threads that stopped")
                         topic(.finished, "Finished work", note: "Quietly, and in your Scheduled Summary")
                     }

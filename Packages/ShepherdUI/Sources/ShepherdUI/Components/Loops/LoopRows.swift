@@ -75,19 +75,12 @@ public struct LoopSuggestionRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: SH.Space.xs) {
+            Group {
                 if let act {
-                    Button(status, action: act)
+                    Button(action: act) { trailing.shTouchTarget(height: note == nil ? SH.Space.xl : SH.Space.xxxl) }
                         .buttonStyle(.shLink(color: statusTone.color, font: .sh(.ui, weight: .medium)))
                 } else {
-                    Text(status).font(.sh(.ui, weight: .regular)).foregroundStyle(statusTone.color)
-                }
-                if let note {
-                    Text(note)
-                        .font(.sh(.caption))
-                        .foregroundStyle(Color.sh.textTertiary)
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
+                    trailing.font(.sh(.ui, weight: .regular)).foregroundStyle(statusTone.color)
                 }
             }
             .padding(.leading, SH.Space.xl)
@@ -100,6 +93,20 @@ public struct LoopSuggestionRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel([title, detail, status, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    /// How it stands over its note, one target when it is a button: its font and color come from whichever it is.
+    private var trailing: some View {
+        VStack(alignment: .trailing, spacing: SH.Space.xs) {
+            Text(status)
+            if let note {
+                Text(note)
+                    .font(.sh(.caption))
+                    .foregroundStyle(Color.sh.textTertiary)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+            }
+        }
     }
 }
 

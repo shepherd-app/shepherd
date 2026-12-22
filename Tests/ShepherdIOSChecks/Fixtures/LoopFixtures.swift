@@ -23,6 +23,11 @@ extension FixtureCatalog {
             FixtureScreen(name: "loop-pick", hosts: fleet, routes: [.home(.automations), detail],
                           presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
                           tab: .automations, prepare: settle),
+            // Two suggestions solved at once: the pick offers both, and the loop's page lists them.
+            FixtureScreen(name: "loop-detail-all", hosts: LoopFixtureData.fleet(allSolved: true), routes: [.home(.automations), detail], tab: .automations, prepare: settle),
+            FixtureScreen(name: "loop-pick-all", hosts: LoopFixtureData.fleet(allSolved: true), routes: [.home(.automations), detail],
+                          presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
+                          tab: .automations, prepare: settle),
             FixtureScreen(name: "loop-journal", hosts: fleet,
                           routes: [.home(.automations), detail, .automations(.journal(host: FixtureData.studio, automation: LoopFixtureData.checkout))],
                           tab: .automations, prepare: settle),
@@ -91,11 +96,22 @@ enum LoopFixtureData {
     }
 
     /// Home's fleet with Studio's four Goal loops and a nightly Run loop.
-    static func fleet() -> [FixtureHostData] {
+    /// `allSolved`: Checkout latency explored every suggestion, so its pick spans two.
+    static func fleet(allSolved: Bool = false) -> [FixtureHostData] {
         let now = Date().timeIntervalSince1970
         let space = HomeFixtureData.hiddenSpace
         let settings = FixtureData.hostSettings()
-        let records = self.records(now: now)
+        var records = self.records(now: now)
+        if allSolved, var cycle = records[checkout]?.cycles.last {
+            cycle.suggestions[1].state = .solved
+            cycle.options += [
+                LoopOption(id: "batch-a", suggestionID: "batch", letter: "A", title: "One query for the cart", summary: "Drops a round trip; a larger query.",
+                           scope: "2 files", risk: "low", expect: "−20 to −30 ms", recommended: true),
+                LoopOption(id: "batch-b", suggestionID: "batch", letter: "B", title: "Check stock at payment", summary: "Faster carts; a late sold-out notice.",
+                           scope: "6 files", risk: "high", expect: "−40 ms"),
+            ]
+            records[checkout]?.cycles[records[checkout]!.cycles.count - 1] = cycle
+        }
         return HomeFixtureData.fleet().map { host in
             var host = host
             guard host.id == FixtureData.studio else { return host }

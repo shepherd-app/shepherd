@@ -149,7 +149,7 @@ public struct SHAutomationPendingEvent: View, Equatable {
             HStack(spacing: SH.Space.s) {
                 Button("Run now", action: run)
                     .buttonStyle(.sh(.secondary, size: .s))
-                    .help("Starts it now, past the automation's limits")
+                    .help("Starts it now, past the loop's limits")
                     .accessibilityLabel("Run \(title) now")
                 Button("Dismiss", action: dismiss)
                     .buttonStyle(.sh(.ghost, size: .s))
@@ -265,7 +265,7 @@ public struct SHAutomationGroupRow: View, Equatable {
     }
 
     private var accessibilityText: String {
-        var parts = [name, "automation", count == 1 ? "1 run" : "\(count) runs"]
+        var parts = [name, "loop", count == 1 ? "1 run" : "\(count) runs"]
         if unread > 0 { parts.append("\(unread) unread") }
         if paused { parts.append("paused") }
         switch rollup {

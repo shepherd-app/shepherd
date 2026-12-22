@@ -181,7 +181,7 @@ struct AgentBannersTests {
         let unread = AgentBanners.question(nil, asked: "Name?", title: "Triage", target: .agent(AgentID()), automation: true)
         #expect(unread.actions == [.open])
         #expect(unread.body == "Name?")
-        #expect(unread.subtitle == "Automation question")
+        #expect(unread.subtitle == "Loop question")
     }
 
     @Test func aHostGoingAwaySaysSoWithRetry() {
@@ -245,7 +245,7 @@ struct AgentBannersTests {
         let met = AgentBanners.automation(title: "Checkout latency", body: "Goal met.", loop: loop, kind: .goalMet)
         #expect(met.identifier != pick.identifier, "a goal met doesn't replace the pick waiting")
         let plain = AgentBanners.automation(title: "Watch CI", body: "The run couldn't start.")
-        #expect(AgentNotifications.userInfo(plain)["loopID"] == nil && plain.subtitle == "Automation")
+        #expect(AgentNotifications.userInfo(plain)["loopID"] == nil && plain.subtitle == "Loop")
     }
 
     // MARK: Once per question

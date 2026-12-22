@@ -2,11 +2,11 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
-@testable import ShepherdApp
+@testable import ShepherdRemote
 
-/// The Orchestrators sidebar rows, Work pane groups and transcript order: values derived from what the host read.
+/// The Orchestrators' lead rows, Work groups and work events, as the Mac, iPhone and iPad all say them.
 @Suite("Orchestrator presentation")
-struct OrchestratorWorkTests {
+struct OrchestratorPresentationTests {
     private let rowan = OrchestratorEngineer(name: "Rowan", expertise: "notification replay")
     private let mira = OrchestratorEngineer(name: "Mira", expertise: "verification")
     private let space = SpaceID()
@@ -123,20 +123,44 @@ struct OrchestratorWorkTests {
         #expect(OrchestratorWork(nil).groups.isEmpty)
     }
 
-    // MARK: Transcript
+    /// Red is failure only (DESIGN.md); work nobody has started, or nobody can vouch for, is amber.
+    @Test func eachPhaseHasOneToneAndOnlyFailureIsRed() {
+        let tones = Dictionary(uniqueKeysWithValues: OrchestratorAssignment.Phase.allCases.map { ($0, OrchestratorTone($0)) })
+        #expect(tones == [.queued: .attention, .waiting: .attention, .running: .working, .reported: .working, .verified: .done,
+                          .failed: .failed, .stopping: .attention, .stopped: .stopped, .unknown: .attention])
+    }
 
-    @Test func transcriptReadsOldestFirstKeepingHostOrderForTies() {
-        let a = OrchestratorEntry(kind: .person, text: "a", date: start.addingTimeInterval(2))
-        let b = OrchestratorEntry(kind: .lead, text: "b", date: start)
-        let c = OrchestratorEntry(kind: .lead, text: "c", date: start)
-        #expect(OrchestratorTranscript.ordered([a, b, c]).map(\.text) == ["b", "c", "a"])
+    @Test func aRowSaysWhatTheEngineerSaidElseWhereItStands() {
+        let quiet = assignment(mira, "Verify fix", .unknown)
+        let told = assignment(rowan, "Replay test", .running, detail: "Checking delayed deliveries")
+        let result = OrchestratorResult(engineers: [rowan, mira], assignments: [quiet, told])
+        #expect(OrchestratorWork.row(quiet.id, in: result)?.line == "Unconfirmed · Mira")
+        #expect(OrchestratorWork.row(told.id, in: result)?.line == "Checking delayed deliveries · Rowan")
+        #expect(OrchestratorWork.row(told.id, in: result)?.heading == "Rowan · working")
+        #expect(OrchestratorWork.row(told.id, in: result)?.spoken == "Replay test, Rowan, working")
+        // A record read alone takes its engineer from the conversation.
+        #expect(OrchestratorWork.row(told.id, in: OrchestratorResult(assignments: [told]), result)?.engineer == "Rowan")
+        #expect(OrchestratorWork.row(nil, in: result) == nil)
+    }
+
+    // MARK: Work events
+
+    @Test func anEventNamesItsEngineer() {
+        let work = assignment(rowan, "Replay test", .running)
+        let result = OrchestratorResult(engineers: [rowan], assignments: [work])
+        func label(_ kind: OrchestratorEntry.Kind, known: Bool = true) -> String? {
+            OrchestratorEvent.label(OrchestratorEntry(kind: kind, text: "t", assignmentID: known ? work.id : nil), in: result)
+        }
+        #expect(label(.evidence) == "Evidence from Rowan" && label(.file) == "Evidence from Rowan")
+        #expect(label(.failure) == "Rowan failed" && label(.progress) == "Rowan" && label(.usage) == "Rowan")
+        #expect(label(.evidence, known: false) == "Evidence" && label(.failure, known: false) == "Failed" && label(.progress, known: false) == nil)
     }
 
     @Test func onlyTeamEntriesNamingAnAssignmentOpenWork() {
         let id = AssignmentID()
-        #expect(OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .evidence, text: "t", assignmentID: id)))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .evidence, text: "t")))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .person, text: "t", assignmentID: id)))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .lead, text: "t", assignmentID: id)))
+        #expect(OrchestratorEvent.opensWork(OrchestratorEntry(kind: .evidence, text: "t", assignmentID: id)))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .evidence, text: "t")))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .person, text: "t", assignmentID: id)))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .lead, text: "t", assignmentID: id)))
     }
 }

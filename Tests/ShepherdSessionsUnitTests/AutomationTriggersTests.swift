@@ -147,7 +147,7 @@ struct AutomationTriggersTests {
         let reason = input == "unreadable" ? "Couldn't read the trigger state file" : "Invalid trigger state JSON"
         #expect(status.reason == "\(reason): \(url.path)")
         #expect(world.with { $0.reads == 0 && $0.started.isEmpty })
-        #expect(world.with { $0.notes == ["Automation triggers paused"] })
+        #expect(world.with { $0.notes == ["Loop triggers paused"] })
         if input == "unreadable" {
             #expect(try FileManager.default.destinationOfSymbolicLink(atPath: url.path) == target.path)
             #expect(!FileManager.default.fileExists(atPath: target.path))
@@ -242,7 +242,7 @@ struct AutomationTriggersTests {
         world.with { $0.items = [Self.labeled(1, at: $0.now)] }
         await engine.tick()
         #expect(world.with { $0.started.count == 1 })
-        #expect(world.with { $0.notes } == ["Automation triggers paused", "Automation triggers file was reset; Pause all is off."])
+        #expect(world.with { $0.notes } == ["Loop triggers paused", "Loop triggers file was reset; Pause all is off."])
     }
 
     @Test func damageReasonTracksTheLatestReadWithoutNotifyingAgain() async throws {
@@ -264,7 +264,7 @@ struct AutomationTriggersTests {
         let damaged = await engine.status(of: automation)
         #expect(damaged.storageDamaged == true && damaged.state == .paused)
         #expect(damaged.reason == "Invalid trigger state JSON: \(url.path)")
-        #expect(world.with { $0.notes } == ["Automation triggers paused"])
+        #expect(world.with { $0.notes } == ["Loop triggers paused"])
     }
 
     @Test(arguments: [false, true])

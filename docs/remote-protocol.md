@@ -295,7 +295,7 @@
     edit never clears a trigger), runs carry their trigger, PR link, unread dot and failure, and
     the request adds `status`, `pause`, `resume`, `runEvent`, `dismissEvent`, `markRead`,
     `setAllPaused` and (local clients only) `setRunPullRequest`. The Mac shows a host's
-    automations under its sidebar section; the iOS client in Automations. A host without the
+    automations under its sidebar section; the iOS client in Loops. A host without the
     capability shows them read-only. With `loops.v1` a draft may carry `loop` (a Goal loop's
     `LoopSpec`; nil keeps the host's; an older host refused a new or changed one with `loops_off` while its
     Settings ▸ Experiments ▸ Loops was off, and a host now always serves them), runs carry `cycleID` and `step`, and the request adds a

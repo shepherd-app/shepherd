@@ -187,7 +187,7 @@ final class NavigationFlows: FlowCase {
             ("search", button("Search")),
             ("new-thread", phone ? button("New thread") : row("New thread")),
             ("designs", row("Designs")),
-            ("automations", row("Automations")),
+            ("loops", row("Loops")),
             ("issues-prs", row("Issues")),
             ("fleet", button("Fleet")),
             ("settings", phone ? tab("Settings") : button("Settings")),

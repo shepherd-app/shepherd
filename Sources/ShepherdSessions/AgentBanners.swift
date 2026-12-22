@@ -155,11 +155,11 @@ public enum AgentBanners {
     }
 
     /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
-    /// the dock's choices as actions. An automation's run asks as "Automation question".
+    /// the dock's choices as actions. A loop's run asks as "Loop question".
     public static func question(_ prompt: NativeQuestionPrompt?, asked: String, title: String, target: BannerTarget,
                          automation: Bool) -> AgentBanner {
         AgentBanner(identifier: identifier("question", target), target: target, title: title,
-                    subtitle: automation ? "Automation question" : "Question",
+                    subtitle: automation ? "Loop question" : "Question",
                     body: quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
                     actions: prompt.map(answers) ?? [.open], group: group(target), question: prompt?.id)
     }
@@ -180,18 +180,18 @@ public enum AgentBanners {
                            actions: [.reconnect], group: "host:\(target.key)")
     }
 
-    /// Automation banners name no thread; clicking one opens nothing in particular.
+    /// Loop banners name no thread; clicking one opens nothing in particular.
     public static let automationsHost = UUID(uuidString: "00000000-0000-0000-0000-00000000a170")!
     /// Closed-thread banners name no thread either.
     public static let pullRequestHost = UUID(uuidString: "00000000-0000-0000-0000-0000000000c1")!
 
-    /// An automation could not run, or a trigger needs you; or a loop's news (`loop`, `kind`):
+    /// A loop could not run, or a trigger needs you; or a Goal loop's news (`loop`, `kind`):
     /// a Pick waits, the goal was met or slipped, a PR opened, a guardrail stopped it.
     public static func automation(title: String, body: String, loop: AutomationID? = nil,
                                   kind: AutomationNotifyKind? = nil) -> AgentBanner {
         let identifier = loop.map { "loop-\($0.rawValue)-\(kind?.rawValue ?? "news")" } ?? "automation-\(title)"
         var banner = AgentBanner(identifier: identifier, target: .host(automationsHost), title: title,
-                                 subtitle: loop == nil ? "Automation" : "Loop", body: body, level: .active, actions: [], group: "automations")
+                                 subtitle: "Loop", body: body, level: .active, actions: [], group: "automations")
         banner.loop = loop
         banner.loopKind = kind
         return banner

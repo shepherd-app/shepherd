@@ -336,13 +336,9 @@ struct AutomationsPageModel: Equatable {
             return LoopListColumns(isGoal: false, goal: "One thread per event", trigger: triggerKind(automation.trigger).0,
                                    triggerGlyph: fallbackGlyph)
         }
-        let latest = LoopWords.values(record?.readings ?? []).last
-        let goal = LoopWords.goalState(spec, cycles: record?.cycles ?? [], readings: record?.readings ?? [])
-        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now)
-        return LoopListColumns(isGoal: true, goal: spec.goal, now: latest.map { LoopWords.number($0.value) },
-                               nowUnit: latest == nil ? nil : spec.metric?.unit, trigger: LoopWords.trigger(automation),
-                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph,
-                               last: record == nil ? nil : last, lastTone: tone)
+        let line = LoopGoalLine.make(spec, record: record, now: now)
+        return LoopListColumns(isGoal: true, goal: line.goal, now: line.now, nowUnit: line.unit, trigger: LoopWords.trigger(automation),
+                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph, last: line.last, lastTone: line.lastTone)
     }
 
     /// Where a loop's threads run, as the list says it: its host's name ("This Mac", "build-01"), the
@@ -378,17 +374,10 @@ struct AutomationsPageModel: Equatable {
         if let cycle {
             card.cycleTitle = "Cycle \(cycle.number), " + LoopWords.started(cycle, now: now).prefix(1).lowercased()
                 + LoopWords.started(cycle, now: now).dropFirst()
-            let solved = cycle.suggestions.first { suggestion in cycle.options.contains { $0.suggestionID == suggestion.id } }
             card.steps = LoopWords.steps(cycle, now: now).map { cell in
                 let record = cycle.steps.last { $0.step == cell.step }
                 let took = record.flatMap { record in record.endedAt.map { LoopWords.duration($0 - record.startedAt) } }
-                var word = cell.word
-                if cell.state == .done, cell.step == .suggest, !cycle.suggestions.isEmpty {
-                    word = cycle.suggestions.count == 1 ? "1 suggestion" : "\(cycle.suggestions.count) suggestions"
-                } else if cell.state == .done, cell.step == .solutions, let solved {
-                    let count = cycle.options.count { $0.suggestionID == solved.id }
-                    word = "\(count) option\(count == 1 ? "" : "s") for “\(solved.title)”"
-                }
+                let word = cell.state == .done ? LoopWords.outcome(cell.step, of: cycle) ?? cell.word : cell.word
                 return LoopCardModel.Step(title: cell.title, word: word, took: cell.state == .done ? took : nil,
                                           attention: cell.attention, later: cell.state == .later)
             }

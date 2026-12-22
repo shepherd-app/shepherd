@@ -366,7 +366,7 @@ struct ProjectSettingsFidelityControlTests {
         ThemeStore.shared.textScale = 1.3
         try await page(goal: "Build a shared reading list for a small team, with sample accounts and shared folders") { app, _, window, _ in
             try await eventuallyOnMain("the page") { window.layout(); return window.element("Delete…") != nil }
-            for name in ["General", "Spaces", "Memory", "Automations", "Delete…"] {
+            for name in ["General", "Spaces", "Memory", "Loops", "Delete…"] {
                 let control = try control(window, name)
                 #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "\(name) is \(control.frame.size) at 1.3")
             }

@@ -174,7 +174,7 @@ struct SidebarActivityTests {
         #expect(lists.pinned.first?.completion == nil)
         #expect(lists.needsYou.map(\.id) == [.local(blocked.id)], "only the parent's own question needs the user")
         #expect(lists.automations.map(\.id) == [.local(run.id)], "a run is in Automations, not Working")
-        #expect(lists.automations.first?.accessibilityLabel == "automation, automation, running")
+        #expect(lists.automations.first?.accessibilityLabel == "automation, loop, running")
         #expect(lists.working.isEmpty && lists.done.isEmpty)
         let tree = SidebarDerivation.tree(source, options: SidebarTreeOptions())
         #expect(tree.projects.first?.rollup == .waiting)

@@ -712,7 +712,7 @@ public final class SessionServer: @unchecked Sendable {
                 || !thread.items.isEmpty || thread.goal?.isActive == true
             if busy {
                 guard let agent = recoveryAgentID(sessionID: id), allowsAgentRecovery(agent, thread: thread) else {
-                    return "Stop active automation, design, goal and Project agents before updating. Only ordinary agent work has safe restart recovery."
+                    return "Stop active loop, design, goal and Project agents before updating. Only ordinary agent work has safe restart recovery."
                 }
             }
         }
@@ -4672,7 +4672,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .logicalProjects(let id, let request):
             guard !request.requiresProjectAutomations || offeredCapabilities.contains(RemoteProtocol.logicalProjectAutomationsCapability) else {
-                send(.error(id: id, code: "unsupported", message: "Project automations are unavailable on this host."), to: client)
+                send(.error(id: id, code: "unsupported", message: "Project loops are unavailable on this host."), to: client)
                 return
             }
             guard !request.requiresProjectArchive || offeredCapabilities.contains(RemoteProtocol.logicalProjectArchiveCapability) else {
@@ -5207,7 +5207,7 @@ public final class SessionServer: @unchecked Sendable {
         if case .create = request {
             guard !exists else { return fail("conflict", "automation \(automationID) already exists") }
         } else if !exists {
-            return fail("no_such_automation", "The automation no longer exists on the host.")
+            return fail("no_such_automation", "The loop no longer exists on the host.")
         }
         let reads: Bool = switch request {
         case .runs, .status, .markRead, .setRunPullRequest, .cycles, .cycle, .journal, .readings, .digest: true
@@ -5251,7 +5251,7 @@ public final class SessionServer: @unchecked Sendable {
             send(.automationResult(id: id, result: .ok), to: client)
             return
         case .status:
-            guard let automation else { return fail("no_such_automation", "The automation no longer exists on the host.") }
+            guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { .status(await triggers.status(of: automation)) }
         case .pause:
             return answer { try await triggers.pause(automationID); return .ok }
@@ -5260,7 +5260,7 @@ public final class SessionServer: @unchecked Sendable {
         case .dismissEvent(let eventID):
             return answer { try await triggers.dismiss(automationID, eventID: eventID); return .ok }
         case .runEvent(let eventID):
-            guard let automation else { return fail("no_such_automation", "The automation no longer exists on the host.") }
+            guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
@@ -5298,7 +5298,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         }
         guard let handler = onAutomationRequest else {
-            return fail("unsupported", "Host cannot manage automations without a GUI.")
+            return fail("unsupported", "Host cannot manage loops without a GUI.")
         }
         hopToMain { [weak self] in
             handler(routed) { outcome in
@@ -5770,8 +5770,8 @@ public final class SessionServer: @unchecked Sendable {
     static func validatedAutomation(_ draft: RemoteAutomationDraft) -> Result<(name: String, prompt: String, cwd: String), AutomationDraftError> {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return .failure(.init(code: "invalid_automation", message: "An automation needs a name.")) }
-        guard !prompt.isEmpty else { return .failure(.init(code: "invalid_automation", message: "An automation needs a prompt.")) }
+        guard !name.isEmpty else { return .failure(.init(code: "invalid_automation", message: "A loop needs a name.")) }
+        guard !prompt.isEmpty else { return .failure(.init(code: "invalid_automation", message: "A loop needs a prompt.")) }
         let cwd = (draft.cwd as NSString).expandingTildeInPath
         var isDirectory: ObjCBool = false
         guard cwd.hasPrefix("/"), FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -9694,7 +9694,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let automation = self.store.state.automations.first(where: { $0.id == automationID }),
                   let id = UUID(uuidString: automationID.rawValue) else { return }
             self.pushNotifications.send(agentID: AgentID(rawValue: id.uuidString.lowercased()), kind: .error, title: automation.name,
-                                        preview: message, group: "automation:\(automationID.rawValue)", subtitle: "Automation failed")
+                                        preview: message, group: "automation:\(automationID.rawValue)", subtitle: "Loop failed")
         }
     }
 
@@ -12817,7 +12817,7 @@ public final class SessionServer: @unchecked Sendable {
         if kind == .error, let automation = store.state.automations.first(where: {
             $0.agentID == agentID || $0.id == agent?.automationOrigin?.automationID }) {
             pushNotifications.send(agentID: agentID, kind: kind, title: automation.name, preview: preview,
-                                   group: "automation:\(automation.id.rawValue)", subtitle: "Automation failed", detail: detail)
+                                   group: "automation:\(automation.id.rawValue)", subtitle: "Loop failed", detail: detail)
             return
         }
         pushNotifications.send(agentID: agentID, kind: kind, title: agent?.name,

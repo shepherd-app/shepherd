@@ -45,7 +45,7 @@ enum SettingsSearch {
                  "Threads can send work to other Macs", "Room"],
         .advanced: ["Share diagnostics"],
         .experiments: ["Suggested instructions", "Goals", "Orchestrators", "Design tool",
-                       "Computer use", "Automations", "Waiting", "Learn from", "Thread groups", "Projects", "Dictation",
+                       "Computer use", "Loops", "Waiting", "Learn from", "Thread groups", "Projects", "Dictation",
                        "Open Instructions"],
     ]
 

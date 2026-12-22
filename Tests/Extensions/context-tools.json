@@ -11,7 +11,7 @@
     "terminal": "terminal tools",
     "agent": "agent tools",
     "fleet": "fleet tools",
-    "automation": "automation tools",
+    "automation": "loop tools",
     "review": "review tool",
     "subagents": "subagent tools",
     "browser": "browser tools",

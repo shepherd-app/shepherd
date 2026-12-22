@@ -23,7 +23,7 @@ struct OrchestratorsScreen: View {
             if empty {
                 SHEmptyState(Text("No Orchestrators"), message: Self.emptyMessage(store.owners)) {
                     if store.serving {
-                        Button("New Orchestrator", systemImage: "plus") { startNew() }
+                        Button(OrchestratorLeadRow.blankName, systemImage: "plus") { startNew() }
                             .buttonStyle(.settingsPill(.dark))
                     }
                 }
@@ -39,16 +39,16 @@ struct OrchestratorsScreen: View {
                                     SettingsCard {
                                         ForEach(session.drafts) { draft in
                                             Button { open(owner.id, lead: draft.id) } label: {
-                                                SettingsRow("New Orchestrator", subtitle: draft.preview, subtitleMono: false,
+                                                SettingsRow(OrchestratorLeadRow.blankName, subtitle: draft.preview, subtitleMono: false,
                                                             leading: .symbol("bubble.left.and.bubble.right"), trailing: .meta("Draft"),
                                                             selected: false, dimmed: !owner.connected)
                                             }
                                             .buttonStyle(.shRow(radius: 0))
                                         }
-                                        ForEach(Self.ordered(session.client.leads)) { lead in
+                                        ForEach(OrchestratorLeadRow.ordered(session.client.leads)) { lead in
                                             Button { open(owner.id, lead: lead.id) } label: {
-                                                SettingsRow(OrchestratorPresentation.name(lead),
-                                                            subtitle: OrchestratorPresentation.summary(lead), subtitleMono: false,
+                                                SettingsRow(OrchestratorLeadRow.name(lead),
+                                                            subtitle: OrchestratorLeadRow(lead).summary, subtitleMono: false,
                                                             leading: .symbol("bubble.left.and.bubble.right", lead.working > 0 ? .running : nil),
                                                             trailing: owner.connected ? .none : .meta("Offline"),
                                                             dimmed: !owner.connected)
@@ -81,7 +81,7 @@ struct OrchestratorsScreen: View {
         .toolbar {
             if store.serving {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("New Orchestrator", systemImage: "plus") { startNew() }
+                    Button(OrchestratorLeadRow.blankName, systemImage: "plus") { startNew() }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
@@ -95,10 +95,6 @@ struct OrchestratorsScreen: View {
         .navigationDestination(item: $pushed) { host in
             OrchestratorLeadScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
         }
-    }
-
-    private static func ordered(_ leads: [OrchestratorSummary]) -> [OrchestratorSummary] {
-        leads.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func open(_ host: UUID, lead: OrchestratorID) {
