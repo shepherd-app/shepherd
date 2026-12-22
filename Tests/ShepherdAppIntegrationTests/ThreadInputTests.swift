@@ -185,6 +185,32 @@ struct ThreadInputTests {
         #expect(thread.store.draft.isEmpty)
     }
 
+    /// A suggested prompt in the empty field (SuggestB): Tab, or a click on its cap, puts it there to edit; nothing is sent.
+    @Test func tabOrItsCapPutsTheSuggestedPromptInTheField() async throws {
+        AccessibilityNode.enable()
+        let thread = ComposerThread(focused: true, suggestedPrompt: "Run the ledger tests")
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let cap = "Use suggestion: Run the ledger tests"
+        func shown() -> Bool { thread.window.layout(); return thread.window.controls().compactMap(\.label).contains(cap) }
+        try await eventuallyOnMain("the suggestion to show") { shown() }
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        func tab(_ modifiers: NSEvent.ModifierFlags = []) throws {
+            editor.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: thread.window.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                isARepeat: false, keyCode: 48)))
+        }
+        try tab()
+        try await eventuallyOnMain("Tab to use it") { thread.store.draft == "Run the ledger tests" }
+        try await eventuallyOnMain("the cap to go") { !shown() }
+
+        thread.store.draft = ""
+        try await eventuallyOnMain("an empty field to offer it again") { shown() }
+        _ = try thread.window.press(cap)
+        try await eventuallyOnMain("the cap to use it") { thread.store.draft == "Run the ledger tests" }
+        #expect(!thread.requests.contains { if case .send = $0 { true } else { false } })
+    }
+
     @Test func aMultilineDraftGrowsToEightLinesWithoutLosingItsText() async throws {
         let thread = ComposerThread(focused: true)
         defer { thread.close() }

@@ -111,7 +111,7 @@ struct AutomationsPage: View {
                 Label("Pause all triggers", systemImage: "pause")
             }
             .buttonStyle(.shBar)
-            .background(model.allPaused ? Color.sh.bgSelected : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+            .background(model.allPaused ? Color.sh.bgSelected : Color.clear, in: Capsule())
             .accessibilityValue(model.allPaused ? "on" : "off")
             .accessibilityAddTraits(.isToggle)
             .help("Stops every schedule and GitHub trigger on this Mac from starting runs. Run now still works.")
