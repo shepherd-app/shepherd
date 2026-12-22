@@ -66,7 +66,7 @@ struct SettingsSearchTests {
         #expect(!experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Projects"))
         #expect(experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Orchestrators"))
         #expect(!experiments.matches(for: "Experiments", experiment: .none).contains("Projects"))
-        #expect(SettingsSection.hits(for: "subthreads", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
+        #expect(SettingsSection.hits(for: "dispatch", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
     }
 
     /// Every row is found by its own title, in any case, so a new row can't be added unsearchable.
