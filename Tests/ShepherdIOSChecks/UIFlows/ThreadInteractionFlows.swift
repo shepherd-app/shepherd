@@ -157,6 +157,27 @@ final class ThreadInteractionFlows: FlowCase {
         XCTAssertTrue(updated.waitForExistence(timeout: 10))
     }
 
+    func testRecentHarnessIdentity() {
+        app.launchEnvironment["FIXTURE_SCREEN"] = "newthread-models-recent"
+        app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        app.launch()
+        let chip = app.buttons.matching(NSPredicate(format: "label IN %@", ["Model", "Model and thinking"])).firstMatch
+        let recent = app.buttons["Recent"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 20))
+        recent.tap()
+        let kestrel = anyElement("recent-kestrel", beginning: "anthropic/claude-opus-5, Kestrel · Anthropic").find(app)
+        let pi = anyElement("recent-pi", beginning: "anthropic/claude-opus-5, Pi · Anthropic").find(app)
+        XCTAssertTrue(kestrel.waitForExistence(timeout: 5))
+        XCTAssertTrue(pi.waitForExistence(timeout: 5))
+        XCTAssertLessThan(kestrel.frame.minY, pi.frame.minY)
+        kestrel.tap()
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+        chip.tap()
+        XCTAssertTrue(app.buttons["Kestrel"].firstMatch.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        app.buttons["Claude Code"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Settings ▸ Claude Code"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     /// The picker sheet opens half height with the thinking levels first; a level is picked, then the list is scrolled to a model.
     func testModelMenu() {
         launch("flow-send", settle: 6)
