@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 
+import check as check_py
 import machine_queue
 from simulator_device import PREFERRED
 
@@ -392,7 +393,7 @@ def main() -> int:
             print(f"{check.id:38} {' '.join(check.command).replace(str(ROOT) + '/', '').replace(sys.executable, 'python3')[:150]}")
         print(*(f"note: {note}" for note in notes), sep="\n")
         return 0
-    with (OUT / "lock").open("a") as lock:
+    with check_py.build_output_in_use(), (OUT / "lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

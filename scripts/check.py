@@ -12,7 +12,8 @@ target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it
 Output keeps errors, failing tests and the summary.
 
 When no file has changed since the target last built, the tests run at once, without waiting for the lock;
-`--rebuild` builds anyway. A run starts at most 4 integration or preview tests at a time, or one unit test per core:
+`--rebuild` builds anyway. With little disk space free, a build first clears idle worktrees' build output
+(scripts/build_storage.py). A run starts at most 4 integration or preview tests at a time, or one unit test per core:
 Swift Testing's own default is no limit, which times tests out on a busy Mac. SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
 overrides it.
 
@@ -29,6 +30,8 @@ larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a man
 """
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import itertools
 import os
@@ -38,6 +41,7 @@ import subprocess
 import sys
 import time
 
+import build_storage
 import machine_queue
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,6 +194,8 @@ def build_if_changed(target, verbose, rebuild):
         print(f"No changes since {target} was last built: skipping the build", flush=True)
         return 0
     with machine_queue.lane("build", f"check.py {target}"):
+        free = build_storage.free_gb()
+        build_storage.report(build_storage.make_room(), free)
         before, record = fingerprint(), built_record(target)
         record.unlink(missing_ok=True)
         status = build(target, verbose)
@@ -200,7 +206,22 @@ def build_if_changed(target, verbose, rebuild):
     return status
 
 
+@contextlib.contextmanager
+def build_output_in_use():
+    """Keeps another worktree's build_storage.py away from this one's output, however long a run queues."""
+    BUILD.mkdir(exist_ok=True)
+    with (ROOT / build_storage.IN_USE).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        os.utime(lock.fileno())  # a run that skips its build still counts as use
+        yield
+
+
 def check(target, test_filter, extra, build_only, verbose, rebuild=False):
+    with build_output_in_use():
+        return build_and_run(target, test_filter, extra, build_only, verbose, rebuild)
+
+
+def build_and_run(target, test_filter, extra, build_only, verbose, rebuild):
     status = build_if_changed(target, verbose, rebuild)
     if status or build_only:
         return status
