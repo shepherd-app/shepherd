@@ -187,25 +187,26 @@ extension ThreadPreviewTests {
         let store = fixture.store
         let size = CGSize(width: 1180, height: 900)
         try await Preview.render("thread-queue", size: size, ready: { store.ready && !store.rows.isEmpty }) {
-            HoveredQueueThread(store: store)
+            PreviewThreadRows(store: store) { _ in true }
                 .frame(width: size.width, height: size.height)
                 .task { await store.run(request: fixture.request) }
         }
     }
 }
 
-/// The thread's rows with every turn hovered, so each bubble's time shows.
-private struct HoveredQueueThread: View {
+/// The thread's rows, with the pointer over those `hovered` names by index.
+struct PreviewThreadRows: View {
     let store: NativeThreadStore
+    let hovered: (Int) -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.turnSpacing) {
-            ForEach(store.rows) { row in
+            ForEach(Array(store.rows.enumerated()), id: \.element.id) { index, row in
                 if row.isUser {
-                    UserTurn(turn: row.turn, hover: MessageHover(hovering: true))
+                    UserTurn(turn: row.turn, hover: MessageHover(hovering: hovered(index)))
                 } else if let presentation = row.presentation {
                     AgentTurn(presentation: presentation, live: row.live, startedAt: row.startedAt, retry: {}, review: { _ in },
-                              hover: MessageHover(hovering: true))
+                              hover: MessageHover(hovering: hovered(index)))
                 }
             }
         }
