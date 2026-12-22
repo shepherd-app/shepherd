@@ -155,11 +155,12 @@ name=$("${simctl[@]}" list devices -j | python3 -c "import json,sys; d=json.load
 [[ -n "$label" ]] || label=$(echo "$name" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//')
 
 if [[ -z "$products" ]]; then
-    derived=${SHEPHERD_IOS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ios-fixture-dd}
+    derived=${SHEPHERD_IOS_DERIVED_DATA:-$root/.build/ios-dd} # never shared: another checkout would link or test this one's code
     echo "Building Shepherd iOS into $derived"
+    # The simulator runs arm64 only here; without ARCHS a generic destination also compiles everything for Intel.
     python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
         -derivedDataPath "$derived" -skipPackagePluginValidation -skipMacroValidation \
-        -onlyUsePackageVersionsFromResolvedFile -jobs 4 CODE_SIGNING_ALLOWED=NO build -quiet
+        -onlyUsePackageVersionsFromResolvedFile -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$derived/Build/Products/Debug-iphonesimulator"
 fi
 

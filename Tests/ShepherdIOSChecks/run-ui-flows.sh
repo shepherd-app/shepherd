@@ -51,7 +51,7 @@ IFS=, read -r -a configs <<<"$configs"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-ui-flows-work.XXXXXX")
-derived=${SHEPHERD_UI_FLOWS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ui-flows-dd}
+derived=${SHEPHERD_UI_FLOWS_DERIVED_DATA:-$root/.build/ui-flows-dd}
 
 declare -a booted_here=()
 recorder="" recorder2="" poser=""
@@ -66,11 +66,11 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -z "$products" ]]; then
-    ios_derived=${SHEPHERD_IOS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ios-fixture-dd}
+    ios_derived=${SHEPHERD_IOS_DERIVED_DATA:-$root/.build/ios-dd}
     echo "Building Shepherd iOS into $ios_derived"
     python3 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
         -derivedDataPath "$ios_derived" -skipPackagePluginValidation -skipMacroValidation \
-        -onlyUsePackageVersionsFromResolvedFile -jobs 4 CODE_SIGNING_ALLOWED=NO build -quiet
+        -onlyUsePackageVersionsFromResolvedFile -jobs 4 ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build -quiet
     products="$ios_derived/Build/Products/Debug-iphonesimulator"
 fi
 
@@ -83,7 +83,7 @@ if [[ -z "$app" ]] && [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packa
     rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
 fi
 python3 scripts/machine_queue.py run build -- xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
-    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
+    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
     || { grep -E "error:" "$work/flows-build.log" | head -20; exit 1; }
 
 # The analyzer, compiled once per change.

@@ -41,7 +41,8 @@ from simulator_device import PREFERRED
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build" / "verify"
 IOS = Path("Tests/ShepherdIOSChecks")
-PRODUCTS = OUT / "ios-dd/Build/Products/Debug-iphonesimulator"
+DERIVED = ROOT / ".build/ios-dd"  # where the simulator scripts build too
+PRODUCTS = DERIVED / "Build/Products/Debug-iphonesimulator"
 FIXTURE = OUT / "ShepherdFixture.app"
 PLATFORMS = tuple(PREFERRED)
 MATCHED_SUITES = 6  # integration or preview suites chosen by the types a change declares, per target
@@ -207,9 +208,9 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             notes.append("no check covers: " + ", ".join(uncovered))
         return checks, notes
     checks.append(Check("ios/build", ["xcodebuild", "-project", "Shepherd.xcodeproj", "-scheme", "Shepherd iOS",
-                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(OUT / "ios-dd"),
+                                      "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED),
                                       "-skipPackagePluginValidation", "-skipMacroValidation", "-onlyUsePackageVersionsFromResolvedFile",
-                                      "-jobs", str(machine_queue.jobs()), "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"], lane="build"))
+                                      "-jobs", str(machine_queue.jobs()), "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"], lane="build"))
     if not simulator:
         if touch_ui:
             notes.append("simulators skipped (--no-simulator): iPhone, iPad and Duo were not checked")
@@ -256,7 +257,7 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             checks.append(Check("flows/" + ",".join(configs),
                                 ["bash", f"{IOS}/run-ui-flows.sh", "-c", ",".join(configs), "-s", "both" if full else "light",
                                  "-o", str(OUT / "flows"), "-p", str(PRODUCTS), "-a", str(FIXTURE), *(["-f", ",".join(names)] if names else [])],
-                                env={"SHEPHERD_UI_FLOWS_DERIVED_DATA": str(OUT / "flows-dd")}, needs=("ios/fixture",), minutes=30 + 30 * len(configs)))
+                                needs=("ios/fixture",), minutes=30 + 30 * len(configs)))
         if left := [p for p in PLATFORMS if p not in chosen_platforms]:
             notes.append(f"not planned: {', '.join(left)} (--platforms adds them)")
     if uncovered:
