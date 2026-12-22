@@ -32,8 +32,6 @@ public enum SHListMetrics {
     /// A list head's title (the phone boards' 15/600) and the iPad sidebar's (13/600).
     public static let headSize: CGFloat = 15
     public static let sidebarHeadSize: CGFloat = 13
-    /// A symbol in a row's leading column.
-    public static let symbol: CGFloat = 15
     /// The lines a status line may wrap to at accessibility sizes, its time included.
     public static let accessibilityStatusLines = 3
     /// A row whose host is offline, or an automation switched off.
