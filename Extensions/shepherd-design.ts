@@ -4,32 +4,8 @@
 // through Shepherd's socket, which checks every write (the path grammar, the board's shape, the
 // revision it was based on) and shows it on the canvas.
 //
-//   design_read(path?)          the canvas index, or one board's source
-//   board_write(path, source)   one board's whole source
-//   board_edit(path, edits)     find-and-replace edits to one board, applied on Shepherd's side to
-//                               the board's current text (a small change without its whole source)
-//   boards_edit(paths, edits)   the same edits on many boards as ONE change, each board reported
-//   board_search(…)             text, structure or usages over the boards, host-side
-//   board_render(path)          a picture of a board, drawn by the app
-//   board_extract(…)            a piece lifted out of a board and imported back in its place
-//   checkpoint_create/list/restore(name)  named states of every board and canvas.json
-//   canvas_update(changes)      a JSON merge patch for canvas.json: place, title, remove boards
-//   design_check(path?)         colors and sizes the installed design system (else the project's
-//                               CSS custom properties) doesn't name, each with its board and line
-//   comment_list()              the viewer's comments pinned to the boards, with their replies
-//   comment_reply(id, text)     an answer under a comment's pin, once its change is made
-//   markup_propose(proposals)   comments proposed from the viewer's Pencil markup, one per mark,
-//                               for the viewer to apply or keep
-//   system_read(namespace?)     the design systems Shepherd keeps and the design's installed ones,
-//                               or one system's tokens, components and README
-//   system_write(namespace, …)  a design system built from the project (tokens, files, the
-//                               stylesheets it was read from), and installing one in the design
-//
-// An ordinary thread (SHEPHERD_DESIGN_TOOLS) passes a designID to each of these, and has three of its own:
-//   design_list()               the designs and design systems, to reuse before making another
-//   design_create(name, system?) a new, empty design in Designs, which the thread then draws
-//   system_create(namespace, …) a design system as system_write writes one, read from the thread's
-//                               space and kept as that space's (no design owns it)
+// The tools are registered below. A thread with SHEPHERD_DESIGN_TOOLS passes a designID to each and
+// also gets design_list, design_create and system_create.
 //
 // It hands pi the bundled design skill (SHEPHERD_DESIGN_SKILL_DIR) through resources_discover,
 // and adds a design agent's facts to its prompt. Ordinary threads explicitly target a design.
@@ -177,22 +153,6 @@ interface Snapshot {
   index: Record<string, any>;
   boards: Record<string, string>;
   usage?: { files: number; fileLimit: number; bytes: number; byteLimit: number };
-}
-
-interface SystemWriteResult {
-  summary?: SystemSummary;
-  installed?: WriteResult;
-  notes?: string[];
-}
-
-interface WriteResult {
-  revision: number;
-  changed: boolean;
-  sha256?: string;
-  created?: boolean;
-  warnings?: string[];
-  title?: string;
-  boardCount: number;
 }
 
 const WARNINGS: Record<string, string> = {
