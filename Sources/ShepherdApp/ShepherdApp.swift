@@ -360,6 +360,8 @@ private final class Listening: @unchecked Sendable {
 /// (`BackgroundService`).
 public enum ShepherdHost {
     public static let argument = "--host"
+    /// The host of an older build asks whether this one starts, before it becomes it (`HostHandoff.starts`).
+    public static var checkRequested: Bool { CommandLine.arguments.dropFirst() == [HostHandoff.checkArgument] }
     /// With `argument`: the app's own child (`HostSupervisor`), not launchd's service.
     static let supervisedArgument = "--supervised"
     /// What the host serves, kept for the life of the process.

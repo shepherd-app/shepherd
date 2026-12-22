@@ -393,6 +393,47 @@ final class KestrelGoal {
         else { publish() }
     }
 
+    /// The goal as an update hands it to the next build (`HostHandoff`): still running, unlike one a restart pauses.
+    struct Handoff: Codable {
+        var goal: NativeGoal?
+        var enabled: Bool
+        var yielding: Bool
+        /// Uptime, which an update doesn't restart.
+        var clock: TimeInterval?
+        var pendingKickoff: Bool
+        var workOwner: String?
+        var assistantTokens: Int
+        var idleRuns: Int
+        var toolCalls: Int
+        var boundaryVisited: Bool
+        var questions: Set<String>
+        var instructions: String?
+        var toolsShown: Bool?
+    }
+
+    var handoff: Handoff {
+        Handoff(goal: goal, enabled: enabled, yielding: yielding, clock: clock, pendingKickoff: pendingKickoff, workOwner: workOwner,
+                assistantTokens: assistantTokens, idleRuns: idleRuns, toolCalls: toolCalls, boundaryVisited: boundaryVisited,
+                questions: questions, instructions: instructions, toolsShown: toolsShown)
+    }
+
+    func adopt(_ saved: Handoff) {
+        goal = saved.goal
+        enabled = saved.enabled
+        yielding = saved.yielding
+        clock = saved.clock
+        pendingKickoff = saved.pendingKickoff
+        workOwner = saved.workOwner
+        assistantTokens = saved.assistantTokens
+        idleRuns = saved.idleRuns
+        toolCalls = saved.toolCalls
+        boundaryVisited = saved.boundaryVisited
+        questions = saved.questions
+        instructions = saved.instructions
+        toolsShown = saved.toolsShown
+        scheduleRest()
+    }
+
     func shutdown() {
         pendingKickoff = false
         cancelRest()

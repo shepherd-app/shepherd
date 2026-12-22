@@ -109,6 +109,12 @@ escalates to SIGKILL.
 - A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the launch
   of the app's own child host. Relaunching the app while launchd's host runs is not one, and the
   host keeps its shells, terminals and runs.
+- An update the host takes in place (`HostHandoff`) is not a restart: the next build adopts what runs and
+  skips startup reconciliation. Unsaved state a live agent depends on crosses only if `HostHandoff`
+  carries it. When you add some to `SessionServer`, `RPCThreadState`, `RPCSession`, `PTYSession`,
+  `AppProcesses`, `HostChildren` or `KestrelFeatures`, carry it (optional, so an older build's state
+  decodes) or name it in a `handoffBlocker` that ends by itself. Raise `HostHandoff.version` with the
+  Info.plist key when the shapes stop being readable.
 - Agent names settle once. `setAgentName` never overwrites a final name. A `provisional` one (the
   namer's quick title from the opening message) stays open for the namer's second. Naming never
   blocks the harness, and moving an agent to a different conversation session clears `nameIsFinal`.
@@ -369,7 +375,7 @@ is a PR:
 ### Restarts
 
 A restart never resumes unattended features (Projects, executions, goals or design Git work): they
-come back paused. A login start and an update's drain are restarts. The exceptions:
+come back paused. A login start and an update's drain are restarts; an update taken in place is not. The exceptions:
 
 - A running Project records a local worker turn the restart cut off as a durable worker event. A
   worker event whose coordinator turn was cut off goes back in the queue once, under a fresh

@@ -87,12 +87,12 @@ lists it) and `host.drain.v1` (if the host can drain). Requests marked `localOnl
 are refused to TCP clients, including `spaceAction`, `projectRequest` and `startThread` (the host adds
 a new worktree's thread before it makes the checkout).
 
-- **Drain:** an app with a higher build sends `drain` after `helloOk`, before fetching state. The host
-  keeps serving. Each working agent holds before its next model request once its tool calls are done,
-  and the next build resumes it. The host exits once every agent is idle or held and none is blocked
-  or starting, or after two hours (`HostDrain`). Nothing holds while an agent that can't be held is
-  busy (a question, an unattended agent). It also drains when its bundle's `CFBundleVersion` changes
-  or the bundle is gone.
+- **Drain:** an app with a higher build sends `drain` after `helloOk`, before fetching state, and the
+  host drains on its own when its bundle's `CFBundleVersion` changes or the bundle is gone. The host
+  becomes the new build in place (`HostHandoff`): every connection closes and dials back in, and
+  sessions keep their ids. For a build that can't take over, agents hold at a clean boundary and the
+  host exits once none is working, blocked or starting, or after two hours (`HostDrain`). Nothing holds
+  while an agent that can't be held is busy (a question, an unattended agent).
 - **Flow control:** while its terminal parser is behind, the app sends `terminalFlow(sessionID,
   paused)` and keeps reading the socket, so replies aren't stuck behind output. The host stops reading
   those PTYs until unpause, detach or disconnect. A terminal also stops being read while the app has
