@@ -239,7 +239,6 @@ public enum CrossHostSearch {
         /// The agents whose conversations to ask about: on a searchable host, and not already a
         /// title match (as on the Mac, a thread shows once).
         public let contentTargets: [SearchTarget]
-        public let contentIDs: Set<SearchTarget.ID>
         private let threads: [SearchResultRow]
         private let hosts: [SearchHost]
 
@@ -255,7 +254,6 @@ public enum CrossHostSearch {
             }
             let matched = Set(threads.map(\.target))
             contentTargets = searchesConversations(needle) ? targets.filter { $0.searchable && !matched.contains($0.id) } : []
-            contentIDs = Set(contentTargets.map(\.id))
         }
 
         /// Formats one arriving hit without rebuilding rows for earlier replies.
