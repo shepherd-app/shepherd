@@ -29,8 +29,15 @@ struct ThreadModelPicker: View {
     var body: some View {
         Group {
             if let failure {
-                SHEmptyState(Text("Models unavailable"), message: failure)
-                    .frame(idealWidth: style == .popover ? SHHarnessPickerMetrics.width : nil)
+                VStack {
+                    if style == .sheet {
+                        Button("Done", action: close)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(SH.Space.l)
+                    }
+                    SHEmptyState(Text("Models unavailable"), message: failure)
+                        .frame(idealWidth: style == .popover ? SHHarnessPickerMetrics.width : nil)
+                }
             } else {
                 switch style {
                 case .sheet:
