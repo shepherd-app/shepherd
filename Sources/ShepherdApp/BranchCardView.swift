@@ -140,8 +140,11 @@ struct BranchCardOverlay: View {
                     }
                 } else {
                     Button { pinnedOpen = true } label: {
-                        BranchCardCompact(branch: card?.branch, git: runsOn == nil ? store?.status?.git : nil,
-                                          subagents: hasSubagents ? subagents?.store.tray.map(ThreadDetailsSubagentSection.summary) : nil)
+                        SHDetailsCompact(branch: card?.branch,
+                                         git: (runsOn == nil ? store?.status?.git : nil).map {
+                                             SHDetailsCompact.Git(additions: $0.additions, deletions: $0.deletions, behind: $0.behind, base: $0.base)
+                                         },
+                                         subagents: hasSubagents ? subagents?.store.traySummary : nil)
                     }
                     .buttonStyle(.plain)
                     .help("Show the thread’s details")
@@ -212,43 +215,6 @@ extension BranchCardOverlay {
     }
 }
 
-/// The folded card: the branch, its +/- and how far behind, then what the subagents are doing, on one row.
-struct BranchCardCompact: View {
-    let branch: String?
-    let git: BranchCardGit?
-    /// The subagents' summary ("2 running"), when the thread has them.
-    var subagents: String? = nil
-
-    var body: some View {
-        HStack(spacing: SH.Space.s) {
-            if let branch {
-                SHGlyph.gitBranch.image.font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
-                // The branch keeps its room before the subagents' words do.
-                Text(branch).font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
-                    .layoutPriority(1)
-                if let git {
-                    SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.mono))
-                    if git.behind > 0 {
-                        Text("↓\(git.behind)").font(.sh(.mono)).foregroundStyle(Color.sh.textSecondary)
-                            .accessibilityLabel("\(git.behind) behind \(git.base ?? "base")")
-                    }
-                }
-            }
-            if let subagents {
-                Image(systemName: "person.2").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).accessibilityHidden(true)
-                Text(subagents).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1).fixedSize()
-                    .accessibilityLabel("Subagents: \(subagents)")
-            }
-        }
-        .padding(.horizontal, SH.Space.m)
-        .frame(height: SH.Height.controlS)
-        .frame(maxWidth: subagents == nil ? AppLayout.branchCardCompactMaxWidth : AppLayout.branchCardCompactSubagentsMaxWidth)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-        .shBorder(Color.sh.lineSubtle, radius: SH.Radius.s)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-}
-
 /// The card itself, from values (`GlassBranchCard`): where the thread runs (the Mac, Open in), the
 /// branch (⌄ holds Switch Branch… and the branch's actions), a row while a push runs, the pull
 /// request and its checks, Changes, and the base with Update when it has moved; then the subagents.
@@ -283,11 +249,11 @@ struct BranchCardView<Subagents: View>: View {
                 ThreadDetailsLocationGroup(location: place, worktree: runsOn == nil ? card?.worktree : nil)
             }
             if let card {
-                if place != nil { DetailsSeparator() }
+                if place != nil { SHDetailsSeparator() }
                 branchGroup(card)
             }
             if showsSubagents {
-                if place != nil || card != nil { DetailsSeparator() }
+                if place != nil || card != nil { SHDetailsSeparator() }
                 subagents()
             }
         }
@@ -303,10 +269,10 @@ struct BranchCardView<Subagents: View>: View {
         let git = runsOn == nil ? status?.git : nil
         Group {
             if runsOn == nil {
-                DetailsMenuRow(row: DetailsRow(symbol: SHGlyph.gitBranch.symbolName, label: card.branch, mono: true, chevron: .down),
+                DetailsMenuRow(row: SHDetailsRow(symbol: SHGlyph.gitBranch.symbolName, label: card.branch, mono: true, chevron: .down),
                                help: "Switch branch, commit or push") { localMenu }
             } else {
-                DetailsMenuRow(row: DetailsRow(symbol: SHGlyph.gitBranch.symbolName, label: card.branch, mono: true, chevron: .down),
+                DetailsMenuRow(row: SHDetailsRow(symbol: SHGlyph.gitBranch.symbolName, label: card.branch, mono: true, chevron: .down),
                                help: card.branch) {
                     Button("Show Changes") { perform(.showChanges) }
                     Divider()
@@ -317,12 +283,12 @@ struct BranchCardView<Subagents: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { branchRowBottom($0) }
         if let pushing {
             // Nothing spins: the words shimmer while the push runs, and the row goes when it lands.
-            DetailsRow(symbol: "arrow.triangle.pull", label: "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
+            SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
                 .shShimmer(active: true)
         }
         if let pull = status?.pull {
             Button { perform(.openPull(pull.ref)) } label: {
-                DetailsRow(symbol: "arrow.triangle.pull", label: "Pull request #\(pull.ref.number)", chevron: .right) {
+                SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pull request #\(pull.ref.number)", chevron: .right) {
                     let word = Self.pullWord(pull)
                     let passed = pull.checks == .passed && pull.state != .merged && pull.state != .closed
                     let running = pull.checks == .running && pull.state != .merged && pull.state != .closed
@@ -333,11 +299,11 @@ struct BranchCardView<Subagents: View>: View {
             .buttonStyle(.shRow(radius: SH.Radius.m))
         }
         if let git, git.additions + git.deletions == 0 {
-            DetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
+            SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
         } else {
             // Another Mac's numbers aren't read here: its row opens that Mac's Changes.
             Button { perform(.showChanges) } label: {
-                DetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) {
+                SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) {
                     if let git { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
                 }
             }
@@ -345,7 +311,7 @@ struct BranchCardView<Subagents: View>: View {
             .help("Show Changes")
         }
         if let git, let base = git.base, git.behind > 0 {
-            DetailsRow(symbol: SHGlyph.resync.symbolName, label: "\(base) has \(git.behind) new commit\(git.behind == 1 ? "" : "s")") {
+            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "\(base) has \(git.behind) new commit\(git.behind == 1 ? "" : "s")") {
                 Button("Update") { perform(.update) }
                     .buttonStyle(.plain)
                     .font(.sh(.caption, weight: .semibold))

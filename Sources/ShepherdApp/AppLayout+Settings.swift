@@ -304,10 +304,6 @@ extension AppLayout {
     /// The menu behind a remote thread's "on mini" (GXRemote).
     static let remoteMenuWidth: CGFloat = 280
     static let branchCardHeaderHeight: CGFloat = 44
-    /// The folded card's widest; a long branch truncates in the middle.
-    static let branchCardCompactMaxWidth: CGFloat = 280
-    /// The folded card with the subagents' words after the branch.
-    static let branchCardCompactSubagentsMaxWidth: CGFloat = 420
     /// The card's own column at the thread's right: the card and the 16pt beside it, 8pt under the toolbar.
     static let branchCardColumn: CGFloat = branchCardWidth + SH.Space.xl
     static let branchCardTop: CGFloat = SH.Space.m
@@ -315,19 +311,6 @@ extension AppLayout {
     static let branchCardMinTranscript: CGFloat = 640
     /// A thread this wide docks the whole card in its column, the transcript centered in the rest.
     static let branchCardWideThread: CGFloat = branchCardMinTranscript + branchCardColumn
-    /// The thread details card's rows (ThreadDetailsCard, `GlassBranchCard`'s `.gtc-r`): 32pt tall, 10pt in from the card's
-    /// padding with 10pt between the glyph, the label and the value; the 10pt chevron column.
-    static let detailsRowHeight: CGFloat = 32
-    static let detailsRowInset: CGFloat = 10
-    static let detailsRowGap: CGFloat = 10
-    static let detailsChevronWidth: CGFloat = 10
-    /// A subagent's row (`.gtc-sub`): its words start 36pt in, past the tree line down the glyph column; a two-line row's
-    /// height, for the expanded list's scroll; the tree's tick 14pt down, 10pt long, with a 6pt corner where it ends.
-    static let detailsSubagentIndent: CGFloat = 36
-    static let detailsSubagentRowHeight: CGFloat = 46
-    static let detailsTreeTick: CGFloat = 14
-    static let detailsTreeArm: CGFloat = 10
-    static let detailsTreeCorner: CGFloat = 6
     static let commitFileListMaxHeight: CGFloat = 232
     static let remoteWorktreeSheetWidth: CGFloat = 620
     /// A remote automation's details and runs, and how tall its run list grows before it scrolls.

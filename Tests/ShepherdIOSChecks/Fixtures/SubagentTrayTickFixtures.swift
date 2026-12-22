@@ -5,15 +5,14 @@ import ShepherdRemote
 import ShepherdUI
 
 /// "subagent-tray-ticks": a running thread whose worker changes its words at every poll, as a
-/// subagent does with each tool call. The tray's rows follow the call; the composer around the tray
-/// only decides whether the tray is docked, so it must not run its body for them
-/// (`NativeThreadStore.hasTray`, as the Mac's composer reads it).
+/// subagent does with each tool call. The thread's subagents are in its details card (TDPhoneB), whose
+/// folded pill says only what they are doing ("1 running"); the rows follow the call inside the card.
+/// Neither the composer nor the pill may run their bodies for a call that leaves those words alone
+/// (`NativeThreadStore.hasTray` and `traySummary`, which change only when they do).
 ///
 /// The fixture serves `ticks` snapshots, each with the worker on another call, and after each waits
-/// until the tray section has drawn it. It then checks the composer's body ran at most `composerLimit`
-/// times over all of them, where a composer that reads the whole tray runs it once per tick, and that
-/// the tray section drew every tick. Last it serves the next message after every run has finished,
-/// which takes the tray away, and checks the section never drew an empty card while it left.
+/// until the store has it. It then checks the composer's body and the pill each ran at most
+/// `composerLimit` times over all of them, where a view that reads the whole tray runs once per tick.
 enum SubagentTrayTicks {
     static let ticks = 20
     /// Runs of the composer's body the ticks may cost together: a layout pass for something else.
@@ -102,38 +101,26 @@ enum SubagentTrayTicks {
         stage.reset()
         let expected = lines()
         SHRenderProbe.start()
-        await FixtureWindows.wait("the tray to dock", seconds: patience) { worker() != nil }
+        await FixtureWindows.wait("the subagents to show", seconds: patience) { worker() != nil }
         await settle()
         SHRenderProbe.start()
         for tick in 1...ticks {
-            let drawn = SHRenderProbe.count("composer.tray")
             stage.advance()
-            await FixtureWindows.wait("tick \(tick) to reach the tray", seconds: patience) {
-                worker() == expected[tick] && SHRenderProbe.count("composer.tray") > drawn
-            }
+            await FixtureWindows.wait("tick \(tick) to reach the store", seconds: patience) { worker() == expected[tick] }
         }
         await settle()
         let counts = SHRenderProbe.stop()
         let composer = counts["composer.body", default: 0]
-        let tray = counts["composer.tray", default: 0]
-        let measured = "the composer's body ran \(composer) times over \(ticks) subagent ticks (at most \(composerLimit)); the tray section ran \(tray) (at least \(ticks))"
+        let pill = counts["details.pill", default: 0]
+        let measured = "over \(ticks) subagent ticks the composer's body ran \(composer) times and the details pill \(pill) (each at most \(composerLimit))"
         if composer > composerLimit { FixtureCheck.report("FIXTURE CHECK FAILED: \(measured): the composer reads the tray's rows") }
-        if tray < ticks { FixtureCheck.report("FIXTURE CHECK FAILED: \(measured): the tray did not follow every tick") }
-
-        SHRenderProbe.start()
-        stage.finish()
-        await FixtureWindows.wait("the tray to go", seconds: patience) { store.tray == nil }
-        await settle()
-        let leaving = SHRenderProbe.stop()
-        let empty = leaving["composer.tray.empty", default: 0]
-        let departure = "the tray section drew an empty card \(empty) times while the tray left (it draws its last rows)"
-        if empty > 0 { FixtureCheck.report("FIXTURE CHECK FAILED: \(departure)") }
-        FixtureCheck.report("FIXTURE CHECK ok: \(measured); \(departure)")
+        if pill > composerLimit { FixtureCheck.report("FIXTURE CHECK FAILED: \(measured): the pill reads the tray's rows") }
+        FixtureCheck.report("FIXTURE CHECK ok: \(measured)")
     }
 
-    /// Waits until the composer and the tray draw nothing for 500 ms, at most 5 s.
+    /// Waits until the composer and the pill draw nothing for 500 ms, at most 5 s.
     @MainActor private static func settle() async {
-        func drawn() -> Int { SHRenderProbe.count("composer.body") + SHRenderProbe.count("composer.tray") }
+        func drawn() -> Int { SHRenderProbe.count("composer.body") + SHRenderProbe.count("details.pill") }
         let clock = ContinuousClock()
         let started = clock.now
         var last = drawn()
