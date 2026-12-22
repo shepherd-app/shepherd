@@ -43,7 +43,7 @@ The user's designs and design systems are the same on each of their paired Macs,
 made; `design_list()` names a Mac whose designs aren't here yet in its `notes`.
 
 A design belongs to no project. In its own thread, your working directory is the design's folder,
-which only these tools change. Its design system is the one installed in it (`system_read`).
+and its design system is the one installed in it (`system_read`).
 Building a system from a project (below), your working directory is that project: read its
 stylesheets, token files, component templates and pages with your ordinary read tools. Building
 that system does not authorize repository changes. Never write the design's files any other way.
@@ -94,9 +94,8 @@ and OTF are supported under the existing system size limits.
   stays a small change.
 - **A small change is a `board_edit`, a rewrite is a `board_write`.** `board_edit` sends only
   what changes: `edits` is a list of `{find, replace}`, applied in order to the board's current
-  text on Shepherd's side. Use it for a color, a label, a size, a spacing or a few lines, which
-  costs a few hundred bytes where `board_write` sends the whole board again. Use `board_write`
-  when you write a new board, or rewrite most of one.
+  text on Shepherd's side. Use it for a color, a label, a size, a spacing or a few lines. Use
+  `board_write` when you write a new board, or rewrite most of one.
   - `find` is exact text from `design_read`: whitespace and line breaks included, nothing
     retyped from memory. It must match once; when a call says it matched several times, add the
     text around the one you mean (the line before, or the element's opening tag) until it does.
@@ -157,8 +156,7 @@ and OTF are supported under the existing system size limits.
 ## Shared pieces
 
 A piece is a board other boards import with `<dc-import name="Card">`: it is drawn once, and
-every board that imports it follows when it changes. It is how a card, a top bar or a button
-stays the same everywhere without being written out on each board.
+every board that imports it follows when it changes.
 
 - **Extract when an element repeats.** The same card, bar or button on two or more boards (or
   several times on one) belongs in a piece. `board_extract(path, element, piece)` lifts the
@@ -176,12 +174,10 @@ stays the same everywhere without being written out on each board.
   on its own. It needs no frame on the canvas: leave it off for a piece nobody needs to open,
   or give it one to design and Tweak it. Declare in its `data-props` what an importer may vary,
   few of them.
-- **Props are the import's attributes,** read as `this.props.x`: text, numbers, and a whole-value
-  hole for a list or a handler (`items="{{ rows }}"`). Pass text as an attribute, `children="Save"`
-  included. **Markup written inside a `<dc-import>` is not passed down:** a piece has no slots, so
-  a piece that needs a differing inside takes it as a prop (a string, a list) or becomes two pieces.
-- **Imports nest at most 8 deep,** and a board that imports itself, directly or through others,
-  draws a placeholder where the loop would close. Keep pieces a layer or two deep.
+- **Props are the import's attributes,** read as `this.props.x` (`format.md` › Templates).
+  **Markup written inside a `<dc-import>` is not passed down:** a piece has no slots, so a piece
+  that needs a differing inside takes it as a prop (a string, a list) or becomes two pieces.
+- **Keep pieces a layer or two deep.**
 - **A change to a piece is one change to its own board:** `board_edit` it, and every importer
   redraws. To swap one piece for another across the design, `board_search` with
   `usages: "OldCard"` to find the importers, then one `boards_edit` replacing
@@ -196,7 +192,8 @@ A native helper (`shepherd_child_start`, `shepherd_workflow`) can change boards 
 parallel, when its profile lists design tools in `tools:`, for example `tools: read, design_read,
 board_edit, design_check`. A helper may be given `design_read`, `design_check`, `system_read`,
 `comment_list`, `board_write`, `board_edit`, `boards_edit`, `board_search`, `board_render`,
-`board_extract`, `checkpoint_create`, `checkpoint_list`, `canvas_update` and `system_write`;
+`board_interact`, `design_export`, `board_extract`, `checkpoint_create`, `checkpoint_list`,
+`canvas_update` and `system_write`;
 `comment_reply`, `markup_propose` and `checkpoint_restore` stay yours. It acts on this design
 through you and can reach no other. Its profile needs no `extensions:` line for them. A helper
 given `board_render` gets the picture when its own model reads images, and the words alone
