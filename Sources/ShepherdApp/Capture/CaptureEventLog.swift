@@ -198,9 +198,11 @@ final class CaptureEventLog {
 }
 
 extension CaptureShot {
-    /// The app in front, its front window's title and bounds (global, top-left origin).
+    /// The app in front, its front window's title (Screen Recording lets Shepherd read titles) and
+    /// bounds (global, top-left origin).
     struct Front: Equatable {
         var app: String?
+        var bundleID: String?
         var window: String?
         var bounds: CGRect?
 
@@ -215,7 +217,7 @@ extension CaptureShot {
         }
         let title = info?[kCGWindowName as String] as? String
         let bounds = (info?[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
-        return Front(app: app.localizedName, window: title?.isEmpty == false ? title : nil, bounds: bounds)
+        return Front(app: app.localizedName, bundleID: app.bundleIdentifier, window: title?.isEmpty == false ? title : nil, bounds: bounds)
     }
 }
 

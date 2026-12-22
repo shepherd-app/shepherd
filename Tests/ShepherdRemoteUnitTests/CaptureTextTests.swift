@@ -71,9 +71,9 @@ struct CaptureTextTests {
 
             Only on the narrow window.
             """)
-        // Still a card: four frames, three marks (the timeline's ✎ is not counted), the note, the folder.
+        // Still a card: four frames, the note, the folder.
         let card = NativeCaptureCard.parse(summary.text)
-        #expect(card == NativeCaptureCard(duration: "0:33", frames: 4, marks: 3, note: "Only on the narrow window.",
+        #expect(card == NativeCaptureCard(duration: "0:33", frames: 4, note: "Only on the narrow window.",
                                           folder: "~/captures/7f3a.capture"))
         #expect(card?.folderPath(home: "/Users/rosa") == "/Users/rosa/captures/7f3a.capture")
         // Every line that names the executable is a whole shell command: nothing unquoted after its options.
@@ -95,13 +95,10 @@ struct CaptureTextTests {
 
     @Test func aCaptureReadsBackAsACard() throws {
         let card = try #require(NativeCaptureCard.parse(Self.summary.text))
-        #expect(card == NativeCaptureCard(duration: "0:14", frames: 1, marks: 3, note: "Only on the narrow window. Wide is fine.",
+        #expect(card == NativeCaptureCard(duration: "0:14", frames: 1, note: "Only on the narrow window. Wide is fine.",
                                           folder: "~/captures/7f3a.capture"))
-        #expect(card.meta == "1 frame · 3 marks")
-        #expect(card.shortMeta == "1 frame")
         let unmarked = try #require(NativeCaptureCard.parse(CaptureSummary(duration: 3, app: nil, window: nil, folder: "/f",
                                                                            frames: [.init(number: 1, at: 3)], note: "").text))
-        #expect(unmarked.meta == "1 frame")
         #expect(unmarked.note.isEmpty)
     }
 
@@ -125,9 +122,8 @@ struct CaptureTextTests {
         #expect(nativeUserBubbles(plain)[0].capture == nil)
     }
 
-    /// With speech: the trust-the-screen line, ⚑ on a flagged frame, each frame's words quoted; the card
-    /// counts no "pin" or ✎ that was said or clicked.
-    @Test func speechJoinsTheFrameLinesAndIsNeverCountedAsAMark() throws {
+    /// With speech: the trust-the-screen line, ⚑ on a flagged frame, each frame's words quoted.
+    @Test func speechJoinsTheFrameLines() throws {
         let summary = CaptureSummary(
             duration: 33, app: "Browser", window: nil, folder: "~/c/a.capture",
             frames: [.init(number: 1, at: 2, said: ["So this is checkout."]),
@@ -145,7 +141,7 @@ struct CaptureTextTests {
             - #4 (0:24) ⚑ “Look. The total wraps too, pin 2 is it.”
             """)
         let card = try #require(NativeCaptureCard.parse(summary.text))
-        #expect(card.frames == 4 && card.marks == 2)
+        #expect(card.frames == 4)
     }
 
     @Test func upNextShowsACaptureAsACapture() {
