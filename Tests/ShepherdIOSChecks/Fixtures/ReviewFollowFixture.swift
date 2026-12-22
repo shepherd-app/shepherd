@@ -19,6 +19,11 @@ import ShepherdRemote
     nonisolated static let ledger = "Sources/Ledger.swift"
     nonisolated static let refund = "Sources/Refund.swift"
 
+    /// Fails the next request for a whole file, as a host that dropped out would.
+    nonisolated static let failsWhole = Stage()
+    /// The turn whose changed files the thread's card opens: it changed the refund alone.
+    nonisolated static let turn = UUID()
+
     nonisolated static func files(_ stage: Int) -> [DiffFile] {
         let top = stage > 0 ? "@@ -1,3 +1,3 @@\n import Foundation\n-import Ledger\n+import Payments\n \n" : ""
         let total = stage > 1 ? "+    let total = rows.sum()" : "+    let total = rows.total"
@@ -55,9 +60,17 @@ import ShepherdRemote
                 snapshot.revision = UInt64(now + 1)
                 return .nativeThread(id: id, result: .snapshot(value: snapshot))
             }
+            if case .agentQuery(let id, _, .changesFile(_, _, _, let options, _)) = request, options.fullFiles, failsWhole.value > 0 {
+                failsWhole.value = 0
+                return .error(id: id, code: ChangesError.gitFailed, message: "git stopped")
+            }
             guard let reply = changes[now](request) else { return nil }
             if case .agentResult(let id, .changesList(var list)) = reply {
                 list.revision = ChangesRevision(old: "3f2a91c0d4", new: "stage\(now)")
+                if list.scope == .turn(id: turn) {
+                    list.files = files(now).filter { $0.id == refund }.map(ChangesFile.init(listing:))
+                    list.revision.old = "turn"
+                }
                 return .agentResult(id: id, result: .changesList(list))
             }
             return reply
@@ -130,6 +143,23 @@ import ShepherdRemote
         store.draft = "Cache the sum."
         store.saveDraft()
         check(store.comments.map(\.text) == ["Cache the sum."] && store.comments[0].content == total.text, "and still edited")
+
+        // A gap whose lines could not be read says so, and opens on the next tap.
+        failsWhole.value = 1
+        store.loadWhole(ledger)
+        await ReviewFixture.until { store.copyNotice != nil }
+        check(store.copyNotice?.contains("git stopped") == true && store.diff(ledger) != nil, "a gap that failed to open says why and keeps the diff")
+        store.copyNotice = nil
+        store.loadWhole(ledger)
+        await FixtureWindows.wait("the gap asks again", seconds: 10) { store.isWhole(ledger) }
+        check(store.copyNotice == nil, "and opens when tapped again")
+
+        // With the review on screen, a changed file in a turn's card opens that turn.
+        ReviewHooks.open(thread: ref, turn: turn, file: refund, navigator: navigator)
+        await FixtureWindows.wait("the turn's diff", seconds: 60) { store.list?.scope == .turn(id: turn) && !store.loading }
+        check(store.currentFile == refund, "a turn's changed file opens while Changes is on screen")
+        check(store.entries.map(\.id) == [refund] && store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
+              "a comment on a file this scope leaves out is still listed")
         print("REVIEW FOLLOW CHECK COMPLETE")
     }
 }

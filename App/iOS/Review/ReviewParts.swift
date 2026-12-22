@@ -318,22 +318,22 @@ struct ReviewDiffRows: View {
     }
 }
 
-/// A file's comments whose line a reload took away, above its lines on iPad (the phone lists every
-/// comment under Changes): still edited, deleted and sent with the line they quote.
+/// Comments a reload left without a line, on iPad (the phone lists every comment under Changes): a file's above its lines, or with no
+/// file those on files the diff no longer lists, over the files. Still edited, deleted and sent with the line they quote.
 struct ReviewDetachedComments: View {
     let store: ReviewStore
-    let fileID: String
+    var fileID: String? = nil
     var editorFocused: FocusState<Bool>.Binding
 
     var body: some View {
-        ForEach(store.detachedComments(fileID)) { comment in
+        ForEach(fileID.map(store.detachedComments) ?? store.unlistedComments) { comment in
             Group {
-                if store.selection == ReviewStore.LineKey(fileID: fileID, lineID: comment.lineID) {
+                if store.selection == ReviewStore.LineKey(fileID: comment.fileID, lineID: comment.lineID) {
                     SHCommentEditor(text: store.draftBinding, isFocused: editorFocused, onSave: { store.saveDraft() }, onCancel: { store.clearSelection() })
                 } else {
-                    ReviewCommentCard(comment: comment, showsFile: false, showsActions: true,
-                                      onEdit: { store.select(fileID: fileID, lineID: comment.lineID) },
-                                      onDelete: { store.deleteComment(fileID: fileID, lineID: comment.lineID) })
+                    ReviewCommentCard(comment: comment, showsFile: fileID == nil, showsActions: true,
+                                      onEdit: { store.select(fileID: comment.fileID, lineID: comment.lineID) },
+                                      onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
                 }
             }
             .padding(SH.Space.l)
@@ -341,7 +341,7 @@ struct ReviewDetachedComments: View {
     }
 }
 
-/// A patch copy's progress and outcome, with Retry when it failed.
+/// A patch copy's progress and outcome, with Retry when it failed; or why a gap in a file didn't open.
 struct ReviewCopyNotice: View {
     let store: ReviewStore
 

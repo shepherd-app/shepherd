@@ -327,7 +327,8 @@ final class ReviewStore {
     /// The agent's latest turn changed while the review is on screen: one that ended, was undone
     /// or redone loads the scope again where it can change it, as the Mac's pane does.
     func turnChanged(from old: ChangesTurn?, to turn: ChangesTurn?) {
-        guard usesChanges, let turn, turn.settled(since: old), scope?.followsTurns == true else { return }
+        // What the reviewer picked, before its list has come: sending comments picks Last turn while the old scope is still shown.
+        guard usesChanges, let turn, turn.settled(since: old), (pickedScope ?? scope)?.followsTurns == true else { return }
         refresh()
     }
 
@@ -548,15 +549,12 @@ final class ReviewStore {
         guard pickedScope != scope else { return }
         pickedScope = scope
         loadedKey = nil
-        if loaded { refresh() }
+        // Off screen, the review loads as it is shown.
+        if viewers > 0 { refresh() }
     }
 
     /// A changes card's Review: the turn it ended.
-    func show(turn id: UUID) {
-        guard pickedScope != .turn(id: id) else { return }
-        pickedScope = .turn(id: id)
-        loadedKey = nil
-    }
+    func show(turn id: UUID) { show(.turn(id: id)) }
 
     private func reloadList() {
         guard let hosts, let host = hosts.host(ref.host) else { return }
@@ -747,10 +745,19 @@ final class ReviewStore {
             guard isCurrent() else { return }
             setDiff(diff, for: file.id)
         } catch is CancellationError {
-            if owned() { cancelledFiles.insert(file.id) }
+            guard owned() else { return }
+            wholeFiles.remove(file.id)
+            cancelledFiles.insert(file.id)
         } catch {
             guard isCurrent() else { return }
-            fileErrors[file.id] = reviewErrorText(error)
+            // A gap that failed to open asks again on its next tap. The lines on hand stay, so the notice says why.
+            let opening = wholeFiles.remove(file.id) != nil
+            if opening, diffs[file.id] != nil {
+                copyNotice = "Couldn’t read the changes: \(reviewErrorText(error))"
+                failedCopyCommand = nil
+            } else {
+                fileErrors[file.id] = reviewErrorText(error)
+            }
         }
     }
 
@@ -798,6 +805,9 @@ final class ReviewStore {
         let epoch = epoch
         Task { await loadFile(file, key: key, requestID: requestID, epoch: epoch) }
     }
+
+    /// Whether the file's lines on hand are the whole file's, for checks.
+    func isWhole(_ id: String) -> Bool { wholeFiles.contains(id) && fileLoads[id] == nil && diffs[id] != nil }
 
     /// Whether a gap row can open (the host sends whole files).
     var opensGaps: Bool { usesChanges && !options.fullFiles }
@@ -931,6 +941,15 @@ final class ReviewStore {
         guard !notes.isEmpty else { return [] }
         let lines = Set(file.hunks.lazy.flatMap(\.lines).map(\.id))
         return notes.filter { !lines.contains($0.lineID) }
+    }
+
+    /// The comments, and the one being written, on files the diff no longer lists: still sent, so iPad draws them over the files.
+    var unlistedComments: [ReviewComment] {
+        let listed = Set(entries.map(\.id))
+        var notes = comments.filter { !listed.contains($0.fileID) }
+        if let selected, !listed.contains(selected.fileID),
+           !notes.contains(where: { $0.fileID == selected.fileID && $0.lineID == selected.lineID }) { notes.append(selected) }
+        return notes
     }
 
     /// The draft as a binding, for an editor.
