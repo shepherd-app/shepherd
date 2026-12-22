@@ -717,6 +717,7 @@ public final class NativeThreadStore {
         var continuesGoal: Bool
         var cards: NativeCardLayout
         var errors: NativeTurnErrorContext
+        var replyImages: Bool
     }
 
     /// Reconcile echoes against a snapshot: gone when the real message landed or the session moved on.
@@ -1028,7 +1029,8 @@ public final class NativeThreadStore {
             let opener = index > 0 && turns[index - 1].isUser ? turns[index - 1] : nil
             let errors = NativeTurnErrorContext(host: hostName, retry: isLive ? snapshot?.retry : nil)
             let key = PresentationKey(messages: turn.messages, live: isLive, continuesGoal: activeGoal && index == currentReply,
-                                      cards: NativeCardLayout(placements[turn.id]), errors: errors)
+                                      cards: NativeCardLayout(placements[turn.id]), errors: errors,
+                                      replyImages: snapshot?.supportedActions.contains("replyImages") == true)
             var presentation: NativeTurnPresentation
             let presentationCost: Int
             let presentationHeight: Int
@@ -1048,6 +1050,7 @@ public final class NativeThreadStore {
                     used.insert(ProseKey(turn: turn.id, item: id))
                     return self.prose(turn: turn.id, item: id, text: text, streaming: streaming)
                 })
+                if !key.replyImages { presentation.replyImages = [] }
                 for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { invalidateParse(key) }
                 proseKeysByTurn[turn.id] = used
                 presentation.continuesGoal = key.continuesGoal

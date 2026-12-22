@@ -65,7 +65,43 @@ enum ImageFixture {
         "user:5|1|eeeeeeeeeeeeeeee": (chart(width: 800, height: 450), 800, 450),
         "agent:7|0|ffffffffffffffff": (chart(), 1200, 676),
         "agent:7|1|1111111111111111": (chart(width: 1200, height: 500), 1200, 500),
+        "reply|a2|0|2222222222222222": (chart(), 1200, 676),
+        "reply|a2|1|3333333333333333": (screenshot(), 390, 844),
     ]
+
+    /// A thread whose reply shows files by path: a wide and a tall picture the host serves, then one that is gone and one on the web, which
+    /// stay chips.
+    static func reply(served: Bool = true) -> NativeThreadSnapshot {
+        typealias F = FixtureData
+        let wide = "/private/tmp/acme-web/refund-rate.png", tall = "shots/checkout%20after.png"
+        var reply = F.assistant("a2", """
+        The refund rate is back to normal, and the pay button stays put.
+
+        ![Refund rate, last 7 days](\(wide))
+
+        The checkout after the fix:
+
+        ![Checkout, keyboard open](\(tall))
+
+        I removed the first capture, and the build badge is on the web:
+
+        ![Checkout, before](shots/before.png)
+
+        ![Build status](https://ci.example.com/acme-web/badge.png)
+
+        Both screens match the design now.
+        """, at: 130_000)
+        if served {
+            reply.blocks[0].replyImages = [(wide, "reply|a2|0|2222222222222222"), (tall, "reply|a2|1|3333333333333333")].map { source, id in
+                let file = held[id]!
+                return NativeReplyImage(source: source, imageID: id, mimeType: "image/png", width: file.width, height: file.height, byteCount: file.data.count)
+            }
+        }
+        var snapshot = F.snapshot([message("user:1", "Show me both screens once they're fixed.", images: [], at: 100_000), reply])
+        snapshot.supportedActions = ["send", "abort", "answer", "queue", "setModel", "setThinking", "sendImages", "images"] + (served ? ["replyImages"] : [])
+        snapshot.stats = NativeThreadStats(contextTokens: 42_300, contextWindow: 200_000)
+        return snapshot
+    }
 
     static func block(_ id: String) -> NativeThreadBlock {
         let held = held[id]!
@@ -117,10 +153,12 @@ enum ImageFixture {
                                                                           offset: offset, data: data.subdata(in: offset..<end))))
     }
 
-    static func hosts(received: Bool = false) -> [FixtureHostData] {
+    static func hosts(received: Bool = false) -> [FixtureHostData] { hosts(showing: thread(received: received)) }
+
+    static func hosts(showing thread: NativeThreadSnapshot) -> [FixtureHostData] {
         let agentState = FixtureData.agent(agent, "Fix pay button jump on iPhone", .idle, space: space)
         var host = FixtureHostData(id: FixtureData.studio, name: "Studio", state: ShepherdState(spaces: [space], agents: [agentState]),
-                                   threads: [agent: thread(received: received)])
+                                   threads: [agent: thread])
         host.models = ["anthropic/claude-opus", "anthropic/claude-sonnet"]
         host.reply = { request in serve(request) { held[$0]?.data } }
         return [host]
@@ -140,6 +178,13 @@ extension FixtureCatalog {
                 await settled(app)
             }),
             FixtureScreen(name: "images-received", hosts: ImageFixture.hosts(received: true), routes: [.thread(ImageFixture.ref)], prepare: { app in
+                await settled(app)
+            }),
+            // The files a reply shows by path: pictures from a host that serves them, chips from an older one.
+            FixtureScreen(name: "images-reply", hosts: ImageFixture.hosts(showing: ImageFixture.reply()), routes: [.thread(ImageFixture.ref)], prepare: { app in
+                await settled(app)
+            }),
+            FixtureScreen(name: "images-reply-older-host", hosts: ImageFixture.hosts(showing: ImageFixture.reply(served: false)), routes: [.thread(ImageFixture.ref)], prepare: { app in
                 await settled(app)
             }),
             // The same thread on a host that takes a send, pictures and all, and serves them back: attach, send, open (UIFlows/ImageFlows.swift).

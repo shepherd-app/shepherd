@@ -197,6 +197,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         case .prose(_, _, let prose):
             ProseView(prose: prose, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             // The proposals card stands for its call.
             let shown = proposals == nil ? bursts : bursts.filter { !$0.calls.allSatisfy { $0.name == "markup_propose" } }
@@ -304,7 +305,8 @@ struct QuestionRecordView: View {
 }
 
 /// Agent prose: parsed Markdown drawn by `SHAgentProse`, inline runs styled once per text
-/// (`SHProseInline`). A host's files are not on this device, so its images show as chips.
+/// (`SHProseInline`). A host's files are not on this device: the images it serves are fetched
+/// (`SHProsePictures`), and any other is a chip.
 struct ProseView: View, Equatable {
     let prose: NativeProse
     var writingFence = false
