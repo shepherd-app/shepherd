@@ -112,6 +112,8 @@ final class ReviewStore {
     private(set) var list: ChangesList? { didSet { deriveMenus() } }
     /// The scope the reviewer picked; nil follows the host's default.
     private(set) var pickedScope: ChangesScope?
+    /// The picked scope's list has not come: what is on hand is another scope's.
+    @ObservationIgnored private var awaitsScope = false
     private(set) var options = ChangesOptions()
     /// Changed words get a stronger tint (the More menu's Word diffs).
     private(set) var wordDiffs = true
@@ -345,7 +347,7 @@ final class ReviewStore {
     func load(hosts: MobileHosts) async {
         self.hosts = hosts
         guard let host = hosts.host(ref.host), host.connectedClient != nil else {
-            loadError = hosts.host(ref.host).map { "\($0.name) is offline." } ?? "This host was forgotten."
+            loadFailed(hosts.host(ref.host).map { "\($0.name) is offline." } ?? "This host was forgotten.")
             return
         }
         usesChanges = host.supports(RemoteProtocol.changesCapability)
@@ -377,7 +379,9 @@ final class ReviewStore {
             diffs = next
             diffCosts = next.mapValues { Self.cost(ChangesFileDiff(file: $0)) }
             for (id, file) in next where !same.contains(id) { reanchor(in: file) }
+            awaitsScope = false
             entries = files.map(ChangesFile.init(listing:))
+            resolveFocus()
             loaded = true
             noteLoaded(host)
             for id in wantedFiles { ensure(id) }
@@ -388,8 +392,19 @@ final class ReviewStore {
             if loadID == id { loadCancelled = true }
         } catch {
             guard loadID == id else { return }
-            loadError = reviewErrorText(error)
+            loadFailed(reviewErrorText(error))
         }
+    }
+
+    /// The diff on hand stays under the error, unless it is another scope's than the one asked for: then the error stands alone,
+    /// as on the Mac. The comments stay either way.
+    private func loadFailed(_ message: String) {
+        loadError = message
+        guard awaitsScope, loaded else { return }
+        list = nil
+        resetFiles()
+        entries = []
+        loaded = false
     }
 
     /// The scope's list, with the overview (the scope menu, the default scope) alongside it. A
@@ -412,7 +427,7 @@ final class ReviewStore {
             if loadID == id { loadCancelled = true }
         } catch {
             guard loadID == id else { return }
-            loadError = reviewErrorText(error)
+            loadFailed(reviewErrorText(error))
         }
         if case .changesOverview(let overview)? = await overviewReply, loadID == id {
             self.overview = overview
@@ -442,7 +457,9 @@ final class ReviewStore {
         guard let shown = self.list, shown.scope == list.scope, shown.revision != list.revision, listOptions == options else { return [:] }
         let files = list.files.filter { diffs[$0.id] != nil && !$0.isBinary }
         return await withTaskGroup(of: (FileKey, ChangesFileDiff)?.self) { group in
-            for file in files {
+            var pending = files.makeIterator()
+            func next() {
+                guard let file = pending.next() else { return }
                 let key = fileKey(file, list: list)
                 group.addTask { @MainActor in
                     guard case .changesFile(let diff)? = try? await self.query(.changesFile(revision: key.revision, path: key.path, oldPath: key.oldPath,
@@ -450,7 +467,14 @@ final class ReviewStore {
                     return (key, diff)
                 }
             }
-            return await group.reduce(into: [:]) { if let (key, diff) = $1 { $0[key] = diff } }
+            // As many at once as the Mac asks for.
+            for _ in 0..<4 { next() }
+            var read: [FileKey: ChangesFileDiff] = [:]
+            while let result = await group.next() {
+                if let (key, diff) = result { read[key] = diff }
+                next()
+            }
+            return read
         }
     }
 
@@ -475,7 +499,13 @@ final class ReviewStore {
             resetFiles(keeping: same)
             for (id, diff) in next where !same.contains(id) { setDiff(diff, for: id) }
         }
+        // A file with a half-written comment that comes back into the diff is shown again: the words are in it.
+        if pendingFocus == nil, !draft.isEmpty, let id = selected?.fileID, entry(id) == nil, list.files.contains(where: { $0.id == id }) {
+            currentFile = id
+        }
+        awaitsScope = false
         if entries != list.files { entries = list.files }
+        resolveFocus()
         loaded = true
         wantedFiles.formIntersection(Set(list.files.map(\.id)))
         for id in wantedFiles { ensure(id) }
@@ -536,6 +566,7 @@ final class ReviewStore {
     /// where the new one lists the same file.
     func pick(_ scope: ChangesScope) {
         pickedScope = scope
+        awaitsScope = true
         reloadList()
     }
 
@@ -546,8 +577,12 @@ final class ReviewStore {
     /// the PR's diff on an older one. A review already on screen reloads.
     func show(_ scope: ChangesScope) {
         pullRequest = scope == .pullRequest
-        guard pickedScope != scope else { return }
+        // Asked for again after it failed to load, it is tried again.
+        guard pickedScope != scope || loadError != nil else { return }
         pickedScope = scope
+        awaitsScope = true
+        // A load under way is for the scope left behind.
+        loadID = UUID()
         loadedKey = nil
         // Off screen, the review loads as it is shown.
         if viewers > 0 { refresh() }
@@ -561,6 +596,7 @@ final class ReviewStore {
         let id = UUID()
         loadID = id
         loading = true
+        loadError = nil
         loadCancelled = false
         Task {
             defer { if loadID == id { loading = false } }
@@ -687,7 +723,9 @@ final class ReviewStore {
         resolveFocus()
     }
 
+    /// Waits for the picked scope's list: the one on hand can hold a file whose path only ends the same.
     private func resolveFocus() {
+        guard !awaitsScope else { return }
         if let path = pendingFocus, let match = entry(matching: path) {
             pendingFocus = nil
             if currentFile != match.id { currentFile = match.id }
@@ -797,6 +835,7 @@ final class ReviewStore {
     /// Asks for the file whole, so every unchanged line comes with it.
     func loadWhole(_ id: String) {
         guard usesChanges, listOptions == options, !wholeFiles.contains(id), let list, let file = entry(id) else { return }
+        copyNotice = nil
         wholeFiles.insert(id)
         wantedFiles.insert(id)
         let requestID = UUID()
@@ -960,6 +999,11 @@ final class ReviewStore {
     func clearSelection() {
         selected = nil
         draft = ""
+    }
+
+    /// Moving to another file keeps a half-written comment, as scrolling the Mac's one list does.
+    func leaveFile() {
+        if draft.isEmpty { clearSelection() }
     }
 
     /// Saves the draft on the selected line; a blank draft removes its comment.

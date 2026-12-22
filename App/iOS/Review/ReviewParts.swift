@@ -142,6 +142,17 @@ struct ReviewCommentCard: View {
     }
 }
 
+/// A refresh that failed, over the diff it left on screen.
+struct ReviewRefreshError: View {
+    let store: ReviewStore
+
+    var body: some View {
+        if let error = store.loadError, store.loaded {
+            SHBanner(.failed, title: "Couldn't refresh the changes", message: error)
+        }
+    }
+}
+
 /// Before the files arrive, a failed load, or no changes at all.
 struct ReviewLoadState: View {
     let store: ReviewStore

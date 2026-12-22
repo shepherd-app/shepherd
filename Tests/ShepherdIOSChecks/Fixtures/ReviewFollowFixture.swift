@@ -21,8 +21,12 @@ import ShepherdRemote
 
     /// Fails the next request for a whole file, as a host that dropped out would.
     nonisolated static let failsWhole = Stage()
-    /// The turn whose changed files the thread's card opens: it changed the refund alone.
+    /// Fails the next list, as a host that dropped out would.
+    nonisolated static let failsList = Stage()
+    /// The turn whose changed files the thread's card opens, and another whose one file's path only ends the same.
     nonisolated static let turn = UUID()
+    nonisolated static let rootTurn = UUID()
+    nonisolated static let turnFiles = [turn: ["Sources/Audit.swift", refund], rootTurn: ["Refund.swift"]]
 
     nonisolated static func files(_ stage: Int) -> [DiffFile] {
         let top = stage > 0 ? "@@ -1,3 +1,3 @@\n import Foundation\n-import Ledger\n+import Payments\n \n" : ""
@@ -64,12 +68,18 @@ import ShepherdRemote
                 failsWhole.value = 0
                 return .error(id: id, code: ChangesError.gitFailed, message: "git stopped")
             }
+            if case .agentQuery(let id, _, .changesList) = request, failsList.value > 0 {
+                failsList.value = 0
+                return .error(id: id, code: ChangesError.gitFailed, message: "git stopped")
+            }
             guard let reply = changes[now](request) else { return nil }
             if case .agentResult(let id, .changesList(var list)) = reply {
                 list.revision = ChangesRevision(old: "3f2a91c0d4", new: "stage\(now)")
-                if list.scope == .turn(id: turn) {
-                    list.files = files(now).filter { $0.id == refund }.map(ChangesFile.init(listing:))
-                    list.revision.old = "turn"
+                if case .turn(let id) = list.scope, let paths = turnFiles[id] {
+                    list.files = paths.map { path in
+                        ChangesFile(listing: DiffFile.parse("diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n@@ -1 +1 @@\n-old\n+new\n")[0])
+                    }
+                    list.revision.old = id.uuidString
                 }
                 return .agentResult(id: id, result: .changesList(list))
             }
@@ -149,17 +159,52 @@ import ShepherdRemote
         store.loadWhole(ledger)
         await ReviewFixture.until { store.copyNotice != nil }
         check(store.copyNotice?.contains("git stopped") == true && store.diff(ledger) != nil, "a gap that failed to open says why and keeps the diff")
-        store.copyNotice = nil
         store.loadWhole(ledger)
         await FixtureWindows.wait("the gap asks again", seconds: 10) { store.isWhole(ledger) }
-        check(store.copyNotice == nil, "and opens when tapped again")
+        check(store.copyNotice == nil, "and opens when tapped again, its error gone")
 
-        // With the review on screen, a changed file in a turn's card opens that turn.
+        // With the review on screen, a changed file in a turn's card opens that turn, at that file: not one on screen whose path
+        // only ends the same.
+        let before = store.list?.scope
+        func turned(_ id: UUID) async {
+            await FixtureWindows.wait("the turn's diff", seconds: 60) { store.list?.scope == .turn(id: id) && !store.loading }
+        }
+        ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
+        await turned(rootTurn)
         ReviewHooks.open(thread: ref, turn: turn, file: refund, navigator: navigator)
-        await FixtureWindows.wait("the turn's diff", seconds: 60) { store.list?.scope == .turn(id: turn) && !store.loading }
-        check(store.currentFile == refund, "a turn's changed file opens while Changes is on screen")
-        check(store.entries.map(\.id) == [refund] && store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
+        await turned(turn)
+        let pushed = navigator.layout == .phone || navigator.padFolded
+        check((pushed ? store.entry(matching: refund)?.id : store.currentFile) == refund, "a turn's changed file opens while Changes is on screen")
+        check(store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
               "a comment on a file this scope leaves out is still listed")
+
+        // A turn that fails to load shows why, never the diff on hand, and loads when asked for again.
+        failsList.value = 1
+        ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
+        await FixtureWindows.wait("the failed turn", seconds: 20) { store.loadError != nil && !store.loading }
+        check(store.loadError?.contains("git stopped") == true && store.entries.isEmpty && !store.loaded && store.comments.count == 1,
+              "a turn that failed to load shows its error alone, and keeps the comments")
+        ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
+        await turned(rootTurn)
+        check(store.loadError == nil && store.entries.map(\.path) == ["Refund.swift"], "and loads when tapped again")
+
+        // A half-written comment stays through its file leaving the diff, and the file is shown when it returns.
+        guard let before else { check(false, "the first scope"); return }
+        store.show(before)
+        await FixtureWindows.wait("the first scope", seconds: 60) { store.list?.scope == before && !store.loading }
+        store.ensure(ledger)
+        await ReviewFixture.until { store.diff(ledger) != nil }
+        if let line = store.diff(ledger)?.hunks.flatMap(\.lines).first(where: { $0.text.contains("load()") }) {
+            store.select(fileID: ledger, lineID: line.id)
+            store.draft = "Half again"
+        }
+        store.show(turn: rootTurn)
+        await turned(rootTurn)
+        check(store.draft == "Half again" && store.unlistedComments.contains { $0.lineID == store.selection?.lineID }, "a half-written comment stays while its file is gone")
+        store.show(before)
+        await FixtureWindows.wait("the file is back", seconds: 60) { store.list?.scope == before && !store.loading }
+        store.leaveFile()
+        check(store.draft == "Half again" && store.selection?.fileID == ledger && store.currentFile == ledger, "and is on screen again with its file")
         print("REVIEW FOLLOW CHECK COMPLETE")
     }
 }

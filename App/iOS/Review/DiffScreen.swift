@@ -22,6 +22,7 @@ struct DiffScreen: View {
         let summary = store.summaries.first { $0.id == entry?.id }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
                 if let entry {
                     let state = store.state(of: entry.id)
                     if state == .lines {
@@ -70,7 +71,7 @@ struct DiffScreen: View {
                     .tint(viewed ? Color.sh.done : Color.sh.textPrimary)
                     if let next = store.entry(after: entry.id) {
                         Button("Next file", systemImage: "chevron.down") {
-                            store.clearSelection()
+                            store.leaveFile()
                             shown = next.id
                         }
                         .tint(Color.sh.textPrimary)
@@ -93,7 +94,7 @@ struct DiffScreen: View {
         .onChange(of: store.entries.count) { _, _ in
             if let entry { store.ensure(entry.id) }
         }
-        .onDisappear { if store.draft.isEmpty { store.clearSelection() } }
+        .onDisappear { store.leaveFile() }
     }
 }
 

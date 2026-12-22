@@ -20,6 +20,7 @@ struct SidePaneChanges: View {
             PaneCompareRow(store: store)
             if !store.entries.isEmpty { PaneFileSwitcher(store: store) }
             ScrollView {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
                 ReviewDetachedComments(store: store, editorFocused: $editorFocused)
                 if let fileID = store.currentFile, store.entry(fileID) != nil {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -204,7 +205,7 @@ private struct PaneFileSwitcher: View {
     }
 
     private func show(_ id: String) {
-        store.clearSelection()
+        store.leaveFile()
         store.currentFile = id
     }
 }
@@ -317,6 +318,7 @@ private struct PadChangesStack: View {
         let style = padDiffStyle(store, compact: compact)
         ScrollViewReader { proxy in
             ScrollView {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
                 ReviewDetachedComments(store: store, editorFocused: $editorFocused)
                 if store.entries.isEmpty {
                     ReviewLoadState(store: store) { store.refresh() }.padding(MobileLayout.gutter)

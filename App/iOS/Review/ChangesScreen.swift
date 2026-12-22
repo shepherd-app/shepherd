@@ -31,9 +31,7 @@ struct ChangesScreen: View {
                         Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
                     }
                 }
-                if let error = store.loadError, store.loaded {
-                    SHBanner(.failed, title: "Couldn't refresh the changes", message: error)
-                }
+                ReviewRefreshError(store: store)
                 let branch = store.overview?.branch ?? agent?.worktreeBranch
                 if !store.entries.isEmpty || branch != nil {
                     ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
@@ -47,13 +45,14 @@ struct ChangesScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if !store.comments.isEmpty {
-                        ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
-                        ForEach(store.comments) { comment in
-                            ReviewCommentCard(comment: comment, showsFile: true,
-                                              onEdit: { open(comment, store: store) },
-                                              onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
-                        }
+                }
+                // Also over an empty or failed diff: Send still sends them.
+                if !store.comments.isEmpty {
+                    ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
+                    ForEach(store.comments) { comment in
+                        ReviewCommentCard(comment: comment, showsFile: true,
+                                          onEdit: { open(comment, store: store) },
+                                          onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
                     }
                 }
             }
