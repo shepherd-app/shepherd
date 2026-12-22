@@ -1,10 +1,9 @@
 import SwiftUI
 
 // The Changes pane's menus (ChangesStates › Menus: ScopeMenu, CommitsMenu, BasePicker,
-// DiffOptions): popovers at radius 12 with 6pt padding, 30pt rows (40pt with a subtitle) at
-// radius 6, a 13pt glyph, the title in 12.5, a subtitle in 11 tertiary, and a trailing diff stat,
-// count, tag or switch. Hovering a row fills it; the row whose submenu is open keeps the
-// selected fill.
+// DiffOptions): popovers of 30pt rows, taller with a subtitle, with a glyph, a title and a trailing
+// diff stat, word, chord or checkmark. Hovering a row fills it; the row whose submenu is open keeps
+// the selected fill.
 
 public enum SHChangesMenuMetrics {
     /// The Mac's menus (the boards' `.gch-pop`): 340, 320, 300 and 300 wide; a row with a subtitle takes its 7 above and below.
@@ -43,7 +42,7 @@ public struct SHChangesMenu<Content: View>: View {
     }
 }
 
-/// A section title: mono 10, uppercase, tracked, tertiary ("Diff", "On agent/refund-events").
+/// A section title ("Diff", "On agent/refund-events").
 public struct SHChangesMenuTitle: View {
     let title: String
 
@@ -105,7 +104,6 @@ public struct SHChangesMenuRow: View {
     let title: String
     let subtitle: String?
     let systemImage: String?
-    let titleIsMono: Bool
     let trailing: SHChangesMenuTrailing
     let checked: Bool
     let hasSubmenu: Bool
@@ -118,14 +116,13 @@ public struct SHChangesMenuRow: View {
     /// `systemImage` nil leaves the glyph's slot empty (Unstaged and Staged sit under
     /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open). `tallHeight` is a
     /// row with a subtitle's least height (the terminal's menu draws 36).
-    public init(_ title: String, subtitle: String? = nil, systemImage: String?, titleIsMono: Bool = false,
+    public init(_ title: String, subtitle: String? = nil, systemImage: String?,
                 trailing: SHChangesMenuTrailing = .none, checked: Bool = false, hasSubmenu: Bool = false,
                 highlighted: Bool = false, enabled: Bool = true, tallHeight: CGFloat = SHChangesMenuMetrics.tallRowHeight,
                 action: @escaping () -> Void) {
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
-        self.titleIsMono = titleIsMono
         self.trailing = trailing
         self.checked = checked
         self.hasSubmenu = hasSubmenu
@@ -226,7 +223,7 @@ public struct SHChangesMenuToggle: View {
     }
 }
 
-/// The base picker's search (BasePicker): a 32pt field at radius 6 with a magnifier.
+/// The base picker's search (BasePicker).
 public struct SHChangesMenuSearch: View {
     @Binding var text: String
     let prompt: String

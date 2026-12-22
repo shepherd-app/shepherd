@@ -171,8 +171,7 @@ public enum SHChangesRow: Identifiable, Equatable, Sendable {
 
 // MARK: Lines
 
-/// A unified line (ChangesUnified): the 3pt gutter bar on a change, the old and new numbers, the
-/// sign, and the syntax-colored code in mono 12, cut at the pane's edge with the full line on
+/// A unified line (ChangesUnified): the old and new numbers, the sign, and the syntax-colored code in mono 12, cut at the pane's edge with the full line on
 /// hover. Additions sit on `doneTint`, removals on `failedTint`, and a changed word on a second
 /// layer of the same tint. With `onComment`, hovering shows a lantern "+", and double-clicking
 /// the line also comments.
