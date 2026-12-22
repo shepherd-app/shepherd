@@ -165,7 +165,7 @@ struct ClaudeAdapterTests {
 
     @Test func completeAnswersOutsideTheConversationWithoutTools() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
-        case "$*" in *"--no-session-persistence"*"--tools  "*|*"--no-session-persistence"*) ;; *) exit 5 ;; esac
+        case "$*" in *"--no-session-persistence"*) ;; *) exit 5 ;; esac
         case "$*" in *"--resume"*) exit 6 ;; esac
         cat > asked
         echo '{"type":"result","is_error":false,"result":"Fix login bug"}'
@@ -176,7 +176,7 @@ struct ClaudeAdapterTests {
         #expect(answer["success"] as? Bool == true)
         #expect((answer["data"] as? Frame)?["text"] as? String == "Fix login bug")
         #expect(try String(contentsOf: f.root.appendingPathComponent("asked"), encoding: .utf8) == "Task: the login form")
-        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("messages.jsonl").path))
+        #expect(try Data(contentsOf: f.root.appendingPathComponent("messages.jsonl")).isEmpty)
     }
 
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
