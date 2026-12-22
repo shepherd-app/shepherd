@@ -51,7 +51,9 @@ public struct ClaudeAccount: Sendable {
         } catch { return false }
     }
 
-    package func subscriptionUsage() -> (windows: [HostUsageWindow], observedAt: Double?) {
+    /// Reads the saved windows, asking Claude Code again once they're a minute old.
+    package func subscriptionUsage(now: Double = Date().timeIntervalSince1970) -> (windows: [HostUsageWindow], observedAt: Double?) {
+        if (ClaudeUsage.lastObserved(home: root) ?? 0) < now - 60 { try? refreshSubscriptionUsage(now: now) }
         let current = ClaudeUsage.current(home: root)
         return (current.map(\.window), current.map(\.observedAt).min())
     }
@@ -155,6 +157,22 @@ public struct ClaudeAccount: Sendable {
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
     /// `initialize` request. That request sends no prompt and uses no tokens.
     package func availableModels() throws -> [Model] {
+        guard let models = try control(["subtype": "initialize"])["models"] as? [[String: Any]] else { throw Failure.invalidResponse }
+        return Self.models(from: models)
+    }
+
+    /// Asks Claude Code for the plan's limit windows (the Agent SDK's `get_usage`, as T3 Code
+    /// reads them). Like `initialize`, it sends no prompt and uses no tokens. Rate-limit events
+    /// only arrive near a limit, so without this the meter would stay empty.
+    package func refreshSubscriptionUsage(now: Double = Date().timeIntervalSince1970) throws {
+        let generation = try ClaudeUsage.generation(home: root)
+        let response = try control(["subtype": "initialize"], then: ["subtype": "get_usage", "skip_behaviors": true])
+        guard response["rate_limits_available"] as? Bool == true, let limits = response["rate_limits"] as? [String: Any] else { return }
+        ClaudeUsage.record(limits, home: root, generation: generation, now: now)
+    }
+
+    /// One short-lived CLI that answers control requests and exits. Returns the last request's response.
+    private func control(_ requests: [String: Any]...) throws -> [String: Any] {
         try checkRuntime()
         let process = Process()
         process.executableURL = executable
@@ -170,10 +188,15 @@ public struct ClaudeAccount: Sendable {
         process.standardError = FileHandle.nullDevice
         try process.run()
         defer { try? input.fileHandleForWriting.close(); Self.stop(process) }
-        let request = #"{"type":"control_request","request_id":"shepherd-models","request":{"subtype":"initialize"}}"# + "\n"
-        try input.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+        var lines = Data()
+        for (index, request) in requests.enumerated() {
+            let frame: [String: Any] = ["type": "control_request", "request_id": "shepherd-\(index)", "request": request]
+            lines += try JSONSerialization.data(withJSONObject: frame) + Data([10])
+        }
+        try input.fileHandleForWriting.write(contentsOf: lines)
+        let wanted = "shepherd-\(requests.count - 1)"
         let reader = output.fileHandleForReading
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(15)
         var buffer = Data()
         while Date() < deadline {
             var source = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
@@ -187,9 +210,11 @@ public struct ClaudeAccount: Sendable {
                 buffer.removeSubrange(...end)
                 guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                       frame["type"] as? String == "control_response",
-                      let response = (frame["response"] as? [String: Any])?["response"] as? [String: Any],
-                      let models = response["models"] as? [[String: Any]] else { continue }
-                return Self.models(from: models)
+                      let reply = frame["response"] as? [String: Any], reply["request_id"] as? String == wanted else { continue }
+                guard reply["subtype"] as? String == "success", let response = reply["response"] as? [String: Any] else {
+                    throw Failure.invalidResponse
+                }
+                return response
             }
         }
         throw Failure.unavailable

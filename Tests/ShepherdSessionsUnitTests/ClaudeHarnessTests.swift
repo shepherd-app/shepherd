@@ -81,4 +81,29 @@ struct ClaudeHarnessTests {
         record("seven_day", 0.5, 150, 500)
         #expect(ClaudeUsage.current(home: root, now: 160).isEmpty)
     }
+
+    /// Claude Code's `get_usage` answer, the shape 2.1.354 returned for a Max plan: percentages
+    /// and ISO dates, unknown keys and empty windows alongside.
+    @Test func planLimitsFromGetUsage() throws {
+        let root = try makeScratchDirectory("claude-get-usage")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let generation = try ClaudeUsage.generation(home: root)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-22T00:00:00Z")).timeIntervalSince1970
+        let limits: [String: Any] = [
+            "five_hour": NSNull(),
+            "seven_day": ["utilization": 7, "resets_at": "2026-12-22T22:00:00+00:00"],
+            "seven_day_opus": ["utilization": 40.5, "resets_at": "2026-12-23T01:00:00.123Z"],
+            "seven_day_sonnet": ["utilization": 150, "resets_at": "2026-12-23T01:00:00Z"],
+            "nimbus_quill": ["utilization": 3, "resets_at": "2026-12-23T01:00:00Z"],
+            "extra_usage": ["utilization": 0, "resets_at": NSNull()],
+        ]
+        ClaudeUsage.record(limits, home: root, generation: generation, now: now)
+        let windows = ClaudeUsage.current(home: root, now: now + 1).map(\.window)
+        #expect(windows.map(\.name) == ["Week", "Opus week"])
+        #expect(windows.map(\.usedPercent) == [7, 40.5])
+        // A reading for a login that has since signed out is dropped.
+        try ClaudeUsage.clear(home: root)
+        ClaudeUsage.record(limits, home: root, generation: generation, now: now)
+        #expect(ClaudeUsage.current(home: root, now: now + 1).isEmpty)
+    }
 }

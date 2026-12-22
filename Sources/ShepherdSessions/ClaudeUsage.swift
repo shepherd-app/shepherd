@@ -42,6 +42,32 @@ struct ClaudeUsage: Codable {
         }
     }
 
+    /// `get_usage` windows: utilization is 0 to 100 and resets_at is ISO 8601.
+    static func record(_ limits: [String: Any], home: URL, generation: UUID, now: Double) {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        var fresh = [String: Observation]()
+        for (type, name) in names {
+            guard let window = limits[type] as? [String: Any],
+                  let number = window["utilization"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  (0...100).contains(number.doubleValue), let text = window["resets_at"] as? String,
+                  let date = parser.date(from: text) ?? plain.date(from: text) else { continue }
+            let reset = date.timeIntervalSince1970
+            guard reset > now, reset <= now + 8 * 86400 else { continue }
+            fresh[type] = Observation(window: .init(name: name, usedPercent: number.doubleValue, resetsAt: reset), observedAt: now)
+        }
+        try? withSnapshot(home) { state in
+            guard state.generation == generation else { return }
+            for (type, reading) in fresh where (state.readings[type]?.observedAt ?? 0) < now { state.readings[type] = reading }
+        }
+    }
+
+    /// When Shepherd last asked Claude Code, so Settings doesn't start a CLI on every redraw.
+    static func lastObserved(home: URL) -> Double? {
+        (try? withSnapshot(home) { $0.readings.values.map(\.observedAt).max() }) ?? nil
+    }
+
     private static let names = [("five_hour", "5-hour"), ("seven_day", "Week"),
                                 ("seven_day_opus", "Opus week"), ("seven_day_sonnet", "Sonnet week")]
 

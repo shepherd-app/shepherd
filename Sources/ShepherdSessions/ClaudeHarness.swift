@@ -106,7 +106,7 @@ public struct ClaudeHarness: AgentHarness {
         if !coordinator {
             sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
             env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
-            sections.append("Your working directory is \(cwd). Use absolute paths there and cd there for shell commands. The CLI's private starting folder is not the project.")
+            sections.append("Your working directory is \(cwd).")
             if !readOnly {
                 sections.append(KestrelLaunch.threadRules)
                 sections.append("Shepherd tools have the mcp__shepherd__ prefix. Use them for the thread's terminals, browser, designs and other Shepherd actions when available.")

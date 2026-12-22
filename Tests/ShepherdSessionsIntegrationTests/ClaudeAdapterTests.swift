@@ -43,21 +43,25 @@ struct ClaudeAdapterTests {
         let text = "---\nname: taste\ndescription: Review typography\ndisable-model-invocation: true\n---\nReview the baseline."
         try text.write(to: manifest, atomically: true, encoding: .utf8)
         let cli = root.appendingPathComponent("fixture-cli")
+        // The CLI starts in the project, not Shepherd's private thread folder.
+        let project = root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let fixture = #"""
         #!/bin/sh
-        test "$CLAUDE_CONFIG_DIR" -ef "$PWD/profile/config" || exit 1
+        test "$PWD" -ef "PROJECT" || exit 3
+        test "$CLAUDE_CONFIG_DIR" -ef "ROOT/profile/config" || exit 1
         test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
         IFS= read -r request
-        printf '%s' "$request" > received
+        printf '%s' "$request" > "ROOT/received"
         echo '{"type":"result","is_error":false,"result":"ok"}'
-        """#
+        """#.replacingOccurrences(of: "PROJECT", with: project.path).replacingOccurrences(of: "ROOT", with: root.path)
         try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
         let file = root.appendingPathComponent("messages.jsonl")
         let frames = Locked<[Data]>([])
         let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
         let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
-                                         "--executable", cli.path, "--workspace", root.path, "--tools", "Read",
+                                         "--executable", cli.path, "--workspace", project.path, "--tools", "Read",
                                          "--mcp-config", root.appendingPathComponent("mcp.json").path],
                                         account: account, relay: relay, skillRoots: [root])
         func lastResponse() throws -> [String: Any] {
