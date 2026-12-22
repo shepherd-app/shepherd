@@ -74,6 +74,25 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    @Test(arguments: ["recent", "harness:claude"])
+    func logoRail(_ tab: String) async throws {
+        let models = HarnessModelPicker(entries: (Self.pi + Self.kestrel).map {
+            .init(id: $0.0, context: $0.1, fast: $0.2)
+        }, on: [.init(.pi), .init(AgentEngine(rawValue: "claude")), .init(.kestrel)])
+        let recent = [Self.kestrel[0].0, Self.pi[0].0, Self.kestrel[3].0, Self.pi[1].0]
+        let state = HarnessPickerState(models, recent: recent, current: Self.pi[0].0)
+        state.choose(tab: tab)
+        let name = tab == "recent" ? "recent" : "signed-out"
+        try await Preview.render("harness-picker-\(name)", size: CGSize(width: 600, height: 470)) {
+            HarnessPicker(state: state, thinking: Self.levels(["low", "medium", "high"]), currentThinking: "high",
+                          speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
+                          chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
+                .padding(SH.Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     /// Five harnesses (PickerMacMany): Codex chosen with Fast, one on with nothing signed in.
     func manyHarnesses() async throws {
         let entries = [("codex:openai-codex/gpt-6-codex", "400K", true), ("codex:openai-codex/gpt-6", "400K", true),
