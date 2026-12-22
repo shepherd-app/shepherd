@@ -8658,17 +8658,19 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: the question an agent's thread asks first changed (its title and the
     /// agent's short reason for it). Live state, like a status: broadcast at once and never
-    /// written on its own (nor ever to state.json).
-    func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil) {
+    /// written on its own (nor ever to state.json). `dialogID` names the question: one that replaces another in
+    /// the same words is pushed too, since an answer to the first's push is refused.
+    func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil, dialogID: String? = nil) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
         let thread = rpcThread(forAgent: agentID)
         if let question, let thread, thread.pushRunArmed, !thread.stopRequested,
-           thread.pushQuestion != question {
-            thread.pushQuestion = question
+           thread.pushQuestion != dialogID ?? question {
+            thread.pushQuestion = dialogID ?? question
             // Its options become buttons under the push (NotifPhoneRich's per-question actions).
-            let prompt = thread.dialogs.first.map(NativeQuestionPrompt.init(dialog:))
+            let prompt = thread.dialogs.first { $0.id == dialogID }.map(NativeQuestionPrompt.init(dialog:))
             sendPush(agentID: agentID, kind: .needsAnswer, preview: question,
-                     detail: prompt.flatMap { $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil })
+                     detail: prompt.flatMap { $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
+                     eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
         } else if question == nil {
             thread?.pushQuestion = nil
         }
@@ -11661,7 +11663,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.onRevision = { [weak serverWeak] in serverWeak?.threadRevised(sessionID: sid) }
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
-                server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason)
+                server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
                 if let thread = server.rpcThread(forAgent: agentID) { server.executionQuestion(agentID: agentID, thread: thread) }
             }
@@ -13019,7 +13021,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: push an alert about `agentID`. An automation's failed run stacks under the
     /// automation's name; a thread stacks on its own under its name.
-    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil) {
+    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil, eventID: UUID? = nil) {
         let line = switch kind {
         case .needsAnswer: "Question"
         case .error: "Turn failed"
@@ -13035,7 +13037,7 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         pushNotifications.send(agentID: agentID, kind: kind, title: agent?.name,
-                               preview: preview, subtitle: line, detail: detail)
+                               preview: preview, subtitle: line, detail: detail, eventID: eventID ?? UUID())
     }
 
     private func pushIfSettled(agentID: AgentID, thread: RPCThreadState) {

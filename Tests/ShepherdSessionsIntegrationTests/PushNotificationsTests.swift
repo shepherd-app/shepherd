@@ -868,6 +868,34 @@ struct PushNotificationsTests {
         #expect(PushNotifications.presentation(.error) == ("active", 0.6))
     }
 
+    /// The deployed relay stacks threads and missions only. Refusing a loop's stack says nothing about what it takes for a question.
+    @Test func aRefusedLoopStackDoesNotCostLaterQuestionsTheirOptions() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "push.loop-stack")
+        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let bodies = Locked<[[String: Any]]>([])
+        try queue.sync {
+            try pushes.register(registration())
+            pushes.transport = { request, finished in
+                let json = (try? JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]) ?? [:]
+                bodies.withValue { $0.append(json) }
+                let group = json["group"] as? String
+                finished(group.map { $0.hasPrefix("thread:") } ?? true ? 202 : 400)
+                return {}
+            }
+            pushes.sendLoop(AutomationID(rawValue: UUID().uuidString), kind: .goalMet, title: "Dependency updates", preview: "Done")
+        }
+        try queue.sync {}
+        #expect(bodies.current.count == 2 && bodies.current[1]["group"] == nil, "the loop's alert still goes, without its stack")
+        try queue.sync {
+            pushes.send(agentID: AgentID(), kind: .needsAnswer, title: "Refunds", subtitle: "Question", detail: PushDetail(options: ["Yes", "No"]))
+        }
+        try queue.sync {}
+        let question = try #require(bodies.current.last)
+        #expect(bodies.current.count == 3 && (question["detail"] as? [String: Any])?["options"] as? [String] == ["Yes", "No"])
+    }
+
     @Test func aRelayWithoutDetailGetsTheRest() throws {
         let dir = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1001,6 +1029,37 @@ struct PushNotificationsTests {
         #expect(events.current == ["needsAnswer"])
         #expect(payloads.current[0]["title"] == "Parent thread")
         #expect(payloads.current[0]["preview"] == "Child asks: keep logs for 30 days?")
+    }
+
+    /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
+    @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let asked = Locked<[UUID?]>([])
+        try host.server.queue.sync {
+            try host.server.pushNotifications.register(registration())
+            host.server.pushNotifications.transport = { request, finished in
+                let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                if body["kind"] as? String == "needsAnswer" {
+                    asked.withValue { $0.append((body["eventID"] as? String).flatMap(UUID.init(uuidString:))) }
+                }
+                finished(202)
+                return {}
+            }
+        }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("ask-same", from: try await pi.ready())
+        let both = try await pi.snapshot("both questions wait") { $0.dialogs.count == 2 }
+        #expect(Set(both.dialogs.map(\.title)).count == 1)
+        let ids = ["same-1", "same-2"].map { NotificationAnswer.eventID(generation: both.generation, dialog: $0) }
+        try await eventually("the first question is pushed") { asked.current == [ids[0]] }
+        let answer = try NotificationAnswer.request(.words("Yes"), to: .push(ids[0]), in: both)
+        _ = try await pi.request(answer)
+        try await eventually("the second question is pushed") { asked.current == ids }
+        let left = try await pi.snapshot { $0.dialogs.count == 1 }
+        #expect(throws: NotificationAnswer.Refusal.answered) {
+            try NotificationAnswer.request(.words("Yes"), to: .push(ids[0]), in: left)
+        }
     }
 
     @Test func settledSenderUsesLatestReplyAndTitleWhileThreadIsWatched() async throws {

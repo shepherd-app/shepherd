@@ -27,12 +27,10 @@ enum PushButtons {
         return nil
     }
 
-    /// The option an `option:<n>` button names, from the push it sits under.
-    static func optionText(_ action: String, userInfo: [AnyHashable: Any]) -> String? {
-        guard action.hasPrefix(option), let index = Int(action.dropFirst(option.count)),
-              let options = ((userInfo["shepherd"] as? [String: Any])?["detail"] as? [String: Any])?["options"] as? [String],
-              options.indices.contains(index) else { return nil }
-        return options[index]
+    /// Which of its push's `options` an `option:<n>` button names.
+    static func optionIndex(_ action: String, of options: [String]?) -> Int? {
+        guard action.hasPrefix(option), let index = Int(action.dropFirst(option.count)), options?.indices.contains(index) == true else { return nil }
+        return index
     }
 
     static var categories: Set<UNNotificationCategory> {

@@ -103,13 +103,12 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let content = response.notification.request.content
-        guard let payload = PushPayload.from(content.userInfo) else { return completionHandler() }
+        guard var payload = PushPayload.from(content.userInfo) else { return completionHandler() }
+        payload.alert = content.body
         let thread = content.threadIdentifier
-        // An option button answers with its option, the way Reply… answers with the words.
-        let option = PushButtons.optionText(response.actionIdentifier, userInfo: content.userInfo)
-        let action = option == nil ? response.actionIdentifier : PushButtons.reply
-        let text = option ?? (response as? UNTextInputNotificationResponse)?.userText
-        Task { @MainActor in
+        let action = response.actionIdentifier
+        let text = (response as? UNTextInputNotificationResponse)?.userText
+        Task { @MainActor [payload] in
             await act(action, text: text, payload: payload, thread: thread)
             completionHandler()
         }
@@ -119,19 +118,18 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// saying so in a notification when it couldn't.
     @MainActor
     func act(_ action: String, text: String?, payload: PushPayload, thread: String) async {
+        // An option button answers by its number: two options can read the same.
+        let option = PushButtons.optionIndex(action, of: payload.detail?.options)
         switch action {
-        case PushButtons.reply:
+        case _ where option != nil || action == PushButtons.reply:
             guard let hosts = mobileHosts else { return }
+            let text = option.flatMap { payload.detail?.options?[$0] } ?? text
             do {
-                try await PushActions.perform(action, text: text, payload: payload, hosts: hosts)
+                try await PushActions.answer(option.map { .option($0 + 1) } ?? .words(text ?? ""), payload: payload, hosts: hosts)
             } catch {
                 let failure = (error as? GlanceFailure)?.message ?? error.localizedDescription
-                let content = UNMutableNotificationContent()
-                content.title = "Your answer wasn’t sent"
-                content.body = failure
-                content.threadIdentifier = thread
-                try? await UNUserNotificationCenter.current().add(
-                    UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
+                    identifier: UUID().uuidString, content: PushActions.failure(failure, text: text, thread: thread), trigger: nil))
             }
         case PushButtons.review: receive(payload, to: .changes)
         // An automation run that never started has no thread: its push names the automation, and opens it. A loop's
