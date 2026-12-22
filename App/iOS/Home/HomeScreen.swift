@@ -4,8 +4,9 @@ import ShepherdRemote
 
 /// The iPhone Home tab's root, and the iPhone Duo's closed display: the Mac's sidebar as a list screen with the large title
 /// (MobileAgents, DuoClosedHome), no card. Hosts that are not connected come first with Retry, then `SidebarContent`: Issues & PRs and
-/// the Review queue, Needs you with its answers, Working, Done, Pinned, the tabs' own lists, and Recents with the spaces, and the footer's Fleet line and Settings under the list. Designs, Projects and Automations are tabs beside it
-/// (`PhoneShell`). A row's long press is the Mac's row menu (`ThreadRowMenu`).
+/// the Review queue, Needs you with its answers, Working, Done, Pinned, the tabs' own lists, and Recents with the spaces, and the
+/// footer's Fleet line and Settings under the list. Designs, Projects and Automations are tabs beside it (`PhoneShell`). A row's long
+/// press is the Mac's row menu (`ThreadRowMenu`).
 struct HomeScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
