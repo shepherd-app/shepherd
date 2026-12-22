@@ -12,7 +12,8 @@ target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it
 Output keeps errors, failing tests and the summary.
 
 When no file has changed since the target last built, the tests run at once, without waiting for the lock;
-`--rebuild` builds anyway. A run starts at most 4 integration or preview tests at a time, or one unit test per core:
+`--rebuild` builds anyway. With little disk space free, a build first clears idle worktrees' build output
+(scripts/build_storage.py). A run starts at most 4 integration or preview tests at a time, or one unit test per core:
 Swift Testing's own default is no limit, which times tests out on a busy Mac. SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
 overrides it.
 
@@ -38,6 +39,8 @@ import re
 import subprocess
 import sys
 import time
+
+import build_storage
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
@@ -193,6 +196,8 @@ def build_if_changed(target, verbose, rebuild):
         return 0
     with LOCK.open("w") as lock:
         wait(lock, "build")
+        free = build_storage.free_gb()
+        build_storage.report(build_storage.make_room(), free)
         before, record = fingerprint(), built_record(target)
         record.unlink(missing_ok=True)
         status = build(target, verbose)
