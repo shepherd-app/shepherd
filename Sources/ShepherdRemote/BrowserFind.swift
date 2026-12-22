@@ -5,7 +5,7 @@ import Observation
 /// page answered. The platform session owns the searching — `WKWebView.find` highlights and
 /// steps — and reports back through `record(found:total:current:)`: whether anything matched,
 /// how many matches the page's text holds, and which one the page's selection is on. The total
-/// and current come from counting the page's text (`BrowserFindScript` in each app); a match
+/// and current come from counting the page's text (`BrowserScripts.findCount`); a match
 /// WebKit finds where that count cannot see (a shadow tree, a cross-origin frame) reports a
 /// found with no total, and the bar says so instead of inventing a number.
 @MainActor
@@ -50,6 +50,33 @@ public final class BrowserFind {
     /// browser's find bar keeps it across a navigation.
     public func pageChanged() {
         resetForNewQuery()
+    }
+
+    /// Searches the page for the query and records the answer. `matches` is the web view's own find
+    /// (nil when it failed), `count` runs `BrowserScripts.findCount`, and `clear` takes the
+    /// highlights off for an empty query.
+    public func search(matches: @MainActor (String) async -> Bool?, count: @MainActor (String) async -> Any?,
+                       clear: @MainActor () -> Void, isClosed: @MainActor () -> Bool = { false }) async {
+        let query = self.query
+        guard !query.isEmpty else {
+            resetForNewQuery()
+            clear()
+            return
+        }
+        let matched = await matches(query)
+        guard self.query == query, !isClosed() else { return }
+        guard let matched else {
+            record(found: false, total: 0, current: nil)
+            return
+        }
+        var total: Int?
+        var current: Int?
+        if let pair = await count(query) as? [NSNumber], pair.count == 2, pair[0].intValue > 0 {
+            total = pair[0].intValue
+            if pair[1].intValue > 0 { current = pair[1].intValue }
+        }
+        guard self.query == query else { return }
+        record(found: matched, total: total, current: current)
     }
 
     /// What a finished search found. A `current` outside `1...total` is dropped, never shown.

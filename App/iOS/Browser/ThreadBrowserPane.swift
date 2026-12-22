@@ -80,14 +80,14 @@ private struct BrowserTabChrome: View {
         let items = tabs.items
         let selection = tabs.selection
         VStack(spacing: 0) {
-            SHBrowserTabStrip(items: items, selection: selection.selected, canAdd: selection.canAdd, listOpen: listOpen, touch: true,
+            SHBrowserTabStrip(items: items, selection: selection.selected, canAdd: selection.canAdd, listOpen: listOpen,
                               actions: .init(select: tabs.select, close: tabs.close, new: { _ = tabs.add() }, toggleList: { listOpen.toggle() }),
                               listButtonModifier: TabListPopover(isOpen: $listOpen, menu: menu))
             if let notice = tabs.notice {
                 SHBrowserTabsNote(message: notice == .cap
                     ? "This thread has \(BrowserTabSelection.limit) tabs, the most it keeps. New links open in this tab."
                     : "A link opened a new window. Shepherd opened it as a tab.",
-                    glyph: notice == .cap ? SHBrowserTabsNote.capGlyph : SHBrowserTabsNote.globeGlyph, touch: true) {
+                    glyph: notice == .cap ? SHBrowserTabsNote.capGlyph : SHBrowserTabsNote.globeGlyph) {
                         tabs.notice = nil
                     }
             }
@@ -98,7 +98,7 @@ private struct BrowserTabChrome: View {
     }
 
     private var menu: SHBrowserTabMenu {
-        SHBrowserTabMenu(items: tabs.items, selection: tabs.selection.selected, maxTabs: BrowserTabSelection.limit, touch: true,
+        SHBrowserTabMenu(items: tabs.items, selection: tabs.selection.selected, maxTabs: BrowserTabSelection.limit,
                          note: "sign-ins shared across this thread", select: { tabs.select($0); listOpen = false },
                          closeOthers: { tabs.closeOthers(); listOpen = false })
     }
@@ -123,7 +123,7 @@ private struct BrowserConsoleStrip: View {
     var body: some View {
         let console = page.console
         VStack(spacing: 0) {
-            SHConsoleBar(network: console.network, warnings: console.warnings, open: page.consoleOpen, touch: true) {
+            SHConsoleBar(network: console.network, warnings: console.warnings, open: page.consoleOpen) {
                 page.consoleOpen.toggle()
             }
             if page.consoleOpen {

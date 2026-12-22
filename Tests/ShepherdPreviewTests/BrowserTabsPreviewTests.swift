@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import Network
 import ShepherdCore
 import ShepherdRemote
 import ShepherdTestSupport
@@ -20,60 +19,24 @@ import Testing
 extension PreviewTests {
     private static let tabsPaneSize = CGSize(width: AppLayout.paneDefaultWidth, height: 700)
 
-    /// A loopback server of titled pages. Never leaves the machine.
-    private final class Pages: @unchecked Sendable {
-        private let listener: NWListener
-        private let titles: [String: String]
-        private(set) var port: UInt16 = 0
-
-        init(_ titles: [String: String]) throws {
-            self.titles = titles
-            let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-            listener = try NWListener(using: parameters)
-        }
-
-        func start() async throws {
-            listener.newConnectionHandler = { [titles] connection in
-                connection.start(queue: .global())
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-                    let line = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ")
-                    let path = line.count > 1 ? String(line[1]) : "/"
-                    let body = Data("<html><head><title>\(titles[path] ?? "Not found")</title></head><body></body></html>".utf8)
-                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                    connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
-                }
-            }
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                listener.stateUpdateHandler = { [listener] state in
-                    switch state {
-                    case .ready: listener.stateUpdateHandler = nil; continuation.resume()
-                    case .failed(let error): listener.stateUpdateHandler = nil; continuation.resume(throwing: error)
-                    default: break
-                    }
-                }
-                listener.start(queue: .global())
-            }
-            port = listener.port?.rawValue ?? 0
-        }
-
-        func stop() { listener.cancel() }
-        func url(_ path: String) -> URL { URL(string: "http://localhost:\(port)\(path)")! }
-    }
-
     private static let tabTitles = [
         "/refunds": "Refund overview", "/checkout": "Checkout", "/docs": "Refunds API · Stripe Docs",
         "/stripe": "Stripe · Test mode", "/staging": "Refund overview · staging", "/grafana": "Refunds · Grafana",
         "/long": "A very long page title that a site might really send, well past any tab",
     ]
 
+    /// The page by `localhost`, the address the pane draws.
+    private static func localhost(_ pages: TinyWebServer, _ path: String) -> URL {
+        URL(string: "http://localhost:\(pages.port)\(path)")!
+    }
+
     /// A root page and `others` more, each loaded and titled, in the order the board draws them.
     @MainActor
-    private func realTabs(_ pages: Pages, _ others: [(path: String, source: BrowserTabSource)], select: Int? = nil,
+    private func realTabs(_ pages: TinyWebServer, _ others: [(path: String, source: BrowserTabSource)], select: Int? = nil,
                           root path: String = "/refunds") async throws -> BrowserSession {
         let root = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         func loaded(_ page: BrowserSession, _ path: String) async throws {
-            page.load(pages.url(path))
+            page.load(Self.localhost(pages, path))
             let title = try #require(Self.tabTitles[path])
             try await eventuallyOnMain("\(path) to load as \(title)") { !page.isLoading && page.tabTitle == title }
         }
@@ -103,7 +66,7 @@ extension PreviewTests {
     }
 
     @Test(.enabled(if: Preview.enabled)) @MainActor func browserTabsReal() async throws {
-        let pages = try Pages(Self.tabTitles)
+        let pages = try TinyWebServer(pages: Self.tabTitles.mapValues { "<html><head><title>\($0)</title></head><body></body></html>" })
         try await pages.start()
         defer { pages.stop() }
         let workspace = try PreviewWorkspace()
@@ -125,7 +88,7 @@ extension PreviewTests {
         let opened = try await realTabs(pages, [])
         defer { opened.close() }
         let staged = try #require(opened.tabs.add(source: .agent, select: false))
-        staged.load(pages.url("/staging"))
+        staged.load(Self.localhost(pages, "/staging"))
         try await eventuallyOnMain("the staging tab") { !staged.isLoading && staged.tabTitle == "Refund overview · staging" }
         try await renderTabs("opened", workspace, opened)
 
