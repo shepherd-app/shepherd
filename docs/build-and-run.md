@@ -65,7 +65,9 @@ scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -sc
 ```
 
 Keep `ARCHS=arm64`: a generic simulator destination otherwise compiles everything again for Intel. Keep one
-derived data folder per checkout, inside `.build`, and reuse it.
+derived data folder per checkout, inside `.build`, and reuse it. Keep `-clonedSourcePackagesDirPath .build`:
+without it every derived data folder unpacks its own 1.6 GB of packages. A queued build in a new worktree
+first clones them from another worktree, which takes almost no space (`scripts/shared_packages.py`).
 
 **Private managed-engine tests** use `python3 scripts/managed_dev.py`, not an ordinary Dev build. It
 needs staged Pi and a populated SwiftPM `.build`, builds a scratch copy under `/tmp` without embedded or
