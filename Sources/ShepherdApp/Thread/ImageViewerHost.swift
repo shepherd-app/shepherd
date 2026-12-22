@@ -157,7 +157,6 @@ final class ImageViewerState {
         reach()
     }
 
-    var images_: [ViewerImage] { slots.compactMap { if case .ready(let image) = $0 { image } else { nil } } }
     var count: Int { slots.count }
     var current: ViewerImage? { if case .ready(let image)? = slots[safe: index] { image } else { nil } }
     var currentSlot: ViewerSlot? { slots[safe: index] }

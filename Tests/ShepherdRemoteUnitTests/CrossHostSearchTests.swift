@@ -32,6 +32,11 @@ struct CrossHostSearchTests {
         SearchHost(id: laptop, name: "MacBook Air", online: false, searchable: false, agentCount: 1),
     ]
 
+    private static func prepared(_ query: String, targets: [SearchTarget] = CrossHostSearchTests.targets,
+                                 hosts: [SearchHost] = CrossHostSearchTests.hosts) -> CrossHostSearch.Prepared {
+        CrossHostSearch.Prepared(query, targets: targets, hosts: hosts)
+    }
+
     // MARK: Ranking and highlighting
 
     @Test(arguments: [
@@ -77,8 +82,8 @@ struct CrossHostSearchTests {
     }
 
     @Test func conversationsAreAskedOnlyOnSearchableHostsForLongQueriesAndNeverForTitleMatches() {
-        #expect(CrossHostSearch.contentTargets("re", in: Self.targets).isEmpty)
-        let asked = CrossHostSearch.contentTargets("review", in: Self.targets).map(\.agent.rawValue)
+        #expect(Self.prepared("re").contentTargets.isEmpty)
+        let asked = Self.prepared("review").contentTargets.map(\.agent.rawValue)
         #expect(asked == ["b", "c", "d"])
     }
 
@@ -90,7 +95,7 @@ struct CrossHostSearchTests {
             Self.targets[1].id: .found(snippet: "…review the extension points…"),
             Self.targets[2].id: SearchOutcome.none,
         ]
-        let results = CrossHostSearch.results("review", targets: Self.targets, hosts: Self.hosts, outcomes: outcomes)
+        let results = Self.prepared("review").results(outcomes: outcomes)
         #expect(results.sections.map(\.kind) == [.threads, .conversations])
         #expect(results.sections[0].rows.map(\.target.agent.rawValue) == ["e", "a"])
         // Answers landed out of order; rows keep the hosts' order.
@@ -110,62 +115,38 @@ struct CrossHostSearchTests {
             Self.target("offline", "Other work", host: Self.laptop, online: false),
         ]
         let outcomes = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, SearchOutcome.found(snippet: "build-01")) })
-        let results = CrossHostSearch.results("  build-01  ", targets: targets, hosts: Self.hosts, outcomes: outcomes)
+        let results = Self.prepared("  build-01  ", targets: targets).results(outcomes: outcomes)
         #expect(results.sections.map(\.kind) == [.threads, .conversations])
         #expect(results.sections[0].rows.map(\.target.agent.rawValue) == ["title", "space", "host"])
         #expect(results.sections[1].rows.map(\.target.agent.rawValue) == ["content"])
         #expect(results.progress == SearchProgress(searched: 1, total: 1))
-        #expect(CrossHostSearch.contentTargets("build-01", in: targets).map(\.id) == [targets[3].id])
+        #expect(Self.prepared("build-01", targets: targets).contentTargets.map(\.id) == [targets[3].id])
     }
 
     @Test func aHostThatFailedIsNamedOnceAndItsProgressCompletes() {
         var build = Self.hosts
         build[2].agentCount = 0
         let outcomes: [SearchTarget.ID: SearchOutcome] = [Self.targets[3].id: .failed("request timed out")]
-        let results = CrossHostSearch.results("review", targets: Self.targets, hosts: build, outcomes: outcomes)
+        let results = Self.prepared("review", hosts: build).results(outcomes: outcomes)
         #expect(results.progress == SearchProgress(searched: 1, total: 3))
         #expect(results.progress.isSearching)
         #expect(results.notices == ["build-01 couldn’t search: request timed out"])
     }
 
     @Test func shortQueriesMatchTitlesOnlyAndNameNoHost() {
-        let results = CrossHostSearch.results("fi", targets: Self.targets, hosts: Self.hosts, outcomes: [:])
+        let results = Self.prepared("fi").results(outcomes: [:])
         #expect(results.sections.map(\.kind) == [.threads])
         #expect(results.progress == SearchProgress())
         #expect(results.notices.isEmpty)
-        #expect(CrossHostSearch.results("", targets: Self.targets, hosts: Self.hosts, outcomes: [:]) == .empty)
+        #expect(Self.prepared("").results(outcomes: [:]) == .empty)
     }
 
     @Test func anOldHostIsAskedToUpdate() {
         let hosts = [SearchHost(id: Self.build, name: "build-01", online: true, searchable: false, agentCount: 1)]
         let targets = [Self.target("d", "Fix terminal output buffer", host: Self.build, searchable: false)]
-        let results = CrossHostSearch.results("buffer", targets: targets, hosts: hosts, outcomes: [:])
+        let results = Self.prepared("buffer", targets: targets, hosts: hosts).results(outcomes: [:])
         #expect(results.notices == ["Update Shepherd on build-01 to search its conversations"])
         #expect(results.progress.total == 0)
-    }
-
-    @Test(arguments: ["", "  ", "re", "review", "  build-01  "])
-    func preparedResultsKeepTheStatelessContractThroughoutMixedDeliveries(query: String) {
-        let prepared = CrossHostSearch.Prepared(query, targets: Self.targets, hosts: Self.hosts)
-        #expect(prepared.contentTargets == CrossHostSearch.contentTargets(query, in: Self.targets))
-        #expect(prepared.contentIDs == Set(prepared.contentTargets.map(\.id)))
-        var outcomes: [SearchTarget.ID: SearchOutcome] = [:]
-        let deliveries: [(SearchTarget.ID, SearchOutcome)] = [
-            (Self.targets[3].id, .found(snippet: "review build-01")),
-            (Self.targets[2].id, .failed("later target answered first")),
-            (Self.targets[1].id, .failed("first target answered later")),
-            (Self.targets[0].id, .none),
-            (Self.targets[4].id, .found(snippet: "offline result is excluded")),
-            (Self.targets[3].id, .none),
-            (Self.targets[3].id, .none),
-            (Self.targets[1].id, .found(snippet: "review build-01")),
-            (Self.target("gone", "Removed").id, .found(snippet: "excluded")),
-        ]
-        for (id, outcome) in deliveries {
-            outcomes[id] = outcome
-            #expect(prepared.results(outcomes: outcomes) == CrossHostSearch.results(
-                query, targets: Self.targets, hosts: Self.hosts, outcomes: outcomes))
-        }
     }
 
     @Test func preparationFreezesMetadataAndFailuresUseTargetOrderNotArrivalOrder() {

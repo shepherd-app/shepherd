@@ -111,7 +111,7 @@ struct FleetSnapshotSender {
         mark("tree")
         if let problem = plan.manifest.problem { throw Failure.git("manifest: \(problem)") }
         var bundle: (FleetBlobRef, URL)?
-        if wholeRepository || unpushed { bundle = try makeBundle(id: id, wholeRepository: wholeRepository); git.append("bundle") }
+        if wholeRepository || unpushed { bundle = try Self.makeBundle(id: id, root: root, directory: directory, wholeRepository: wholeRepository); git.append("bundle") }
         let total = plan.bytes + (bundle?.0.size ?? 0)
         let verdict = FleetSnapshotCap.verdict(bytes: total, warnAbove: warnAbove, refuseAbove: refuseAbove)
         if verdict == .refuse {
@@ -180,10 +180,6 @@ struct FleetSnapshotSender {
         let header = FleetSnapshotHeader(commit: commit, rootHash: zero, digest: zero, files: 0, directories: 0, deletions: 0, parts: 0, fileCount: 0,
                                          bytes: bundle.0.size, bundle: bundle.0, repoBundle: rev == nil, repoOnly: true)
         return Built(id: id, plan: .empty(commit: commit), header: header, parts: [], root: root, bundle: bundle, warning: verdict == .warn, git: ["bundle"])
-    }
-
-    private func makeBundle(id: UUID, wholeRepository: Bool = false) throws -> (FleetBlobRef, URL) {
-        try Self.makeBundle(id: id, root: root, directory: directory, wholeRepository: wholeRepository)
     }
 
     /// `git bundle` of what no remote ref holds (or, for `wholeRepository`, of every ref), written under the fleet's own directory.

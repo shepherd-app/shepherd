@@ -83,8 +83,6 @@ public final class CheckoutMonitor {
 
     private let read: Reader
     private let write: ([AgentID], String, AgentCheckout?) async -> Void
-    /// The directory each agent works in; nil once it is gone.
-    public var directory: (AgentID) -> String? = { _ in nil }
     private var known: [AgentID: String] = [:]
     private var due: [String: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)] = [:]
     private var waiting: [String] = []
@@ -94,19 +92,9 @@ public final class CheckoutMonitor {
     private var stale: Set<String> = []
     private var prioritized: Set<String> = []
 
-    private func checkout(_ id: AgentID) -> String? {
-        directory(id).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardized.path }
-    }
-
     public init(read: @escaping Reader, write: @escaping ([AgentID], String, AgentCheckout?) async -> Void) {
         self.read = read
         self.write = write
-    }
-
-    /// The workspace changed: read agents it has not seen, forget the ones that left.
-    public func sync(agents: [AgentID]) {
-        let next = Dictionary(agents.compactMap { id in checkout(id).map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
-        sync(directories: next, order: agents)
     }
 
     /// The folder each agent's pi works in: its thread pane's, else its worktree's.
@@ -120,6 +108,7 @@ public final class CheckoutMonitor {
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// The workspace changed: read agents it has not seen, forget the ones that left.
     public func sync(directories: [AgentID: String], order: [AgentID]? = nil) {
         let next = directories.mapValues { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardized.path }
         guard next != known else { return }

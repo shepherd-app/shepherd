@@ -146,16 +146,6 @@ public struct SHThreadImageLabel: View {
     }
 }
 
-/// A picture with a caption under it (ThreadImagesReceived): the alt text the agent wrote.
-public struct SHThreadImageCaption: View {
-    let text: String
-    public init(_ text: String) { self.text = text }
-
-    public var body: some View {
-        Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 public enum SHThreadImageMetrics {
     /// How much of `bgHover` a loading picture's field takes over `bgSunken`.
     public static let loadingFill: Double = 0.6

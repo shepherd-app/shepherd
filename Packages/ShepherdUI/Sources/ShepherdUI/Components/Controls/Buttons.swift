@@ -10,8 +10,6 @@ public struct SHButtonStyle: ButtonStyle {
         case primary
         /// Raised, bordered: everything else.
         case secondary
-        /// A bordered button on the raised fill, including SettingsProjects' Add project.
-        case raised
         /// Borderless: Cancel, low-emphasis actions.
         case ghost
         /// Bordered with failed text: Stop, Revert.
@@ -144,16 +142,16 @@ private struct SHStyledButton: View {
     /// The Mac's secondary buttons carry a line; the phone boards' pills are a plain `bgSelected` fill.
     private var bordered: Bool {
         #if os(iOS)
-        kind == .raised || kind == .danger || (kind == .secondary && scale.isSettings)
+        kind == .danger || (kind == .secondary && scale.isSettings)
         #else
-        kind == .secondary || kind == .raised || kind == .danger || kind == .bold
+        kind == .secondary || kind == .danger || kind == .bold
         #endif
     }
 
     private func foreground(_ sh: SHPalette) -> Color {
         switch kind {
         case .primary: sh.textOnPrimary
-        case .secondary, .raised, .bold: tint ?? sh.textPrimary
+        case .secondary, .bold: tint ?? sh.textPrimary
         case .ghost: tint ?? (hovering && enabled && !configuration.isPressed ? sh.textPrimary : sh.textSecondary)
         case .danger: sh.failed
         case .dangerFill: sh.textOnFailed
@@ -179,8 +177,6 @@ private struct SHStyledButton: View {
             #else
             return AnyShapeStyle(active ? sh.bgSelected : scale.isSettings ? Color.clear : sh.bgRaised)
             #endif
-        case .raised:
-            return AnyShapeStyle(active ? sh.bgSelected : sh.bgRaised)
         case .ghost:
             return AnyShapeStyle(enabled && configuration.isPressed ? sh.bgSelected : hovering && enabled ? sh.bgHover : Color.clear)
         case .danger:

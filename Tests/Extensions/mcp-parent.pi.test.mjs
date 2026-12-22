@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withPi, sleep, until, script, requestSummary } from "./fixtures/pi-rpc-harness.mjs";
 import { startFakeMcpHttp } from "./fixtures/fake-mcp-http.mjs";
+import { status } from "./fixtures/mcp-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
@@ -67,13 +68,6 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       if (own) mcpFile(here, own(dir));
     },
   };
-}
-
-async function status(pi) {
-  const mark = pi.events.length;
-  await pi.request({ type: "prompt", message: "/mcp" });
-  await sleep(100);
-  return pi.events.slice(mark).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message).join("\n");
 }
 
 test("a subproject starts its parent's servers next to its own", { timeout: 120000 }, async (t) => {

@@ -553,32 +553,15 @@ final class BrowserSession {
 
     private func runFind(backwards: Bool) async {
         guard let webView else { return }
-        let query = find.query
-        guard !query.isEmpty else {
-            find.resetForNewQuery()
-            clearFindHighlights()
-            return
-        }
-        let configuration = WKFindConfiguration()
-        configuration.backwards = backwards
-        configuration.wraps = true
-        configuration.caseSensitive = false
-        let result = try? await webView.find(query, configuration: configuration)
-        guard find.query == query else { return }
-        guard let result else {
-            find.record(found: false, total: 0, current: nil)
-            return
-        }
-        var total: Int?
-        var current: Int?
-        if let counts = try? await webView.callAsyncJavaScript(BrowserScripts.findCount, arguments: ["q": query],
-                                                               in: nil, contentWorld: .page),
-           let pair = counts as? [NSNumber], pair.count == 2, pair[0].intValue > 0 {
-            total = pair[0].intValue
-            if pair[1].intValue > 0 { current = pair[1].intValue }
-        }
-        guard find.query == query else { return }
-        find.record(found: result.matchFound, total: total, current: current)
+        await find.search(matches: { query in
+            let configuration = WKFindConfiguration()
+            configuration.backwards = backwards
+            configuration.wraps = true
+            configuration.caseSensitive = false
+            return (try? await webView.find(query, configuration: configuration))?.matchFound
+        }, count: { query in
+            try? await webView.callAsyncJavaScript(BrowserScripts.findCount, arguments: ["q": query], in: nil, contentWorld: .page)
+        }, clear: { clearFindHighlights() })
     }
 
     /// An empty find takes the highlights off the page (there is no clearer API), and the
@@ -729,11 +712,6 @@ final class BrowserSession {
     func agentBegan(note: String) {
         wakeParked()
         presence.begin(note: note)
-        syncOverlay()
-    }
-
-    func agentDescribed(_ note: String) {
-        presence.describe(note)
         syncOverlay()
     }
 

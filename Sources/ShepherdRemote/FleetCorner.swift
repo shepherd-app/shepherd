@@ -66,8 +66,7 @@ public struct FleetCorner: Equatable, Sendable {
         let shown = Array(matter.prefix(rowLimit))
         let rows = shown.map { row($0, next: folded && $0.id == page.nextGoesToID) }
         let hidden = cards.filter { card in !shown.contains { $0.id == card.id } }
-        let asleep = cards.filter { $0.status == .asleep }.count
-                let headline = cards.count == 1 ? "just this Mac" : "\(cards.count) Macs"
+        let headline = cards.count == 1 ? "just this Mac" : "\(cards.count) Macs"
         let more = hidden.isEmpty ? nil : More(
             count: hidden.count, asleep: hidden.filter { $0.status == .asleep }.count,
             text: ["\(hidden.count) more", hidden.contains { $0.status == .asleep } ? "\(hidden.filter { $0.status == .asleep }.count) asleep" : nil]

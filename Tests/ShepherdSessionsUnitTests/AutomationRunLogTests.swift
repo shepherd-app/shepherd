@@ -7,7 +7,21 @@ import ShepherdProtocol
 /// How the server keeps each automation's runs: a run opens when its automation gains an agent,
 /// follows the agent's status, and closes when the agent goes. The unit under test is the file.
 @Suite("Automation run log")
-struct AutomationRunLogTests {
+final class AutomationRunLogTests {
+    let dir: URL
+    let log: AutomationRunLog
+
+    init() throws {
+        dir = try makeTempDirectory()
+        log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
+    }
+
+    deinit {
+        // Writes go to disk off the caller; let them land before the directory goes.
+        log.flush()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
     static let space = Space(name: "Automations", path: "~", hidden: true)
     static let automation = Automation(id: AutomationID(rawValue: "a"), name: "watch", prompt: "watch", cwd: "/tmp")
     static let start = Date(timeIntervalSince1970: 1_000)
@@ -41,12 +55,6 @@ struct AutomationRunLogTests {
         ([nil, .idle, nil], .stopped, false),
     ])
     func aRunFollowsItsAgent(_ statuses: [AgentStatus?], result: AutomationRunResult, settled: Bool) throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        // Writes go to disk off the caller; let them land before the directory goes.
-        defer { log.flush() }
-
         Self.replay(statuses.map { Self.state(agent: $0) }, log: log)
 
         let run = try #require(log.runs[Self.automation.id]?.last)
@@ -74,10 +82,6 @@ struct AutomationRunLogTests {
     /// An agent whose run never settled and whose pi stops on its own stays, idle: its run is over,
     /// and neither Run now nor a trigger waits on it.
     @Test func aRunWhosePiStopsOnItsOwnEndsFailedAndKeepsItsAgent() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         let id = AgentID(rawValue: "run")
         Self.replay([Self.state(agent: nil), Self.state(agent: .working)], log: log)
         #expect(log.openRuns[Self.automation.id]?.result == .running)
@@ -103,10 +107,6 @@ struct AutomationRunLogTests {
     }
 
     @Test func aRunThatAlreadySettledStaysSettledWhenItsPiStopsLater() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         Self.replay([Self.state(agent: nil), Self.state(agent: .working), Self.state(agent: .done)], log: log)
         let settled = try #require(log.runs[Self.automation.id]?.last)
         #expect(settled.result == .finished)
@@ -117,20 +117,12 @@ struct AutomationRunLogTests {
     }
 
     @Test func aStoppedRunKeepsAtMostFiveHundredCharactersOfItsReason() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         Self.replay([Self.state(agent: nil), Self.state(agent: .working)], log: log)
         log.agentStopped(AgentID(rawValue: "run"), failure: String(repeating: "x", count: 900), now: Self.start)
         #expect(log.runs[Self.automation.id]?.last?.failure?.count == 500)
     }
 
     @Test func anotherAgentsPiStoppingLeavesTheRunAlone() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         Self.replay([Self.state(agent: nil), Self.state(agent: .working)], log: log)
         let running = log.runs[Self.automation.id]
         log.agentStopped(AgentID(rawValue: "someone-else"), failure: "stopped", now: Self.start)
@@ -150,10 +142,6 @@ struct AutomationRunLogTests {
     }
 
     @Test func aNewAgentStartsANewRunAndTheLogKeepsTheNewest() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         var states = [Self.state(agent: nil)]
         for index in 0..<(AutomationRunLog.limit + 2) {
             states.append(Self.state(agent: .working, id: AgentID(rawValue: "run\(index)")))
@@ -168,10 +156,6 @@ struct AutomationRunLogTests {
 
     /// A client sees a run's agent only while it exists in the host's state.
     @Test func aClientIsOfferedOnlyAnAgentThatStillExists() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         let live = Self.state(agent: .done)
         log.record(from: Self.state(agent: nil), to: live)
 
@@ -199,10 +183,6 @@ struct AutomationRunLogTests {
     }
 
     @Test func aRemovedAutomationTakesItsRunsAlong() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AutomationRunLog(url: dir.appendingPathComponent("automation-runs.json"))
-        defer { log.flush() }
         Self.replay([Self.state(agent: nil), Self.state(agent: .done), ShepherdState(spaces: [Self.space])], log: log)
         #expect(log.runs.isEmpty)
     }
@@ -228,6 +208,16 @@ struct AutomationRunLogDamageTests {
     private static func scratch() throws -> (dir: URL, url: URL) {
         let dir = try makeTempDirectory()
         return (dir, dir.appendingPathComponent("automation-runs.json"))
+    }
+
+    /// The restored legacy backup is still what the file and the log hold.
+    private static func expectLegacyBackupKept(_ log: AutomationRunLog, _ url: URL,
+                                               sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let kept = "00000000-0000-4000-8000-000000000010"
+        #expect(try ids(at: url) == [kept], sourceLocation: sourceLocation)
+        #expect(log.recheck() == nil, sourceLocation: sourceLocation)
+        #expect(log.runs[AutomationRunLogTests.automation.id]?.map { $0.id.uuidString.lowercased() } == [kept],
+                sourceLocation: sourceLocation)
     }
 
     @Test(arguments: ["{", "", "null", "[]", #"{"runs":[]}"#, #"{"version":1,"runs":null}"#, #"{"runs":{"a":[null]}}"#,
@@ -397,9 +387,7 @@ struct AutomationRunLogDamageTests {
         try Data(Self.legacy.utf8).write(to: url)
         restored.signal()
         log.flush()
-        #expect(try Self.ids(at: url) == ["00000000-0000-4000-8000-000000000010"])
-        #expect(log.recheck() == nil)
-        #expect(log.runs[id]?.map { $0.id.uuidString.lowercased() } == ["00000000-0000-4000-8000-000000000010"])
+        try Self.expectLegacyBackupKept(log, url)
     }
 
     /// The writer finds damage after a change was accepted but before its write is queued, and the
@@ -423,9 +411,7 @@ struct AutomationRunLogDamageTests {
         }
         log.recordFailure(id, trigger: nil, triggerURL: nil, message: "Second", now: Self.newRun)
         log.flush()
-        #expect(try Self.ids(at: url) == ["00000000-0000-4000-8000-000000000010"])
-        #expect(log.recheck() == nil)
-        #expect(log.runs[id]?.map { $0.id.uuidString.lowercased() } == ["00000000-0000-4000-8000-000000000010"])
+        try Self.expectLegacyBackupKept(log, url)
     }
 
     /// The server itself finds damage while a write is queued, and the backup is restored: the queued
@@ -443,9 +429,7 @@ struct AutomationRunLogDamageTests {
         try Data(Self.legacy.utf8).write(to: url)
         open.signal()
         log.flush()
-        #expect(try Self.ids(at: url) == ["00000000-0000-4000-8000-000000000010"])
-        #expect(log.recheck() == nil)
-        #expect(log.runs[id]?.map { $0.id.uuidString.lowercased() } == ["00000000-0000-4000-8000-000000000010"])
+        try Self.expectLegacyBackupKept(log, url)
     }
 
     /// A writer paused after its generation check: the server then finds damage and a backup is restored.
@@ -470,9 +454,7 @@ struct AutomationRunLogDamageTests {
         try Data(Self.legacy.utf8).write(to: url)
         resume.signal()
         log.flush()
-        #expect(try Self.ids(at: url) == ["00000000-0000-4000-8000-000000000010"])
-        #expect(log.recheck() == nil)
-        #expect(log.runs[id]?.map { $0.id.uuidString.lowercased() } == ["00000000-0000-4000-8000-000000000010"])
+        try Self.expectLegacyBackupKept(log, url)
     }
 
     /// A writer reads damage and pauses before reporting it; the server finds the same damage, recovers the

@@ -22,7 +22,6 @@ extension AppLayout {
     static let forgeFadeHeight: CGFloat = 96
     /// The title (`.gch-h1`: 26 on 32, tracked -0.015em) and its pencil.
     static let forgeTitleSize: CGFloat = 26
-    static let forgeTitleLine: CGFloat = 32
     static let forgeTitleTracking: CGFloat = -0.39
     static let forgeAvatarSize: CGFloat = 18
     static let forgeAvatarFont: CGFloat = 10
@@ -62,17 +61,12 @@ extension AppLayout {
     /// The dock's Ask the agent and Leave a comment field (the boards' `.gch-dockw`: up to 720, 28 in, 16 up).
     static let forgeComposerWidth: CGFloat = 720
     static let forgeComposerBottom: CGFloat = SH.Space.xl
-    /// The author's initial beside a row's byline, and beside the page's byline and the rail's names.
-    static let forgeRowAvatar: CGFloat = 14
+    /// The author's initial beside the page's byline and the rail's names.
     static let forgeAvatar: CGFloat = 20
-    /// Between a sidebar row's title and its byline; above and below a row.
-    static let forgeRowGap: CGFloat = SH.Space.xs
-    static let forgeRowVertical: CGFloat = SH.Space.s + SH.Space.xxs
     /// A section caption's room above its rows.
     static let forgeSectionTop: CGFloat = SH.Space.l + SH.Space.xs
-    /// The destination's title row (`.gch-fhd`: 32) and the Issues | Pull requests switch (28, 10 in from the sides).
+    /// The destination's title row (`.gch-fhd`: 32) and the sidebar's controls (10 in from the sides).
     static let forgeSidebarHeaderHeight: CGFloat = SH.Height.controlL
-    static let forgeSwitchHeight: CGFloat = SH.Height.controlM
     static let forgeSidebarControlInset: CGFloat = 10
     /// The search field's padding (9), and a menu's small chevron.
     static let forgeSearchPadding: CGFloat = 9
