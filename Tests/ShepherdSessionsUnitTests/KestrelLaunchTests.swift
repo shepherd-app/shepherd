@@ -53,13 +53,14 @@ struct KestrelLaunchTests {
     @Test func aCatalogModelNamesKestrelsProviderAndKeepsTheCatalogsNameForIt() throws {
         #expect(try KestrelLaunch.model("anthropic/claude-sonnet-5") == .init(provider: "anthropic", label: "anthropic", id: "claude-sonnet-5"))
         #expect(try KestrelLaunch.model("openai-codex/gpt-6") == .init(provider: "openai", label: "openai-codex", id: "gpt-6"))
+        #expect(try KestrelLaunch.model("opencode-go/glm-5.3") == .init(provider: "opencode-go", label: "opencode-go", id: "glm-5.3"))
         #expect(try KestrelLaunch.model("openai/gpt-6") == .init(provider: "openai-api", label: "openai", id: "gpt-6"))
         #expect(try KestrelLaunch.model("kimi-coding/org/model") == .init(provider: "kimi", label: "kimi-coding", id: "org/model"),
                 "a model id keeps its own slashes")
     }
 
     @Test func aProviderKestrelDoesNotServeOrNoModelIsRefusedWithWhatToDo() {
-        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
+        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek, Kimi or OpenCode Go model, "
                                                    + "or pick a Pi model.")) {
             _ = try KestrelLaunch.model("github-copilot/gpt-6")
         }

@@ -228,7 +228,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
             "opencode-go": "OpenCode", "qwen-token-plan": "Qwen", "qwen-token-plan-cn": "Qwen",
             "qwen-token-plan-individual": "Qwen", "xiaomi": "Xiaomi", "ant-ling": "Ant Ling",
             // Kestrel's own ids, for one it names without the catalog's (`KestrelLaunch.providers`).
-            "openai-api": "OpenAI", "kimi": "Kimi", "gemini": "Google",
+            "openai-api": "OpenAI", "kimi": "Kimi", "gemini": "Google", "opencode-go": "OpenCode Go",
         ]
         return names[id.lowercased()] ?? id
     }
