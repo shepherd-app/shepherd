@@ -17,19 +17,16 @@ public enum SHDialogMetrics {
 public struct SHDialog<Content: View, Status: View, Actions: View>: View {
     let title: String
     let message: String?
-    /// The message in mono, for a branch or a path ("agent/x · 4 of 5 files").
-    let monoMessage: Bool
     let width: CGFloat
     let content: Content
     let status: Status
     let actions: Actions
 
-    public init(_ title: String, message: String? = nil, monoMessage: Bool = false, width: CGFloat = SHDialogMetrics.width,
+    public init(_ title: String, message: String? = nil, width: CGFloat = SHDialogMetrics.width,
                 @ViewBuilder content: () -> Content, @ViewBuilder status: () -> Status,
                 @ViewBuilder actions: () -> Actions) {
         self.title = title
         self.message = message
-        self.monoMessage = monoMessage
         self.width = width
         self.content = content()
         self.status = status()
@@ -48,7 +45,7 @@ public struct SHDialog<Content: View, Status: View, Actions: View>: View {
                     .accessibilityAddTraits(.isHeader)
                 if let message {
                     Text(message)
-                        .shText(monoMessage ? .code : .body)
+                        .shText(.body)
                         .foregroundStyle(sh.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -138,7 +135,7 @@ public struct SHSheetRow<Control: View>: View {
 /// the label, and a trailing detail. A row can carry its remedy underneath.
 ///
 /// The glyph, the label's color and the detail fade as the state moves on, and the glyph pops
-/// once when a step passes. A remedy that comes and goes (`showsRemedy`) discloses; animate the
+/// once when a step passes. A remedy that comes and goes discloses; animate the
 /// list around it (`shAnimation(.disclosure, value:)`) so the rows below make room in step.
 public struct SHChecklistRow<Remedy: View>: View {
     let title: String
@@ -149,16 +146,15 @@ public struct SHChecklistRow<Remedy: View>: View {
     let hasRemedy: Bool
     @State private var passes = 0
 
-    /// `stateLabel` replaces the state's word for VoiceOver ("passed", "pending"). The remedy
-    /// shows while `showsRemedy` (a failed check's fix); the row stays the same view either way.
+    /// `stateLabel` replaces the state's word for VoiceOver ("passed", "pending").
     public init(_ title: String, state: AgentState, stateLabel: String? = nil, detail: String? = nil,
-                showsRemedy: Bool = true, @ViewBuilder remedy: () -> Remedy) {
+                @ViewBuilder remedy: () -> Remedy) {
         self.title = title
         self.state = state
         self.stateLabel = stateLabel ?? state.label
         self.detail = detail.flatMap { $0.isEmpty ? nil : $0 }
         self.remedy = remedy()
-        hasRemedy = showsRemedy && Remedy.self != EmptyView.self
+        hasRemedy = Remedy.self != EmptyView.self
     }
 
     public var body: some View {
@@ -215,7 +211,7 @@ public struct SHChecklistRow<Remedy: View>: View {
 
 extension SHChecklistRow where Remedy == EmptyView {
     public init(_ title: String, state: AgentState, stateLabel: String? = nil, detail: String? = nil) {
-        self.init(title, state: state, stateLabel: stateLabel, detail: detail, showsRemedy: false) { EmptyView() }
+        self.init(title, state: state, stateLabel: stateLabel, detail: detail) { EmptyView() }
     }
 }
 
