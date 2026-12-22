@@ -330,6 +330,8 @@ struct FleetCornerPreviewTests {
         var (child, childTab) = try await workspace.agent("Check receipts", in: space, order: 1, status: .done)
         child.startedBy = StartedBy(agentID: parent.id, agentTitle: parent.name, at: 1, depth: 1)
         child.engine = .kestrel
+        // Launch opens the most recently active thread. Were that the parent, selecting the child would mark the parent read and move both to Recents.
+        child.lastActiveAt = Date().timeIntervalSince1970 * 1000
         let other = Space(name: "checkout-web", path: workspace.dir.appendingPathComponent("web").path)
         var (review, reviewTab) = try await workspace.agent("Review form", in: other, order: 0, status: .done)
         review.startedBy = StartedBy(agentID: parent.id, agentTitle: parent.name, at: 2, depth: 1)

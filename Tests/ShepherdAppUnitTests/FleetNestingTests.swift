@@ -434,6 +434,20 @@ struct FleetNestingTests {
         #expect(rows.first { $0.title == "Verify" }?.context?.engine == "kestrel")
     }
 
+    /// Space ids differ between Macs, so the repository decides; without one the project is shown rather than guessed.
+    @Test(arguments: [("github.com/acme/web", "github.com/acme/web", true), ("github.com/acme/web", "github.com/acme/docs", false), (nil, nil, false)] as [(String?, String?, Bool)])
+    func aChildOnAnotherMacHidesItsProjectOnlyForTheSameRepository(here: String?, there: String?, hidden: Bool) {
+        let sender = agent("Speed up checkout CI", .working, in: space)
+        var child = started("Split slow UI tests", by: sender)
+        child.spaceID = remoteSpace.id
+        var input = source(local: [sender], hosts: [host([child])])
+        input.local.spaces[0].repoKey = here
+        input.hosts[0].state.spaces[0].repoKey = there
+        let rows = lists(input).working
+        #expect(rows.map(\.title) == ["Speed up checkout CI", "Split slow UI tests"])
+        #expect(rows.map { $0.context?.space } == [space.name, hidden ? nil : remoteSpace.name])
+    }
+
     @Test func aThreadAThreadStartedOnAnotherHostNestsUnderItThere() {
         let sender = agent("Speed up checkout CI", .working, in: remoteSpace)
         var child = started("Split slow UI tests", by: sender)
