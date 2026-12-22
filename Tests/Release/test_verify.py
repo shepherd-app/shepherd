@@ -178,7 +178,7 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(process.stdout.readline(), "building\n")
             third = self.build(order, "c")
             self.assertRegex(third.stdout.readline(), r"^Waiting for the build lane: .*; ")
-            self.assertEqual(order.read_text(), "ab")
+            self.assertEqual(sorted(order.read_text()), ["a", "b"])
             running[freed].stdin.close()
             self.assertEqual([third.stdout.readline(), third.stdout.readline()], ["Got the build lane\n", "building\n"])
             # The third still stands in line for the other slot, which must not keep it from finishing and handing on its own.

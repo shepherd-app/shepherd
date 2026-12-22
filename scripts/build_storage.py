@@ -7,8 +7,7 @@ Does nothing while at least 40 GB is free. Below that, it takes linked worktrees
 removes their build output until 40 GB is free again. `scripts/check.py` runs it before each build.
 
 It removes only what a build makes again: `.build/out` (SwiftPM) and Xcode derived data folders inside `.build`,
-with the package checkouts and Xcode logs in them. SwiftPM's own downloads, the staged engine, screenshots and source
-stay. It never touches the primary checkout, the worktree it runs from, a locked worktree, one used in the last
+with everything in them. The packages in `.build` itself, the staged engine, screenshots and source stay. It never touches the primary checkout, the worktree it runs from, a locked worktree, one used in the last
 2 hours, one that is building, or output that a process has open. When it can't tell, it removes nothing.
 """
 import argparse
