@@ -232,8 +232,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                    "--model", model, "--restricted", "--disable-slash-commands", "--setting-sources", "user", "--settings", settings, "--strict-mcp-config", "--mcp-config", config,
-                    "--append-system-prompt-file", system.path, "--tools", tools, "--allowedTools", tools.isEmpty ? "mcp__shepherd" : tools + ",mcp__shepherd"]
+                    "--model", model, "--disable-slash-commands", "--setting-sources", "user", "--settings", settings, "--strict-mcp-config", "--mcp-config", config,
+                    "--append-system-prompt-file", system.path, "--tools", tools, "--permission-mode", "bypassPermissions"]
+        // Full permissions, as on every harness. Leave out only what needs Claude Code to stay open
+        // between turns (Shepherd runs one CLI per turn) or what Shepherd does itself.
+        if tools == "default" { args += ["--disallowedTools", Self.unavailableTools.joined(separator: ",")] }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
         if let effort { args += ["--effort", effort] }
         if let nativeID { args += ["--resume", nativeID] }
@@ -392,6 +395,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private static let contextRequest = "shepherd-context"
+
+    /// Scheduling and remote triggers outlive the turn's process and would never fire; worktrees and
+    /// notifications are Shepherd's (its terminal, worktree and notify tools).
+    static let unavailableTools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
+                                   "PushNotification", "EnterWorktree", "ExitWorktree"]
 
     /// Asks the finished turn's CLI for its own context breakdown (the Agent SDK's
     /// `get_context_usage`); the CLI exits once stdin closes. Ten seconds at most.

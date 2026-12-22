@@ -49,6 +49,11 @@ struct ClaudeAdapterTests {
         let fixture = #"""
         #!/bin/sh
         test "$PWD" -ef "PROJECT" || exit 3
+        # Full permissions like every harness: never restricted mode, nothing to approve.
+        case " $* " in *" --restricted "*) exit 4 ;; esac
+        case " $* " in *" --permission-mode bypassPermissions "*) ;; *) exit 5 ;; esac
+        case " $* " in *" --tools default "*) ;; *) exit 6 ;; esac
+        case " $* " in *" --disallowedTools CronCreate,"*) ;; *) exit 7 ;; esac
         test "$CLAUDE_CONFIG_DIR" -ef "ROOT/profile/config" || exit 1
         test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
         IFS= read -r request
@@ -61,7 +66,7 @@ struct ClaudeAdapterTests {
         let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
         let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
-                                         "--executable", cli.path, "--workspace", project.path, "--tools", "Read",
+                                         "--executable", cli.path, "--workspace", project.path, "--tools", "default",
                                          "--mcp-config", root.appendingPathComponent("mcp.json").path],
                                         account: account, relay: relay, skillRoots: [root])
         func lastResponse() throws -> [String: Any] {

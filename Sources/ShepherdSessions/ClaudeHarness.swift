@@ -116,7 +116,8 @@ public struct ClaudeHarness: AgentHarness {
             }
         }
         try PiHome.write(Data(sections.joined(separator: "\n\n").utf8), to: instructions, mode: 0o600)
-        let tools = coordinator ? "" : readOnly ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write,Bash"
+        // Like Pi and Kestrel: every tool, no permission prompts. A side chat reads; a coordinator has none.
+        let tools = coordinator ? "" : readOnly ? "Read,Glob,Grep" : "default"
         var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
                     "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
                     "--workspace", cwd, "--tools", tools]
