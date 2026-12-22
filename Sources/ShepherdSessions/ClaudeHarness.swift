@@ -255,6 +255,16 @@ public struct ClaudeHarness: AgentHarness {
             let config = folder.appendingPathComponent("mcp.json")
             let relay = ProcessInfo.processInfo.environment[KestrelLaunch.hostToolsKey] == "1" ? ClaudeToolRelay.shared : nil
             try relay?.start()
+            // The host writes a thread's config before launch. A helper a Pi thread starts has none yet:
+            // it gets only the relay to its parent, as a host-started helper does.
+            if !FileManager.default.fileExists(atPath: config.path), child {
+                var servers = [String: Any]()
+                if let relay, let app = Bundle.main.executablePath {
+                    servers["shepherd"] = ["command": app, "args": [proxy, relay.path],
+                                           "env": ["ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""]] as [String: Any]
+                }
+                try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]), to: config, mode: 0o600)
+            }
             args += ["--mcp-config", config.path]
             try ClaudeAdapter.run(arguments: args, account: account)
             relay?.stop()
