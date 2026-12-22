@@ -1,29 +1,16 @@
 import SwiftUI
 
-/// The Changes pane's measures (ChangesStates › Toolbar): a 44pt toolbar row, a 32pt compare row,
-/// a 48pt send bar (58pt on iPad), and the maximized pane's 260pt file list.
+/// The Changes pane's measures (ChangesStates › Toolbar).
 public enum SHChangesMetrics {
     #if os(macOS)
     /// The Mac pane's (the boards' `.gch-tb` 40, `.gch-cmp` 30, `.gch-send` 46, `.gch-flist` 248).
-    public static let toolbarHeight: CGFloat = 40
     public static let compareHeight: CGFloat = 30
     #else
-    public static let toolbarHeight: CGFloat = 44
     public static let compareHeight: CGFloat = 32
     #endif
-    #if os(macOS)
+    public static let toolbarHeight: CGFloat = 40
     public static let sendBarHeight: CGFloat = 46
-    #else
-    public static let sendBarHeight: CGFloat = 48
-    #endif
-    /// The send bar on iPad (iPadReview, iPadReviewSplit).
-    public static let touchSendBarHeight: CGFloat = 58
-    #if os(macOS)
     public static let fileListWidth: CGFloat = 248
-    #else
-    public static let fileListWidth: CGFloat = 260
-    #endif
-    public static let fileListRowHeight: CGFloat = 46
     public static let scopeButtonRadius: CGFloat = 7
     public static let toolbarIcon: CGFloat = 28
     /// The Mac scope button's glyph and chevron.
@@ -54,8 +41,8 @@ public enum SHChangesScopeGlyph: Sendable {
     }
 }
 
-/// The scope button (ChangesToolbar): 28pt, radius 7, a strong line on `bgRaised`, its glyph,
-/// the scope in 12.5 semibold, and a chevron. It opens the scope menu (⌘E).
+/// The scope button (ChangesToolbar): the scope's glyph, its name and a chevron. It opens the scope
+/// menu (⌘E).
 public struct SHScopeButton: View {
     let title: String
     let glyph: SHChangesScopeGlyph
@@ -71,7 +58,6 @@ public struct SHScopeButton: View {
 
     public var body: some View {
         let sh = Color.sh
-        #if os(macOS)
         // The boards' `.gch-scope`: no line, 28pt at radius 7, the glyph, the scope in 500 and a chevron; selected while open.
         Button(action: action) {
             HStack(spacing: SH.Space.s) {
@@ -89,30 +75,10 @@ public struct SHScopeButton: View {
         .help("What to compare (⌘E)")
         .accessibilityLabel("Compare: \(title)")
         .accessibilityHint("Chooses what the pane compares")
-        #else
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Image(systemName: glyph.systemImage).font(.system(size: 11, weight: .medium)).foregroundStyle(sh.textSecondary)
-                Text(title).font(.sh(.ui, weight: .semibold)).foregroundStyle(sh.textPrimary).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(sh.textTertiary)
-            }
-            .padding(.leading, 10)
-            .padding(.trailing, 9)
-            .frame(height: SH.Height.controlM)
-            .background(isOpen ? sh.bgSelected : sh.bgRaised, in: RoundedRectangle(cornerRadius: SHChangesMetrics.scopeButtonRadius))
-            .shBorder(sh.lineStrong, radius: SHChangesMetrics.scopeButtonRadius)
-            .contentShape(RoundedRectangle(cornerRadius: SHChangesMetrics.scopeButtonRadius))
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("What to compare (⌘E)")
-        .accessibilityLabel("Compare: \(title)")
-        .accessibilityHint("Chooses what the pane compares")
-        #endif
     }
 }
 
-/// "2/5 viewed" (ChangesToolbar): a 24pt pill on `bgSunken`, an eye, the count in mono.
+/// "2 of 5 viewed" (ChangesToolbar).
 public struct SHViewedPill: View {
     let viewed: Int
     let total: Int
@@ -124,7 +90,6 @@ public struct SHViewedPill: View {
 
     public var body: some View {
         let sh = Color.sh
-        #if os(macOS)
         // The boards' `.gch-vwd`: "2 of 5 viewed" in `caption` and `textTertiary`.
         Text("\(viewed) of \(total) viewed")
             .font(.sh(.caption))
@@ -134,21 +99,6 @@ public struct SHViewedPill: View {
             .fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(viewed) of \(total) files viewed")
-        #else
-        HStack(spacing: SH.Space.s) {
-            Image(systemName: "eye").font(.system(size: 10, weight: .medium))
-            Text("\(Text("\(viewed)/\(total)").font(.shMono(11.5))) viewed")
-                .font(.sh(.caption))
-                .contentTransition(.numericText())
-        }
-        .foregroundStyle(sh.textSecondary)
-        .padding(.horizontal, SH.Space.m)
-        .frame(height: SH.Height.controlS)
-        .background(sh.bgSunken, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(viewed) of \(total) files viewed")
-        #endif
     }
 }
 
@@ -307,17 +257,8 @@ public struct SHChangesFileList: View {
         self.onSelect = onSelect
     }
 
-    public var body: some View {
-        #if os(macOS)
-        macBody
-        #else
-        touchBody
-        #endif
-    }
-
-    #if os(macOS)
     /// The boards' `.gch-flist`: 248 wide with a line at its end, "5 files +200 −8" over two-line rows (8pt radius, 2 apart).
-    @ViewBuilder private var macBody: some View {
+    public var body: some View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
@@ -348,41 +289,6 @@ public struct SHChangesFileList: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changed files")
     }
-    #endif
-
-    @ViewBuilder private var touchBody: some View {
-        let sh = Color.sh
-        VStack(spacing: 0) {
-            HStack {
-                Text("\(items.count) file\(items.count == 1 ? "" : "s")")
-                    .font(.shMono(10.5, .medium))
-                    .textCase(.uppercase)
-                    .tracking(0.63)
-                    .foregroundStyle(sh.textTertiary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: SH.Space.m)
-                SHDiffStat(added: added, removed: removed, font: .shMono(10.5))
-            }
-            .padding(.horizontal, SH.Space.l)
-            .frame(height: SHChangesMetrics.compareHeight)
-            ScrollView {
-                LazyVStack(spacing: SH.Space.xxs) {
-                    ForEach(items) { item in
-                        SHChangesFileRow(item: item, selected: item.id == selection) { onSelect(item.id) }
-                            .equatable()
-                    }
-                }
-                .padding(.horizontal, SH.Space.s)
-                .padding(.bottom, SH.Space.s)
-            }
-            .scrollIndicators(.hidden)
-        }
-        .frame(width: SHChangesMetrics.fileListWidth)
-        .background(SHPaneSurface.fill)
-        .overlay(alignment: .trailing) { SHHairline(.vertical) }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Changed files")
-    }
 }
 
 private struct SHChangesFileRow: View, Equatable {
@@ -392,18 +298,9 @@ private struct SHChangesFileRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.selected == rhs.selected }
 
-    var body: some View {
-        #if os(macOS)
-        macBody
-        #else
-        touchBody
-        #endif
-    }
-
-    #if os(macOS)
     /// The boards' `.gch-lr`: the name in 13 (500 while selected, `textTertiary` once viewed) and its stat, the folder in 12 under
     /// it with the comment count at the end.
-    @ViewBuilder private var macBody: some View {
+    var body: some View {
         let _ = SHRenderProbe.tick("review.fileRow")
         let sh = Color.sh
         let (directory, name) = SHFileHeader.split(item.path)
@@ -438,47 +335,6 @@ private struct SHChangesFileRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: selected, radius: SH.Radius.m))
-        .help(item.path)
-        .accessibilityLabel("\(name), \(item.status.label), \(item.added) added, \(item.removed) removed"
-                            + (item.comments > 0 ? ", \(item.comments) comments" : "") + (item.isViewed ? ", viewed" : ""))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-    #endif
-
-    @ViewBuilder private var touchBody: some View {
-        let _ = SHRenderProbe.tick("review.fileRow")
-        let sh = Color.sh
-        let (directory, name) = SHFileHeader.split(item.path)
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                Text(item.status.letter).font(.shMono(10.5, .bold)).foregroundStyle(item.status.color)
-                    .frame(height: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.sh(.code, weight: .semibold)).foregroundStyle(item.isViewed ? sh.textSecondary : sh.textPrimary)
-                        .lineLimit(1).truncationMode(.middle)
-                    Text(directory.isEmpty ? "/" : directory).font(.shMono(10.5)).foregroundStyle(sh.textTertiary)
-                        .lineLimit(1).truncationMode(.head)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 2) {
-                    SHDiffStat(added: item.added, removed: item.removed, font: .shMono(10.5))
-                    if item.comments > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "text.bubble").font(.system(size: 8, weight: .medium))
-                            Text("\(item.comments)").font(.shMono(10.5))
-                        }
-                        .foregroundStyle(sh.running)
-                    } else if item.isViewed {
-                        Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(sh.done)
-                    }
-                }
-            }
-            .padding(.horizontal, SH.Space.s)
-            .padding(.vertical, SH.Space.m)
-            .frame(minHeight: SHChangesMetrics.fileListRowHeight, alignment: .top)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.shRow(selected: selected))
         .help(item.path)
         .accessibilityLabel("\(name), \(item.status.label), \(item.added) added, \(item.removed) removed"
                             + (item.comments > 0 ? ", \(item.comments) comments" : "") + (item.isViewed ? ", viewed" : ""))

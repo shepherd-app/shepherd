@@ -148,17 +148,6 @@ struct BrowserTunnelTests {
         #expect(receipt.owed == 1_000)
     }
 
-    // MARK: Chunks
-
-    @Test func dataIsCutIntoOrderedChunksOfAtMostTheChunkSize() {
-        let data = Data((0..<(BrowserTunnelLimits.chunkBytes * 2 + 7)).map { UInt8($0 % 251) })
-        let chunks = BrowserTunnelChunks.split(data)
-        #expect(chunks.map(\.count) == [BrowserTunnelLimits.chunkBytes, BrowserTunnelLimits.chunkBytes, 7])
-        #expect(chunks.reduce(Data(), +) == data)
-        #expect(BrowserTunnelChunks.split(Data()).isEmpty)
-        #expect(BrowserTunnelChunks.split(Data([1]), size: 5) == [Data([1])])
-    }
-
     // MARK: Which pages a tunnel serves
 
     @Test(arguments: [

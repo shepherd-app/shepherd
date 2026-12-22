@@ -1,38 +1,45 @@
 import Foundation
 import Network
-import ShepherdTestSupport
+import ShepherdTestKit
 
 /// A web server on 127.0.0.1 and an ephemeral port, for pages a real web view loads: fixtures by
 /// path, a handler for anything dynamic. It never leaves the machine and stops with the test.
-final class TinyWebServer: @unchecked Sendable {
-    struct Request {
-        var method: String
-        var path: String
-        var query: String
-        var headers: [String: String]
+public final class TinyWebServer: @unchecked Sendable {
+    public struct Request: Sendable {
+        public var method: String
+        public var path: String
+        public var query: String
+        public var headers: [String: String]
     }
 
-    struct Response {
-        var status = 200
-        var contentType = "text/html; charset=utf-8"
-        var headers: [String: String] = [:]
-        var body = Data()
+    public struct Response: Sendable {
+        public var status: Int
+        public var contentType: String
+        public var headers: [String: String]
+        public var body: Data
 
-        static func html(_ text: String, status: Int = 200, headers: [String: String] = [:]) -> Response {
+        public init(status: Int = 200, contentType: String = "text/html; charset=utf-8", headers: [String: String] = [:], body: Data = Data()) {
+            self.status = status
+            self.contentType = contentType
+            self.headers = headers
+            self.body = body
+        }
+
+        public static func html(_ text: String, status: Int = 200, headers: [String: String] = [:]) -> Response {
             Response(status: status, headers: headers, body: Data(text.utf8))
         }
     }
 
-    typealias Handler = @Sendable (Request) -> Response
+    public typealias Handler = @Sendable (Request) -> Response
 
     private let listener: NWListener
     private let connections = Locked<[NWConnection]>([])
     private let handler: Locked<Handler>
     /// Every path requested, in order.
-    let requested = Locked<[String]>([])
-    private(set) var port: UInt16 = 0
+    public let requested = Locked<[String]>([])
+    public private(set) var port: UInt16 = 0
 
-    init(_ handler: @escaping Handler = { _ in Response.html("<html><body>not found</body></html>", status: 404) }) throws {
+    public init(_ handler: @escaping Handler = { _ in Response.html("<html><body>not found</body></html>", status: 404) }) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -40,21 +47,21 @@ final class TinyWebServer: @unchecked Sendable {
     }
 
     /// Serves `pages` by path; anything else is a 404.
-    convenience init(pages: [String: String]) throws {
+    public convenience init(pages: [String: String]) throws {
         try self.init { request in
             pages[request.path].map { Response.html($0) } ?? Response.html("<html><body>not found</body></html>", status: 404)
         }
     }
 
-    func setHandler(_ handler: @escaping Handler) {
+    public func setHandler(_ handler: @escaping Handler) {
         self.handler.withValue { $0 = handler }
     }
 
-    var origin: String { "http://127.0.0.1:\(port)" }
+    public var origin: String { "http://127.0.0.1:\(port)" }
 
-    func url(_ path: String) -> URL { URL(string: origin + path)! }
+    public func url(_ path: String) -> URL { URL(string: origin + path)! }
 
-    func start(diagnostic: (@Sendable (String) -> Void)? = nil) async throws {
+    public func start(diagnostic: (@Sendable (String) -> Void)? = nil) async throws {
         listener.newConnectionHandler = { [self] connection in
             connections.withValue { $0.append(connection) }
             connection.start(queue: .global())
@@ -84,7 +91,7 @@ final class TinyWebServer: @unchecked Sendable {
         port = listener.port?.rawValue ?? 0
     }
 
-    func stop() {
+    public func stop() {
         listener.cancel()
         for connection in connections.current { connection.cancel() }
     }

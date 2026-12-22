@@ -48,7 +48,7 @@ public enum SHFileStatus: Sendable, Hashable, CaseIterable {
     }
 }
 
-/// A file's header in the Changes pane (FileHeader): 36pt on `bgRaised` between hairlines, pinned
+/// A file's header in the Changes pane (FileHeader): 38pt on `bgRaised` between hairlines, pinned
 /// while its file scrolls. A chevron folds the file; the status letter, the path in mono 12 with
 /// its directory in tertiary and the filename semibold, and the file's diff stat; then Viewed
 /// (a checkbox with its label: ticking it folds the file), comment on the file, and open in your
@@ -99,7 +99,6 @@ public struct SHFileHeader: View {
         let _ = SHRenderProbe.tick("review.fileHeader")
         let sh = Color.sh
         let (directory, name) = Self.split(path)
-        #if os(macOS)
         // The boards' `.gch-fh`: the name in 500, its folder and "new file" in `caption`, the stat, then Viewed and two buttons.
         HStack(spacing: SH.Space.m) {
             Button(action: toggle) {
@@ -149,53 +148,6 @@ public struct SHFileHeader: View {
         .shPinnedBackground(sh.bgRaised, pinned: isPinned)
         .overlay(alignment: .bottom) { SHHairline() }
         .accessibilityElement(children: .contain)
-        #else
-        HStack(spacing: SH.Space.m) {
-            Button(action: toggle) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(sh.textTertiary)
-                    .rotationEffect(.degrees(isExpanded ? 0 : -90))
-                    .shAnimation(.disclosure, value: isExpanded)
-                    .frame(width: 14, height: 14)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isExpanded ? "Collapse \(name)" : "Expand \(name)")
-            Text(status.letter).font(.shMono(11, .bold)).foregroundStyle(status.color).accessibilityHidden(true)
-            Text("\(Text(directory).foregroundStyle(sh.textTertiary))\(Text(name).font(.sh(.code, weight: .semibold)).foregroundStyle(sh.textPrimary))")
-                .font(.sh(.code))
-                .lineLimit(1)
-                .truncationMode(.head)
-                .help(path)
-                .accessibilityLabel(directory.isEmpty ? "\(name), \(status.label)" : "\(name), in \(directory), \(status.label)")
-                .accessibilityAddTraits(.isHeader)
-            SHDiffStat(added: added, removed: removed, font: .shMono(11))
-            Spacer(minLength: SH.Space.s)
-            SHViewedCheckbox(isViewed: isViewed, name: name, toggle: toggleViewed)
-            HStack(spacing: 0) {
-                if let comment {
-                    Button(action: comment) { Image(systemName: "text.bubble") }
-                        .buttonStyle(.shIcon(size: SHFileHeader.actionSize))
-                        .help("Comment on the file")
-                        .accessibilityLabel("Comment on \(name)")
-                }
-                if let open {
-                    Button(action: open) { Image(systemName: "arrow.up.forward.square") }
-                        .buttonStyle(.shIcon(size: SHFileHeader.actionSize))
-                        .help(openLabel)
-                        .accessibilityLabel("\(openLabel): \(name)")
-                }
-            }
-        }
-        .padding(.leading, SHFileHeader.leadingInset)
-        .padding(.trailing, SH.Space.m)
-        .frame(height: SHFileHeader.height)
-        .shPinnedBackground(sh.bgRaised, pinned: isPinned)
-        .overlay(alignment: .top) { SHHairline() }
-        .overlay(alignment: .bottom) { SHHairline() }
-        .accessibilityElement(children: .contain)
-        #endif
     }
 
     /// The word after the folder on the Mac ("ledger new file").
@@ -209,11 +161,7 @@ public struct SHFileHeader: View {
     }
 
     static let leadingInset: CGFloat = 10
-    #if os(macOS)
     public static let height: CGFloat = 38
-    #else
-    public static let height: CGFloat = 36
-    #endif
     static let actionSize: CGFloat = 26
     static let chevronSize: CGFloat = 10
     static let chevronSlot: CGFloat = 14

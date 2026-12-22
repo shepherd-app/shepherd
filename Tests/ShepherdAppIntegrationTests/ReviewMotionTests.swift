@@ -9,11 +9,9 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// The Changes pane in motion, recorded from off-screen windows (`MotionProbe`): folds and
-/// comments ease open and shut (a big file, or one read under its pinned header, folds at once),
-/// one side's diff cross-fades into the other's, a reload of the same side lands at once,
-/// ticking a file viewed pops its check, and keyboard navigation lands at once where a click
-/// scrolls.
+/// The Changes pane in motion, recorded from off-screen windows (`MotionProbe`): a big file, or
+/// one read under its pinned header, folds at once, a reload lands at once, and the thread beside
+/// the pane stays at its tail.
 @Suite("Review motion", .mainActorExclusive, .timingSensitive)
 @MainActor
 struct ReviewMotionTests {
@@ -21,8 +19,6 @@ struct ReviewMotionTests {
     /// The diff below the pane's toolbar (44pt), compare row (32pt) and file strip (38pt), from
     /// its first file header down.
     private static let diff = CGRect(x: 0, y: 114, width: 600, height: 300)
-    /// A column clear of the code, where unchanged lines draw nothing.
-    private static let margin = CGRect(x: 560, y: diff.minY, width: 1, height: diff.height)
 
     /// A modified file of `count` lines, alternating added and unchanged so that no run folds:
     /// one row per line under its hunk header. Each file's code names the file.
@@ -46,7 +42,6 @@ struct ReviewMotionTests {
 
     // MARK: Folds
 
-
     /// Rule 3 of the motion pass: past `ReviewPaneModel.easedRowLimit` rows the diff changes at
     /// once, and only the chevron turns.
     @Test func aBigFileFoldsAtOnceWhileItsChevronStillTurns() async {
@@ -59,7 +54,6 @@ struct ReviewMotionTests {
         let moving = recording.inBetween.compactMap { $0.lastColumn(differingFrom: recording.settled) }
         #expect(moving.allSatisfy { $0 < Int(SHDiffMetrics.numberWidth) }, "only the chevron moves: columns up to \(moving.max() ?? -1)")
     }
-
 
     /// Folding the file being read, under its pinned header, moves the diff under the reader
     /// (the next files take the folded rows' place): easing that only shows blank gaps and
@@ -84,9 +78,6 @@ struct ReviewMotionTests {
         func all(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(all) }
         return all(window.host).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
     }
-
-    // MARK: Local | PR
-
 
     /// A reload of the same side (here after a Revert) lands at once in the diff: easing its
     /// sections under a pinned header mid-scroll opens blank gaps.
@@ -147,14 +138,4 @@ struct ReviewMotionTests {
         #expect((thread.documentView?.bounds.height ?? 0) > thread.frame.height, "the thread scrolls")
         #expect(abs(last) < 2, "the thread rests at its tail: \(last) from it")
     }
-
-    // MARK: Viewed
-
-
-    // MARK: Navigation
-
-
-    /// The file rows, under the toolbar and the compare row.
-    private static let strip = CGRect(x: 0, y: 76, width: size.width, height: 120)
-
 }

@@ -17,7 +17,6 @@ public struct SHSettingsSearchField: View {
 
     public var body: some View {
         let glyph: SHGlyph.Settings = placement == .sites ? .browserSearch : .search
-        let navigation = placement == .navigation
         let radius = SHSettingsControlMetrics.searchRadius
         HStack(spacing: SH.Space.m) {
             glyph.image.foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)

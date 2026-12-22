@@ -199,15 +199,6 @@ test("fleet_read against a host too old to list dispatches says so in seconds, n
   } finally { await h.close(); }
 });
 
-test("fleet_read with a dispatch still reads that dispatch", async () => {
-  const h = await harness({ onFrame: answer(() => info({ state: "running", host: "Mac mini" })) });
-  try {
-    await h.tools.get("fleet_read").execute("c1", { dispatch: "abc" });
-    assert.equal(h.of("fleetListDispatches").length, 0);
-    assert.equal(h.of("fleetDispatchStatus")[0].dispatchID, "abc");
-  } finally { await h.close(); }
-});
-
 test("fleet_dispatch sends the exact message, omits what is unset, and reports the id, state and Mac", async () => {
   const h = await harness({ onFrame: answer(() => info({ state: "placing", host: "Mac mini" })) });
   try {

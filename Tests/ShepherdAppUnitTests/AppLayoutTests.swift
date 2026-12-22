@@ -16,7 +16,6 @@ struct AppLayoutTests {
         body()
     }
 
-
     @Test func rowHeightsScaleWithDensityAndRoundToWholePoints() {
         var rows: [CGFloat] = [], settings: [CGFloat] = []
         for density in [0.85, 1.0, 1.2] as [CGFloat] {
@@ -29,9 +28,6 @@ struct AppLayoutTests {
         #expect(rows == rows.sorted() && rows.first! < rows.last!, "a denser setting makes rows shorter, a looser one taller")
         #expect(settings == settings.sorted() && settings.first! < settings.last!)
     }
-
-
-
 
     /// A thread keeps its full gutters only while the widest column fits between them; narrower, it keeps
     /// its column and drops to compact gutters.
@@ -49,10 +45,4 @@ struct AppLayoutTests {
         #expect(ShellLayout.sidebarFitWidth(AppLayout.sidebarDefaultWidth) > AppLayout.windowMinWidth)
         #expect(ShellLayout.sidebarFitWidth(AppLayout.sidebarDefaultWidth) <= AppLayout.windowDefaultWidth)
     }
-}
-
-@Suite("Agent state mapping")
-struct AgentStateMappingTests {
-
-
 }

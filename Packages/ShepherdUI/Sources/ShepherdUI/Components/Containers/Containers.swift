@@ -80,9 +80,8 @@ extension SHSectionHeader where Trailing == Text? {
 }
 
 /// A grouped card (settings groups, lists of rows): `.shCard()` with a 1px `lineSubtle` rule
-/// between its children. Pass rows; the rules are inserted. `fill` replaces the raised fill.
+/// between its children. Pass rows; the rules are inserted.
 public struct SHGroupCard<Content: View>: View {
-    let fill: Color?
     let radius: CGFloat
     let lazy: Bool
     let lift: Bool
@@ -91,9 +90,8 @@ public struct SHGroupCard<Content: View>: View {
 
     /// `lazy` builds only the rows near the screen (a list that can run to hundreds of rows). `lift` raises the card
     /// on the boards' shadow and `rule` colors the lines between rows (the Settings cards).
-    public init(fill: Color? = nil, radius: CGFloat = SH.Radius.m, lazy: Bool = false, lift: Bool = false, rule: Color? = nil,
+    public init(radius: CGFloat = SH.Radius.m, lazy: Bool = false, lift: Bool = false, rule: Color? = nil,
                 @ViewBuilder content: @escaping () -> Content) {
-        self.fill = fill
         self.radius = radius
         self.lazy = lazy
         self.lift = lift
@@ -115,7 +113,7 @@ public struct SHGroupCard<Content: View>: View {
         .padding(.top, rule != nil ? SHSettingsNavMetrics.borderWidth : 0)
         // The boards' card takes its 1px line out of its own room, so the rows sit inside it.
         .padding(lift ? SHSettingsNavMetrics.borderWidth : 0)
-        .shCard(radius: radius, fill: fill, lift: lift)
+        .shCard(radius: radius, lift: lift)
     }
 
     private var rows: some View {
@@ -311,7 +309,7 @@ public enum SHCardRowMetrics {
     public static let settingsVerticalPadding: CGFloat = SH.Space.m
     /// The Settings cards: radius `l`.
     public static let settingsCardRadius: CGFloat = SH.Radius.l
-    /// A settings description (and its problem) sits on 1.45 lines.
+    /// A settings description (and its problem) sits on 1.5 lines.
     public static let settingsDescriptionLineHeight: CGFloat = 1.5
     /// A Settings row's side padding, the gap before its control, and the gap between its title and hint.
     public static let settingsHorizontalPadding: CGFloat = 14

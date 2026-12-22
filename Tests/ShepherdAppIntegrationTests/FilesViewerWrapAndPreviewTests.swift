@@ -12,14 +12,6 @@ struct FilesViewerWrapAndPreviewTests {
 
     // MARK: - Helpers
 
-    private func editor(in view: NSView) -> NSTextView? {
-        if let text = view as? NSTextView, text.usesFindBar, text.isSelectable { return text }
-        for child in view.subviews {
-            if let found = editor(in: child) { return found }
-        }
-        return nil
-    }
-
     /// An exit test attaches the accessibility client before asking for SwiftUI's rendered text.
     private func containsText(_ substring: String, in view: NSView) -> Bool {
         AccessibilityNode.all(under: view).contains {
@@ -43,46 +35,23 @@ struct FilesViewerWrapAndPreviewTests {
         return layout.usedRect(for: container).height
     }
 
-    /// Count of line fragment rects the layout manager produces for a given logical line.
-    private func fragmentCount(for logicalLine: Int, in text: NSTextView) -> Int {
+    /// Count of line fragment rects the layout manager produces for the first logical line.
+    private func firstLineFragments(in text: NSTextView) -> Int {
         guard let layout = text.layoutManager, let storage = text.textStorage else { return 0 }
-        // Find the character range for this logical line
-        let string = storage.string as NSString
-        var lineStart = 0, lineEnd = 0, contentsEnd = 0
-        var currentLine = 0
-        var searchStart = 0
-        while currentLine < logicalLine && searchStart < string.length {
-            string.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
-                                for: NSRange(location: searchStart, length: 0))
-            searchStart = lineEnd
-            currentLine += 1
-        }
-        if searchStart >= string.length && logicalLine > currentLine { return 0 }
-        string.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
-                            for: NSRange(location: searchStart, length: 0))
-        let charRange = NSRange(location: lineStart, length: max(0, contentsEnd - lineStart))
-        guard charRange.length > 0 else { return 1 }
-        let glyphRange = layout.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-        // Count distinct line fragment rects
+        var contentsEnd = 0
+        (storage.string as NSString).getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: 0, length: 0))
+        let glyphRange = layout.glyphRange(forCharacterRange: NSRange(location: 0, length: contentsEnd), actualCharacterRange: nil)
         var fragments = 0
-        layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, _, _ in
-            fragments += 1
-        }
+        layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, _, _ in fragments += 1 }
         return max(1, fragments)
     }
 
     // MARK: - Word wrap
 
     @Test func wordWrapTogglesTextContainerTracking() async throws {
-        let root = try makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
         let longLine = String(repeating: "abcdefghij ", count: 50) // ~550 chars
-        let file = root.appendingPathComponent("wide.txt")
-        try (longLine + "\nshort\n").write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
+        let (root, model) = try await scratchFileTree(["wide.txt": longLine + "\nshort\n"], selecting: "wide.txt")
+        defer { try? FileManager.default.removeItem(at: root) }
 
         let saved = AppSettings.shared.filesWordWrap
         defer { AppSettings.shared.filesWordWrap = saved }
@@ -101,7 +70,7 @@ struct FilesViewerWrapAndPreviewTests {
         let text = try #require(editor(in: window.host))
         #expect(text.isHorizontallyResizable, "unwrapped text is horizontally resizable")
         // Unwrapped: the long line should be a single fragment
-        #expect(fragmentCount(for: 0, in: text) == 1, "unwrapped long line is one fragment")
+        #expect(firstLineFragments(in: text) == 1, "unwrapped long line is one fragment")
         let unwrappedContentHeight = usedContentHeight(text)
 
         // Toggle wrap ON
@@ -114,7 +83,7 @@ struct FilesViewerWrapAndPreviewTests {
         }
 
         // Wrapped: the long line must now produce multiple fragments
-        let wrappedFragments = fragmentCount(for: 0, in: text)
+        let wrappedFragments = firstLineFragments(in: text)
         #expect(wrappedFragments > 1, "wrapped long line produces \(wrappedFragments) fragments, expected >1")
         // Content height must increase when lines wrap
         let wrappedContentHeight = usedContentHeight(text)
@@ -127,15 +96,9 @@ struct FilesViewerWrapAndPreviewTests {
     }
 
     @Test func wordWrapPreservesLogicalLineNumbersAndSelection() async throws {
-        let root = try makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("lines.swift")
         let source = "let a = 1\nlet b = 2\nlet c = 3\n"
-        try source.write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
+        let (root, model) = try await scratchFileTree(["lines.swift": source], selecting: "lines.swift")
+        defer { try? FileManager.default.removeItem(at: root) }
 
         let saved = AppSettings.shared.filesWordWrap
         defer { AppSettings.shared.filesWordWrap = saved }
@@ -160,16 +123,10 @@ struct FilesViewerWrapAndPreviewTests {
     }
 
     @Test func wordWrapResizeReflowsMeasurably() async throws {
-        let root = try makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("reflow.txt")
         // Long enough that even wide windows wrap, and narrow windows wrap much more
         let longLine = String(repeating: "word ", count: 200) // ~1000 chars
-        try (longLine + "\n").write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
+        let (root, model) = try await scratchFileTree(["reflow.txt": longLine + "\n"], selecting: "reflow.txt")
+        defer { try? FileManager.default.removeItem(at: root) }
 
         let saved = AppSettings.shared.filesWordWrap
         defer { AppSettings.shared.filesWordWrap = saved }
@@ -187,18 +144,15 @@ struct FilesViewerWrapAndPreviewTests {
         }
 
         let text = try #require(editor(in: window.host))
-        let narrowFragments = fragmentCount(for: 0, in: text)
+        let narrowFragments = firstLineFragments(in: text)
         let narrowUsedHeight = usedContentHeight(text)
         #expect(narrowFragments > 1, "narrow window wraps the long line into \(narrowFragments) fragments")
 
         // Widen — fewer fragments, shorter content
         window.window.setContentSize(CGSize(width: 900, height: 600))
         window.layout()
-        try await eventuallyOnMain("text reflows to wider width") {
-            window.layout()
-            return true
-        }
-        let wideFragments = fragmentCount(for: 0, in: text)
+        window.layout()
+        let wideFragments = firstLineFragments(in: text)
         let wideUsedHeight = usedContentHeight(text)
         #expect(wideFragments < narrowFragments,
                 "wider window: \(wideFragments) fragments < narrow \(narrowFragments)")
@@ -208,11 +162,8 @@ struct FilesViewerWrapAndPreviewTests {
         // Narrow again — must grow back
         window.window.setContentSize(CGSize(width: 400, height: 600))
         window.layout()
-        try await eventuallyOnMain("text reflows back to narrow") {
-            window.layout()
-            return true
-        }
-        let backNarrowFragments = fragmentCount(for: 0, in: text)
+        window.layout()
+        let backNarrowFragments = firstLineFragments(in: text)
         let backNarrowHeight = usedContentHeight(text)
         #expect(backNarrowFragments > wideFragments,
                 "re-narrowed: \(backNarrowFragments) fragments > wide \(wideFragments)")
@@ -232,14 +183,8 @@ struct FilesViewerWrapAndPreviewTests {
 
     private func markdownPreviewShowsRenderedContentScenario() async throws {
         AccessibilityNode.enable()
-        let root = try makeScratchDirectory()
+        let (root, model) = try await scratchFileTree(["README.md": "# Hello World\n\nSome **bold** paragraph.\n"], selecting: "README.md")
         defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("README.md")
-        try "# Hello World\n\nSome **bold** paragraph.\n".write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
 
         let savedPreview = AppSettings.shared.filesMarkdownPreview
         defer { AppSettings.shared.filesMarkdownPreview = savedPreview }
@@ -285,15 +230,11 @@ struct FilesViewerWrapAndPreviewTests {
 
     private func markdownPreviewUpdatesAcrossFilesScenario() async throws {
         AccessibilityNode.enable()
-        let root = try makeScratchDirectory()
+        let (root, model) = try await scratchFileTree(["one.md": "# First File\n\nAlpha content.\n",
+                                                      "two.md": "# Second File\n\nBeta content.\n"])
         defer { try? FileManager.default.removeItem(at: root) }
         let md1 = root.appendingPathComponent("one.md")
         let md2 = root.appendingPathComponent("two.md")
-        try "# First File\n\nAlpha content.\n".write(to: md1, atomically: true, encoding: .utf8)
-        try "# Second File\n\nBeta content.\n".write(to: md2, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
 
         let savedPreview = AppSettings.shared.filesMarkdownPreview
         defer { AppSettings.shared.filesMarkdownPreview = savedPreview }
@@ -328,14 +269,8 @@ struct FilesViewerWrapAndPreviewTests {
     }
 
     @Test func markdownPreviewIgnoredForNonMarkdownFiles() async throws {
-        let root = try makeScratchDirectory()
+        let (root, model) = try await scratchFileTree(["code.swift": "let x = 1\n"], selecting: "code.swift")
         defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("code.swift")
-        try "let x = 1\n".write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
 
         let savedPreview = AppSettings.shared.filesMarkdownPreview
         defer { AppSettings.shared.filesMarkdownPreview = savedPreview }
@@ -359,16 +294,10 @@ struct FilesViewerWrapAndPreviewTests {
 
     private func rapidMarkdownFileSwitchScenario() async throws {
         AccessibilityNode.enable()
-        let root = try makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
         // Create several markdown files
-        for i in 1...5 {
-            let file = root.appendingPathComponent("file\(i).md")
-            try "# Title \(i)\n\nBody of file \(i).\n".write(to: file, atomically: true, encoding: .utf8)
-        }
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
+        let files = (1...5).map { ("file\($0).md", "# Title \($0)\n\nBody of file \($0).\n") }
+        let (root, model) = try await scratchFileTree(Dictionary(uniqueKeysWithValues: files))
+        defer { try? FileManager.default.removeItem(at: root) }
 
         let savedPreview = AppSettings.shared.filesMarkdownPreview
         defer { AppSettings.shared.filesMarkdownPreview = savedPreview }
@@ -403,14 +332,9 @@ struct FilesViewerWrapAndPreviewTests {
 
     private func markdownRefreshUpdatesPreviewScenario() async throws {
         AccessibilityNode.enable()
-        let root = try makeScratchDirectory()
+        let (root, model) = try await scratchFileTree(["doc.md": "# Original\n\nFirst version.\n"], selecting: "doc.md")
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("doc.md")
-        try "# Original\n\nFirst version.\n".write(to: file, atomically: true, encoding: .utf8)
-
-        let model = FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-        await model.select(path: file.path)
 
         let savedPreview = AppSettings.shared.filesMarkdownPreview
         defer { AppSettings.shared.filesMarkdownPreview = savedPreview }
@@ -437,7 +361,4 @@ struct FilesViewerWrapAndPreviewTests {
                 && containsText("Second version", in: window.host)
         }
     }
-
-    // MARK: - Persistence
-
 }

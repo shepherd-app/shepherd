@@ -9,7 +9,7 @@ import SwiftUI
 
 /// Realistic large fixtures for the long-list measurements (`ListPerformanceReport`,
 /// `ListPerformanceTests`): a fleet's sidebar, a busy palette, a big diff, a long thread, a long
-/// subagent transcript, a crowd of subagents, and a deep directory.
+/// subagent transcript, and a crowd of subagents.
 @MainActor
 enum ListFixtures {
     // MARK: Sidebar
@@ -175,11 +175,5 @@ enum ListFixtures {
         ChildRun(runID: "run-\(index)", label: "worker \(index)", state: state, startedAt: 1_000 + Double(index), role: "worker \(index)",
                  turns: 3 + index % 9, tokens: 40_000, lastActivity: ChildActivity(tool: "edit", preview: "Sources/File\(index).swift", at: 1_000),
                  task: "Restyle part \(index) of the thread.")
-    }
-
-    // MARK: Directories
-
-    static func directories(_ count: Int = 2000) -> [String] {
-        (0..<count).map { String(format: "module-%04d", $0) }
     }
 }

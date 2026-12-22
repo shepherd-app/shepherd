@@ -175,7 +175,7 @@ struct LogicalProjectControlTests {
     }
 
     /// A new profile has no Spaces. The menu used to be disabled, a dead end; it offers a folder. The scenario ends with the picker open:
-    /// `NativeMenuChoice` leaves the menu's tracking open, and closing a sheet under it can end the test process (docs/testing.md), so
+    /// `NativeMenuChoice` leaves the menu's tracking open, and closing a sheet under it can end the test process, so
     /// what "Add to project" does is `folderPicker`'s.
     private static func firstFolderInNewProject() async throws {
         AccessibilityNode.enable()

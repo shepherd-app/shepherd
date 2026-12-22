@@ -20,25 +20,11 @@ public enum DiffWords {
     /// The changed ranges of every paired line in `file`, by `DiffLine.id`. Lines without a pair
     /// or too different from theirs are absent (draw them as wholly changed). Cancellation is
     /// checked between hunks and pairs; cancelled work returns no partial ranges.
-    public static func changes(in file: DiffFile) -> [Int: [Range<Int>]] {
-        changes(in: file, isCancelled: { false })
-    }
-
-    public static func changes(in file: DiffFile, isCancelled: () -> Bool) -> [Int: [Range<Int>]] {
+    public static func changes(in file: DiffFile, isCancelled: () -> Bool = { false }) -> [Int: [Range<Int>]] {
         var result: [Int: [Range<Int>]] = [:]
         for hunk in file.hunks {
             guard changes(in: hunk, into: &result, isCancelled: isCancelled) else { return [:] }
         }
-        return result
-    }
-
-    public static func changes(in hunk: DiffHunk) -> [Int: [Range<Int>]] {
-        changes(in: hunk, isCancelled: { false })
-    }
-
-    public static func changes(in hunk: DiffHunk, isCancelled: () -> Bool) -> [Int: [Range<Int>]] {
-        var result: [Int: [Range<Int>]] = [:]
-        guard changes(in: hunk, into: &result, isCancelled: isCancelled) else { return [:] }
         return result
     }
 

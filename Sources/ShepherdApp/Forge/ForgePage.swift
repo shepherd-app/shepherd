@@ -443,8 +443,6 @@ struct ForgeActivity: View {
     let events: [ForgeEvent]
     let viewer: String?
     let kind: ForgeKind
-    /// Reviews show their line comments (the side pane's PRPane).
-    var lineComments = false
     /// Drawn for the side pane (GXPanePR): plain event rows, outlined words.
     var pane = false
 
@@ -466,7 +464,7 @@ struct ForgeActivity: View {
             .padding(.bottom, pane ? 0 : SH.Space.s)
             LazyVStack(alignment: .leading, spacing: pane ? SH.Space.xxs : 0) {
                 ForEach(shown) { event in
-                    ForgeActivityRow(event: event, viewer: viewer, kind: kind, now: now, lineComments: lineComments || !pane, pane: pane).equatable()
+                    ForgeActivityRow(event: event, viewer: viewer, kind: kind, now: now, pane: pane).equatable()
                 }
             }
         }

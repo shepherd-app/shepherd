@@ -97,7 +97,7 @@ struct WorkspaceNavigationTests {
         #expect(vm.shownDestination == .fleet)
         let extensions = try #require(vm.paletteItems.first { $0.title == "Open Extensions" })
         vm.runPaletteItem(extensions)
-        #expect(vm.showSettings && vm.settingsSection == .tools)
+        #expect(vm.showSettings && vm.settingsSection == .pi && vm.settingsScrollTarget == ExtensionsSettingsGroup.scrollID)
         vm.showSettings = false
         vm.openDestination(.newThread)
         #expect(vm.newThread.place == NewThreadPlace(host: nil, space: space.id), "New thread opens in the thread's project")
@@ -259,19 +259,15 @@ struct WorkspaceNavigationTests {
             ListPerf.settle(window)
             return vm.threadStores.store(for: agents[0].agent.id).ready
         }
-        func scrollViews() -> Set<ObjectIdentifier> {
-            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return Set(all(window.host).map(ObjectIdentifier.init))
-        }
         let late = agents[5]
         #expect(vm.mountedTabs.map(\.id) == [agents[0].tab.id], "nobody has shown the others")
-        let before = scrollViews()
+        let before = Self.scrollViews(in: window.host)
 
         SHRenderProbe.start()
         defer { SHRenderProbe.stop() }
         vm.selectAgent(late.agent.id)
         ListPerf.settle(window)
-        let mounted = scrollViews().subtracting(before)
+        let mounted = Self.scrollViews(in: window.host).subtracting(before)
         #expect(mounted.count == 1, "its thread mounted")
         #expect(SHRenderProbe.count("deck.mount") == 1)
         #expect(vm.mountedTabs.map(\.id) == [agents[0].tab.id, late.tab.id])
@@ -280,7 +276,7 @@ struct WorkspaceNavigationTests {
             ListPerf.settle(window)
         }
 
-        #expect(scrollViews().isSuperset(of: mounted), "it was never mounted again")
+        #expect(Self.scrollViews(in: window.host).isSuperset(of: mounted), "it was never mounted again")
         #expect(SHRenderProbe.count("deck.mount") == 1 && SHRenderProbe.count("deck.unmount") == 0)
     }
 
@@ -330,17 +326,13 @@ struct WorkspaceNavigationTests {
         defer { window.close() }
         let deck = try Self.deck(in: window)
         let first = try #require(deck.pages[agents[0].tab.id]?.host)
-        func scrollViews(in host: NSView) -> Set<ObjectIdentifier> {
-            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return Set(all(host).map(ObjectIdentifier.init))
-        }
         SHRenderProbe.start()
         defer { SHRenderProbe.stop() }
 
         try await MountedWorkspace.show(agents[2], in: vm, window: window)
         #expect(SHRenderProbe.count("deck.mount") == 1)
         let third = try #require(deck.pages[agents[2].tab.id]?.host)
-        let thirdScrolls = scrollViews(in: third)
+        let thirdScrolls = Self.scrollViews(in: third)
         var order = deck.subviews.map(ObjectIdentifier.init)
         #expect(order == [first, third].map(ObjectIdentifier.init))
 
@@ -352,7 +344,7 @@ struct WorkspaceNavigationTests {
             #expect(SHRenderProbe.count("deck.unmount") == 0, "step \(step) to agent \(index)")
             #expect(deck.pages[agents[0].tab.id]?.host === first)
             #expect(deck.pages[agents[2].tab.id]?.host === third)
-            #expect(scrollViews(in: third).isSuperset(of: thirdScrolls), "agent 2's views were never rebuilt")
+            #expect(Self.scrollViews(in: third).isSuperset(of: thirdScrolls), "agent 2's views were never rebuilt")
             let now = deck.subviews.map(ObjectIdentifier.init)
             #expect(now.starts(with: order), "hosts are only ever appended")
             order = now
@@ -402,22 +394,13 @@ struct WorkspaceNavigationTests {
         defer { app.stop() }
         let (vm, window, agents) = try await MountedWorkspace.open(4, in: app, mounting: .launch)
         defer { window.close() }
-        func fieldEditor() async throws -> NSTextView {
-            var editor: NSTextView?
-            try await eventuallyOnMain("the composer to take the keyboard") {
-                ListPerf.settle(window)
-                editor = (window.window.firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
-                return editor != nil
-            }
-            return try #require(editor)
-        }
         func drafts() -> [String] { agents.map { vm.threadStores.store(for: $0.agent.id).draft } }
         let deck = try Self.deck(in: window)
 
         for (from, to) in [(0, 1), (1, 2), (2, 3)] {
             vm.selectAgent(agents[from].agent.id)
             vm.focusedPaneID = agents[from].piPane.id
-            _ = try await fieldEditor()
+            _ = try await Self.fieldEditor(in: window)
             #expect(deck.pages[agents[to].tab.id] == nil, "agent \(to) has not been shown")
             vm.selectAgent(agents[to].agent.id)
             ListPerf.settle(window)
@@ -426,7 +409,7 @@ struct WorkspaceNavigationTests {
 
             vm.focusedPaneID = agents[to].piPane.id
             let before = drafts()
-            try await fieldEditor().insertText("z", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await Self.fieldEditor(in: window).insertText("z", replacementRange: NSRange(location: NSNotFound, length: 0))
             ListPerf.settle(window)
             let changed = agents.indices.filter { drafts()[$0] != before[$0] }
             #expect(changed == [to])
@@ -621,12 +604,8 @@ struct WorkspaceNavigationTests {
         defer { app.stop() }
         let (vm, window, agents) = try await MountedWorkspace.open(4, in: app)
         defer { window.close() }
-        func scrollViews() -> Set<ObjectIdentifier> {
-            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return Set(all(window.host).map(ObjectIdentifier.init))
-        }
         let order = vm.mountedTabs.map(\.id)
-        let views = scrollViews()
+        let views = Self.scrollViews(in: window.host)
 
         for agent in [agents[2], agents[3], agents[1], agents[0]] {
             vm.selectAgent(agent.agent.id)
@@ -634,7 +613,7 @@ struct WorkspaceNavigationTests {
             #expect(vm.mountedTabs.map(\.id) == order)
         }
 
-        #expect(scrollViews() == views, "no layout was rebuilt")
+        #expect(Self.scrollViews(in: window.host) == views, "no layout was rebuilt")
     }
 
     @Test func hiddenContentCatchesUpAfterResizingBackToTheSameSize() async throws {
@@ -727,21 +706,12 @@ struct WorkspaceNavigationTests {
         defer { app.stop() }
         let (vm, window, agents) = try await MountedWorkspace.open(3, in: app)
         defer { window.close() }
-        func fieldEditor() async throws -> NSTextView {
-            var editor: NSTextView?
-            try await eventuallyOnMain("the composer to take the keyboard") {
-                ListPerf.settle(window)
-                editor = (window.window.firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
-                return editor != nil
-            }
-            return try #require(editor)
-        }
         func drafts() -> [String] { agents.map { vm.threadStores.store(for: $0.agent.id).draft } }
 
         for (from, to) in [(0, 1), (1, 2), (2, 0)] {
             vm.selectAgent(agents[from].agent.id)
             vm.focusedPaneID = agents[from].piPane.id
-            _ = try await fieldEditor()
+            _ = try await Self.fieldEditor(in: window)
             vm.selectAgent(agents[to].agent.id)
             ListPerf.settle(window)
             let responder = window.window.firstResponder as? NSView
@@ -749,7 +719,7 @@ struct WorkspaceNavigationTests {
 
             vm.focusedPaneID = agents[to].piPane.id
             let before = drafts()
-            try await fieldEditor().insertText("z", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await Self.fieldEditor(in: window).insertText("z", replacementRange: NSRange(location: NSNotFound, length: 0))
             ListPerf.settle(window)
             let changed = agents.indices.filter { drafts()[$0] != before[$0] }
             #expect(changed == [to])
@@ -956,6 +926,21 @@ struct WorkspaceNavigationTests {
         vm.dismissSidebarOverlay()
         vm.showCommandPalette = true
         try await eventuallyOnMain("the palette to cover the workspace") { ListPerf.settle(window); return try !inDeck(overPalette) }
+    }
+
+    private static func scrollViews(in host: NSView) -> Set<ObjectIdentifier> {
+        func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        return Set(all(host).map(ObjectIdentifier.init))
+    }
+
+    private static func fieldEditor(in window: OffscreenWindow) async throws -> NSTextView {
+        var editor: NSTextView?
+        try await eventuallyOnMain("the composer to take the keyboard") {
+            ListPerf.settle(window)
+            editor = (window.window.firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
+            return editor != nil
+        }
+        return try #require(editor)
     }
 
     /// The workspace's deck of layouts.
