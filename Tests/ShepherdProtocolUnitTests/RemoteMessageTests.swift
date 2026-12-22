@@ -1702,7 +1702,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1828,6 +1828,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.nativeInterruptCapability == "native.interrupt.v1")
         #expect(RemoteProtocol.nativeServiceTierCapability == "native.serviceTier.v1")
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
+        #expect(RemoteProtocol.nativeReplyImagesCapability == "native.replyImages.v1")
         #expect(RemoteProtocol.designsCapability == "designs.v1")
         #expect(RemoteProtocol.designMarkupCapability == "design.markup.v1")
         #expect(RemoteProtocol.designDeleteCapability == "design.delete.v1")

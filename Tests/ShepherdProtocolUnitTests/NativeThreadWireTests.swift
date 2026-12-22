@@ -680,6 +680,14 @@ struct NativeImageLimitTests {
         #expect(frame.count < NDJSON.maxPayloadBytes / 2, "base64 of 256 KiB is about 350 KB")
     }
 
+    /// A text block's pictures round trip, and an older host's block, which has none, still reads.
+    @Test func aReplysPicturesRoundTripAndAreOptional() throws {
+        let image = NativeReplyImage(source: "/tmp/a.png", imageID: "reply|assistant:1|0|ab", mimeType: "image/png", width: 8, height: 6, byteCount: 90)
+        let block = NativeThreadBlock(kind: .text, text: "![A](/tmp/a.png)", replyImages: [image])
+        #expect(try JSONDecoder().decode(NativeThreadBlock.self, from: JSONEncoder().encode(block)) == block)
+        #expect(try JSONDecoder().decode(NativeThreadBlock.self, from: Data(#"{"kind":"text","text":"Hi"}"#.utf8)).replyImages == nil)
+    }
+
     @Test func theImageCapabilityIsAdvertised() {
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
         #expect(RemoteProtocol.capabilities.contains(RemoteProtocol.nativeImagesCapability))

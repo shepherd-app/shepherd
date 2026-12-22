@@ -327,7 +327,8 @@ struct ThreadView: View {
                         }
                         .environment(\.compactionExpansion, store.compactions)
                         .environment(\.turnErrorExpansion, store.errors)
-                        // A local agent's images and file links resolve in its folder; a remote agent's files are not here.
+                        // A local agent's images and file links resolve in its folder; a remote agent's files are not here
+                        // (its host sends the images: `SHProsePictures`).
                         .environment(\.shProseFileRoot, workingDirectory.map {
                             URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
                         })
