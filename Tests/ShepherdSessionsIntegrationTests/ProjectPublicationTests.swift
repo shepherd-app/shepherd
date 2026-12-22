@@ -300,9 +300,17 @@ struct ProjectPublicationTests {
         }
         rig.owner.server.reconcileProjectExecutions(host: host)
         try await eventually("bounded stalled transfer") {
-            let idle = try await rig.owner.server.enqueue { rig.owner.server.publicationTransfers.isEmpty }
-            return blockedReads.current > 0 && idle
+            // A placement reply starts transfers, so one still out is not idle.
+            let idle = try await rig.owner.server.enqueue {
+                rig.owner.server.publicationTransfers.isEmpty && rig.owner.server.projectPlacementReads.isEmpty
+            }
+            guard idle else { return false }
+            if blockedReads.current > 0 { return true }
+            // A transfer that expired before it sent a read is not retried on its own.
+            rig.owner.server.reconcileProjectExecutions(host: host)
+            return false
         }
+        await MainActor.run {} // A timed-out transfer's read may still be queued for main.
         #expect(rig.owner.server.state.projects.first?.artifacts.allSatisfy { $0.state == .staged } == true)
         #expect(pi.stdin("prompt").count == 1)
         if restart {
