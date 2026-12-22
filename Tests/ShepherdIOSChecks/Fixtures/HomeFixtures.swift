@@ -83,9 +83,9 @@ extension FixtureCatalog {
                               SidebarAutomationsCheck.enableAccessibility()
                               try? await Task.sleep(for: .seconds(1))
                               let labels = SidebarAutomationsCheck.labels()
-                              // The destination row reads "Automations"; a group header would read "Automations, <n>".
+                              // The destination row reads "Loops"; a group header would read "Loops, <n>".
                               FixtureCheck.report(labels.contains("Loops") && !labels.contains { $0.hasPrefix("Loops,") }
-                                  ? "FIXTURE CHECK ok: no Loops group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Automations") })")
+                                  ? "FIXTURE CHECK ok: no Loops group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Loops") })")
                           }),
             // The Mac's thread groups and row menu (run on an iPad with --sidebar, and on an iPhone): Working, Done with Mark
             // all seen, and Pinned. The check pins a thread through the store the menu calls, reads the groups as drawn, and
@@ -585,7 +585,7 @@ enum HomeFixtureData {
         check(triage.count == 1, "the attention run is drawn once, in Needs you (\(triage.count): \(triage))")
         // The Automations section is the Mac's: a header with its count and one row per active automation, on both hosts.
         let header = all.first { $0.accessibilityLabel?.hasPrefix("Loops, ") == true && $0.accessibilityTraits.contains(.header) }
-        check(header != nil, "the Loops header reads its count (labels: \(titles.filter { $0.hasPrefix("Automations") }))")
+        check(header != nil, "the Loops header reads its count (labels: \(titles.filter { $0.hasPrefix("Loops") }))")
         let rows = titles.filter { $0.contains(", loop, ") && $0.contains(" on ") }
         check(Set(rows.compactMap { $0.components(separatedBy: " on ").last?.components(separatedBy: ",").first }) == ["Studio", "build-01"],
               "an automation row for each host (\(rows))")
