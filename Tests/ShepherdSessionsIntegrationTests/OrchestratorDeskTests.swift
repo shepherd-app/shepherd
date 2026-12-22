@@ -16,7 +16,8 @@ struct OrchestratorDeskTests {
         let repo: URL
         let lead = AgentID()
         let mail: ExtensionClient
-        private(set) var desk: OrchestratorDesk
+        /// Read from the server, never held: a desk the host let go of must not go on hearing threads.
+        var desk: OrchestratorDesk { h.server.orchestratorDesk! }
         private let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
@@ -45,15 +46,16 @@ struct OrchestratorDeskTests {
             mail = try ExtensionClient(path: h.socketPath)
             try mail.send(.helloAgent(agentID: lead))
             h.server.serveOrchestrators(hosting)
-            desk = try #require(h.server.orchestratorDesk)
+            _ = try #require(h.server.orchestratorDesk)
         }
 
         /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
         func updateHost(_ meanwhile: () async throws -> Void) async throws {
+            weak var last = h.server.orchestratorDesk
             h.server.orchestratorDesk = nil
+            try await eventuallyOnMain("the last build's desk to be gone") { last == nil }
             try await meanwhile()
             h.server.serveOrchestrators(hosting, tookOver: true)
-            desk = try #require(h.server.orchestratorDesk)
         }
 
         /// The next message to the lead that says `words`.
