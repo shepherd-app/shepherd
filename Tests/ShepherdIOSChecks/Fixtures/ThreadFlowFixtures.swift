@@ -65,6 +65,13 @@ final class ThreadFlowHost: @unchecked Sendable {
                       pace: Int = 14) -> [FixtureHostData] {
         let host = ThreadFlowHost(agent: agent, base: base, streams: streams, replyText: replyText, pace: pace)
         var hosts = extra ?? ThreadFixtures.hosts()
+        if extra == nil, agent == FixtureData.preview {
+            // The list keyboard flow opens the first Done row after Working.
+            hosts[0].threads[FixtureData.deletion] = FixtureData.snapshot([
+                FixtureData.user("remove", "Fix remote subagent deletion."),
+                FixtureData.assistant("fixed", "The deleted subagent no longer appears.", at: 1_000),
+            ])
+        }
         let earlier = hosts[0].reply
         hosts[0].threads[agent] = host.current()
         hosts[0].models = ["anthropic/claude-opus", "anthropic/claude-sonnet", "anthropic/claude-haiku", "openai/gpt-5", "openai/o3",

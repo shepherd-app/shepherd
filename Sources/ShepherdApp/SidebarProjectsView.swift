@@ -20,13 +20,14 @@ struct SidebarProjectsList: View {
     /// A row's height and the gap under it, kept in state: the rows keep the closures they were
     /// first built with (they compare without them), so those read state, never a captured value.
     @State private var pitch: CGFloat = 0
+    @State private var threadPitch: CGFloat = 0
     @FocusState private var focused: Bool
     @Environment(\.shDensity) private var density
 
     var body: some View {
         let items = vm.presentedSidebarTree
         let hidden = vm.sidebarTree.hiddenProjects
-        let plan = drag.flatMap { ProjectDrop.plan($0, items: items, pitch: pitch) }
+        let plan = drag.flatMap { ProjectDrop.plan($0, items: items, pitch: pitch, threadPitch: threadPitch) }
         LazyVStack(alignment: .leading, spacing: SHProjectMetrics.listSpacing) {
             ForEach(items) { item in
                 SidebarTreeItemView(
@@ -36,7 +37,7 @@ struct SidebarProjectsList: View {
                     dragChanged: { id, offset in drag = ProjectDrag(id: id, offset: offset) },
                     dragEnded: { id, offset in
                         if case .local(let space) = id,
-                           let landing = ProjectDrop.plan(ProjectDrag(id: id, offset: offset), items: vm.presentedSidebarTree, pitch: pitch) {
+                           let landing = ProjectDrop.plan(ProjectDrag(id: id, offset: offset), items: vm.presentedSidebarTree, pitch: pitch, threadPitch: threadPitch) {
                             vm.moveProject(space, before: landing.before)
                         }
                         drag = nil
@@ -53,6 +54,7 @@ struct SidebarProjectsList: View {
         .onKeyPress(.leftArrow) { disclose(false) }
         .onKeyPress(.rightArrow) { disclose(true) }
         .onChange(of: density.rowHeight, initial: true) { pitch = density.rowHeight + SHProjectMetrics.listSpacing }
+        .onChange(of: density.sidebarThreadHeight, initial: true) { threadPitch = density.sidebarThreadHeight + SHProjectMetrics.listSpacing }
         // Rows arriving, leaving, and moving up animate; the key is the rows' ids, never the rows.
         .shAnimation(.list, value: items.map(\.id))
     }
@@ -90,9 +92,9 @@ struct ProjectDrop: Equatable {
     let edge: Edge
 
     /// The landing for a drag `offset` points down (up while negative) from the dragged project's
-    /// row, every row `pitch` apart. Only This Mac's projects move, among themselves; nil when
+    /// row. A thread takes two lines; projects and run groups still take one. Only This Mac's projects move, among themselves; nil when
     /// the project would stay where it is.
-    static func plan(_ drag: ProjectDrag, items: [SidebarTreeItem], pitch: CGFloat) -> ProjectDrop? {
+    static func plan(_ drag: ProjectDrag, items: [SidebarTreeItem], pitch: CGFloat, threadPitch: CGFloat) -> ProjectDrop? {
         guard let source = items.compactMap({ item -> SidebarProjectRow? in
             if case .project(let project) = item, project.id == drag.id { return project }; return nil
         }).first else { return nil }
@@ -116,7 +118,18 @@ struct ProjectDrop: Equatable {
         }
         guard pitch > 0, let from = movable.firstIndex(where: { AnyHashable(drag.id) == $0.id }),
               let first = movable.first else { return nil }
-        let pointer = min(max(movable[from].index + Int((drag.offset / pitch).rounded()), first.index), regionEnd)
+        // Start halfway through the dragged project. Walk the actual row pitches in the drag direction.
+        let step = drag.offset < 0 ? -1 : 1
+        var remaining = abs(drag.offset) - pitch / 2
+        var pointer = movable[from].index
+        while remaining >= 0, (first.index...regionEnd).contains(pointer + step) {
+            pointer += step
+            if case .row(let row) = items[pointer], row.context != nil {
+                remaining -= threadPitch
+            } else {
+                remaining -= pitch
+            }
+        }
         // The project whose block the pointer is over.
         guard let over = movable.lastIndex(where: { $0.index <= pointer }) else { return nil }
         if pointer > movable[from].index {
@@ -185,11 +198,12 @@ private struct SidebarTreeItemView: View, Equatable {
             case .row(let row):
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,
                              accessory: row.accessory, hasGoal: row.hasGoal, nested: true, badge: row.pullRequest,
-                             subtitle: row.subtitle)
+                             subtitle: row.subtitle, context: row.context)
                     .padding(.leading, CGFloat(row.projectDepth) * (SHProjectMetrics.chevronSlot + SHProjectMetrics.gap))
                     .help(row.help)
                     .sidebarTapRow { vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityValue(row.context?.accessibilityValue ?? "")
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
                     .threadDraggable(row.id)

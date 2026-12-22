@@ -526,9 +526,7 @@ struct SidebarActivityFlowTests {
             #expect(!vm.collapsedActivitySections.contains(section))
         }
         let startingRow = try window.press("working, running")
-        withKnownIssue("Compact sidebar rows are 22pt, below the 24pt desktop hit area") {
-            #expect(startingRow.frame.height >= HitArea.desktop.minimum)
-        } when: { density == .compact }
+        #expect(startingRow.frame.height >= HitArea.desktop.minimum)
         #expect(vm.selectedAgentID == fixtures[2].agent.id)
         #expect(vm.sidebarLists.working.map(\.id) == [.local(fixtures[2].agent.id)])
         #expect(vm.state.agents[2].status == .done, "the working row reflects children, not a rewritten parent turn")
