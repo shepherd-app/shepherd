@@ -264,9 +264,7 @@ struct ReviewUnifiedRowView: View {
         let leading = SHTouchDiffMetrics.annotationLeading(gutters: gutters)
         VStack(alignment: .leading, spacing: 0) {
             switch row {
-            case .hunk(_, let header, let gap):
-                // iPadReview: the unchanged lines before a hunk, then its head.
-                if let gap, gap > 0 { ReviewGapRow(count: gap, action: store.opensGaps ? { store.loadWhole(fileID) } : nil) }
+            case .hunk(_, let header):
                 SHTouchHunkHeader(header, leading: tintedHunks ? MobileLayout.gutter : leading, tinted: tintedHunks)
             case .line(let line):
                 let selected = store.selection == ReviewStore.LineKey(fileID: fileID, lineID: line.key)
@@ -276,9 +274,13 @@ struct ReviewUnifiedRowView: View {
                 }
                 .equatable()
                 annotation(line, comment: comment, selected: selected, leading: leading)
-            case .fold(let id, let count, let kind, let range):
-                SHTouchFoldRow(count: count, kind: kind, range: range, leading: leading) {
-                    withSHAnimation(.disclosure) { store.expand(id, in: fileID) }
+            case .fold(_, let span):
+                if span.loaded {
+                    SHTouchFoldRow(count: span.lines.count, kind: .context, range: "", leading: leading) {
+                        withSHAnimation(.disclosure) { store.reveal(span, in: fileID) }
+                    }
+                } else {
+                    ReviewGapRow(count: span.lines.count, action: store.opensGaps ? { store.reveal(span, in: fileID) } : nil)
                 }
             }
         }
@@ -316,6 +318,84 @@ struct ReviewDiffRows: View {
     }
 }
 
+/// A file's comments whose line a reload took away, above its lines on iPad (the phone lists every
+/// comment under Changes): still edited, deleted and sent with the line they quote.
+struct ReviewDetachedComments: View {
+    let store: ReviewStore
+    let fileID: String
+    var editorFocused: FocusState<Bool>.Binding
+
+    var body: some View {
+        ForEach(store.detachedComments(fileID)) { comment in
+            Group {
+                if store.selection == ReviewStore.LineKey(fileID: fileID, lineID: comment.lineID) {
+                    SHCommentEditor(text: store.draftBinding, isFocused: editorFocused, onSave: { store.saveDraft() }, onCancel: { store.clearSelection() })
+                } else {
+                    ReviewCommentCard(comment: comment, showsFile: false, showsActions: true,
+                                      onEdit: { store.select(fileID: fileID, lineID: comment.lineID) },
+                                      onDelete: { store.deleteComment(fileID: fileID, lineID: comment.lineID) })
+                }
+            }
+            .padding(SH.Space.l)
+        }
+    }
+}
+
+/// A patch copy's progress and outcome, with Retry when it failed.
+struct ReviewCopyNotice: View {
+    let store: ReviewStore
+
+    var body: some View {
+        if let notice = store.copyNotice {
+            HStack(spacing: SH.Space.m) {
+                Text(notice).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                if let command = store.failedCopyCommand {
+                    Button("Retry") { Task { await store.copyPatch(command: command) } }
+                        .buttonStyle(.sh(.secondary))
+                }
+                if !store.copyingPatch {
+                    Button("Dismiss") { store.copyNotice = nil }.buttonStyle(.sh(.ghost))
+                }
+            }
+            .padding(SH.Space.l)
+        }
+    }
+}
+
+/// The diff's options and Copy patch, in the phone's review ••• and the iPad's: the Mac's Diff
+/// options but for Wrap lines (touch rows always wrap) and the editor.
+struct ReviewDiffOptionItems: View {
+    let store: ReviewStore
+
+    var body: some View {
+        Section("Diff") {
+            Toggle(isOn: Binding(get: { store.wordDiffs }, set: { store.setWordDiffs($0) })) {
+                Label("Word diffs", systemImage: "text.word.spacing")
+            }
+            if store.usesChanges {
+                Toggle(isOn: Binding(get: { store.options.ignoreWhitespace }, set: { store.setIgnoreWhitespace($0) })) {
+                    Label("Hide whitespace changes", systemImage: "space")
+                }
+                Toggle(isOn: Binding(get: { store.options.fullFiles }, set: { store.setFullFiles($0) })) {
+                    Label("Load full files", systemImage: "folder")
+                    Text("Expand past folds without a round trip")
+                }
+            }
+        }
+        if store.usesChanges {
+            Section {
+                Button("Copy git apply command", systemImage: "doc.on.clipboard") { copy(command: true) }
+                Button("Copy as patch", systemImage: "doc.on.doc") { copy(command: false) }
+            }
+            .disabled(store.copyingPatch || store.entries.isEmpty)
+        }
+    }
+
+    private func copy(command: Bool) {
+        Task { await store.copyPatch(command: command) }
+    }
+}
+
 /// One side-by-side row (iPadReviewSplit): the old file on the left, the new on the right, a
 /// hatched side where one has no line, and a comment under the side it was written on.
 struct ReviewSplitRowView: View {
@@ -328,10 +408,6 @@ struct ReviewSplitRowView: View {
         let selected = store.selection?.fileID == fileID ? store.selection?.lineID : nil
         VStack(alignment: .leading, spacing: 0) {
             switch row {
-            case .hunk(_, _, let gap):
-                if gap > 0 {
-                    ReviewGapRow(count: gap, action: store.opensGaps ? { store.loadWhole(fileID) } : nil)
-                }
             case .pair(_, let old, let new):
                 // A context line is one line on both sides: it is selected and commented on the right.
                 let sides = old?.key == new?.key ? [new] : [old, new]
@@ -344,9 +420,13 @@ struct ReviewSplitRowView: View {
                 ForEach(sides.compactMap { $0 }.filter { $0.key == selected || comments[$0.key] != nil }, id: \.id) { line in
                     splitAnnotation(line, comment: comments[line.key], selected: line.key == selected, onOld: line.id == old?.id && old?.key != new?.key)
                 }
-            case .fold(_, let key, let count, let kind, let range, let side):
-                SHSplitFoldRow(count: count, kind: kind, range: range, side: side) {
-                    withSHAnimation(.disclosure) { store.expand(key, in: fileID) }
+            case .fold(_, let span):
+                if span.loaded {
+                    SHSplitFoldRow(count: span.lines.count, kind: .context, range: "", side: .both) {
+                        withSHAnimation(.disclosure) { store.reveal(span, in: fileID) }
+                    }
+                } else {
+                    ReviewGapRow(count: span.lines.count, action: store.opensGaps ? { store.reveal(span, in: fileID) } : nil)
                 }
             }
         }
