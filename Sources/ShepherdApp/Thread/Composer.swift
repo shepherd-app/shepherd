@@ -230,13 +230,15 @@ struct Composer: View, Equatable {
     /// A pick. An ordinary thread sets its own model. A Project's conversation saves the Project's setting FIRST (with its reasoning level
     /// clamped to the levels the new model takes, as pi clamps it), and the thread's live model changes only once the owner accepted it,
     /// so the two never disagree; a refusal leaves the chip as it was and shows why.
-    private func pickModel(_ id: String) {
+    /// `thinking` is the level the picker drew: it keeps its actions while what it draws is unchanged, as when a level it already shows is
+    /// saved, so this composer's own copy of the Project's settings can be older than that.
+    private func pickModel(_ id: String, thinking: String?) {
         guard let project = projectSend?.model else {
             Task { await store.setModel(HarnessModelPicker.threadModelChange(for: id, on: harness)) }
             return
         }
         Task {
-            guard let change = await project.savePick(id, on: harness, thinking: shownThinking, catalog: catalog) else {
+            guard let change = await project.savePick(id, on: harness, thinking: thinking, catalog: catalog) else {
                 referenceError = projectSend?.refusal() ?? "The model could not be saved. Try again."
                 return
             }
@@ -798,15 +800,16 @@ struct Composer: View, Equatable {
             // The picker compares what it draws, so a composer redraw for something else (the field losing focus to its
             // search, a keystroke) leaves its rows alone.
             if menu == .settings {
+                let level = shownThinking
                 HarnessPicker(state: picker, thinking: thinkingAvailable ? thinkingOptions : [],
-                              currentThinking: shownThinking, speeds: speedOffered ? speedOptions : [],
+                              currentThinking: level, speeds: speedOffered ? speedOptions : [],
                               currentSpeed: shownSpeed.rawValue, modelEnabled: modelSettable,
                               thinkingEnabled: thinkingSettable, speedEnabled: speedSettable, maxHeight: room,
                               choose: { id in
                                   menu = nil
                                   composing = true
                                   RecentModels.record(id, thread: agentName, defaults: modelDefaults)
-                                  pickModel(id)
+                                  pickModel(id, thinking: level)
                               }, chooseThinking: { level in pickThinking(level) },
                               chooseSpeed: { id in
                                   if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
