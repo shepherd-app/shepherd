@@ -7,6 +7,7 @@ Nothing here reaches the network or a real pi: staging runs against archives bui
 """
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import base64
+import contextlib
 import copy
 import errno
 import hashlib
@@ -28,6 +29,7 @@ import tempfile
 import unittest
 import urllib.error
 from unittest.mock import Mock, patch
+from workflow_text import script as run_script
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _spec = importlib.util.spec_from_file_location("pi_engine", os.path.join(ROOT, "scripts", "pi_engine.py"))
@@ -103,8 +105,7 @@ class Fixture:
     """Archives shaped like the real ones (Node's darwin tarballs, pi's and its modules' npm
     tarballs), and a pin that names them."""
 
-    def __init__(self, pi_extra=(), pi_files=None, node_version=NODE_VERSION, engines=">=22.19.0",
-                 shrinkwrap_jiti="2.7.0"):
+    def __init__(self, pi_extra=(), engines=">=22.19.0", shrinkwrap_jiti="2.7.0"):
         shrinkwrap = {"packages": {
             "": {"name": "@earendil-works/pi-coding-agent"},
             "node_modules/jiti": {"version": shrinkwrap_jiti, "license": "MIT"},
@@ -114,7 +115,7 @@ class Fixture:
             "node_modules/@esbuild/darwin-arm64": {"version": "0.28.2", "license": "MIT", "optional": True},
             "node_modules/undici": {"version": "8.10.2", "license": "MIT"},
         }}
-        self.pi_files = pi_files if pi_files is not None else {
+        self.pi_files = {
             "package.json": json.dumps({"name": "@earendil-works/pi-coding-agent", "version": PI_VERSION,
                                         "author": {"name": "Pi Author"}, "license": "MIT",
                                         "piConfig": {"configDir": ".pi"},
@@ -145,15 +146,15 @@ class Fixture:
                 "LICENSE": b"MIT License\n\nCopyright (c) quickjs-wasi", "quickjs.wasm": b"\0asm",
                 "dist/index.js": b"export {}", "extensions/url/url.so": b"\0asm", "README.md": b"readme"}),
         }
-        folder = f"node-v{node_version}-darwin-arm64/"
-        self.node = tarxz({folder + "bin/node": thin_macho("arm64", node_version),
+        folder = f"node-v{NODE_VERSION}-darwin-arm64/"
+        self.node = tarxz({folder + "bin/node": thin_macho("arm64", NODE_VERSION),
                            folder + "LICENSE": b"Node.js is licensed for use as follows:",
                            folder + "include/node/node.h": b"header"})
         self.driver = fat_macho({"x86_64": thin_macho("x86_64"), "arm64": computer_use_macho()})
         self.computer_use = targz({"cua-driver": self.driver, "cua-cursor-theme": b"theme"}, prefix="")
         self.pin = {
-            "node": {"version": node_version, "dist": f"https://nodejs.org/dist/v{node_version}/", "archives": {
-                "arm64": {"file": f"node-v{node_version}-darwin-arm64.tar.xz",
+            "node": {"version": NODE_VERSION, "dist": f"https://nodejs.org/dist/v{NODE_VERSION}/", "archives": {
+                "arm64": {"file": f"node-v{NODE_VERSION}-darwin-arm64.tar.xz",
                           "sha256": hashlib.sha256(self.node).hexdigest()}}},
             "pi": {"name": "@earendil-works/pi-coding-agent", "version": PI_VERSION,
                    "tarball": f"https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-{PI_VERSION}.tgz",
@@ -643,6 +644,15 @@ class VerifyTests(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(data)
 
+    @contextlib.contextmanager
+    def removed(self, relative):
+        path = os.path.join(self.engine, relative)
+        with open(path, "rb") as f:
+            saved = f.read()
+        os.remove(path)
+        yield
+        self.write(relative, saved)
+
     def assertOneProblem(self, mentioning):
         problems = pi_engine.verify(self.out, self.fixture.pin)
         self.assertEqual(len(problems), 1, problems)
@@ -665,14 +675,10 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(pi_engine.verify(self.out, self.fixture.pin), [])
         for path in ("dist/core/export-html/index.js", "dist/bundle/chunks/a.js", "node_modules/jiti/lib/jiti.cjs"):
             with self.subTest(path=path):
-                full = os.path.join(self.engine, path)
-                with open(full, "rb") as f:
-                    original = f.read()
-                os.remove(full)
-                self.assertOneProblem("pinned stock package")
-                self.write(path, b"changed")
-                self.assertOneProblem("pinned stock package")
-                self.write(path, original)
+                with self.removed(path):
+                    self.assertOneProblem("pinned stock package")
+                    self.write(path, b"changed")
+                    self.assertOneProblem("pinned stock package")
                 self.assertEqual(pi_engine.verify(self.out, self.fixture.pin), [])
         self.write("dist/core/unexpected.js")
         self.assertOneProblem("pinned stock package")
@@ -715,13 +721,8 @@ class VerifyTests(unittest.TestCase):
         # with "Cannot find module" without it (observed against the real engine).
         for relative in ("node_modules/quickjs-wasi/quickjs.wasm", "node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm"):
             with self.subTest(relative):
-                path = os.path.join(self.engine, relative)
-                with open(path, "rb") as f:
-                    saved = f.read()
-                os.remove(path)
-                self.assertOneProblem(f"{relative.removeprefix('node_modules/')} is missing")
-                with open(path, "wb") as f:
-                    f.write(saved)
+                with self.removed(relative):
+                    self.assertOneProblem(f"{relative.removeprefix('node_modules/')} is missing")
 
     def test_quickjs_wasi_ships_its_wasm_and_never_its_side_modules(self):
         # extensions/*.so are WebAssembly that pi never loads; named like native code, they would
@@ -760,13 +761,8 @@ class VerifyTests(unittest.TestCase):
                                      ("NODE-LICENSE", "NODE-LICENSE is missing"),
                                      ("THIRD-PARTY-NOTICES", "THIRD-PARTY-NOTICES is missing")):
             with self.subTest(relative):
-                path = os.path.join(self.engine, relative)
-                with open(path, "rb") as f:
-                    saved = f.read()
-                os.remove(path)
-                self.assertOneProblem(mentioning)
-                with open(path, "wb") as f:
-                    f.write(saved)
+                with self.removed(relative):
+                    self.assertOneProblem(mentioning)
         pin = copy.deepcopy(self.fixture.pin)
         pin["pi"]["version"] = "0.88.0"
         problems = pi_engine.verify(self.out, pin)
@@ -893,8 +889,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.fail(f"release.yml has no step named {name!r}")
 
     def test_only_nightly_overrides_swift_compilation_mode(self):
-        body = self.step("Build ${{ env.APP_NAME }}").split("run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in body.splitlines() if line.startswith("          "))
+        build = run_script(read(".github", "workflows", "release-build.yml"), "Build ${{ env.APP_NAME }}")
         batch_settings = {
             "SWIFT_OPTIMIZATION_LEVEL=-O",
             "SWIFT_WHOLE_MODULE_OPTIMIZATION=NO",
@@ -903,16 +898,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for channel in ("nightly", "beta", "stable"):
             with self.subTest(channel=channel):
                 result = subprocess.run(
-                    ["bash", "-e", "-c", 'xcodebuild() { printf "%s\\n" "$@"; }\n' + script],
+                    ["bash", "-e", "-c", 'xcodebuild() { printf "%s\\n" "$@"; }\n' + build],
                     env={**os.environ, "CHANNEL": channel}, capture_output=True, text=True, check=True,
                 )
                 settings = {line for line in result.stdout.splitlines() if line.startswith("SWIFT_")}
                 self.assertEqual(settings, batch_settings if channel == "nightly" else set())
 
     def test_changed_shared_inputs_drop_release_products_but_keep_package_downloads(self):
-        body = self.step("Start over when shared build inputs changed")
-        script = "\n".join(line[10:] for line in body.split("run: |\n", 1)[1].splitlines()
-                           if line.startswith("          "))
+        script = run_script(read(".github", "workflows", "release-build.yml"),
+                            "Start over when shared build inputs changed")
         for previous, survives in (("xcode-library", True), ("xcode-old-library", False),
                                     ("old-xcode-library", False), (None, False)):
             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
@@ -936,14 +930,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertEqual(f.read().strip(), "xcode-library")
 
     def test_release_mac_keeps_build_products_but_never_an_earlier_package_or_a_signed_app(self):
-        step = self.step("Remove the previous build's package")
-        self.assertIn("if: runner.environment == 'self-hosted'", step)
+        self.assertIn("if: runner.environment == 'self-hosted'", self.step("Remove the previous build's package"))
         names = [title for title, _ in self.steps()]
         self.assertLess(names.index("Check the runner's workspace"), names.index("Remove the previous build's package"))
         self.assertLess(names.index("Remove the previous build's package"), names.index("Xcode version"))
         self.assertLess(names.index("Remove the previous build's package"), names.index("Build ${{ env.APP_NAME }}"))
-        script = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines()
-                           if line.startswith("          "))
+        script = run_script(read(".github", "workflows", "release-build.yml"), "Remove the previous build's package")
         with tempfile.TemporaryDirectory() as directory:
             products = os.path.join(directory, "build/Build/Products/Release")
             os.makedirs(os.path.join(products, "Shepherd.app/Contents"))
@@ -969,10 +961,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertTrue(os.path.isdir(path), path)
 
     def test_release_mac_refuses_a_workspace_on_the_startup_disk(self):
-        step = self.step("Check the runner's workspace")
-        self.assertIn("if: runner.environment == 'self-hosted'", step)
-        script = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines()
-                           if line.startswith("          "))
+        self.assertIn("if: runner.environment == 'self-hosted'", self.step("Check the runner's workspace"))
+        script = run_script(read(".github", "workflows", "release-build.yml"), "Check the runner's workspace")
         with tempfile.TemporaryDirectory() as directory:
             fake = os.path.join(directory, "bin")
             os.makedirs(fake)
