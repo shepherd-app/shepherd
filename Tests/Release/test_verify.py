@@ -1,4 +1,4 @@
-"""verify.py plans the right checks for a change, and machine_queue.py really keeps heavy work to one at a time."""
+"""verify.py plans the right checks for a change, and machine_queue.py really limits how much heavy work runs at once."""
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import contextlib
 import fcntl
@@ -118,9 +118,9 @@ class QueueTests(unittest.TestCase):
         environment = patch.dict(os.environ, {"SHEPHERD_QUEUE_DIR": scratch.name})
         environment.start()
         self.addCleanup(environment.stop)
-        calm = patch.object(machine_queue, "overloaded", return_value=False)
-        calm.start()
-        self.addCleanup(calm.stop)
+        for stub in (patch.object(machine_queue, "short_of_memory", return_value=False), patch.dict(machine_queue.SLOTS, build=2)):
+            stub.start()
+            self.addCleanup(stub.stop)
 
     def child(self, script, **options):
         process = subprocess.Popen(script, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options)
@@ -161,6 +161,52 @@ class QueueTests(unittest.TestCase):
         for waiter in waiters:
             waiter.communicate(timeout=60)
         self.assertEqual(log.read_text().split(), list("1234"))
+
+    def build(self, order, name):
+        """Another process that takes a build slot, writes its name to `order`, and keeps the slot until its stdin closes."""
+        body = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import machine_queue as q; q.SLOTS['build'] = 2; q.short_of_memory = lambda: False\n"
+                f"with q.lane('build', {name!r}):\n open({str(order)!r}, 'a').write({name!r}); print('building', flush=True); sys.stdin.read()")
+        process = self.child([sys.executable, "-c", body], stdin=subprocess.PIPE)
+        self.addCleanup(process.stdin.close)
+        return process
+
+    def test_two_builds_run_together_and_the_third_takes_the_first_slot_to_come_free(self):
+        for freed in (0, 1):
+            order = self.directory / f"builds-{freed}"
+            running = [self.build(order, "a"), self.build(order, "b")]
+            for process in running:
+                self.assertEqual(process.stdout.readline(), "building\n")
+            third = self.build(order, "c")
+            self.assertRegex(third.stdout.readline(), r"^Waiting for the build lane: .*; ")
+            self.assertEqual(order.read_text(), "ab")
+            running[freed].stdin.close()
+            self.assertEqual([third.stdout.readline(), third.stdout.readline()], ["Got the build lane\n", "building\n"])
+            # The third still stands in line for the other slot, which must not keep it from finishing and handing on its own.
+            third.stdin.close()
+            self.assertEqual(third.wait(timeout=30), 0)
+            fourth = self.build(order, "d")
+            self.assertEqual(fourth.stdout.readline(), "building\n")
+            for process in (fourth, running[1 - freed]):
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=30), 0)
+
+    def test_a_slot_that_comes_up_after_another_was_taken_is_passed_on(self):
+        with machine_queue.lock_path("build", 1).open("a") as first, machine_queue.lock_path("build", 2).open("a") as second:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            fcntl.flock(second, fcntl.LOCK_EX)
+            build = self.build(self.directory / "passed-on", "a")
+            self.assertIn("Waiting", build.stdout.readline())
+            time.sleep(0.3)
+            fcntl.flock(second, fcntl.LOCK_UN)
+            self.assertEqual([build.stdout.readline(), build.stdout.readline()], ["Got the build lane\n", "building\n"])
+            fcntl.flock(first, fcntl.LOCK_UN)
+            time.sleep(0.3)
+            fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_an_older_checkout_and_a_new_one_build_together(self):
+        with machine_queue.lock_path("build").open("a") as older:
+            fcntl.flock(older, fcntl.LOCK_EX)
+            self.assertEqual(self.build(self.directory / "older", "a").stdout.readline(), "building\n")
 
     def test_a_nested_lane_does_not_wait_for_itself(self):
         with machine_queue.lane("suite", "outer"), machine_queue.lane("suite", "inner"):
