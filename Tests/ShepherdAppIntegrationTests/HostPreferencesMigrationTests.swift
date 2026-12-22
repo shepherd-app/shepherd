@@ -33,6 +33,7 @@ struct HostPreferencesMigrationTests {
         a.defaultThinking = d.string(forKey: "shepherd.agent.defaultThinking").flatMap(ThinkingLevel.init(rawValue:)) ?? .medium
         a.defaultServiceTier = d.string(forKey: "shepherd.agent.defaultServiceTier").flatMap(ServiceTier.init(rawValue:)) ?? .standard
         a.textGenerationModel = d.string(forKey: "shepherd.agent.textGenerationModel") ?? ""
+        a.promptSuggestions = d.object(forKey: "shepherd.agent.promptSuggestions") as? Bool ?? true
         a.visionModel = d.string(forKey: "shepherd.agent.visionModel") ?? ""
         a.queueDelivery = d.string(forKey: "shepherd.agent.queueDelivery").flatMap(NativeQueueMode.init(rawValue:)) ?? .all
         a.trimToolOutput = d.object(forKey: "shepherd.agent.trimToolOutput") as? Bool ?? true
@@ -51,6 +52,7 @@ struct HostPreferencesMigrationTests {
         d.set("low", forKey: "shepherd.agent.defaultThinking")
         d.set("fast", forKey: "shepherd.agent.defaultServiceTier")
         d.set("acme/seed-text", forKey: "shepherd.agent.textGenerationModel")
+        d.set(false, forKey: "shepherd.agent.promptSuggestions")
         d.set("acme/seed-vision", forKey: "shepherd.agent.visionModel")
         d.set("oneAtATime", forKey: "shepherd.agent.queueDelivery")
         d.set(false, forKey: "shepherd.agent.trimToolOutput")
@@ -98,6 +100,7 @@ struct HostPreferencesMigrationTests {
             Step(label: "defaultThinking") { app.defaultThinking = .high; $0.defaultThinking = .high },
             Step(label: "defaultServiceTier") { app.defaultServiceTier = .standard; $0.defaultServiceTier = .standard },
             Step(label: "textGenerationModel") { app.textGenerationModel = "acme/a-text"; $0.textGenerationModel = "acme/a-text" },
+            Step(label: "promptSuggestions") { app.promptSuggestions = true; $0.promptSuggestions = true },
             Step(label: "visionModel") { app.visionModel = "acme/a-vision"; $0.visionModel = "acme/a-vision" },
             Step(label: "queueDelivery") { app.queueDelivery = .all; $0.queueDelivery = .all },
             Step(label: "trimToolOutput") { app.trimToolOutput = true; $0.trimToolOutput = true },
@@ -128,6 +131,7 @@ struct HostPreferencesMigrationTests {
             (.defaultServiceTier(.fast), Step(label: "defaultServiceTier") { $0.defaultServiceTier = .fast }),
             (.textGenerationModel("acme/b-text"), Step(label: "textGenerationModel") { $0.textGenerationModel = "acme/b-text" }),
             (.namingModel("acme/b-naming"), Step(label: "namingModel") { $0.textGenerationModel = "acme/b-naming" }),
+            (.promptSuggestions(false), Step(label: "promptSuggestions") { $0.promptSuggestions = false }),
             (.visionModel("acme/b-vision"), Step(label: "visionModel") { $0.visionModel = "acme/b-vision" }),
             (.compactAtPercent(80), Step(label: "compactAtPercent") { $0.compactAtPercent = 80 }),
             (.queueDelivery(.oneAtATime), Step(label: "queueDelivery") { $0.queueDelivery = .oneAtATime }),
@@ -163,6 +167,7 @@ struct HostPreferencesMigrationTests {
             (.defaultThinking, "\"low\"", Step(label: "defaultThinking") { $0.defaultThinking = .low }),
             (.defaultServiceTier, "\"standard\"", Step(label: "defaultServiceTier") { $0.defaultServiceTier = .standard }),
             (.textGenerationModel, "\"acme/c-text\"", Step(label: "textGenerationModel") { $0.textGenerationModel = "acme/c-text" }),
+            (.promptSuggestions, "true", Step(label: "promptSuggestions") { $0.promptSuggestions = true }),
             (.visionModel, "\"acme/c-vision\"", Step(label: "visionModel") { $0.visionModel = "acme/c-vision" }),
             (.compactAtPercent, "90", Step(label: "compactAtPercent") { $0.compactAtPercent = 90 }),
             (.queueDelivery, "\"all\"", Step(label: "queueDelivery") { $0.queueDelivery = .all }),
