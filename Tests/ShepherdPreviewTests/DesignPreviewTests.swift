@@ -783,7 +783,9 @@ struct DesignPreviewTests {
         let toasts = vm.designToasts
         try await Preview.render("app-window-design-\(state)", size: size, ready: {
             if vm.designToasts.isEmpty { toasts.forEach(vm.showDesignToast) }
-            return vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil } && !vm.designToasts.isEmpty
+            // Only the Designs page shows cards, and only a card on screen loads its thumbnail.
+            let drawn = state == "thread" || vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil }
+            return drawn && !vm.designToasts.isEmpty
         }) {
             RootView(vm: vm)
         }
