@@ -3,20 +3,23 @@ import Foundation
 import Testing
 
 struct StaticIconSVGTests {
-    @Test(arguments: [
+    /// Typed apart from the macro: inside it the compiler gives up on the long literals.
+    private static let refused: [String] = [
         "<svg viewBox='0 0 1e88 12'/>", "<svg><path d='M0 0L1e600 1'/></svg>",
         "<svg><g transform='scale(1000)'><g transform='scale(1000)'/></g></svg>",
-        "<svg><path d='M0 0" + String(repeating: "L1 1", count: 2048) + "'/></svg>",
+        ["<svg><path d='M0 0", String(repeating: "L1 1", count: 2048), "'/></svg>"].joined(),
         "<svg onload='run()'><rect/></svg>", "<svg><script>run()</script></svg>",
         "<svg><image href='https://example.invalid/icon.png'/></svg>",
         "<svg><path fill='url(file:///tmp/image)'/></svg>", "<svg><use href='#loop'/></svg>",
         "<svg><style>@import 'theme.css'</style></svg>",
         "<<!-- -->!DOCTYPE svg []><svg><rect/></svg>",
         "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///tmp/icon'>]><svg>&x;</svg>",
-        "<svg>" + String(repeating: "<g>", count: 30) + String(repeating: "</g>", count: 30) + "</svg>",
-        "<svg>" + String(repeating: "<path/>", count: 513) + "</svg>",
-        "<svg>" + String(repeating: " ", count: 131072) + "</svg>"
-    ])
+        ["<svg>", String(repeating: "<g>", count: 30), String(repeating: "</g>", count: 30), "</svg>"].joined(),
+        ["<svg>", String(repeating: "<path/>", count: 513), "</svg>"].joined(),
+        ["<svg>", String(repeating: " ", count: 131072), "</svg>"].joined()
+    ]
+
+    @Test(arguments: refused)
     func rejectsActiveOrOversizedDrawings(_ xml: String) {
         #expect(StaticIconSVG.clean(Data(xml.utf8)) == nil)
     }

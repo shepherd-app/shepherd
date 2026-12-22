@@ -96,7 +96,7 @@ struct KestrelInteractionTests {
         }
         #expect(!child.name.hasPrefix("/goal"))
         let thread = try kestrel.thread(child.id)
-        _ = try await thread.settled("the spawned goal") { $0.goal?.state == .met }
+        _ = try await thread.settled("the spawned goal") { @Sendable snapshot in snapshot.goal?.state == .met }
         try await eventuallyOnMain("the final objective title") {
             let agent = server.state.agents.first { $0.id == child.id }
             return agent?.nameIsFinal == true && agent?.name == "Verify sidebar totals on CI"
