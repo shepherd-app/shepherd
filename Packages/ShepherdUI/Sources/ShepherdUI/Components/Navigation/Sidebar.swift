@@ -700,8 +700,14 @@ public struct SHSidebarRow: View, Equatable {
                 .shAnimation(.content, value: badge)
         }
         if elbow, let childHost {
-            Text(verbatim: childHost).font(.sh(.caption)).foregroundStyle(.sh.textTertiary).lineLimit(1)
-                .layoutPriority(-1)
+            // Keep the status readable when there isn't room for the Mac's name.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: childHost).lineLimit(1)
+                Image(systemName: "desktopcomputer").accessibilityHidden(true)
+            }
+            .font(.sh(.caption))
+            .foregroundStyle(.sh.textTertiary)
+            .layoutPriority(-1)
         }
         if let trailingSubtitle, childHost == nil || accessory == .none {
             SHSidebarSubtitleView(subtitle: trailingSubtitle)
@@ -717,11 +723,13 @@ public struct SHSidebarRow: View, Equatable {
     }
 
     private var limitsTrailingWidth: Bool {
-        if elbow, childHost != nil { return true }
+        // A fixed accessory (such as "asks you") and the host glyph need their full width.
+        if elbow, childHost != nil { return accessory == .none }
         if case .tag = accessory { return true }
         return trailingSubtitle != nil
     }
 
+    private var compactChild: Bool { elbow && context?.space == nil }
     private var hasDetails: Bool { context != nil || childHost != nil }
     private var phoneThread: Bool { Self.touch && !card && hasDetails }
 
@@ -731,7 +739,7 @@ public struct SHSidebarRow: View, Equatable {
     }
 
     private var minimumHeight: CGFloat {
-        if elbow { return SHSidebarMetrics.rowHeight(density) }
+        if compactChild { return SHSidebarMetrics.rowHeight(density) }
         if hasDetails {
             return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
         }
@@ -744,7 +752,7 @@ public struct SHSidebarRow: View, Equatable {
                              : AnyLayout(HStackLayout(spacing: SH.Space.xs))
         let size: CGFloat = Self.touch ? 17 : 16
         return layout {
-            if let childHost {
+            if !elbow, let childHost {
                 Image(systemName: "desktopcomputer").frame(width: size).accessibilityHidden(true)
                 Text(verbatim: childHost)
             } else if let space = context?.space {
@@ -796,7 +804,7 @@ public struct SHSidebarRow: View, Equatable {
         let _ = SHRenderProbe.tick("sidebar.row")
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
-        let stacked = typeSize.isAccessibilitySize && !elbow
+        let stacked = typeSize.isAccessibilitySize && !compactChild
         let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
@@ -827,7 +835,7 @@ public struct SHSidebarRow: View, Equatable {
                     Spacer(minLength: SH.Space.xs)
                     if !stacked { accessories }
                 }
-                if elbow, let context {
+                if compactChild, let context {
                     SHHarnessLogo(id: context.engine)
                         .frame(width: SH.Space.m + SH.Space.xs, height: SH.Space.m + SH.Space.xs)
                         .accessibilityHidden(true)
@@ -845,14 +853,14 @@ public struct SHSidebarRow: View, Equatable {
                     .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
                 }
             }
-            if hasDetails, !elbow {
+            if hasDetails, !compactChild {
                 contextLine(context, stacked: stacked)
                     .anchorPreference(key: SHBranchAnchor.self, value: .bounds) { showsBranch ? $0 : nil }
             }
         }
         .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, elbow ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, compactChild ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .padding(.leading, selectionInset)

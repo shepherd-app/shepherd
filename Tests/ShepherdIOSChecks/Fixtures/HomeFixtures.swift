@@ -19,8 +19,17 @@ extension FixtureCatalog {
                                                             at: FixtureData.start + Double(index), depth: 1)
             if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
         }
+        // A flattened chain: only the middle thread crosses from acme-web to acme-api.
+        var chain = family
+        if let index = chain.state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
+            chain.state.agents[index].spaceID = FixtureData.orbitSpace.id
+            chain.state.agents[index].startedBy = StartedBy(agentID: FixtureData.deletion, agentTitle: "Fix remote subagent deletion",
+                                                            at: FixtureData.start + 10, depth: 2)
+        }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            FixtureScreen(name: "sidebar-chain", hosts: [chain], prepare: settle),
+            FixtureScreen(name: "sidebar-chain-selected", hosts: [chain], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
