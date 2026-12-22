@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 /// The sidebar panel (the redesign boards' `.side`): a 14pt rounded glass panel with a 1px line,
@@ -522,6 +523,53 @@ public struct SHSidebarSection: View, Equatable {
     }
 }
 
+private actor SidebarThumbnailCache {
+    static let shared = SidebarThumbnailCache()
+    private let images = NSCache<NSData, CGImage>()
+
+    func image(_ png: Data) -> CGImage? {
+        guard png.count <= 16 * 1024 else { return nil }
+        if let hit = images.object(forKey: png as NSData) { return hit }
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png",
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              info[kCGImagePropertyPixelWidth] as? Int == 48, info[kCGImagePropertyPixelHeight] as? Int == 48,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        images.countLimit = 256
+        images.setObject(image, forKey: png as NSData)
+        return image
+    }
+}
+
+private struct SHSidebarSpaceIcon: View {
+    let space: String
+    let png: Data?
+    let size: CGFloat
+    @State private var loaded: (data: Data, image: CGImage)?
+
+    var body: some View {
+        Group {
+            if let loaded, loaded.data == png {
+                Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
+            } else {
+                Text(verbatim: space.prefix(2).uppercased())
+                    .font(.sh(.micro))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .frame(width: size, height: size)
+                    .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: png) {
+            guard let png else { loaded = nil; return }
+            let image = await SidebarThumbnailCache.shared.image(png)
+            if !Task.isCancelled { loaded = image.map { (png, $0) } }
+        }
+    }
+}
+
 /// One thread in a list (the boards' `.row.thr`): the title in the row font (semibold while it is
 /// unseen) and one trailing accessory in `caption`. No leading slot: the section says the state,
 /// and the accessory says why ("retention?", "failed", "2m"). The density's height (a minimum),
@@ -531,7 +579,10 @@ public struct SHSidebarRow: View, Equatable {
         public let space: String?
         public let engine: String
 
-        public init(space: String?, engine: String) {
+        public let icon: Data?
+
+        public init(space: String?, engine: String, icon: Data? = nil) {
+            self.icon = space == nil ? nil : icon
             self.space = space
             self.engine = engine
         }
@@ -743,25 +794,17 @@ public struct SHSidebarRow: View, Equatable {
                 Text(verbatim: childHost)
             } else if let space = context?.space {
                 HStack(spacing: SH.Space.xs) {
-                    Text(verbatim: space.prefix(2).uppercased())
-                        .font(.sh(.micro))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .frame(width: size, height: size)
-                        .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
+                    SHSidebarSpaceIcon(space: space, png: context?.icon, size: size)
                         .accessibilityHidden(true)
                     Text(verbatim: space)
                 }
             }
             if !stacked { Spacer(minLength: 0) }
             if let context {
-                HStack(spacing: SH.Space.xs) {
-                    SHHarnessLogo(id: context.engine)
-                        .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
-                        .accessibilityHidden(true)
-                    Text(verbatim: context.harness)
-                }
-                .layoutPriority(1)
+                SHHarnessLogo(id: context.engine)
+                    .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
+                    .accessibilityHidden(true)
+                    .layoutPriority(1)
             }
         }
         .font(.sh(.caption))

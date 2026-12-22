@@ -1953,6 +1953,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         capabilities.contains(RemoteProtocol.designsCapability) ? state : state.withoutDesigns
     }
 
+    // Resolve references before pushed states are coalesced for the main queue.
+    private var sidebarIcons: (revision: UUID, data: [String: Data])?
+
     private func handleLine(_ line: Data) {
         let reply: RemoteReply
         do {
@@ -1978,7 +1981,17 @@ public final class RemoteHostClient: @unchecked Sendable {
             servePeerCall(id: id, request: request)
         case .nativeThreadChanged(let agentID):
             push(.nativeThreadChanged(agentID))
-        case .stateChanged(let state):
+        case .stateChanged(var state):
+            if let revision = state.sidebarIconRevision {
+                if let data = state.sidebarIcons {
+                    sidebarIcons = (revision, data)
+                } else if sidebarIcons?.revision == revision {
+                    state.sidebarIcons = sidebarIcons?.data
+                }
+                state.sidebarIconRevision = nil
+            } else {
+                sidebarIcons = nil
+            }
             push(.state(Self.shown(state, capabilities: capabilities)))
         case .output(let sessionID, let data):
             push(.output(sessionID, data))
@@ -2260,6 +2273,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         flowEngaged = false
         flowWanted.removeAll()
         flowTold.removeAll()
+        sidebarIcons = nil
         resetQueuedStates()
         deliveryInFlight = false
         for continuation in pendingReplies.values {
