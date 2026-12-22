@@ -29,7 +29,7 @@ struct OrchestratorSidebarSection: View {
             let drafts = session.drafts.map {
                 Row(host: owner.id, lead: $0.id, name: $0.preview, summary: "Draft", selected: shown && client.selected == $0.id)
             }
-            return drafts + OrchestratorLeadRow.ordered(client.leads).map(OrchestratorLeadRow.init).map {
+            return drafts + OrchestratorLeadRow.ordered(client.leads).map { OrchestratorLeadRow($0) }.map {
                 Row(host: owner.id, lead: $0.id, name: $0.name, summary: $0.summary, selected: shown && client.selected == $0.id)
             }
         }

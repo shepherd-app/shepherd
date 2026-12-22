@@ -28,6 +28,18 @@ extension FixtureCatalog {
             FixtureScreen(name: "loop-pick-all", hosts: LoopFixtureData.fleet(allSolved: true), routes: [.home(.automations), detail],
                           presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
                           tab: .automations, prepare: settle),
+            // Explore and Dismiss, then an option of the second suggestion, each as the host receives it.
+            FixtureScreen(name: "loop-suggestions-flow", hosts: LoopFlowState().hosts(LoopFixtureData.fleet()), routes: [.home(.automations), detail],
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await LoopFlowState.exploreAndDismiss(app, checkout)
+                          }),
+            FixtureScreen(name: "loop-pick-flow", hosts: LoopFlowState().hosts(LoopFixtureData.fleet(allSolved: true)), routes: [.home(.automations), detail],
+                          presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await LoopFlowState.pickAcross(app, checkout)
+                          }),
             FixtureScreen(name: "loop-journal", hosts: fleet,
                           routes: [.home(.automations), detail, .automations(.journal(host: FixtureData.studio, automation: LoopFixtureData.checkout))],
                           tab: .automations, prepare: settle),
@@ -101,17 +113,7 @@ enum LoopFixtureData {
         let now = Date().timeIntervalSince1970
         let space = HomeFixtureData.hiddenSpace
         let settings = FixtureData.hostSettings()
-        var records = self.records(now: now)
-        if allSolved, var cycle = records[checkout]?.cycles.last {
-            cycle.suggestions[1].state = .solved
-            cycle.options += [
-                LoopOption(id: "batch-a", suggestionID: "batch", letter: "A", title: "One query for the cart", summary: "Drops a round trip; a larger query.",
-                           scope: "2 files", risk: "low", expect: "−20 to −30 ms", recommended: true),
-                LoopOption(id: "batch-b", suggestionID: "batch", letter: "B", title: "Check stock at payment", summary: "Faster carts; a late sold-out notice.",
-                           scope: "6 files", risk: "high", expect: "−40 ms"),
-            ]
-            records[checkout]?.cycles[records[checkout]!.cycles.count - 1] = cycle
-        }
+        let records = allSolved ? solvedAcross(self.records(now: now)) : self.records(now: now)
         return HomeFixtureData.fleet().map { host in
             var host = host
             guard host.id == FixtureData.studio else { return host }
@@ -168,6 +170,21 @@ enum LoopFixtureData {
             }
             return host
         }
+    }
+
+    /// Checkout latency with its second suggestion solved too: a pick across both.
+    private static func solvedAcross(_ records: [AutomationID: Record]) -> [AutomationID: Record] {
+        var records = records
+        guard var cycle = records[checkout]?.cycles.popLast() else { return records }
+        cycle.suggestions[1].state = .solved
+        cycle.options += [
+            LoopOption(id: "batch-a", suggestionID: "batch", letter: "A", title: "One query for the cart", summary: "Drops a round trip; a larger query.",
+                       scope: "2 files", risk: "low", expect: "−20 to −30 ms", recommended: true),
+            LoopOption(id: "batch-b", suggestionID: "batch", letter: "B", title: "Check stock at payment", summary: "Faster carts; a late sold-out notice.",
+                       scope: "6 files", risk: "high", expect: "−40 ms"),
+        ]
+        records[checkout]?.cycles.append(cycle)
+        return records
     }
 
     struct Record {
@@ -246,5 +263,97 @@ enum LoopFixtureData {
             ci: Record(cycles: [ciCycle], readings: [LoopReading(at: now - hour, value: 97)], journal: []),
             bugs: Record(cycles: [bugsCycle], readings: [LoopReading(at: now - hour, value: 34)], journal: []),
         ]
+    }
+}
+
+/// Checkout latency's cycle as its host would move it: takes explore, dismiss and pick, and answers the next read with the result.
+private final class LoopFlowState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cycles: [LoopCycle]?
+
+    func hosts(_ fleet: [FixtureHostData]) -> [FixtureHostData] {
+        fleet.map { host in
+            var host = host
+            guard host.id == FixtureData.studio else { return host }
+            let earlier = host.reply
+            host.reply = { [self] request in
+                let reply = earlier?(request)
+                guard case .automation(let id, LoopFixtureData.checkout, .cycles) = request, case .automationResult(_, .cycles(let first))? = reply else { return reply }
+                return lock.withLock {
+                    if cycles == nil { cycles = first }
+                    return .automationResult(id: id, result: .cycles(cycles ?? first))
+                }
+            }
+            host.accepts = { [self] request in
+                guard case .automation(let id, LoopFixtureData.checkout, let command) = request else { return nil }
+                return lock.withLock {
+                    guard var cycle = cycles?.popLast() else { return nil }
+                    switch command {
+                    case .explore(cycle.id, cycle.revision, let suggestion):
+                        cycle.suggestions[cycle.suggestions.firstIndex { $0.id == suggestion }!].state = .exploring
+                    case .dismiss(cycle.id, cycle.revision, let suggestion, let reason):
+                        let index = cycle.suggestions.firstIndex { $0.id == suggestion }!
+                        cycle.suggestions[index].state = .dismissed
+                        cycle.suggestions[index].dismissReason = reason
+                    case .pick(cycle.id, cycle.revision, let option, _):
+                        cycle.phase = .building
+                        cycle.pick = LoopPick(optionID: option, by: .person, at: Date().timeIntervalSince1970)
+                    default:
+                        cycles?.append(cycle)
+                        return nil
+                    }
+                    cycle.revision += 1
+                    cycles?.append(cycle)
+                    return .automationResult(id: id, result: .ok)
+                }
+            }
+            return host
+        }
+    }
+
+    @MainActor private static var sent: [RemoteAutomationRequest] {
+        (FixtureHost.running(FixtureData.studio)?.accepted ?? []).compactMap { if case .automation(_, _, let command) = $0 { command } else { nil } }
+    }
+
+    @MainActor static func exploreAndDismiss(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        await FixtureCheck.wait("the cycle's suggestions", seconds: 15) { T.element("Batch inventory checks", prefix: true) != nil }
+        guard let first = store.loops[key]?.latest else { return T.check(false, "the cycle was read") }
+        await T.press("Batch inventory checks", prefix: true)
+        await FixtureCheck.wait("the suggestion to be explored", seconds: 15) {
+            store.loops[key]?.latest?.suggestions[1].state == .exploring && !store.busy.contains(key)
+        }
+        let row = T.element("Move pricing to the edge", prefix: true)
+        let action = row?.accessibilityCustomActions?.first { $0.name.hasPrefix("Dismiss Suggestion") }
+        T.check(action?.actionHandler?(action!) == true, "a suggestion offers Dismiss")
+        try? await Task.sleep(for: .seconds(1))
+        await T.press("Dismiss")
+        await FixtureCheck.wait("the suggestion to be dismissed", seconds: 15) { store.loops[key]?.latest?.suggestions[2].state == .dismissed }
+        T.check(sent == [.explore(cycleID: first.id, revision: first.revision, suggestionID: "batch"),
+                         .dismiss(cycleID: first.id, revision: first.revision + 1, suggestionID: "edge", reason: nil)],
+                "the host took Explore then Dismiss, each at the revision shown: \(sent)")
+        await FixtureCheck.wait("the page to say so", seconds: 8) {
+            T.element("Batch inventory checks, Two round trips per cart, Solving", prefix: true) != nil
+                && T.element("Move pricing to the edge, Out of scope, Dismissed", prefix: true) != nil
+        }
+    }
+
+    @MainActor static func pickAcross(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        await FixtureCheck.wait("both suggestions' options", seconds: 15) {
+            T.element("Option A, Precompute at deploy") != nil && T.element("Option B, Check stock at payment") != nil
+        }
+        guard let first = store.loops[key]?.latest else { return T.check(false, "the cycle was read") }
+        await T.press("Option A, One query for the cart, recommended")
+        await T.press("Build A")
+        await FixtureCheck.wait("the pick to be taken and the sheet to close", seconds: 15) {
+            store.loops[key]?.latest?.phase == .building && app.navigator.presented == nil
+        }
+        T.check(sent == [.pick(cycleID: first.id, revision: first.revision, optionID: "batch-a", text: nil)],
+                "the host took the second suggestion's option: \(sent)")
     }
 }

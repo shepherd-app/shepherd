@@ -124,10 +124,11 @@ struct OrchestratorPresentationTests {
     }
 
     /// Red is failure only (DESIGN.md); work nobody has started, or nobody can vouch for, is amber.
-    @Test func eachPhaseHasOneToneAndOnlyFailureIsRed() {
-        let tones = Dictionary(uniqueKeysWithValues: OrchestratorAssignment.Phase.allCases.map { ($0, OrchestratorTone($0)) })
-        #expect(tones == [.queued: .attention, .waiting: .attention, .running: .working, .reported: .working, .verified: .done,
-                          .failed: .failed, .stopping: .attention, .stopped: .stopped, .unknown: .attention])
+    @Test(arguments: [(OrchestratorAssignment.Phase.queued, OrchestratorTone.attention), (.waiting, .attention), (.running, .working),
+                      (.reported, .working), (.verified, .done), (.failed, .failed), (.stopping, .attention), (.stopped, .stopped),
+                      (.unknown, .attention)])
+    func eachPhaseHasOneToneAndOnlyFailureIsRed(phase: OrchestratorAssignment.Phase, tone: OrchestratorTone) {
+        #expect(OrchestratorTone(phase) == tone)
     }
 
     @Test func aRowSaysWhatTheEngineerSaidElseWhereItStands() {

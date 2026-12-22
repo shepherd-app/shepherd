@@ -32,17 +32,24 @@ public struct OrchestratorToneDot: View {
 /// One assignment in the Work list: what it is, where it stands and with whom, and when it last moved.
 public struct OrchestratorWorkRow: View {
     let row: OrchestratorWork.Row
+    let wraps: Bool
 
-    public init(row: OrchestratorWork.Row) { self.row = row }
+    /// `wraps`: the text takes the lines it needs (a phone's narrow row) rather than two each.
+    public init(row: OrchestratorWork.Row, wraps: Bool = false) {
+        self.row = row
+        self.wraps = wraps
+    }
 
     public var body: some View {
         HStack(spacing: SH.Space.m) {
             VStack(alignment: .leading, spacing: SH.Space.s) {
-                Text(row.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(2)
+                Text(row.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(wraps ? nil : 2)
+                    .multilineTextAlignment(.leading)
                 HStack(spacing: SH.Space.s) {
                     OrchestratorToneDot(row.tone)
                     Text(row.line)
-                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
+                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(wraps ? nil : 2)
+                        .multilineTextAlignment(.leading)
                 }
             }
             Spacer(minLength: 0)

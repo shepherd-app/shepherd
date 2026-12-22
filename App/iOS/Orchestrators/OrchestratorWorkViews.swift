@@ -43,25 +43,7 @@ struct OrchestratorWorkList: View {
                 } else if work.isEmpty {
                     Text(OrchestratorWork.noMatches).font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
                 } else {
-                    ForEach(work.statusGroups) { group in
-                        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                            SettingsCaption(group.title, count: group.rows.count)
-                            SettingsCard {
-                                ForEach(client.orderedWork(group.rows)) { row in
-                                    OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in
-                                        Button(action: open) {
-                                            OrchestratorWorkRow(row: row)
-                                                .padding(.horizontal, MobileLayout.settingsRowInset)
-                                                .background(client.inspecting == row.id ? Color.sh.bgSelected : .clear)
-                                        }
-                                        .buttonStyle(.shRow(radius: 0))
-                                        .accessibilityLabel(row.spoken)
-                                        .accessibilityAddTraits(client.inspecting == row.id ? .isSelected : [])
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ForEach(work.statusGroups) { group in section(group) }
                 }
                 if let error = client.error {
                     SHBanner(.failed, title: "Couldn't read the work", message: error, stacked: true) {
@@ -73,6 +55,29 @@ struct OrchestratorWorkList: View {
             .padding(.vertical, SH.Space.l)
         }
         .background(Color.sh.bgWindow)
+    }
+
+    private func section(_ group: OrchestratorWork.Group) -> some View {
+        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            SettingsCaption(group.title, count: group.rows.count)
+            SettingsCard {
+                ForEach(client.orderedWork(group.rows)) { row in
+                    OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in workRow(row, open: open) }
+                }
+            }
+        }
+    }
+
+    private func workRow(_ row: OrchestratorWork.Row, open: @escaping () -> Void) -> some View {
+        let selected = client.inspecting == row.id
+        return Button(action: open) {
+            OrchestratorWorkRow(row: row, wraps: true)
+                .padding(.horizontal, MobileLayout.settingsRowInset)
+                .background(selected ? Color.sh.bgSelected : .clear)
+        }
+        .buttonStyle(.shRow(radius: 0))
+        .accessibilityLabel(row.spoken)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// A file written or a model call, over the work it was for; the lead's own opens nothing.

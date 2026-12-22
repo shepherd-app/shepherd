@@ -93,6 +93,9 @@ public struct LoopSuggestionRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel([title, detail, status, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityActions {
+            if let dismiss { Button("Dismiss Suggestion…", action: dismiss) }
+        }
     }
 
     /// How it stands over its note, one target when it is a button: its font and color come from whichever it is.

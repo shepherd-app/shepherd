@@ -6,11 +6,12 @@ import ShepherdUI
 extension LoopSuggestionRow {
     /// `act` runs the row's own action (Pick, Explore); `dismiss` asks why, then dismisses it.
     public init(_ line: LoopSuggestionLine, act: (() -> Void)?, dismiss: (() -> Void)?) {
-        let tone: LoopPhraseTone = line.action == .explore ? .action : switch line.tone {
-        case .quiet: .quiet
-        case .normal: .normal
-        case .attention: .attention
-        case .failed: .failed
+        let tone: LoopPhraseTone = switch (line.action, line.tone) {
+        case (.explore?, _): .action
+        case (_, .quiet): .quiet
+        case (_, .normal): .normal
+        case (_, .attention): .attention
+        case (_, .failed): .failed
         }
         self.init(number: line.number, title: line.title, detail: line.detail, evidence: line.evidence, status: line.status,
                   statusTone: tone, note: line.note, dimmed: line.dimmed, act: act, dismiss: dismiss)
