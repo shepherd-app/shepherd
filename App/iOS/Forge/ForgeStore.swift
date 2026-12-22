@@ -171,14 +171,6 @@ final class ForgeStore {
     /// Pull requests and issues that need you, across hosts (the sidebar's count).
     var needsYou: Int { sidebars.values.reduce(0) { $0 + $1.needsYou } }
 
-    /// Pins across hosts, newest first.
-    var pins: [ForgePinRow] {
-        sidebars.flatMap { host, sidebar in
-            sidebar.pins.map { ForgePinRow(host: host, item: $0, viewer: viewers[host]) }
-        }
-        .sorted { $0.pinnedAt > $1.pinnedAt }
-    }
-
     /// Hosts whose pins can't be read (the file there is damaged), with why.
     var pinsProblems: [(host: UUID, message: String)] {
         servingHosts.compactMap { host in sidebars[host.id]?.pinsProblem.map { (host.id, $0) } }

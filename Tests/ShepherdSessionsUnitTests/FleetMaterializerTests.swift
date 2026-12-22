@@ -79,6 +79,26 @@ struct FleetMaterializerTests {
         }
     }
 
+    /// Macs A and B in a scratch folder that is removed after `body`.
+    private func withPair(a: [String: String], b: [String: String], _ body: (Mac, Mac) throws -> Void) throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try body(try Mac(Self.macA, dir: dir, values: a), try Mac(Self.macB, dir: dir, values: b))
+    }
+
+    /// A's newer setting reaches B, whose app applies a write later.
+    private func deliverNewerToAsyncB(_ a: Mac, _ b: Mac) {
+        a.scan()
+        b.source.asynchronous = true
+        b.clock.now = b.clock.now.addingTimeInterval(100)
+        b.scan()
+        a.clock.now = a.clock.now.addingTimeInterval(500)
+        a.source.values[Self.setting] = Data("\"newer\"".utf8)
+        a.scan()
+        a.send(to: b)
+        _ = b.apply()
+    }
+
     // MARK: Seeds
 
     @Test func theFirstScanSeedsOnlyWhatIsWorthSharing() throws {
@@ -93,37 +113,33 @@ struct FleetMaterializerTests {
     }
 
     @Test func theFirstMacToSyncIsTheReferenceAndTheOthersCopyIsSetAsideNotLost() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let reference = try Mac(Self.macA, dir: dir, values: [Self.file: "reference text"])
-        let joiner = try Mac(Self.macB, dir: dir, values: [Self.file: "joiner's own text"])
-        reference.scan()
-        reference.clock.now = reference.clock.now.addingTimeInterval(60)
-        joiner.clock.now = joiner.clock.now.addingTimeInterval(120)
-        joiner.scan()
+        try withPair(a: [Self.file: "reference text"], b: [Self.file: "joiner's own text"]) { reference, joiner in
+            reference.scan()
+            reference.clock.now = reference.clock.now.addingTimeInterval(60)
+            joiner.clock.now = joiner.clock.now.addingTimeInterval(120)
+            joiner.scan()
 
-        reference.send(to: joiner)
-        let result = joiner.apply()
-        #expect(joiner.text(Self.file) == "reference text")
-        #expect(result.notices == [FleetMaterializer.Notice(unit: Self.file, from: "Mac A")], "the sync line says what it replaced")
-        #expect(joiner.source.written.first?.origin == "Mac A", "the save is attributed to the Mac the text came from")
-        let kept = joiner.store.history(of: Self.file)
-        #expect(kept.count == 1 && kept[0].macName == "Mac B", "the joiner's own copy is in history")
-        if case .blob(let hash, _) = kept[0].change { #expect(joiner.store.blob(hash) == Data("joiner's own text".utf8)) } else { Issue.record("not a blob") }
+            reference.send(to: joiner)
+            let result = joiner.apply()
+            #expect(joiner.text(Self.file) == "reference text")
+            #expect(result.notices == [FleetMaterializer.Notice(unit: Self.file, from: "Mac A")], "the sync line says what it replaced")
+            #expect(joiner.source.written.first?.origin == "Mac A", "the save is attributed to the Mac the text came from")
+            let kept = joiner.store.history(of: Self.file)
+            #expect(kept.count == 1 && kept[0].macName == "Mac B", "the joiner's own copy is in history")
+            if case .blob(let hash, _) = kept[0].change { #expect(joiner.store.blob(hash) == Data("joiner's own text".utf8)) } else { Issue.record("not a blob") }
 
-        joiner.send(to: reference)
-        #expect(reference.apply().notices.isEmpty && reference.text(Self.file) == "reference text", "the reference keeps its text")
+            joiner.send(to: reference)
+            #expect(reference.apply().notices.isEmpty && reference.text(Self.file) == "reference text", "the reference keeps its text")
+        }
     }
 
     @Test func aMacWithNothingToShareJustTakesTheFleetsCopyAndSaysNothing() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let reference = try Mac(Self.macA, dir: dir, values: [Self.file: "text"])
-        let blank = try Mac(Self.macB, dir: dir, values: [Self.file: ""])
-        reference.scan()
-        blank.scan()
-        reference.send(to: blank)
-        #expect(blank.apply().notices.isEmpty && blank.text(Self.file) == "text")
+        try withPair(a: [Self.file: "text"], b: [Self.file: ""]) { reference, blank in
+            reference.scan()
+            blank.scan()
+            reference.send(to: blank)
+            #expect(blank.apply().notices.isEmpty && blank.text(Self.file) == "text")
+        }
     }
 
     // MARK: Edits
@@ -146,105 +162,95 @@ struct FleetMaterializerTests {
     }
 
     @Test func aWriteTheMaterializerMadeNeverComesBackAsAnOp() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.file: "one"])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.file: "one"])
-        a.scan()
-        b.scan()
-        a.clock.now = a.clock.now.addingTimeInterval(10)
-        a.source.values[Self.file] = Data("two".utf8)
-        a.scan()
-        a.send(to: b)
-        #expect(b.apply().notices.isEmpty && b.text(Self.file) == "two")
-        let before = b.store.vector
-        #expect(b.scan().isEmpty, "B's own write is not B's edit")
-        #expect(b.store.vector == before)
+        try withPair(a: [Self.file: "one"], b: [Self.file: "one"]) { a, b in
+            a.scan()
+            b.scan()
+            a.clock.now = a.clock.now.addingTimeInterval(10)
+            a.source.values[Self.file] = Data("two".utf8)
+            a.scan()
+            a.send(to: b)
+            #expect(b.apply().notices.isEmpty && b.text(Self.file) == "two")
+            let before = b.store.vector
+            #expect(b.scan().isEmpty, "B's own write is not B's edit")
+            #expect(b.store.vector == before)
+        }
     }
 
     @Test func aValueWhoseBlobHasntArrivedIsLeftAloneUntilItDoes() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.file: "one"])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.file: ""])
-        a.scan()
-        b.scan()
-        a.clock.now = a.clock.now.addingTimeInterval(10)
-        a.source.values[Self.file] = Data("two".utf8)
-        let op = try #require(a.scan().first)
-        _ = b.store.receive(a.store.ops(after: b.store.vector).first { $0.seq == 1 }!)
-        _ = b.store.receive(op)
-        #expect(b.apply().failed == false && b.text(Self.file) == "", "no blob, no write: never a partial file")
-        #expect(b.scan().isEmpty, "and the wait is not an edit")
-        let hash = try #require(op.blobHash)
-        _ = b.store.putBlob(try #require(a.store.blob(hash)), named: hash)
-        _ = b.apply()
-        #expect(b.text(Self.file) == "two")
+        try withPair(a: [Self.file: "one"], b: [Self.file: ""]) { a, b in
+            a.scan()
+            b.scan()
+            a.clock.now = a.clock.now.addingTimeInterval(10)
+            a.source.values[Self.file] = Data("two".utf8)
+            let op = try #require(a.scan().first)
+            _ = b.store.receive(a.store.ops(after: b.store.vector).first { $0.seq == 1 }!)
+            _ = b.store.receive(op)
+            #expect(b.apply().failed == false && b.text(Self.file) == "", "no blob, no write: never a partial file")
+            #expect(b.scan().isEmpty, "and the wait is not an edit")
+            let hash = try #require(op.blobHash)
+            _ = b.store.putBlob(try #require(a.store.blob(hash)), named: hash)
+            _ = b.apply()
+            #expect(b.text(Self.file) == "two")
+        }
     }
 
     // MARK: Failures and refusals
 
     @Test func aWriteThatFailsIsTriedAgainAndNeverTurnsIntoAnOp() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"a\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"b\""])
-        a.scan()
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.send(to: b)
-        b.source.failing = CocoaError(.fileWriteNoPermission)
-        let first = b.apply()
-        #expect(first.failed)
-        let before = b.store.vector
-        b.scan()
-        #expect(b.store.vector[Self.macB] <= before[Self.macB], "pi holding its lock is not a local edit")
-        b.source.failing = nil
-        #expect(!b.apply().failed)
+        try withPair(a: [Self.setting: "\"a\""], b: [Self.setting: "\"b\""]) { a, b in
+            a.scan()
+            b.clock.now = b.clock.now.addingTimeInterval(100)
+            b.scan()
+            a.send(to: b)
+            b.source.failing = CocoaError(.fileWriteNoPermission)
+            let first = b.apply()
+            #expect(first.failed)
+            let before = b.store.vector
+            b.scan()
+            #expect(b.store.vector[Self.macB] <= before[Self.macB], "pi holding its lock is not a local edit")
+            b.source.failing = nil
+            #expect(!b.apply().failed)
+        }
     }
 
     @Test func aUnitThatIsWaitingForFilesIsNotTriedAgainUntilWhatItWaitsOnChanges() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"a\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"b\""])
-        a.scan()
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.send(to: b)
-        // An extension whose files never match its meta: every pass asked it to write, read the files again and logged.
-        b.source.failing = FleetUnitWaiting(description: "its files aren't all here yet")
-        #expect(!b.apply().failed, "waiting is not a failure to retry on a timer")
-        let attempts = b.source.writeAttempts
-        #expect(attempts > 0)
-        for _ in 0..<50 { _ = b.apply() }
-        #expect(b.source.writeAttempts == attempts, "fifty more passes with nothing changed ask nothing more of it")
+        try withPair(a: [Self.setting: "\"a\""], b: [Self.setting: "\"b\""]) { a, b in
+            a.scan()
+            b.clock.now = b.clock.now.addingTimeInterval(100)
+            b.scan()
+            a.send(to: b)
+            // An extension whose files never match its meta: every pass asked it to write, read the files again and logged.
+            b.source.failing = FleetUnitWaiting(description: "its files aren't all here yet")
+            #expect(!b.apply().failed, "waiting is not a failure to retry on a timer")
+            let attempts = b.source.writeAttempts
+            #expect(attempts > 0)
+            for _ in 0..<50 { _ = b.apply() }
+            #expect(b.source.writeAttempts == attempts, "fifty more passes with nothing changed ask nothing more of it")
 
-        // A file arriving is a change: it is tried again, and lands once it can.
-        b.source.failing = nil
-        b.source.values["setting:other"] = Data("x".utf8)
-        let unchanged = b.apply()
-        #expect(!unchanged.failed)
-        #expect(b.source.writeAttempts > attempts, "what the source holds changed, so the write is asked for again")
-        #expect(b.text(Self.setting) == "\"a\"" || b.text(Self.setting) == "\"b\"")
+            // A file arriving is a change: it is tried again, and lands once it can.
+            b.source.failing = nil
+            b.source.values["setting:other"] = Data("x".utf8)
+            let unchanged = b.apply()
+            #expect(!unchanged.failed)
+            #expect(b.source.writeAttempts > attempts, "what the source holds changed, so the write is asked for again")
+            #expect(b.text(Self.setting) == "\"a\"" || b.text(Self.setting) == "\"b\"")
+        }
     }
 
     @Test func aValueThisBuildDoesntUnderstandIsRefusedOnceAndNeverRevertedFleetWide() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"future\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"mine\""])
-        a.scan()
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.send(to: b)
-        b.source.failing = FleetUnitRefused(description: "unknown value")
-        let result = b.apply()
-        #expect(!result.failed, "a refusal isn't retried")
-        let before = b.store.vector[Self.macB]
-        b.clock.now = b.clock.now.addingTimeInterval(60)
-        #expect(b.scan().filter { !$0.seed }.isEmpty, "B's own value stays, and does not outvote the fleet's")
-        #expect(b.store.vector[Self.macB] >= before)
+        try withPair(a: [Self.setting: "\"future\""], b: [Self.setting: "\"mine\""]) { a, b in
+            a.scan()
+            b.clock.now = b.clock.now.addingTimeInterval(100)
+            b.scan()
+            a.send(to: b)
+            b.source.failing = FleetUnitRefused(description: "unknown value")
+            let result = b.apply()
+            #expect(!result.failed, "a refusal isn't retried")
+            let before = b.store.vector[Self.macB]
+            b.clock.now = b.clock.now.addingTimeInterval(60)
+            #expect(b.scan().filter { !$0.seed }.isEmpty, "B's own value stays, and does not outvote the fleet's")
+            #expect(b.store.vector[Self.macB] >= before)
+        }
     }
 
     @Test func aSourceTheAppHasntReportedYetIsNotReadAsEmpty() throws {
@@ -270,66 +276,36 @@ struct FleetMaterializerTests {
     }
 
     @Test func anAsynchronousWriteIsWaitedForNotTakenForAnEdit() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"a\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"b\""])
-        a.scan()
-        b.source.asynchronous = true
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.clock.now = a.clock.now.addingTimeInterval(500)
-        a.source.values[Self.setting] = Data("\"newer\"".utf8)
-        a.scan()
-        a.send(to: b)
-        _ = b.apply()
-        #expect(b.source.written.map(\.value) == ["\"newer\""])
-        let before = b.store.vector[Self.macB]
-        #expect(b.scan().isEmpty, "the app hasn't applied it yet: the old value is not a new edit")
-        #expect(b.store.vector[Self.macB] == before)
-        b.source.values[Self.setting] = Data("\"newer\"".utf8)
-        #expect(b.scan().isEmpty)
-        b.source.values[Self.setting] = Data("\"edited again\"".utf8)
-        #expect(b.scan().count == 1, "and once it landed, edits count again")
+        try withPair(a: [Self.setting: "\"a\""], b: [Self.setting: "\"b\""]) { a, b in
+            deliverNewerToAsyncB(a, b)
+            #expect(b.source.written.map(\.value) == ["\"newer\""])
+            let before = b.store.vector[Self.macB]
+            #expect(b.scan().isEmpty, "the app hasn't applied it yet: the old value is not a new edit")
+            #expect(b.store.vector[Self.macB] == before)
+            b.source.values[Self.setting] = Data("\"newer\"".utf8)
+            #expect(b.scan().isEmpty)
+            b.source.values[Self.setting] = Data("\"edited again\"".utf8)
+            #expect(b.scan().count == 1, "and once it landed, edits count again")
+        }
     }
 
     @Test func aPersonsEditWhileAnAsynchronousWriteIsInFlightIsStillTheirEdit() async throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"a\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"b\""])
-        a.scan()
-        b.source.asynchronous = true
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.clock.now = a.clock.now.addingTimeInterval(500)
-        a.source.values[Self.setting] = Data("\"newer\"".utf8)
-        a.scan()
-        a.send(to: b)
-        _ = b.apply()
-        // Before the app applied "newer", the person picked a third value.
-        b.clock.now = b.clock.now.addingTimeInterval(1)
-        b.source.values[Self.setting] = Data("\"mine\"".utf8)
-        let edit = try #require(b.scan().first)
-        #expect(edit.change == .value("\"mine\"") && !edit.seed, "it is not mistaken for the write in flight")
+        try withPair(a: [Self.setting: "\"a\""], b: [Self.setting: "\"b\""]) { a, b in
+            deliverNewerToAsyncB(a, b)
+            // Before the app applied "newer", the person picked a third value.
+            b.clock.now = b.clock.now.addingTimeInterval(1)
+            b.source.values[Self.setting] = Data("\"mine\"".utf8)
+            let edit = try #require(b.scan().first)
+            #expect(edit.change == .value("\"mine\"") && !edit.seed, "it is not mistaken for the write in flight")
+        }
     }
 
     @Test func anAsynchronousWriteThatNeverLandsIsGivenUpOnNotRevertedFleetWide() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try Mac(Self.macA, dir: dir, values: [Self.setting: "\"a\""])
-        let b = try Mac(Self.macB, dir: dir, values: [Self.setting: "\"b\""])
-        a.scan()
-        b.source.asynchronous = true
-        b.clock.now = b.clock.now.addingTimeInterval(100)
-        b.scan()
-        a.clock.now = a.clock.now.addingTimeInterval(500)
-        a.source.values[Self.setting] = Data("\"newer\"".utf8)
-        a.scan()
-        a.send(to: b)
-        _ = b.apply()
-        b.clock.now = b.clock.now.addingTimeInterval(FleetMaterializer.pendingPatience + 1)
-        let before = b.store.vector
-        #expect(b.scan().isEmpty && b.store.vector == before, "the app never applied it: the old value is not an edit")
+        try withPair(a: [Self.setting: "\"a\""], b: [Self.setting: "\"b\""]) { a, b in
+            deliverNewerToAsyncB(a, b)
+            b.clock.now = b.clock.now.addingTimeInterval(FleetMaterializer.pendingPatience + 1)
+            let before = b.store.vector
+            #expect(b.scan().isEmpty && b.store.vector == before, "the app never applied it: the old value is not an edit")
+        }
     }
 }

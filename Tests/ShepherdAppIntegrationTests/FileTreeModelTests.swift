@@ -55,27 +55,6 @@ struct FileTreeModelTests {
         }
     }
 
-    @Test func expandAndCollapse() async throws {
-        let root = try makeScratchDirectory("ftree")
-        let sub = root.appendingPathComponent("dir")
-        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-        try "x".write(to: sub.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
-
-        let model = await FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-
-        var visible = await model.visibleNodes()
-        #expect(!visible.contains { $0.node.name == "file.txt" })
-
-        await model.expand(path: sub.path)
-        visible = await model.visibleNodes()
-        #expect(visible.contains { $0.node.name == "file.txt" })
-
-        await MainActor.run { model.collapse(path: sub.path) }
-        visible = await model.visibleNodes()
-        #expect(!visible.contains { $0.node.name == "file.txt" })
-    }
-
     // MARK: - Hidden files
 
     @Test func hiddenFilesRespectToggle() async throws {
@@ -536,9 +515,9 @@ struct FileTreeModelTests {
         }
     }
 
-    // MARK: - Expansion generation guards
+    // MARK: - Expand and collapse
 
-    @Test func expansionGenerationPreventsStaleOverwrite() async throws {
+    @Test func expandCollapseAndExpandAgain() async throws {
         let root = try makeScratchDirectory("ftree")
         let sub = root.appendingPathComponent("dir")
         try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
@@ -547,9 +526,12 @@ struct FileTreeModelTests {
         let model = await FileTreeModel(rootPath: root.path)
         await model.loadRoot()
 
+        var visible = await model.visibleNodes()
+        #expect(!visible.contains { $0.node.name == "file.txt" })
+
         // Expand so children are visible
         await model.expand(path: sub.path)
-        var visible = await model.visibleNodes()
+        visible = await model.visibleNodes()
         #expect(visible.contains { $0.node.name == "file.txt" })
 
         // Collapse: children gone

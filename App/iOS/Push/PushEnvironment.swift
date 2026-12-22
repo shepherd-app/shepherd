@@ -18,16 +18,4 @@ enum PushEnvironment: String, Codable, Sendable {
         return .production
         #endif
     }()
-
-    /// The relay API string this environment sends. Verified at init to catch a build
-    /// misconfiguration (e.g. wrong `APS_ENVIRONMENT` override) before it reaches APNs.
-    static func verified() -> PushEnvironment {
-        let env = current
-        #if DEBUG
-        assert(env == .sandbox, "DEBUG build must use sandbox APNs (aps-environment = development)")
-        #else
-        assert(env == .production, "Release build must use production APNs (aps-environment = production)")
-        #endif
-        return env
-    }
 }

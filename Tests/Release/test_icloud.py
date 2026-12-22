@@ -14,6 +14,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from workflow_text import script
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _spec = importlib.util.spec_from_file_location("release_icloud", os.path.join(ROOT, "scripts", "release.py"))
@@ -233,8 +234,7 @@ class ReleaseFilesTests(unittest.TestCase):
     def run_embed_step(self, env):
         """The workflow's own embed command, run with `env`: what it puts in $GITHUB_OUTPUT and on the log."""
         build = read(".github", "workflows", "release-build.yml")
-        step = build.split("      - name: Embed the iCloud provisioning profile\n", 1)[1].split("\n      - ", 1)[0]
-        shell = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines() if line.startswith("          "))
+        shell = script(build, "Embed the iCloud provisioning profile")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").symlink_to(Path(ROOT) / "scripts", target_is_directory=True)

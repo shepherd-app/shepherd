@@ -277,7 +277,8 @@ struct IdleCostTests {
         try await Task.sleep(for: .milliseconds(100))
 
         let start = try #require(band.band.presentation()?.startPoint)
-        let expected = SHPhase.shimmerPoints(center: SHPhase.shimmerCenter(Date())).start
+        let center = SHPhase.shimmerStart + (SHPhase.shimmerEnd - SHPhase.shimmerStart) * SHPhase.fraction(Date(), .shimmer)
+        let expected = SHPhase.shimmerPoints(center: center).start
 
         #expect(abs(start.x - expected.x) < 0.5, "at \(start.x), the clock's phase is \(expected.x)")
     }
@@ -322,19 +323,5 @@ struct IdleCostTests {
         }
         return (mismatched, inked)
     }
-
-}
-
-/// Main-thread CPU while idle, reported rather than asserted (it depends on the machine):
-///
-///     SHEPHERD_PERF_REPORT=1 swift test --filter IdleCostReport
-@Suite("Idle cost report", .mainActorExclusive,
-       .enabled(if: ProcessInfo.processInfo.environment["SHEPHERD_PERF_REPORT"] != nil))
-@MainActor
-struct IdleCostReport {
-    private let report = PerfReport()
-
-
-
 
 }

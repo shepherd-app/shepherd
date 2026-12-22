@@ -144,11 +144,3 @@ extension TunnelPeer {
         return (status, Data(reply[end.upperBound...]))
     }
 }
-
-/// A port on the loopback nothing listens on.
-func unusedLoopbackPort() throws -> UInt16 {
-    let server = try LoopbackServer { _ in }
-    let port = server.port
-    server.stop()
-    return port
-}

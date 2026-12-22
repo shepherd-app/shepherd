@@ -6,6 +6,21 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+/// A request on a host's extension socket, as a thread's pi sends it; off the main actor, which the host may need to answer.
+func ask(_ message: ExtensionMessage, socket path: String) async throws -> ExtensionReply {
+    try await Task.detached {
+        let client = try ExtensionClient(path: path)
+        defer { client.closeConnection() }
+        try client.send(message)
+        return try client.readReply()
+    }.value
+}
+
+extension AutomationHosting.Defaults {
+    static let stub = AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                                 worktreeFetchBeforeCreate: false, projectsEnabled: false)
+}
+
 /// A Goal loop's cycle on a real server with no app: Run now starts a Suggest thread, its report
 /// (and only its report) moves the cycle, a step that settles without one asks for a person, and a
 /// pick from a client starts Build on its own worktree. Step threads run the stub pi; what their
@@ -14,10 +29,7 @@ import ShepherdTestSupport
 @MainActor
 struct LoopCycleServerTests {
     private func serve(_ h: ScratchServer) {
-        let hosting = h.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
-            AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeFetchBeforeCreate: false, projectsEnabled: false)
-        })
+        let hosting = h.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: { .stub })
         h.server.serveAutomations(hosting)
     }
 
@@ -40,17 +52,6 @@ struct LoopCycleServerTests {
 
     private func cycle(_ automation: Automation, on h: ScratchServer) async throws -> LoopCycle {
         try #require(try await h.server.enqueue { @Sendable in try h.server.loopStore.cycles(automation.id).last })
-    }
-
-    /// A request on the extension socket, as a thread's pi sends it; off the main actor, which the host may need to answer.
-    private func ask(_ message: ExtensionMessage, on h: ScratchServer) async throws -> ExtensionReply {
-        let path = h.socketPath
-        return try await Task.detached {
-            let client = try ExtensionClient(path: path)
-            defer { client.closeConnection() }
-            try client.send(message)
-            return try client.readReply()
-        }.value
     }
 
     private func launch(of id: AgentID) -> StubPi.Launch? {
@@ -81,13 +82,13 @@ struct LoopCycleServerTests {
         let bystander = AgentID(rawValue: "bystander")
         let suggestions = [LoopSuggestion(id: "x", title: "Cache tax rates per region", impact: "p95 −80 ms"),
                            LoopSuggestion(id: "y", title: "Batch inventory lookups")]
-        guard case .error(_, let code, _) = try await ask(.loopSuggest(id: 1, agentID: bystander, suggestions: suggestions), on: h) else {
+        guard case .error(_, let code, _) = try await ask(.loopSuggest(id: 1, agentID: bystander, suggestions: suggestions), socket: h.socketPath) else {
             Issue.record("a thread that isn't a step was heard"); return
         }
         #expect(code == "not_a_step")
         #expect(try await self.cycle(automation, on: h).suggestions.isEmpty)
 
-        guard case .loopResult = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: suggestions), on: h) else {
+        guard case .loopResult = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: suggestions), socket: h.socketPath) else {
             Issue.record("the Suggest thread's report was refused"); return
         }
         let suggested = try await self.cycle(automation, on: h)
@@ -96,7 +97,7 @@ struct LoopCycleServerTests {
         #expect(step(.solutions, of: automation, on: h)?.automationOrigin?.loopStep?.suggestionID == "s1")
 
         // A report twice is not heard twice.
-        guard case .error(_, let again, _) = try await ask(.loopSuggest(id: 3, agentID: suggest.id, suggestions: []), on: h) else {
+        guard case .error(_, let again, _) = try await ask(.loopSuggest(id: 3, agentID: suggest.id, suggestions: []), socket: h.socketPath) else {
             Issue.record("a second report was heard"); return
         }
         #expect(again == "step_over")
@@ -113,7 +114,7 @@ struct LoopCycleServerTests {
         try await h.server.startAutomation(automation.id)
         try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
         let suggest = try #require(step(.suggest, of: automation, on: h))
-        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), on: h) else {
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), socket: h.socketPath) else {
             Issue.record("the report was refused"); return
         }
 
@@ -121,12 +122,12 @@ struct LoopCycleServerTests {
         defer { disconnect() }
         let json = try await LoopCommand.run(.context(loop: "Checkout latency", json: true), host: host)
         let printed = try JSONDecoder().decode(LoopCommand.LoopJSON.self, from: Data(json.utf8))
-        guard case .loopResult(_, let loopRead) = try await ask(.loopRead(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id), on: h) else {
+        guard case .loopResult(_, let loopRead) = try await ask(.loopRead(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id), socket: h.socketPath) else {
             Issue.record("loop_read was refused"); return
         }
         #expect(printed.context == loopRead)
         #expect(printed.cycle?.phase == .solving && printed.shape == "goal" && printed.id == automation.id.rawValue)
-        guard case .loopResult(_, let loopList) = try await ask(.loopList(id: 3, agentID: AgentID(rawValue: "planner")), on: h) else {
+        guard case .loopResult(_, let loopList) = try await ask(.loopList(id: 3, agentID: AgentID(rawValue: "planner")), socket: h.socketPath) else {
             Issue.record("loop_list was refused"); return
         }
         #expect(try await LoopCommand.run(.list(json: false), host: host) == loopList)
@@ -146,18 +147,18 @@ struct LoopCycleServerTests {
         let settings = AutomationSettings(trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY")),
                                           loop: LoopSpec(goal: "Bugs reported in #support get a fix", mcpServers: ["slack"]))
         guard case .loopResult(_, let created) = try await ask(.createLoop(id: 1, agentID: thread, name: "Support bugs", prompt: "Fix reported bugs.",
-                                                                      cwd: repo.path, enabled: true, settings: settings), on: h) else {
+                                                                      cwd: repo.path, enabled: true, settings: settings), socket: h.socketPath) else {
             Issue.record("the loop wasn't created"); return
         }
         let loop = try #require(h.server.state.automations.first { $0.name == "Support bugs" })
         #expect(loop.loop?.mcpServers == ["slack"] && created.contains(loop.id.rawValue))
 
         guard case .loopResult = try await ask(.updateLoop(id: 2, agentID: thread, automationID: loop.id, name: nil, prompt: nil, cwd: nil,
-                                                     enabled: nil, settings: nil, paused: true), on: h) else {
+                                                     enabled: nil, settings: nil, paused: true), socket: h.socketPath) else {
             Issue.record("the loop wasn't paused"); return
         }
         #expect(await h.server.automationTriggers.status(of: loop).state == .paused)
-        guard case .loopResult(_, let context) = try await ask(.loopRead(id: 3, agentID: thread, automationID: loop.id), on: h) else {
+        guard case .loopResult(_, let context) = try await ask(.loopRead(id: 3, agentID: thread, automationID: loop.id), socket: h.socketPath) else {
             Issue.record("the loop wasn't read"); return
         }
         #expect(context.contains("Bugs reported in #support get a fix") && context.contains("No cycles yet"))
@@ -166,7 +167,7 @@ struct LoopCycleServerTests {
         try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
         let suggest = try #require(step(.suggest, of: automation, on: h))
         guard case .error(_, let code, _) = try await ask(.createLoop(id: 4, agentID: suggest.id, name: "More", prompt: "p", cwd: repo.path,
-                                                             enabled: true, settings: nil), on: h) else {
+                                                             enabled: true, settings: nil), socket: h.socketPath) else {
             Issue.record("a step thread created a loop"); return
         }
         #expect(code == "loop_scope")
@@ -203,12 +204,12 @@ struct LoopCycleServerTests {
         try await h.server.startAutomation(automation.id)
         try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
         let suggest = try #require(step(.suggest, of: automation, on: h))
-        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates per region")]), on: h)
+        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates per region")]), socket: h.socketPath)
         try await eventuallyOnMain("the Solutions thread") { step(.solutions, of: automation, on: h) != nil }
         let solutions = try #require(step(.solutions, of: automation, on: h))
         let options = [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis cache"),
                        LoopOption(id: "2", suggestionID: "", letter: "", title: "In-memory LRU, 10 min TTL", recommended: true)]
-        guard case .loopResult = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: options), on: h) else {
+        guard case .loopResult = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: options), socket: h.socketPath) else {
             Issue.record("the options were refused"); return
         }
         let picking = try await cycle(automation, on: h)
@@ -258,7 +259,7 @@ struct LoopCycleServerTests {
         try await eventuallyOnMain("Suggest") { step(.suggest, of: automation, on: h) != nil }
         let suggest = try #require(step(.suggest, of: automation, on: h))
         _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "a", title: "Cache tax rates"),
-                                                                              LoopSuggestion(id: "b", title: "Batch inventory lookups")]), on: h)
+                                                                              LoopSuggestion(id: "b", title: "Batch inventory lookups")]), socket: h.socketPath)
         try await eventuallyOnMain("the first Solutions") { !solutions().isEmpty }
         let recorded = try await cycle(automation, on: h)
         #expect(recorded.steps.filter { $0.step == .solutions && $0.state == .running }.count == 2, "both are the cycle's")
@@ -269,7 +270,7 @@ struct LoopCycleServerTests {
 
         let first = try #require(solutions().first)
         _ = try await ask(.loopOptions(id: 2, agentID: first.id, options: [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis"),
-                                                                          LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), on: h)
+                                                                          LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), socket: h.socketPath)
         try await eventuallyOnMain("the second Solutions") { solutions().count == 2 }
         #expect(solutions().contains { $0.automationOrigin?.loopStep?.suggestionID == "s2" })
         let drained = await h.server.enqueueValue { @Sendable in h.server.loopRuntime.waitingSteps.isEmpty }
@@ -296,7 +297,7 @@ struct LoopCycleServerTests {
         let run = try #require(h.server.state.agents.first { $0.automationOrigin?.automationID == watcher.id })
 
         guard case .loopResult(_, let said) = try await ask(.loopSignal(id: 1, agentID: run.id, automationID: goal.id, name: "crash",
-                                                                         text: "Checkout crashes on Safari when the cart is empty"), on: h) else {
+                                                                         text: "Checkout crashes on Safari when the cart is empty"), socket: h.socketPath) else {
             Issue.record("the run loop's signal was refused"); return
         }
         #expect(said == "Saved the signal; it starts the loop's next cycle when its limits allow.")
@@ -306,7 +307,7 @@ struct LoopCycleServerTests {
         #expect(inbox == ["Checkout crashes on Safari when the cart is empty"])
 
         let suggest = try #require(step(.suggest, of: goal, on: h))
-        guard case .error(_, let code, _) = try await ask(.loopSignal(id: 2, agentID: suggest.id, automationID: goal.id, name: nil, text: "again"), on: h) else {
+        guard case .error(_, let code, _) = try await ask(.loopSignal(id: 2, agentID: suggest.id, automationID: goal.id, name: nil, text: "again"), socket: h.socketPath) else {
             Issue.record("a goal loop's step signalled"); return
         }
         #expect(code == "loop_scope")

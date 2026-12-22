@@ -10,20 +10,14 @@ import tempfile
 import threading
 import time
 import unittest
+from workflow_text import script
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
 
 
 def shell_step(name):
-    block = WORKFLOW.split(f"      - name: {name}\n", 1)[1]
-    block = block.split("        run: |\n", 1)[1]
-    lines = []
-    for line in block.splitlines():
-        if line and not line.startswith("          "):
-            break
-        lines.append(line[10:] if line else "")
-    return "set -euo pipefail\n" + "\n".join(lines).replace("${{ github.repository }}", "fixture/shepherd")
+    return "set -euo pipefail\n" + script(WORKFLOW, name).replace("${{ github.repository }}", "fixture/shepherd")
 
 
 class PublicationRoutingTests(unittest.TestCase):
@@ -159,6 +153,19 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
+    def clone_checkout(self, name, *clone_args):
+        checkout = self.root / name
+        self.git("clone", *clone_args, str(self.remote), str(checkout))
+        self.git("config", "user.email", "fixture@example.invalid", cwd=checkout)
+        self.git("config", "user.name", "fixture", cwd=checkout)
+        return checkout
+
+    def publish_release(self, cwd, **env):
+        defaults = {"TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "false", "CHANNEL": "stable",
+                    "DSYMS": "absent.zip"}
+        return subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=cwd,
+                              env={**self.env, **defaults, **env}, capture_output=True, text=True, timeout=10)
+
     def publish(self, releases, expected=0, pins=None, reuse=None):
         self.state.write_text(json.dumps(releases))
         if reuse is not None:
@@ -168,10 +175,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
             shutil.rmtree(temp)
             temp.mkdir()
         else:
-            checkout = self.root / ("publisher-" + str(len(list(self.root.glob('publisher-*')))))
-            self.git("clone", str(self.remote), str(checkout))
-            self.git("config", "user.email", "fixture@example.invalid", cwd=checkout)
-            self.git("config", "user.name", "fixture", cwd=checkout)
+            checkout = self.clone_checkout("publisher-" + str(len(list(self.root.glob('publisher-*')))))
             (checkout / "seed").write_text("fixture")
             self.git("add", "seed", cwd=checkout)
             self.git("commit", "--allow-empty", "-m", "fixture", cwd=checkout)
@@ -319,10 +323,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
                 ("appcast-beta.xml", "not xml", [["generate", "beta"]]),
                 ("appcast-inputs.json", None, [["generate", "stable"], ["generate", "beta"]])]:
             with self.subTest(file=file):
-                checkout = self.root / ("editor-" + file)
-                self.git("clone", "--branch", "gh-pages", str(self.remote), str(checkout))
-                self.git("config", "user.email", "fixture@example.invalid", cwd=checkout)
-                self.git("config", "user.name", "fixture", cwd=checkout)
+                checkout = self.clone_checkout("editor-" + file, "--branch", "gh-pages")
                 if replacement is None:
                     (checkout / file).unlink()
                 else:
@@ -410,11 +411,8 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
                     self.state.write_text("[]")
                     (directory / "shepherd-appcast.json").write_text(json.dumps(
                         {"version": 1, "tag": "v1.1.0", "eligible": eligible}))
-                    result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=self.root,
-                        env={**self.env, "SIGNING_IDENTITY": identity, "TAG": "v1.1.0", "TITLE": "Fixture", "NOTES": "fixture",
-                             "PRERELEASE": "false", "CHANNEL": "stable", "DMG": "Shepherd.dmg", "DSYMS": "absent.zip",
-                             "PACKAGE_DIR": package},
-                        capture_output=True, text=True, timeout=5)
+                    result = self.publish_release(self.root, SIGNING_IDENTITY=identity, TAG="v1.1.0",
+                                                  DMG="Shepherd.dmg", PACKAGE_DIR=package)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(self.state.read_text()), [{"tag": "v1.1.0", "draft": False,
                         "policy": {"version": 1, "tag": "v1.1.0", "eligible": eligible}}])
@@ -427,18 +425,12 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         directory.mkdir()
         (directory / "Shepherd-Nightly.dmg").write_bytes(b"fixture archive")
         (directory / "shepherd-appcast.json").write_text(json.dumps({"version": 1, "tag": "nightly-1", "eligible": True}))
-        checkout = self.root / "checkout"
-        self.git("clone", str(self.remote), str(checkout))
-        for config in (("user.email", "fixture@example.invalid"), ("user.name", "fixture")):
-            self.git("config", *config, cwd=checkout)
+        checkout = self.clone_checkout("checkout")
         self.git("commit", "--allow-empty", "-m", "fixture", cwd=checkout)
         self.git("tag", "nightly-1", cwd=checkout)  # left by a failed earlier attempt, never pushed
         self.state.write_text("[]")
-        result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=checkout,
-            env={**self.env, "TAG": "nightly-1", "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "true",
-                 "CHANNEL": "nightly", "DMG": "Shepherd-Nightly.dmg", "DSYMS": "absent.zip",
-                 "PACKAGE_DIR": str(directory)},
-            capture_output=True, text=True, timeout=10)
+        result = self.publish_release(checkout, TAG="nightly-1", PRERELEASE="true", CHANNEL="nightly",
+                                      DMG="Shepherd-Nightly.dmg", PACKAGE_DIR=str(directory))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("nightly-1", self.git("--git-dir", str(self.remote), "tag", "--list"))
 
@@ -451,21 +443,15 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         hook = self.remote / "hooks/pre-receive"
         hook.write_text("#!/bin/sh\ngrep -q refs/tags/ && { echo 'refusing to allow a GitHub App to create or update workflow' >&2; exit 1; }\nexit 0\n")
         hook.chmod(0o700)
-        checkout = self.root / "checkout"
-        self.git("clone", str(self.remote), str(checkout))
-        for config in (("user.email", "fixture@example.invalid"), ("user.name", "fixture")):
-            self.git("config", *config, cwd=checkout)
+        checkout = self.clone_checkout("checkout")
         self.git("commit", "--allow-empty", "-m", "built", cwd=checkout)
         built = self.git("rev-parse", "HEAD", cwd=checkout).strip()
         self.git("push", "origin", "HEAD:refs/heads/nightly", cwd=checkout)
-        env = {**self.env, "TAG": "nightly-1", "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "true",
-               "CHANNEL": "nightly", "DMG": "Shepherd-Nightly.dmg", "DSYMS": "absent.zip",
-               "PACKAGE_DIR": str(directory), "SOURCE_SHA": built}
 
         def run():
             self.state.write_text("[]")
-            return subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=checkout, env=env,
-                                  capture_output=True, text=True, timeout=10)
+            return self.publish_release(checkout, TAG="nightly-1", PRERELEASE="true", CHANNEL="nightly",
+                                        DMG="Shepherd-Nightly.dmg", PACKAGE_DIR=str(directory), SOURCE_SHA=built)
 
         # Refused while this run's commit is still nightly's tip: a real failure.
         result = run()
@@ -484,11 +470,8 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.state.write_text("[]")
         (self.root / "shepherd-appcast.json").write_text(json.dumps(
             {"version": 1, "tag": "v1.1.0", "eligible": True}))
-        result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=self.root,
-            env={**self.env, "SIGNING_IDENTITY": "Developer ID Application: Fixture", "TAG": "v1.1.0",
-                 "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "false", "CHANNEL": "stable",
-                 "DMG": "missing.dmg", "DSYMS": "absent.zip", "PACKAGE_DIR": "."},
-            capture_output=True, text=True, timeout=5)
+        result = self.publish_release(self.root, SIGNING_IDENTITY="Developer ID Application: Fixture",
+                                      TAG="v1.1.0", DMG="missing.dmg", PACKAGE_DIR=".")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(json.loads(self.state.read_text()), [])
         self.assertFalse(self.log.exists(), "missing package must stop before any GitHub mutation")
@@ -544,6 +527,9 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
     def test_only_publication_uses_the_shared_replaceable_slot(self):
         top = re.search(r'^concurrency:\n((?:  .*\n)+)', WORKFLOW, re.M).group(1)
         self.assertIn('github.ref', top)
+        self.assertRegex(WORKFLOW, r"(?m)^concurrency:\n  group: release-\$\{\{ github\.ref \}\}.*\n  cancel-in-progress: false\n")
+        # No other job takes the appcast slot or the release's own group.
+        self.assertEqual(WORKFLOW.count("group: appcast-publication"), 2)
         job = WORKFLOW.split('  publish-appcasts:\n')[1].split('  testflight:\n')[0]
         self.assertIn('needs: [plan, release]', job)
         self.assertIn('group: appcast-publication', job)

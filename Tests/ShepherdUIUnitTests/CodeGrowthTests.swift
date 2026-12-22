@@ -8,23 +8,13 @@ extension GlobalRenderProbe {
     @Suite("Code growth")
     @MainActor
     struct CodeGrowthTests {
-        private static let font = NSFont.monospacedSystemFont(ofSize: SHTextStyle.code.size, weight: .regular)
-        private static let lineSpacing = SHTextStyle.code.lineSpacing + 0.6
+        private static var font: NSFont { CodeFieldFixture.font }
+        private static var lineSpacing: CGFloat { CodeFieldFixture.lineSpacing }
         private static var styling: SHNativeCodeText.Styling {
             SHNativeCodeText.Styling(font: font, lineSpacing: lineSpacing, foreground: Color.sh.textPrimary)
         }
 
-        private static func field() -> SHNativeCodeText.Field {
-            let field = SHNativeCodeText.Field(labelWithString: "")
-            field.isSelectable = true
-            field.allowsEditingTextAttributes = true
-            field.maximumNumberOfLines = 0
-            field.lineBreakMode = .byClipping
-            field.cell?.wraps = false
-            field.cell?.isScrollable = false
-            field.font = font
-            return field
-        }
+        private static func field() -> SHNativeCodeText.Field { CodeFieldFixture.makeField() }
 
         // MARK: The text two versions share
 

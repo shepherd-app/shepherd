@@ -348,7 +348,7 @@ public final class BrowserPortForwarder: @unchecked Sendable {
         return .success(bound)
     }
 
-    private static func withLoopback<R>(port: Int, family: Int32, _ body: (UnsafePointer<sockaddr>, socklen_t) -> R) -> R {
+    package static func withLoopback<R>(port: Int, family: Int32, _ body: (UnsafePointer<sockaddr>, socklen_t) -> R) -> R {
         if family == AF_INET {
             var address = sockaddr_in()
             address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

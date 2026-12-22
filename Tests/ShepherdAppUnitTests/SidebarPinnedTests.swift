@@ -208,13 +208,6 @@ struct SidebarPinnedTests {
         #expect(lists.shortcutRows.map(\.title) == ["pinned"])
     }
 
-    @Test func theWalkRunsNeedsYouThenPinnedThenRecents() {
-        let asking = agent("asks", status: .blocked, at: 9, waiting: "?")
-        let pinned = agent("pinned", at: 1)
-        let recent = agent("recent", at: 5)
-        #expect(derive([recent, pinned, asking], pins: [local(pinned)]).all.map(\.title) == ["asks", "pinned", "recent"])
-    }
-
     @Test func theSelectedRowIsMarkedWherePinnedShowsIt() {
         let pinned = agent("pinned", at: 1), other = agent("other", at: 2)
         let presented = derive([pinned, other], pins: [local(pinned)]).presented(selected: .local(pinned.id), shortcuts: false)

@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import ShepherdRemote
 
-/// Find in a page's state (the Mac and iPad bars share it): what the bar says for each answer\n/// the page can give, and what a new query or a new document clears.
+/// Find in a page's state (the Mac and iPad bars share it): what the bar says for each answer
+/// the page can give, and what a new query or a new document clears.
 @Suite("Browser find")
 @MainActor
 struct BrowserFindTests {
-
     @Test func theCountTextFollowsThePagesAnswer() {
         let find = BrowserFind()
         #expect(find.countText.isEmpty, "no query, no count")
@@ -29,6 +29,29 @@ struct BrowserFindTests {
         // A match the text count cannot see (a shadow tree): found, with no invented number.
         find.record(found: true, total: nil, current: nil)
         #expect(find.found && find.total == nil && find.countText == "Found")
+    }
+
+    @Test func aSearchRecordsWhatThePageAnswers() async {
+        let find = BrowserFind()
+        var cleared = 0
+        func search(_ matched: Bool?, closed: Bool = false) async {
+            await find.search(matches: { _ in matched }, count: { _ in [NSNumber(value: 3), NSNumber(value: 2)] },
+                              clear: { cleared += 1 }, isClosed: { closed })
+        }
+
+        await search(true)
+        #expect(cleared == 1 && !find.searched, "an empty query only clears the highlights")
+
+        find.query = "otter"
+        await search(true, closed: true)
+        #expect(!find.searched, "a closed page records nothing")
+
+        await search(true)
+        #expect(find.countText == "2 of 3")
+
+        await search(nil)
+        #expect(find.countText == "No matches")
+        #expect(cleared == 1)
     }
 
     @Test func aCurrentOutsideTheMatchesIsDropped() {

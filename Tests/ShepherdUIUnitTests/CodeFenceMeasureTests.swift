@@ -3,16 +3,13 @@ import Foundation
 import Testing
 @testable import ShepherdUI
 
-/// `NSTextField` reports no intrinsic size (-1) for a side past 40,000 pt, which left a fence of
-/// about 2,050 lines (or a line of about 5,400 characters) with a 1 pt field and nothing drawn.
-@Suite("Code fence measurement")
+/// The field as `SHNativeCodeText.makeNSView` sets it up.
 @MainActor
-struct CodeFenceMeasureTests {
-    private static let font = NSFont.monospacedSystemFont(ofSize: SHTextStyle.code.size, weight: .regular)
-    private static let lineSpacing = SHTextStyle.code.lineSpacing + 0.6
+enum CodeFieldFixture {
+    static let font = NSFont.monospacedSystemFont(ofSize: SHTextStyle.code.size, weight: .regular)
+    static let lineSpacing = SHTextStyle.code.lineSpacing + 0.6
 
-    /// A field set up as `SHNativeCodeText.makeNSView` does, holding `code`.
-    private static func field(_ code: String, font: NSFont = font) -> SHNativeCodeText.Field {
+    static func makeField(font: NSFont = font) -> SHNativeCodeText.Field {
         let field = SHNativeCodeText.Field(labelWithString: "")
         field.isSelectable = true
         field.allowsEditingTextAttributes = true
@@ -21,7 +18,18 @@ struct CodeFenceMeasureTests {
         field.cell?.wraps = false
         field.cell?.isScrollable = false
         field.font = font
-        field.setCode(SHNativeCodeText.attributedCode(code, highlighted: nil, font: font, lineSpacing: lineSpacing))
+        return field
+    }
+}
+
+/// `NSTextField` reports no intrinsic size (-1) for a side past 40,000 pt, which left a fence of
+/// about 2,050 lines (or a line of about 5,400 characters) with a 1 pt field and nothing drawn.
+@Suite("Code fence measurement")
+@MainActor
+struct CodeFenceMeasureTests {
+    private static func field(_ code: String, font: NSFont = CodeFieldFixture.font) -> SHNativeCodeText.Field {
+        let field = CodeFieldFixture.makeField(font: font)
+        field.setCode(SHNativeCodeText.attributedCode(code, highlighted: nil, font: font, lineSpacing: CodeFieldFixture.lineSpacing))
         return field
     }
 

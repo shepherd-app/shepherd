@@ -12,18 +12,43 @@ import Testing
 @Suite("Composer skill chip", .mainActorExclusive)
 @MainActor
 struct ComposerSkillChipTests {
-    @Test func aSkillIsOneChipThatDeletesWhole() async throws {
-        final class Draft { var text = "" }
-        let draft = Draft()
+    @MainActor private final class Draft {
+        var text: String
+        var focused: Bool
+        init(text: String, focused: Bool) {
+            self.text = text
+            self.focused = focused
+        }
+    }
+
+    /// A composer field holding `text`, once its editor has the keyboard. Unfocused, it renders first and then takes focus.
+    private func composer(_ text: String, focused: Bool = true) async throws
+        -> (window: OffscreenWindow, draft: Draft, render: @MainActor () -> Void, editor: ComposerTextField.Editor) {
+        let draft = Draft(text: text, focused: focused)
         let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
-        defer { window.close() }
         func render() {
             window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
-                                          label: "Message", focus: .constant(true), attach: { _ in }))
+                                          label: "Message", focus: Binding(get: { draft.focused }, set: { draft.focused = $0 }),
+                                          attach: { _ in }))
         }
         render()
-        try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
-        let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
+        if !focused {
+            draft.focused = true
+            render()
+        }
+        do {
+            try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
+            let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
+            return (window, draft, render, editor)
+        } catch {
+            window.close()
+            throw error
+        }
+    }
+
+    @Test func aSkillIsOneChipThatDeletesWhole() async throws {
+        let (window, draft, render, editor) = try await composer("")
+        defer { window.close() }
 
         draft.text = "fix the login bug /skill:debug "
         render()
@@ -44,38 +69,16 @@ struct ComposerSkillChipTests {
 
     /// A draft kept with a skill (a relaunch, a restored send) shows its chip once the field takes the keyboard.
     @Test func aChipSurvivesTheFieldTakingTheKeyboard() async throws {
-        final class Draft { var text = "fix /skill:debug now"; var focused = false }
-        let draft = Draft()
-        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
+        let (window, draft, _, editor) = try await composer("fix /skill:debug now", focused: false)
         defer { window.close() }
-        func render() {
-            window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
-                                          label: "Message", focus: Binding(get: { draft.focused }, set: { draft.focused = $0 }),
-                                          attach: { _ in }))
-        }
-        render()
-        draft.focused = true
-        render()
-        try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
-        let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
         #expect(editor.string == "fix \u{FFFC} now")
         #expect(draft.text == "fix /skill:debug now")
     }
 
     /// Losing the keyboard ends editing: the cell takes the editor's words, and the draft still shows its skill as a chip.
     @Test func aChipSurvivesTheFieldLosingTheKeyboard() async throws {
-        final class Draft { var text = "fix /skill:debug now"; var focused = true }
-        let draft = Draft()
-        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
+        let (window, draft, render, editor) = try await composer("fix /skill:debug now")
         defer { window.close() }
-        func render() {
-            window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
-                                          label: "Message", focus: Binding(get: { draft.focused }, set: { draft.focused = $0 }),
-                                          attach: { _ in }))
-        }
-        render()
-        try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
-        let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
         let field = try #require((editor.delegate as AnyObject?) as? ComposerTextField.Field)
         #expect(editor.string == "fix \u{FFFC} now")
 
@@ -93,18 +96,8 @@ struct ComposerSkillChipTests {
     /// AppKit reloads the editor from the cell when editing begins. A field that loses the keyboard and takes it
     /// back before the next render must still repair the chip the reload may have dropped, and keep the skill.
     @Test func aChipSurvivesLosingAndRetakingTheKeyboardInOneTurn() async throws {
-        final class Draft { var text = "fix /skill:debug now"; var focused = true }
-        let draft = Draft()
-        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
+        let (window, draft, render, editor) = try await composer("fix /skill:debug now")
         defer { window.close() }
-        func render() {
-            window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
-                                          label: "Message", focus: Binding(get: { draft.focused }, set: { draft.focused = $0 }),
-                                          attach: { _ in }))
-        }
-        render()
-        try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
-        let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
         let field = try #require((editor.delegate as AnyObject?) as? ComposerTextField.Field)
         #expect(editor.string == "fix \u{FFFC} now")
 

@@ -148,8 +148,6 @@ struct FleetPeerManifests {
 
     func repos(of host: UUID) -> [String] { copies[host].map { $0.keys.sorted() } ?? [] }
 
-    func holds(_ host: UUID, repo: String, _ hash: FleetHash) -> Bool { copies[host]?[repo]?.manifest.contains(hash) ?? false }
-
     /// Drops one repository's copy of `host`'s manifest (found to claim what the Mac doesn't hold). The next step it sends is answered `resend`.
     mutating func drop(peer host: UUID, repo: String) {
         copies[host]?[repo] = nil

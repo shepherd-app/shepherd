@@ -424,35 +424,24 @@ struct HookFileWriterTests {
     }
 
     /// The new hash must be off before the file publishes it: when the publish fails, it is already off.
-    @Test func editingADisabledHookRecordsTheNewOffSwitchBeforePublishing() throws {
+    /// That holds for an edit of a disabled hook and for a hook added as off (Fleet's inbound publish).
+    @Test(arguments: ["add", "edit"])
+    func aDisabledHookIsRecordedOffBeforePublishing(_ call: String) throws {
         let f = try HookCatalogTests.Fixture(); defer { f.remove() }
         let path = f.home + "/.shepherd/hooks.json"
         try f.write(path, HookCatalogTests.preToolUse)
         let writer = HookFileWriter(settings: f.catalog.settingsStore)
         let old = try #require(f.catalog.load().entries.first)
-        try f.catalog.settingsStore.setOn(old.hash, false)
+        if call == "edit" { try f.catalog.settingsStore.setOn(old.hash, false) }
         let folder = (path as NSString).deletingLastPathComponent
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder) // the publish can't write
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
         let draft = HookDraft(event: "PreToolUse", matcher: "Bash", handler: .command("./other.sh"))
         let newHash = HookCanonical.hash(file: path, event: draft.event, matcher: draft.matcher, canonical: draft.handler.raw.canonical)
-        #expect(throws: (any Error).self) { try writer.update(old, to: draft) }
+        #expect(throws: (any Error).self) {
+            if call == "edit" { try writer.update(old, to: draft) } else { try writer.add(draft, to: path, on: false) }
+        }
         #expect(try f.catalog.settingsStore.read().off.contains(newHash), "off before it was ever published")
-    }
-
-    /// A hook added as off (Fleet's inbound publish) is off before the file publishes it: when the publish fails, it is already off.
-    @Test func addingADisabledHookRecordsItOffBeforePublishing() throws {
-        let f = try HookCatalogTests.Fixture(); defer { f.remove() }
-        let path = f.home + "/.shepherd/hooks.json"
-        try f.write(path, HookCatalogTests.preToolUse)
-        let writer = HookFileWriter(settings: f.catalog.settingsStore)
-        let folder = (path as NSString).deletingLastPathComponent
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder) // the publish can't write
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
-        let draft = HookDraft(event: "Stop", handler: .command("./other.sh"))
-        let hash = HookCanonical.hash(file: path, event: draft.event, matcher: draft.matcher, canonical: draft.handler.raw.canonical)
-        #expect(throws: (any Error).self) { try writer.add(draft, to: path, on: false) }
-        #expect(try f.catalog.settingsStore.read().off.contains(hash), "off before it was ever published")
     }
 
     @Test func aNewFileAndItsFoldersAreCreatedAndTomlIsRefused() throws {

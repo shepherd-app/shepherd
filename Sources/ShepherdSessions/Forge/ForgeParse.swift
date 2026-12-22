@@ -139,14 +139,6 @@ enum ForgeParse {
         return date
     }
 
-    static func pullState(_ state: String, isDraft: Bool?) -> PullRequestState {
-        switch state.uppercased() {
-        case "MERGED": .merged
-        case "CLOSED": .closed
-        default: isDraft == true ? .draft : .open
-        }
-    }
-
     static func reviewDecision(_ text: String?) -> ForgeReviewDecision? {
         switch text?.uppercased() {
         case "APPROVED": .approved
@@ -230,7 +222,7 @@ enum ForgeParse {
         return PullRequestSummary(
             ref: ForgeItemRef(kind: .pullRequest, repo: repo, number: pull.number), title: pull.title,
             author: pull.author?.login ?? "ghost", updatedAt: date(pull.updatedAt) ?? date(pull.createdAt) ?? Date(timeIntervalSince1970: 0),
-            state: pullState(pull.state, isDraft: pull.isDraft), checks: rollup(checks(pull.statusCheckRollup)),
+            state: PullRequestState(gitHub: pull.state, isDraft: pull.isDraft), checks: rollup(checks(pull.statusCheckRollup)),
             reviewDecision: reviewDecision(pull.reviewDecision), headRef: pull.headRefName ?? "", baseRef: pull.baseRefName ?? "",
             additions: pull.additions ?? 0, deletions: pull.deletions ?? 0, team: team)
     }

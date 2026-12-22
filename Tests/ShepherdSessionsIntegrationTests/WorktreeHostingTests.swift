@@ -32,19 +32,7 @@ struct WorktreeHostingTests {
             .init(generateDescription: false)
         }, deleteAgent: { id, _ in try await h.server.deleteAgent(id) }))
         // `sh`, not the login shell, as the app's commit tests run it.
-        queries.commitRunner = { script, cwd in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", script]
-            if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-            let out = Pipe(), err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
-            do { try process.run() } catch { return .init(status: 127, stdout: "", stderr: "\(error)") }
-            let stdout = out.fileHandleForReading.readDataToEndOfFile(), stderr = err.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return .init(status: process.terminationStatus, stdout: String(decoding: stdout, as: UTF8.self), stderr: String(decoding: stderr, as: UTF8.self))
-        }
+        queries.commitRunner = { shRunner($0, cwd: $1) }
         let repo = h.dir.appendingPathComponent("acme-web")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         try "# acme-web\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)

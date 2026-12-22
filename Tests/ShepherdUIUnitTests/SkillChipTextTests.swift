@@ -7,32 +7,22 @@ import Testing
 /// UTF-16 copy that an appended-to-empty String would adopt.
 @Suite("Skill chip text")
 struct SkillChipTextTests {
-    @Test func aFieldsWordsComeOutAsANativeString() {
-        let storage = NSTextStorage(string: "naïve 日本語 draft 🚀 " + String(repeating: "x", count: 200))
+    @Test(arguments: [
+        "naïve 日本語 draft 🚀 " + String(repeating: "x", count: 200),
+        String(repeating: "plain words ", count: 40),
+    ])
+    func aFieldsWordsComeOutAsANativeString(words: String) {
+        let storage = NSTextStorage(string: words)
         let text = SHSkillChips.text(of: storage)
         #expect(text == storage.string)
         #expect(text.isContiguousUTF8)
     }
 
-    @Test func anAsciiFieldsWordsComeOutAsANativeString() {
-        let storage = NSTextStorage(string: String(repeating: "plain words ", count: 40))
-        let text = SHSkillChips.text(of: storage)
-        #expect(text == storage.string)
-        #expect(text.isContiguousUTF8)
-    }
-
-    @MainActor @Test func aChipDraftComesOutWhole() throws {
-        let draft = "a /skill:debug b"
-        let token = try #require(draft.range(of: "/skill:debug"))
-        let shown = try #require(SHSkillChips.attributed(draft, tokens: [token], name: { _ in "debug" },
-                                                         attributes: [.font: NSFont.systemFont(ofSize: 13)]))
-        let text = SHSkillChips.text(of: shown)
-        #expect(text == draft)
-        #expect(text.isContiguousUTF8)
-    }
-
-    @MainActor @Test func aNonAsciiChipDraftComesOutWhole() throws {
-        let draft = "naïve 日本語 /skill:debug 🚀 " + String(repeating: "x", count: 200)
+    @MainActor @Test(arguments: [
+        "a /skill:debug b",
+        "naïve 日本語 /skill:debug 🚀 " + String(repeating: "x", count: 200),
+    ])
+    func aChipDraftComesOutWhole(draft: String) throws {
         let token = try #require(draft.range(of: "/skill:debug"))
         let shown = try #require(SHSkillChips.attributed(draft, tokens: [token], name: { _ in "debug" },
                                                          attributes: [.font: NSFont.systemFont(ofSize: 13)]))

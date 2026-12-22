@@ -26,7 +26,7 @@ struct FleetConnectionsFlowTests {
         await b.model.startJoin()
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
         let miniID = try #require(b.model.snapshot.hostID)
-        try await FleetSettingsFlowTests.waitFor("the app to connect to the Mac mini") {
+        try await eventuallyAsync("the app to connect to the Mac mini") {
             await a.model.refresh()
             return store.pairedConnections.first?.phase == .connected
         }
@@ -38,7 +38,7 @@ struct FleetConnectionsFlowTests {
 
         // The Mac leaves the fleet: so does its connection.
         await a.model.remove(miniID)
-        try await FleetSettingsFlowTests.waitFor("the connection to go") { await a.model.refresh(); return store.pairedConnections.isEmpty }
+        try await eventuallyAsync("the connection to go") { await a.model.refresh(); return store.pairedConnections.isEmpty }
     }
 
     /// The app's device is revoked while it holds a connection: the Mac refuses its token, and the app gets a new one and connects again
@@ -52,7 +52,7 @@ struct FleetConnectionsFlowTests {
         a.model.onSnapshot = { connections.snapshotChanged($0) }
         await b.model.startJoin()
         #expect(await a.model.pair(with: b.found, code: try #require(b.model.join?.code)))
-        try await FleetSettingsFlowTests.waitFor("the app to connect to the Mac mini") {
+        try await eventuallyAsync("the app to connect to the Mac mini") {
             await a.model.refresh()
             return store.pairedConnections.first?.phase == .connected
         }
@@ -61,7 +61,7 @@ struct FleetConnectionsFlowTests {
         let device = try #require(a.model.snapshot.devices?.devices.first { $0.kind == .macApp })
 
         await a.model.revokeDevice(device.deviceID)
-        try await FleetSettingsFlowTests.waitFor("the app to connect again on a new token") {
+        try await eventuallyAsync("the app to connect again on a new token") {
             connection.phase == .connected && connection.config.token != revoked
         }
         #expect(store.pairedConnections.count == 1 && connection.config.ownToken)

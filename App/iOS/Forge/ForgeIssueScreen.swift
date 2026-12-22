@@ -96,7 +96,7 @@ struct ForgeIssueContent: View {
             }
             // Labels wrap where a narrow column can't hold them in one line.
             if !model.labels.isEmpty {
-                SHWrapStack { ForEach(model.labels) { label in ForgeTag(text: label.name) } }
+                SHWrapStack { ForEach(model.labels, id: \.self) { ForgeTag(text: $0) } }
                     .padding(.top, SH.Space.s)
             }
         }

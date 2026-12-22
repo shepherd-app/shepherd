@@ -8,8 +8,6 @@ extension AppLayout {
     /// The column's widest (the boards' `.col`: 720, prose across all of it).
     static let threadMaxWidth: CGFloat = 720
     static let proseMaxWidth: CGFloat = 720
-    /// Your message's bubble (the boards' `.you`).
-    static let userMaxWidth: CGFloat = 560
     static let gutter: CGFloat = 32
     /// Older pages the context meter's Largest and Show summary load, at most, to find an entry.
     static let findPageLimit = 20
@@ -102,9 +100,6 @@ extension AppLayout {
     /// this size ("New agent in ~/path").
     static let emptyThreadTop: CGFloat = 80
     static let emptyThreadPathSize: CGFloat = 15
-
-    // Subagent card activity rows (Subagents.swift)
-    static let toolNameWidth: CGFloat = 40
 
     // Composer and its menus
     /// Space under the composer card, and the fade above it.

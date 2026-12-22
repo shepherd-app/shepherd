@@ -8,99 +8,51 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as http from "node:http";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const pkg = process.env.PI_PACKAGE_DIR;
-if (!pkg) throw Error("Set PI_PACKAGE_DIR to pi's package");
-const require = createRequire(path.join(pkg, "package.json"));
-const { createJiti } = require("jiti");
-const jiti = createJiti(import.meta.url, { alias: {
-  "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js"),
-  "@earendil-works/pi-tui": path.join(pkg, "node_modules/@earendil-works/pi-tui/dist/index.js"),
-  "@earendil-works/pi-ai": path.join(pkg, "node_modules/@earendil-works/pi-ai/dist/index.js"),
-  typebox: path.join(pkg, "node_modules/typebox/build/index.mjs"),
-} });
-const source = path.join(root, "Extensions/shepherd-children.ts");
-const mod = await jiti.import(source);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, timeout = 20000) { const end = Date.now() + timeout; while (!await fn()) { if (Date.now() > end) throw Error("Timed out waiting for condition"); await sleep(25); } }
+import { childrenSource, children as mod, harness, providerServer, scratchHome, sleep, until } from "./fixtures/children-harness.mjs";
 
-const requests = [];
-function fixtureServer() {
-  return http.createServer(async (req, res) => {
-    let raw = ""; for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw); requests.push(body);
-    const last = body.messages.at(-1);
-    const text = typeof last.content === "string" ? last.content : (last.content ?? []).map((p) => p.text ?? "").join("\n");
-    const say = (delta, finish = "stop") => {
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
-      res.end(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\ndata: [DONE]\n\n`);
-    };
-    const call = (id, name, args) => say({ tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
-    if (last.role === "user" && text.includes("ASK_PARENT")) {
-      const topic = text.match(/ASK_PARENT:(\w+)/)?.[1] ?? "topic";
-      call(`ask-${topic}`, "shepherd_parent_message", { message: `Which ${topic} should I use?`, needsReply: true, options: ["Replace everywhere", "Rename new ones"], short: `${topic}?` });
-    } else if (last.role === "user" && text.includes("ASK_UI")) {
-      call("ask-ui", "ask_user", { question: "Which retention?" });
-    } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_PROGRESS") && !JSON.stringify(body.messages).includes("progress-call")) {
-      call("progress-call", "shepherd_parent_message", { message: "Routine progress" });
-    } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_FAIL")) {
-      say({ content: "Incomplete" }, "length");
-    } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_SLOW")) {
-      await sleep(1200); say({ content: "I asked my parent." });
-    } else if (last.role === "user" && text.includes("SLOWER")) {
-      await sleep(6000); say({ content: `reply:${text}` });
-    } else {
-      say({ content: last.role === "tool" ? "tool finished" : `reply:${text}` });
-    }
-  });
+async function respond({ body, text, last }) {
+  const call = (id, name, args) => ({ toolCalls: [{ id, name, args }] });
+  if (last.role === "user" && text.includes("ASK_PARENT")) {
+    const topic = text.match(/ASK_PARENT:(\w+)/)?.[1] ?? "topic";
+    return call(`ask-${topic}`, "shepherd_parent_message", { message: `Which ${topic} should I use?`, needsReply: true, options: ["Replace everywhere", "Rename new ones"], short: `${topic}?` });
+  } else if (last.role === "user" && text.includes("ASK_UI")) {
+    return call("ask-ui", "ask_user", { question: "Which retention?" });
+  } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_PROGRESS") && !JSON.stringify(body.messages).includes("progress-call")) {
+    return call("progress-call", "shepherd_parent_message", { message: "Routine progress" });
+  } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_FAIL")) {
+    return { text: "Incomplete", finish: "length" };
+  } else if (last.role === "tool" && JSON.stringify(body.messages).includes("ASK_SLOW")) {
+    await sleep(1200); return { text: "I asked my parent." };
+  } else if (last.role === "user" && text.includes("SLOWER")) {
+    await sleep(6000); return { text: `reply:${text}` };
+  } else {
+    return { text: last.role === "tool" ? "tool finished" : `reply:${text}` };
+  }
 }
 
 // The parent's runtime as the extension sees it: its tools, hooks and what it sends the parent model.
-async function harness(dir, { answerWaitMs, owner = "parent-fixture" } = {}) {
-  const tools = new Map(), commands = new Map(), events = new Map(), messages = [], projections = [], entries = [];
-  const bus = new Map();
-  const activeTools = ["read", "grep", "find", "ls", "bash", "edit", "write", "ask_user"];
-  const pi = { registerCommand(name, command) { commands.set(name, command); }, registerEntryRenderer() {},
-    getCommands: () => [...commands.keys()].map((name) => ({ name })), getAllTools: () => [...tools.values()],
-    registerTool(tool) { tools.set(tool.name, tool); }, on(name, handler) {
-      events.set(name, name === "agent_start" ? (...args) => { events.get("before_agent_start")?.(); return handler(...args); } : handler);
-    },
-    events: { on(name, fn) { bus.set(name, fn); return () => bus.delete(name); }, emit(name, data) { projections.push(data); bus.get(name)?.(data); } },
-    getActiveTools: () => activeTools, appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    sendMessage: (message, options) => messages.push({ message, options }) };
-  const ctx = { cwd: dir, thinkingLevel: "off", model: { provider: "fixture", id: "fixture" },
-    modelRegistry: { getAll: () => [{ provider: "fixture", id: "fixture" }] },
-    sessionManager: { getSessionId: () => owner, getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
-  ctx.isProjectTrusted = () => true;
-  mod.default(pi, { setInterval, clearInterval, answerWaitMs });
-  await events.get("session_start")({}, ctx);
-  const card = (id) => projections.at(-1).children.find((c) => c.runID === id);
-  return { tools, events, messages, projections, entries, ctx, card, activeTools,
-    call: async (name, p) => (await tools.get(`shepherd_child_${name}`).execute("call", p, undefined, undefined, ctx)).details,
-    tool: async (name, p) => (await tools.get(name).execute("call", p, undefined, undefined, ctx)).details,
-    shutdown: () => events.get("session_shutdown")() };
+async function parent(dir, { answerWaitMs, owner } = {}) {
+  const activeTools = ["ask_user"];
+  const h = await harness(dir, { owner, timers: { setInterval, clearInterval, answerWaitMs }, extra: { activeTools } });
+  const start = h.events.get("agent_start");
+  h.events.set("agent_start", (...args) => { h.events.get("before_agent_start")?.(); return start(...args); });
+  const card = (id) => h.projections.at(-1).children.find((c) => c.runID === id);
+  return { ...h, card, activeTools,
+    tool: async (name, p) => (await h.tools.get(name).execute("call", p, undefined, undefined, h.ctx)).details };
 }
 
-let dir, server, saved, h, migrationHost;
+let dir, fixture, saved, h, migrationHost;
+const requests = () => fixture.requests.map((r) => r.body);
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-questions-"));
-  server = fixtureServer();
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  fixture = providerServer(respond);
+  const port = await fixture.listen();
   saved = { ...process.env };
   process.env.HOME = dir; delete process.env.SHEPHERD_CLIPROXYAPI_CONFIG;
-  process.env.PI_CODING_AGENT_DIR = path.join(dir, "config"); process.env.PI_OFFLINE = "1";
+  process.env.PI_CODING_AGENT_DIR = scratchHome(dir, { port }); process.env.PI_OFFLINE = "1";
   process.env.SHEPHERD_NATIVE_CHILDREN = "1"; process.env.SHEPHERD_AGENT_ID = "fixture";
-  process.env.SHEPHERD_SOCKET = path.join(dir, "absent.sock"); process.env.SHEPHERD_EXT_CHILDREN = source;
+  process.env.SHEPHERD_SOCKET = path.join(dir, "absent.sock"); process.env.SHEPHERD_EXT_CHILDREN = childrenSource;
   migrationHost = await projectConfigHost(process.env.SHEPHERD_SOCKET);
-  fs.mkdirSync(process.env.PI_CODING_AGENT_DIR);
-  fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "models.json"), JSON.stringify({ providers: { fixture: {
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret",
-    models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
-  } } }));
   // A profile whose tool asks the human through pi's dialog, as an ask-style extension tool does.
   const asker = path.join(dir, "ask-user.ts");
   fs.writeFileSync(asker, `export default function(pi) {
@@ -110,12 +62,12 @@ before(async () => {
   }`);
   fs.mkdirSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents"), { recursive: true });
   fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents", "asker.md"), `---\nname: asker\ndescription: asks the human\ntools: read, ask_user\nextensions: ${asker}\n---\nAsk the human.\n`);
-  h = await harness(dir);
+  h = await parent(dir);
 });
 after(async () => {
   await h?.shutdown();
   await migrationHost?.close();
-  await new Promise((r) => server.close(r));
+  await fixture.close();
   for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -136,7 +88,7 @@ test("a child is told to ask its parent and never the user, in its prompt and in
   const prompt = fs.readFileSync(path.join(path.dirname(child.sessionFile), "prompt.md"), "utf8");
   assert(prompt.includes(mod.CHILD_ASK_RULE), "the injected prompt carries the rule");
   await askingState(child.id);
-  const request = requests.find((r) => JSON.stringify(r.messages).includes("ASK_PARENT:alias"));
+  const request = requests().find((r) => JSON.stringify(r.messages).includes("ASK_PARENT:alias"));
   const system = JSON.stringify(request.messages);
   assert(system.includes("You never talk to the user"), "the child's system prompt says so");
   assert(system.includes("Never ask the user anything"), "and so does its tool's guideline");
@@ -288,7 +240,7 @@ test("progress cannot withdraw a question, but failed settlement invalidates it"
 });
 
 test("an answer timeout leaves the question actionable instead of steering into a closing process", async () => {
-  const f = await harness(dir, { answerWaitMs: 10, owner: "timeout-fixture" });
+  const f = await parent(dir, { answerWaitMs: 10, owner: "timeout-fixture" });
   try {
     const child = await f.call("start", { task: "ASK_PARENT:scope ASK_SLOW", role: "scout" });
     await until(() => f.card(child.id)?.needsAttention);
