@@ -169,7 +169,12 @@ final class ClaudeToolRelay: @unchecked Sendable {
                 }
                 let key = UUID().uuidString
                 calls[key] = id
-                emit(["type": "tool_request", "id": key, "toolName": name, "arguments": params["arguments"] as? [String: Any] ?? [:]])
+                var request: [String: Any] = ["type": "tool_request", "id": key, "toolName": name, "arguments": params["arguments"] as? [String: Any] ?? [:]]
+                // Claude Code names the tool_use behind an MCP call in `_meta`; it ties a helper's card to that call.
+                if let use = (params["_meta"] as? [String: Any])?["claudecode/toolUseId"] as? String, !use.isEmpty {
+                    request["toolCallId"] = use
+                }
+                emit(request)
             default: reply(id, ["code": -32601, "message": "Method not found."], error: true)
             }
         }
