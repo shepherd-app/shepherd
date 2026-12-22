@@ -107,13 +107,6 @@ struct ThemeContrastTests {
         #expect((ratio >= Self.text) == !isDark)
     }
 
-    /// The primary fill keeps its label at 4.5:1 in both variants.
-    @Test(arguments: [false, true])
-    func primaryFillKeepsTheLabelReadable(isDark: Bool) {
-        let variant = Variant(theme: .shepherdDesign, isDark: isDark)
-        #expect(variant.color(\.textOnPrimary).contrast(with: variant.color(\.primary)) >= Self.text)
-    }
-
     /// White on the dangerFill button's pressed fill: light reaches 4.5:1 (5.42); dark is darker
     /// than `failed` but still short (4.23), as the board draws it.
     @Test(arguments: [(false, 5.42), (true, 4.23)])

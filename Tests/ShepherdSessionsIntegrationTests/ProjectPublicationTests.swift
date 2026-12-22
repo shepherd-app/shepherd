@@ -254,19 +254,11 @@ struct ProjectPublicationTests {
         let space = Space(name: "Artifact sources", path: source.path)
         try await rig.host.server.addSpace(space)
         assignment.executorSpaceID = space.id; assignment.publicationsEnabled = true
-        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
-        assignment.key.ownerID = project.ownerID
+        let project = try await rig.ownerProject(for: &assignment)
         let hostID = UUID()
         let host = ProjectHostReference.remote(hostID: hostID, bindingID: UUID())
         let assigned = assignment
-        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
-            owner.settings.allowedHosts = [host]
-            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
-            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
-                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .running, host: host)
-            task.executionAssignment = assigned
-            owner.tasks = [task]
-        }
+        try await rig.seedRemoteTask(project, assigned, on: host, phase: .running)
         rig.owner.server.setProjectExecutionSpaces([host: [space]])
         rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
         _ = try await rig.owner.server.projectRuntime(project.id, expectedRevision: rig.owner.server.state.projects[0].revision, request: .resume)
@@ -300,9 +292,17 @@ struct ProjectPublicationTests {
         }
         rig.owner.server.reconcileProjectExecutions(host: host)
         try await eventually("bounded stalled transfer") {
-            let idle = try await rig.owner.server.enqueue { rig.owner.server.publicationTransfers.isEmpty }
-            return blockedReads.current > 0 && idle
+            // A placement reply starts transfers, so one still out is not idle.
+            let idle = try await rig.owner.server.enqueue {
+                rig.owner.server.publicationTransfers.isEmpty && rig.owner.server.projectPlacementReads.isEmpty
+            }
+            guard idle else { return false }
+            if blockedReads.current > 0 { return true }
+            // A transfer that expired before it sent a read is not retried on its own.
+            rig.owner.server.reconcileProjectExecutions(host: host)
+            return false
         }
+        await MainActor.run {} // A timed-out transfer's read may still be queued for main.
         #expect(rig.owner.server.state.projects.first?.artifacts.allSatisfy { $0.state == .staged } == true)
         #expect(pi.stdin("prompt").count == 1)
         if restart {

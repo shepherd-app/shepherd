@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startProvider } from "./fake-provider.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, "../..");
@@ -178,7 +179,7 @@ export async function startThread(options = {}) {
 
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
     PI_PACKAGE_DIR: pkg, SHEPHERD_MODEL: "openai/gpt-6-sol" };
-  const args = [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"), "--session-id", options.sessionID ?? "7f1d2c3a-0000-4000-8000-000000000001",
+  const args = [...piCLI(pkg, options.entrypoint), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"), "--session-id", options.sessionID ?? "7f1d2c3a-0000-4000-8000-000000000001",
     "--model", "openai/gpt-6-sol"];
   // -ne keeps pi from discovering extensions of its own (and, in pi 1.0, loading its built-in ones); each -e still loads.
   args.push("-ne");

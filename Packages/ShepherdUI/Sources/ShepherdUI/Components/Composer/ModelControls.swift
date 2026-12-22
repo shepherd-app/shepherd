@@ -262,7 +262,7 @@ struct SHSpeedControl: View {
     }
 }
 
-private extension SHHarnessPickerMetrics {
+extension SHHarnessPickerMetrics {
     #if os(macOS)
     static let settingHeight = SH.Height.controlS
     static let barHeight = SH.Space.s

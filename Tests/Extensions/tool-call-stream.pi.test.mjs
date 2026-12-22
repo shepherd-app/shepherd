@@ -9,6 +9,8 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/tool-call-stream.pi.test.mjs
 // Everything runs in a temporary HOME against a local fake provider.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -19,11 +21,6 @@ import { spawn } from "node:child_process";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 
 // The call the model writes, cut into the fragments a provider streams it in.
 const CALL = { path: "src/big.txt", content: "line one\nline two\nline three" };
@@ -64,7 +61,7 @@ async function startPi(dir, { holdAfter } = {}) {
     models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   } } }));
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1" };
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", "--model", "fixture/fixture"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];
   let out = "", err = "", next = 0;

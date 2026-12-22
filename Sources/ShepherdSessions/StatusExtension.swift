@@ -232,7 +232,12 @@ public enum StatusExtension {
         // A thread's design references: design_get registers itself once it holds one.
         if let designReferences { env["SHEPHERD_DESIGN_REFS"] = designReferences.granted ? "granted" : "on" }
         // Settings ▸ MCP servers: the Keychain values pi's MCP expands into its servers' env and headers.
-        if let mcp { env.merge(mcp.environment) { _, value in value } }
+        if let mcp {
+            env.merge(mcp.environment) { _, value in value }
+            if extensions.contains("builtin:mcp") || extensions.contains("+builtin:mcp") {
+                env["SHEPHERD_MCP_EXECUTABLE"] = ThreadMCP.executablePath
+            }
+        }
         // Settings ▸ Agents ▸ Trim old tool output: what the model is sent, never the thread (docs/context-budget.md).
         if let contextExtensionPath { env["SHEPHERD_EXT_CONTEXT"] = contextExtensionPath }
         // Settings ▸ Agents ▸ Defer rarely used tools: the browser, other-thread, automation and review tools are loaded by a search.

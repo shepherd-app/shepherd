@@ -458,13 +458,21 @@ public enum PiSignInScript {
     /// Anthropic's and OpenAI Codex's usage, a provider extension shipped with Shepherd (Settings ▸ Tools ▸ Built in).
     public static let usageExtension = "shepherd-usage.mjs"
 
-    /// Writes the script (or another of Shepherd's, `name`) into `directory` when it differs, and returns its path.
+    /// Sign-in runs from the support directory; Pi-home helpers share the launcher's
+    /// bin/shepherd-pi adapter. Install it here too for standalone bridge launches.
     public static func install(in directory: URL, name: String = fileName) throws -> URL {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(name)
-        let data = Data(EmbeddedExtensions.source(name).utf8)
-        if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }
-        return url
+        let folder: URL
+        switch name {
+        case "shepherd-pi-vision.mjs", "shepherd-loop-mcp.mjs", "shepherd-project-mcp-sign-in.mjs", "shepherd-orchestrator-auth.mjs":
+            folder = directory.appendingPathComponent("bin")
+        case fileName:
+            folder = directory
+        default:
+            return try EmbeddedExtensions.install(name, at: directory.appendingPathComponent(name))
+        }
+        let provider = "shepherd-pi/provider.mjs"
+        try EmbeddedExtensions.install(provider, at: folder.appendingPathComponent(provider))
+        return try EmbeddedExtensions.install(name, at: folder.appendingPathComponent(name))
     }
     static var source: String { EmbeddedExtensions.source("shepherd-sign-in.mjs") }
 }

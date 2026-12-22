@@ -1,6 +1,7 @@
 // Live coordination against a local Shepherd socket; report/task semantics also run in real
 // pi against a gated local fake provider, with an isolated home and no external services.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as net from "node:net";
@@ -320,7 +321,7 @@ test("real pi keeps reports as hidden context without extra turns, but tasks sta
       models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 1024,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     } } }));
-    child = spawn(process.execPath, [path.join(pkg, "dist/cli.js"), "--mode", "rpc", "--no-extensions", "--no-skills",
+    child = spawn(process.execPath, [...piCLI(pkg, "dist/index.js"), "--mode", "rpc", "--no-extensions", "--no-skills",
       "--no-prompt-templates", "--no-themes", "--no-approve", "-e", path.join(root, "Extensions/shepherd-panes.ts"),
       "--session", `${dir}/session.jsonl`, "--model", "fixture/fixture", "--thinking", "off"], {
       cwd: dir, env: { HOME: dir, PATH: process.env.PATH, TMPDIR: dir, PI_CODING_AGENT_DIR: `${dir}/pi`,

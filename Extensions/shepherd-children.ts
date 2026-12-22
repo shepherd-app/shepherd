@@ -50,7 +50,7 @@ export function queuedChildLimit(run, now = Date.now()) {
 // The tick stops it as failed with this reason, so its row says so, its parent hears it, and a Project task it held settles.
 export const CHILD_STALL_MS = 600_000;
 export function stalledChild(run, now = Date.now(), bound = CHILD_STALL_MS) {
-  if (run.state !== "running" || !run.proc || run.exited || run.stopping || run.paused || run.currentTool || run.needsReply) return;
+  if (run.state !== "running" || !run.proc || run.exited || run.stopping || run.openingSession || run.paused || run.currentTool || run.needsReply) return;
   if (now - (run.lastOutputAt ?? run.startedAt) >= bound) {
     const span = bound >= 60_000 ? `${Math.round(bound / 60_000)} minutes` : `${Math.round(bound / 1000)} seconds`;
     return `No response from the model in ${span}, so Shepherd stopped waiting. Start it again to retry.`;
@@ -1511,6 +1511,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     run.stopping = undefined; run.output = ""; run.error = undefined; run.stderr = ""; run.lastStop = undefined; run.availableTools = undefined;
     run.attempt = randomUUID();
     run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
+    // The get_state and catalog requests have their own deadlines. No model request exists yet.
+    run.openingSession = true;
     run.stalled = false; run.lastOutputAt = run.startedAt;
     run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 };
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
@@ -1532,7 +1534,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     const { args, env, command: harnessCommand } = childLaunch({ run, bridge, inherited: childExtensions, relay });
     // The parent's own engine: the node it runs on and its pi's bundle, never a `pi` from PATH
     // (Shepherd's pi ships both; its launcher pins the rest, which the child inherits). A Kestrel helper runs Kestrel.
-    const script = path.join(getPackageDir(), "dist", "bundle", "cli.js");
+    const script = process.argv[1] && path.basename(process.argv[1]) === "cli.mjs"
+      ? process.argv[1] : path.join(getPackageDir(), "dist", "bundle", "cli.js");
     if (!harnessCommand && (!/^node(\.exe)?$/i.test(path.basename(process.execPath)) || !fs.existsSync(script))) {
       throw new Error(`Native subagents run on pi's own node and bundle, and this pi has none (${process.execPath}, ${script})`);
     }
@@ -1589,6 +1592,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
       }
       if (!current(run) || signal?.aborted) throw new Error("Parent session ended or dispatch cancelled");
+      run.lastOutputAt = Date.now();
+      run.openingSession = false;
       await command(run, "prompt", { message, ...(images?.length ? { images } : {}) });
     } catch (error) {
       const hint = missingProviderHint(run.model, error.message);

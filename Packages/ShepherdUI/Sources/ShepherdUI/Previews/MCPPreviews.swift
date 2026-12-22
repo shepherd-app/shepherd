@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MCPStates: every row state, a row's detail, the budget, and the sign-in sheet's three states.
+// MCPStates: every row state, a row's detail, and the sign-in sheet's three states.
 
 private let rows: [MCPServerRowModel] = [
     .init(name: "postgres", kind: .local, endpoint: "uvx postgres-mcp --access-mode=restricted", status: .connected,
@@ -54,15 +54,10 @@ private let signInSteps: [MCPSignInSheetModel.Step] = [
     }
 }
 
-#Preview("MCP budget and status dots") {
+#Preview("MCP status dots") {
     SHPreviewBoth {
-        VStack(alignment: .leading, spacing: SH.Space.l) {
-            MCPBudget(tokens: "~200 tokens", fraction: 0.03,
-                      note: "Tools stay out of the prompt until the agent searches for one; a search then adds the best eight for the rest of the thread.")
-                .frame(width: 280)
-            HStack(spacing: SH.Space.l) {
-                ForEach(MCPDotState.allCases, id: \.self) { MCPStatusDot($0) }
-            }
+        HStack(spacing: SH.Space.l) {
+            ForEach(MCPDotState.allCases, id: \.self) { MCPStatusDot($0) }
         }
     }
 }

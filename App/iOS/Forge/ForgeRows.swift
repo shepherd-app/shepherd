@@ -75,14 +75,6 @@ struct ForgeCheckRow: Identifiable, Equatable {
     var id: String { check.id }
 }
 
-/// A label as a tag, in the status role nearest its GitHub color.
-struct ForgeLabelTag: Identifiable, Equatable {
-    let name: String
-    let tone: ForgeTone
-
-    var id: String { name }
-}
-
 struct ForgeNote: Equatable {
     let title: String
     let body: String
@@ -118,7 +110,7 @@ struct ForgeIssueModel: Equatable {
     let detail: IssueDetail
     let badge: String
     let badgeTone: ForgeTone
-    let labels: [ForgeLabelTag]
+    let labels: [String]
     /// "mara opened 1h ago · assigned to you".
     let byline: String
     /// "payments · Issue".
@@ -151,31 +143,6 @@ struct ForgeFilesModel: Equatable {
     }
 
     func file(_ path: String) -> ChangesFileDiff? { source.files.first { $0.file.displayPath == path } }
-}
-
-/// A pin in the iPad sidebar (iPadIPReview): its title and its trailing word.
-struct ForgePinRow: Identifiable, Equatable {
-    let key: ForgeItemKey
-    let title: String
-    let tag: String
-    /// The word's tone; nil draws it quiet ("#34").
-    let tagTone: ForgeTone?
-    /// The glyph's: the pull request's row state, the issue's progress.
-    let tone: ForgeTone?
-    let pinnedAt: Date
-
-    var id: String { "\(key.host.uuidString)|\(key.ref.id)" }
-
-    init(host: UUID, item: ForgePinnedItem, viewer: String? = nil) {
-        key = ForgeItemKey(host: host, ref: item.pin.ref)
-        title = item.title
-        let tag = ForgePresentation.pinnedTag(item, viewer: viewer)
-        self.tag = tag.label
-        tagTone = tag.tone
-        // iPadIPReview: a pull request's glyph in its row state's tone, a new issue's in lantern.
-        tone = item.pullRequest.map { PullRequestRowState($0).tone } ?? item.issue.map { ForgeRows.tone($0.progress) }
-        pinnedAt = item.pin.pinnedAt
-    }
 }
 
 enum ForgeRows {
@@ -223,16 +190,6 @@ enum ForgeRows {
         ForgeRow(key: ForgeItemKey(host: host, ref: issue.ref), title: issue.title,
                  byline: ForgePresentation.rowByline(issue.ref, author: nil, updatedAt: issue.updatedAt, showsRepo: showsRepo, now: now),
                  word: label(issue.progress), mark: ForgeRowMark(issue))
-    }
-
-    /// An issue row's dot as MobileIssueList draws it: New in lantern, a thread or a linked pull
-    /// request in running blue.
-    static func tone(_ progress: IssueProgress) -> ForgeTone {
-        switch progress {
-        case .new: .attention
-        case .running, .inPullRequest: .running
-        case .open, .closed: .idle
-        }
     }
 
     static func label(_ progress: IssueProgress) -> String {
@@ -301,7 +258,7 @@ enum ForgeRows {
             return false
         }
         return ForgeIssueModel(detail: detail, badge: badge.label, badgeTone: badge.tone,
-                               labels: summary.labels.map { ForgeLabelTag(name: $0.name, tone: tone(hex: $0.color)) },
+                               labels: summary.labels.map(\.name),
                                byline: byline, subtitle: "\(summary.ref.repoName) · Issue", body: NativeProse(nativeMarkdownBlocks(detail.body)),
                                comments: comments, thread: summary.thread)
     }
@@ -327,24 +284,6 @@ enum ForgeRows {
                 let line = ForgePresentation.line(event, viewer: viewer)
                 return [ForgeActivityItem(id: event.id, kind: .line(actor: line.actor, text: line.text), age: age)]
             }
-        }
-    }
-
-    /// The status role nearest a GitHub label's color: grays stay neutral.
-    static func tone(hex: String) -> ForgeTone {
-        guard hex.count == 6, let value = Int(hex, radix: 16) else { return .idle }
-        let r = Double((value >> 16) & 0xff) / 255, g = Double((value >> 8) & 0xff) / 255, b = Double(value & 0xff) / 255
-        let high = max(r, g, b), low = min(r, g, b), chroma = high - low
-        guard chroma > 0.25 else { return .idle }
-        var hue: Double
-        if high == r { hue = (g - b) / chroma } else if high == g { hue = (b - r) / chroma + 2 } else { hue = (r - g) / chroma + 4 }
-        hue = (hue * 60 + 360).truncatingRemainder(dividingBy: 360)
-        switch hue {
-        case 20..<65: return .attention
-        case 65..<170: return .done
-        case 170..<260: return .running
-        case 260..<330: return .merged
-        default: return .failed
         }
     }
 }

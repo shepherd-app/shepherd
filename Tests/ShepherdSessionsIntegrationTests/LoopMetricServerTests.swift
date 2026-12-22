@@ -34,10 +34,7 @@ struct LoopMetricServerTests {
         let broken = loop("Broken bench", "echo 'all good'")
         try await host.seed(ShepherdState(automations: [latency, broken]))
         await MainActor.run {
-            server.serveAutomations(server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
-                AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                           worktreeFetchBeforeCreate: false, projectsEnabled: false)
-            }))
+            server.serveAutomations(server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: { .stub }))
         }
 
         try await eventually("both loops read") { @Sendable in

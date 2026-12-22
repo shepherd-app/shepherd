@@ -4,6 +4,8 @@
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/native-commands.pi.test.mjs
 // Everything runs in a temporary HOME; no model is called.
 import "./hermetic-env.mjs";
+import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -15,11 +17,6 @@ import { spawn } from "node:child_process";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 30000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(20); }
-}
 
 // pi in RPC mode the way Shepherd starts an agent's: the status and children extensions, the
 // agent's environment (an absent socket: the commands never need it).
@@ -34,7 +31,7 @@ async function startPi(dir) {
   const children = path.join(root, "Extensions/shepherd-children.ts");
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: config, PI_OFFLINE: "1",
     SHEPHERD_AGENT_ID: "fixture", SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_SOCKET: path.join(dir, "absent.sock"), SHEPHERD_EXT_CHILDREN: children };
-  const child = spawn(process.execPath, [path.join(pkg, "dist/bundle/cli.js"), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
+  const child = spawn(process.execPath, [...piCLI(pkg), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
     "-ne", "-ns", "-np", "--model", "fixture/fixture", "-e", children, "-e", path.join(root, "Extensions/shepherd-status.ts")],
   { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
   const events = [];

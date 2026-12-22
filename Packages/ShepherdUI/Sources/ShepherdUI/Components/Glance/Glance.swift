@@ -235,22 +235,6 @@ public struct SHGlance: Codable, Hashable, Sendable {
         return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
-    /// Only one host's items and line (a widget scoped to a host).
-    public func scoped(toHost host: String) -> SHGlance {
-        var copy = self
-        copy.items = items.filter { $0.host == host }
-        let name = items.first { $0.host == host }?.hostName
-        copy.hosts = hosts.filter { $0.name == name }
-        return copy
-    }
-
-    /// At most `count` items, the most urgent.
-    public func prefix(_ count: Int) -> SHGlance {
-        var copy = self
-        copy.items = Array(items.prefix(count))
-        return copy
-    }
-
     /// A Live Activity's content, which must stay under 4 KB: the `kept` most urgent items, their
     /// words cut to what a card shows, and the rest only counted (`omitted`).
     public func forActivity(kept: Int = SHGlanceMetrics.watchRows + 1) -> SHGlance {

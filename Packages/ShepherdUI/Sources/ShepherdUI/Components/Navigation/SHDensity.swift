@@ -16,15 +16,6 @@ public enum SHDensity: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The designed row height, before the density scale.
-    public var baseRowHeight: CGFloat {
-        switch self {
-        case .compact: 22
-        case .standard: 28
-        case .comfortable: 36
-        }
-    }
-
     /// The row height at the current density scale (whole points).
     @MainActor public var rowHeight: CGFloat {
         switch self {

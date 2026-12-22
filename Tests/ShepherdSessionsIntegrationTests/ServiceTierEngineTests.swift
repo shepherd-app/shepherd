@@ -90,8 +90,9 @@ struct ServiceTierEngineTests {
 
         /// Starts an agent's pi as the app does: a login shell that execs Shepherd's launcher with the
         /// tier extension and the agent's tier file named in its environment.
-        func start(_ agent: Agent, tab: ShepherdCore.Tab, pane: LeafPane, on host: ScratchServer) async throws -> SessionID {
-            let line = try PiLaunch.agent(home: home, cwd: project.path, sessionID: agent.effectivePiSessionID, model: "openai/gpt-6-luna",
+        func start(_ agent: Agent, tab: ShepherdCore.Tab, pane: LeafPane, on host: ScratchServer,
+                   model: String = "openai/gpt-6-luna") async throws -> SessionID {
+            let line = try PiLaunch.agent(home: home, cwd: project.path, sessionID: agent.effectivePiSessionID, model: model,
                                           thinking: "off", extensions: [ServiceTierExtension.path(in: home)])
             var env = ServiceTierExtension.environment(for: agent.id, in: home)
             env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
@@ -212,14 +213,7 @@ struct ServiceTierEngineTests {
         let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
         let agent = Agent(name: "tier", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true, serviceTier: .fast)
         try await host.server.addAgent(agent, withTab: tab)
-        let line = try PiLaunch.agent(home: rig.home, cwd: rig.project.path, sessionID: agent.effectivePiSessionID, model: "fixture/gpt-6-luna",
-                                      thinking: "off", extensions: [ServiceTierExtension.path(in: rig.home)])
-        var env = ServiceTierExtension.environment(for: agent.id, in: rig.home)
-        env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
-        env["HOME"] = rig.scratch.appendingPathComponent("home").path
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        let info = try await host.server.createSession(params: CreateSessionParams(cwd: rig.project.path, command: line.argv, env: env, runtime: .rpc))
-        try await host.server.updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
+        _ = try await rig.start(agent, tab: tab, pane: pane, on: host, model: "fixture/gpt-6-luna")
 
         let (store, task) = Self.store(for: agent.id, on: host)
         defer { task.cancel() }

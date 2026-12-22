@@ -92,6 +92,19 @@ private struct FixturePrimaryWindow: View {
     }
 }
 
+/// A clip that turns off without changing the view's identity (a view that switched between
+/// clipped and unclipped would be rebuilt, losing its scroll position and state). Off, it clips
+/// nothing, so a background runs on under the bars the system draws in the safe area, such as
+/// iPhone Duo's side bar.
+private struct BleedClip: Shape {
+    var clips: Bool
+    var cornerRadius: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        clips ? Path(roundedRect: rect, cornerRadius: cornerRadius) : Path(rect.insetBy(dx: -rect.width, dy: -rect.height))
+    }
+}
+
 /// The app in its own window of a fixed width, centred in the scene like a Stage Manager window: UIKit lays the window's
 /// content, and every sheet it presents, out at that width, while the size class stays the scene's (regular on iPad).
 private struct FramedWindow: UIViewRepresentable {

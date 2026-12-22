@@ -65,15 +65,7 @@ enum FleetReadiness {
     /// The commands of the local (stdio) servers in `config`, each once, sorted: `npx`, `uvx`,
     /// `muse`. A path to a program names that program. A server switched off isn't asked about.
     static func mcpCommands(in config: Data) -> [String] {
-        guard let root = (try? JSONSerialization.jsonObject(with: config)) as? [String: Any],
-              let servers = root["mcpServers"] as? [String: Any] else { return [] }
-        var names = Set<String>()
-        for case let entry as [String: Any] in servers.values {
-            guard let command = (entry["command"] as? String)?.trimmingCharacters(in: .whitespaces), !command.isEmpty,
-                  (entry["shepherd"] as? [String: Any])?["enabled"] as? Bool != false else { continue }
-            names.insert(command)
-        }
-        return names.sorted()
+        mcpServers(in: config).map(\.command)
     }
 
     /// The same servers with their names: each command once, sorted, with the servers that run it (Check says which server needs a program).
@@ -111,7 +103,7 @@ enum FleetReadiness {
                 if !FileManager.default.isExecutableFile(atPath: path) {
                     missing.append(FleetMissingTool(kind: .binary, name: (command as NSString).lastPathComponent))
                 }
-            } else if safeCommand.firstMatch(in: command, range: NSRange(command.startIndex..., in: command)) != nil {
+            } else if isSafeCommand(command) {
                 names.append(command)
             }
         }

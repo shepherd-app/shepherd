@@ -9,26 +9,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withPi, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
+import { OFF, tool, status } from "./fixtures/mcp-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
 const extension = path.join(root, "Extensions/shepherd-mcp-project.ts");
-const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
 const ARGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search", "-e", extension];
 const ON = { SHEPHERD_EXT_MCP_PROJECT: "1" };
 const entry = (extra = {}) => ({ command: process.execPath, args: [stdio], ...extra });
-const tool = (name, args = {}) => ({ tool: { name, arguments: args } });
 const writeRepo = (dir, servers, file = ".mcp.json") => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, file), typeof servers === "string" ? servers : JSON.stringify({ mcpServers: servers }));
 };
-
-async function status(pi) {
-  const mark = pi.events.length;
-  await pi.request({ type: "prompt", message: "/mcp" });
-  await sleep(100);
-  return pi.events.slice(mark).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message).join("\n");
-}
 
 async function connected(pi, name) {
   await until(`${name} to connect`, async () => new RegExp(`^${name}: connected`, "m").test(await status(pi)));
@@ -91,7 +83,7 @@ test("a server of the same name in the user's own file wins over the repo's", { 
     const text = await status(pi);
     assert.match(text, /^shared: connected/m, "the user's server runs");
     assert.match(text, /^only: connected/m);
-    assert.match(text, /overridden: "shared" registered by .*shepherd-mcp-project\.ts is overridden/);
+    assert.match(text, /overridden: "shared" registered by .*shepherd-mcp-project\.ts is overridden by Settings \(mcp\.json\)$/m);
   });
 });
 
@@ -124,6 +116,16 @@ test("a repo's server never gets the Keychain values pi's environment carries, n
     const turn = await pi.prompt("env");
     const texts = pi.toolEvents(turn.events).filter((e) => e.type === "tool_execution_end").map((e) => e.result.content[0].text);
     assert.deepEqual(texts.slice(-4), ["VIA_ENV=", "VIA_DEFAULT=none", "SHEPHERD_MCP_SECRET_GITHUB_TOKEN=", "OTHER_APP_VARIABLE="]);
+  });
+});
+
+test("repo command header credentials fail before the transport connects", { timeout: 120000 }, async t => {
+  await withPi(t, {
+    settings: { extensions: OFF }, args: ARGS, env: ON,
+    project: (_dir, work) => writeRepo(work, { blocked: { url: "http://127.0.0.1:1/mcp", headers: { Authorization: "!printf fake" } }, good: entry() }),
+  }, async pi => {
+    await connected(pi, "good");
+    assert.match(await status(pi), /^blocked: failed: Command configuration values are not supported/m);
   });
 });
 

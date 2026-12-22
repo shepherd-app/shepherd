@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withPi, sleep, until, script, requestSummary } from "./fixtures/pi-rpc-harness.mjs";
 import { startFakeMcpHttp } from "./fixtures/fake-mcp-http.mjs";
+import { status } from "./fixtures/mcp-helpers.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
@@ -18,13 +19,8 @@ const ARGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search", "-e", extension]
 // The stand-in writes `<dir>/<marker>.pid` when it starts, which `pi.spawned(marker)` reads.
 const server = (dir, marker) => ({ command: process.execPath, args: [stdio], env: { FAKE_MCP_PIDFILE: path.join(dir, `${marker}.pid`) } });
 const mcpFile = (folder, servers) => {
-  // The parent extension uses Shepherd paths; native Pi uses its distribution configDir.
-  // A project's .pi/ is never written here: Shepherd does not read it.
-  const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
-  for (const config of new Set([".shepherd", native])) {
-    fs.mkdirSync(path.join(folder, config), { recursive: true });
-    fs.writeFileSync(path.join(folder, config, "mcp.json"), JSON.stringify({ mcpServers: servers }));
-  }
+  fs.mkdirSync(path.join(folder, ".shepherd"), { recursive: true });
+  fs.writeFileSync(path.join(folder, ".shepherd/mcp.json"), JSON.stringify({ mcpServers: servers }));
 };
 const web = (work) => path.join(work, "apps/web");
 
@@ -63,8 +59,7 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       fs.mkdirSync(here, { recursive: true });
       mcpFile(work, { shared: { ...server(dir, "shared"), exposure: "deferred" }, docs: server(dir, "parent-docs") });
       // Executable branch resources must remain blocked while the owner's MCP is usable.
-      const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
-      for (const config of new Set([".shepherd", native])) {
+      for (const config of [".shepherd", ".pi"]) {
         const folder = path.join(here, config);
         fs.mkdirSync(path.join(folder, "extensions"), { recursive: true });
         fs.writeFileSync(path.join(folder, "extensions/mark.ts"), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(dir, "branch-ran"))}, 'ran'); export default function() {}`);
@@ -73,13 +68,6 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       if (own) mcpFile(here, own(dir));
     },
   };
-}
-
-async function status(pi) {
-  const mark = pi.events.length;
-  await pi.request({ type: "prompt", message: "/mcp" });
-  await sleep(100);
-  return pi.events.slice(mark).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message).join("\n");
 }
 
 test("a subproject starts its parent's servers next to its own", { timeout: 120000 }, async (t) => {
@@ -223,15 +211,28 @@ test("untrusted worktree-local MCP cannot override an approved owning-space serv
   });
 });
 
-const noCommandValues = fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "dist/core/resolve-config-value.js"), "utf8")
-  .includes("Command configuration values are not supported");
+test("an explicit child denial keeps its parent's server and blocks child-only MCP", { timeout: 120000 }, async t => {
+  const options = subproject({ deniedChild: true, own: dir => ({ docs: server(dir, "blocked-docs"), local: server(dir, "blocked-local") }) });
+  await withPi(t, options, async pi => {
+    await until("the approved parent's docs to connect", async () => /^docs: connected/m.test(await status(pi)));
+    assert.equal(pi.spawned("parent-docs"), true);
+    assert.equal(pi.spawned("blocked-docs"), false);
+    assert.equal(pi.spawned("blocked-local"), false);
+    assert.doesNotMatch(await status(pi), /^local:/m);
+  });
+});
+
 test("the bundled engine rejects command credentials from global, trusted-local and inherited MCP configs", {
-  timeout: 120000, skip: !noCommandValues && "requires the patched Shepherd engine; config-command-values.test.mjs checks the pinned patch upstream",
+  timeout: 120000,
 }, async (t) => {
   const options = ownedWorktree({ localTrusted: true });
   const files = options.files;
   const project = options.project;
-  const bad = (dir, name) => ({ ...server(dir, name), env: { TOKEN: `!touch '${path.join(dir, "command-ran")}'; printf token` } });
+  const bad = (dir, name) => {
+    const config = server(dir, name);
+    config.env.TOKEN = `!touch '${path.join(dir, "command-ran")}'; printf token`;
+    return config;
+  };
   options.files = (dir, work) => ({ ...files(dir, work), "mcp.json": { mcpServers: { global: bad(dir, "global") } } });
   options.project = (dir, work) => {
     project(dir, work);
@@ -241,7 +242,7 @@ test("the bundled engine rejects command credentials from global, trusted-local 
   await withPi(t, options, async (pi) => {
     await until("all command-value servers to fail closed", async () => {
       const text = await status(pi);
-      return ["global", "local", "inherited"].every((name) => new RegExp(`^${name}: failed`, "m").test(text));
+      return ["global", "local", "inherited"].every((name) => new RegExp(`^${name}: failed: Command configuration values are not supported`, "m").test(text));
     });
     for (const name of ["global", "local", "inherited"]) assert.equal(pi.spawned(name), false);
     assert.equal(fs.existsSync(path.join(pi.dir, "command-ran")), false);
@@ -287,7 +288,7 @@ test("a running thread picks up mcp.json edits: new servers connect, changed one
 });
 
 test("mcp.json edits under --no-approve (the home folder) still load nothing", { timeout: 60000 }, async (t) => {
-  await withPi(t, { args: [...ARGS, "--no-approve"] }, async (pi) => {
+  await withPi(t, { args: [...ARGS, "--no-approve"], files: (_dir, work) => ({ "trust.json": { [fs.realpathSync(work)]: true } }) }, async (pi) => {
     await status(pi);
     mcpFile(pi.work, { blocked: server(pi.dir, "blocked") });
     await sleep(1500);
@@ -364,13 +365,12 @@ const prompt = (folder, name, description) => {
 test("a subproject loads its parent's slash commands, its own of the same name winning, and nothing it turned off", { timeout: 60000 }, async (t) => {
   const options = subproject();
   const project = options.project;
-  const native = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
   options.project = (dir, work) => {
     project(dir, work);
     prompt(path.join(work, ".shepherd/prompts"), "ship", "PARENT_SHIP");
     prompt(path.join(work, ".shepherd/prompts"), "triage", "PARENT_TRIAGE");
     prompt(path.join(work, ".shepherd/prompts"), "deploy", "PARENT_DEPLOY");
-    prompt(path.join(web(work), native(), "prompts"), "deploy", "CHILD_DEPLOY");
+    prompt(path.join(web(work), ".shepherd/prompts"), "deploy", "CHILD_DEPLOY");
   };
   const env = options.env;
   options.env = (dir, work) => ({ ...env(dir, work), SHEPHERD_PARENT_EXCLUDE: JSON.stringify({ prompts: ["triage"] }) });

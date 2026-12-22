@@ -48,30 +48,6 @@ private let rowStates: [(String, String, SHProviderStatus, Bool, String)] = [
     }
 }
 
-#Preview("Import steps and summary") {
-    SHPreviewBoth {
-        VStack(alignment: .leading, spacing: SH.Space.l) {
-            SHSheetCard {
-                SHImportStepRow("Logins", detail: "Anthropic, OpenAI Codex, Kimi", count: "3 subscriptions", state: .done)
-                SHImportStepRow("Default model", count: "claude-opus", state: .now)
-                SHImportStepRow("Extensions", detail: "Listed, switched off", count: "3 found", state: .done)
-                SHImportStepRow("Logins and API keys", detail: "auth.json isn’t valid JSON", state: .failed)
-            }
-            SHImportSummary([.init("logins", count: 3), .init("API keys", count: 2), .init("custom providers"),
-                             .init("default model", value: "claude-opus")])
-            SHSheetCard {
-                SHImportSignInRow("OpenAI Codex", badge: "Cx", detail: "Your pi isn’t signed in to it") {}
-                SHImportSignInRow("Kimi", badge: "Ki", detail: "Your pi’s sign-in couldn’t be copied", signedIn: true) {}
-            }
-            HStack(spacing: SH.Space.m) {
-                SHSignInChoiceTile("Anthropic", detail: "Claude Pro or Max", badge: "An")
-                SHSignInChoiceTile("Use an API key", detail: "OpenAI, OpenRouter and 30 more")
-            }
-        }
-        .frame(width: 540)
-    }
-}
-
 #Preview("Sign-in sheet parts") {
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.l) {
@@ -111,49 +87,5 @@ private let rowStates: [(String, String, SHProviderStatus, Bool, String)] = [
                 .frame(width: 232)
         }
         .frame(width: 760)
-    }
-}
-
-#Preview("From your pi rows") {
-    SHPreviewBoth {
-        VStack(spacing: 0) {
-            SHCardLabel("Logins")
-            SHReimportRow("Anthropic", badge: "An", detail: [.init("Subscription · Claude Pro or Max")], freshness: .same) {}
-            SHHairline()
-            SHReimportRow("OpenAI Codex", badge: "Cx", detail: [.init("Subscription · ChatGPT Plus or Pro")],
-                          why: "Your pi’s sign-in changed on Sep 24.", freshness: .newer) {}
-            SHHairline()
-            SHReimportRow("Custom providers", detail: [.init("models.json", mono: true), .init("· northwind-gateway, ollama")],
-                          freshness: .reimporting) {}
-            SHHairline()
-            SHExtensionRow("notify-slack", path: "extensions/notify-slack/", summary: "Posts to Slack when an agent finishes.",
-                           state: .on, isOn: .constant(true)) {}
-            SHHairline()
-            SHExtensionRow("web-search", path: "extensions/web-search/", summary: "A web_search tool.",
-                           state: .failed("Cannot find module 'turndown' · web-search/index.ts:4", lines: ["Error: Cannot find module 'turndown'"]),
-                           isOn: .constant(true)) {}
-        }
-        .shBorder(Color.sh.lineSubtle, radius: 10)
-        .frame(width: 640)
-    }
-}
-
-#Preview("Saved accounts with usage") {
-    SHPreviewBoth {
-        VStack(spacing: 0) {
-            SHProviderAccountRow("Work", detail: "bailey@northwind.dev", state: SHAccountState(active: true),
-                                 usage: [.init(name: "5-hour", fraction: 0.23, resets: "resets 3:40 PM"),
-                                         .init(name: "Week", fraction: 0.84, resets: "resets Thu 9:00 AM")]) {
-                SHProviderMenuButton(for: "Work") { Button("Rename…") {} }
-            }
-            SHProviderAccountRow("bailey.case@gmail.com", state: SHAccountState(active: false, limitedUntil: "3:42 PM"),
-                                 usage: [.init(name: "5-hour", fraction: 1, resets: "resets 3:42 PM"),
-                                         .init(name: "Week", fraction: 0.4, resets: nil)], asOf: "as of 2 hr. ago") {
-                Button("Use") {}.buttonStyle(.sh(.secondary, size: .s))
-                SHProviderMenuButton(for: "Personal") { Button("Rename…") {} }
-            }
-            SHAccountRotationRow(provider: "Anthropic", isOn: .constant(true))
-        }
-        .frame(width: 720)
     }
 }

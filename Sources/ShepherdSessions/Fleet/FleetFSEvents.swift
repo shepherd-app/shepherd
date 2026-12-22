@@ -29,8 +29,6 @@ final class FleetFSEvents {
         var rootChanged: Bool { has(kFSEventStreamEventFlagRootChanged) }
         /// The ids restarted from zero: nothing saved before is comparable.
         var idsWrapped: Bool { has(kFSEventStreamEventFlagEventIdsWrapped) }
-        /// The end of a replay from a saved id.
-        var historyDone: Bool { has(kFSEventStreamEventFlagHistoryDone) }
         var isDirectory: Bool { has(kFSEventStreamEventFlagItemIsDir) }
         var isMount: Bool { has(kFSEventStreamEventFlagMount) || has(kFSEventStreamEventFlagUnmount) }
     }

@@ -13,8 +13,6 @@ extension AppLayout {
     /// The main column never narrows below this beside a docked sidebar; a narrower window
     /// hides the sidebar and shows it as an overlay on demand.
     static let mainColumnMinWidth: CGFloat = 720
-    /// The title-bar strip the window controls sit in, for surfaces without a toolbar.
-    static let trafficLightHeight: CGFloat = 38
     /// The close button's centre from the window's top leading corner (`.lights` in the boards): on the 44pt row
     /// the sidebar's top bar and the toolbar share, 22pt in from the window's leading edge to its edge.
     static let windowControlsCenter = CGPoint(x: 28, y: SHSidebarMetrics.panelInset + SHSidebarMetrics.topBarHeight / 2)
@@ -70,7 +68,6 @@ extension AppLayout {
     /// The thread toolbar's distance from the window's top (the boards' 8pt window padding), so its row is the docked
     /// sidebar's top bar's and the window controls' (`windowControlsCenter`).
     static let toolbarTop: CGFloat = SHSidebarMetrics.panelInset
-    static let headerPadding: CGFloat = SHToolbarMetrics.leadingPadding
 
     // Side pane (its tabs, or the subagent inspector over them; PaneStates)
     /// The boards' pane (`.pane.w`) is 720 wide.
@@ -91,7 +88,6 @@ extension AppLayout {
     static let browserMenuTrailing: CGFloat = 38
     /// The Changes tab's bar under the pane's tabs: scope and totals, Local | PR (Review board).
     static let changesBarHeight: CGFloat = 40
-    static let changesBarLeadingPadding: CGFloat = 14
     /// The Changes tab's file rows sit 12pt in from the pane's sides (the boards' `.pbody`).
     static let changesFileRowsInset: CGFloat = SH.Space.l
     /// The thread keeps at least this beside a docked pane; narrower, the pane overlays it.
@@ -99,9 +95,6 @@ extension AppLayout {
 
     // Palette
     static let paletteWidth: CGFloat = SHPaletteMetrics.width
-    static let paletteSearchHeight: CGFloat = SHPaletteMetrics.searchHeight
-    /// Standard-density palette rows; the palette itself follows the density setting.
-    @MainActor static var paletteRowHeight: CGFloat { SHDensity.standard.rowHeight }
 }
 
 /// The window's adaptive rules (resizability review): when the sidebar docks or overlays and

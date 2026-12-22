@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { withPi, script, until } from "./fixtures/pi-rpc-harness.mjs";
 
@@ -22,7 +22,7 @@ const tool = (code) => ({ tool: { name: "codemode", arguments: { code } } });
 const require = createRequire(path.join(process.env.PI_PACKAGE_DIR, "package.json"));
 const { createJiti } = require("jiti");
 const sdk = ["dist/index.js", "dist/bundle/index.js"].map((p) => path.join(process.env.PI_PACKAGE_DIR, p)).find(fs.existsSync);
-const { CONFIG_DIR_NAME } = await import(pathToFileURL(sdk));
+const CONFIG_DIR_NAME = ".shepherd";
 const jiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": sdk } });
 const { boundedCodemodeSource } = await jiti.import(status);
 
