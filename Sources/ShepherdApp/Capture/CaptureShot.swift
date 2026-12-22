@@ -100,17 +100,12 @@ enum CaptureShot {
         }
     }
 
-    /// The app in front and its front window's title (Screen Recording lets Shepherd read titles).
-    static func frontmost() -> (app: String?, bundleID: String?, window: String?) {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            return (nil, nil, nil)
+    /// `front()` for a capture's target: nothing when Shepherd itself is in front.
+    static func frontmost() -> Front {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return Front()
         }
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let title = windows.first {
-            ($0[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
-        }?[kCGWindowName as String] as? String
-        return (app.localizedName, app.bundleIdentifier, title?.isEmpty == false ? title : nil)
+        return front()
     }
 
     // MARK: Drawing the marks

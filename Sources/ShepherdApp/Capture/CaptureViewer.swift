@@ -253,9 +253,7 @@ final class CaptureViewerModel {
     var source: String {
         let target = playback.manifest.target
         var parts: [String] = []
-        if let app = target.app { parts.append(target.window.map { "\(app), “\($0)”" } ?? app) } else if let display = target.display {
-            parts.append(display)
-        }
+        if let place = target.place { parts.append(place) }
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short

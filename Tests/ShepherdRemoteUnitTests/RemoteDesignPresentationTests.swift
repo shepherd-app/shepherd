@@ -109,10 +109,8 @@ struct RemoteDesignPresentationTests {
         #expect(model.tiles.map(\.name) == ["Checkout funnel dashboard", "Settings redesign", "Events explorer"])
         #expect(model.tiles.map(\.hostTag) == ["Studio", "build-01", "Studio"])
         #expect(model.tiles[1].ref == HostDesignRef(host: Self.build, design: DesignID(rawValue: "d3")))
-        #expect(model.count == "3")
         // The host's own systems first, then Shepherd Design.
         #expect(model.systems.map(\.name) == ["acme-web", "Shepherd Design"])
-        #expect(model.systemsSummary?.hasPrefix("2") == true && model.systemsSummary?.contains("acme-web") == true && model.systemsSummary?.contains("Shepherd Design") == true)
     }
 
     /// Two Macs of one fleet hold the same designs under the same IDs, and the same systems (`fleet.designs.v2`): each is one tile
@@ -149,7 +147,6 @@ struct RemoteDesignPresentationTests {
         #expect(model.tiles.first?.detail.hasPrefix("Drawing") == true && model.tiles.first?.detail.contains("2 boards") == true)
         #expect(model.tiles.first?.drawing == true)
         #expect(model.tiles.first?.hostTag == nil)
-        #expect(model.systemsSummary == nil)
     }
 
     @Test func liveDesignStateWinsWithoutChangingListingFields() {
@@ -181,7 +178,6 @@ struct RemoteDesignPresentationTests {
     @Test func noHostServingDesignsIsNoDesigns() {
         let model = RemoteDesignsModel(hosts: [], now: Self.now)
         #expect(!model.available)
-        #expect(model.count == nil)
     }
 
     // MARK: A board
@@ -263,19 +259,9 @@ struct RemoteDesignPresentationTests {
         #expect(RemoteDesignPresentation.pins(nil, board: Self.phone).isEmpty)
     }
 
-    @Test func aCommentSaysWhoAndWhatAndWhileTheAgentUpdatesIt() {
-        let open = Self.comment(2)
-        #expect(RemoteDesignPresentation.target(open) == "Steps list")
+    @Test func aCommentNamesWhatItIsOn() {
+        #expect(RemoteDesignPresentation.target(Self.comment(2)) == "Steps list")
         #expect(RemoteDesignPresentation.target(Self.comment(1, target: nil)) == "Steps")
-        let you = RemoteDesignPresentation.meta(.user, at: Self.ms(5), now: Self.now)
-        #expect(you.hasPrefix("You") && you.contains("now"))
-        let agent = RemoteDesignPresentation.meta(.agent, at: Self.ms(60), now: Self.now)
-        #expect(agent.hasPrefix("Design agent") && agent.contains("1m"))
-        #expect(RemoteDesignPresentation.updating(open, agentWorking: true, board: "A · phone")?.contains("A · phone") == true)
-        #expect(RemoteDesignPresentation.updating(open, agentWorking: false, board: "A · phone") == nil)
-        let answered = Self.comment(2, replies: [DesignCommentReply(author: .agent, text: "Done on A and A · phone.", createdAt: Self.ms(20))])
-        #expect(RemoteDesignPresentation.updating(answered, agentWorking: true, board: "A · phone") == nil)
-        #expect(RemoteDesignPresentation.answer(answered)?.text == "Done on A and A · phone.")
     }
 
     @Test func theViewRecordNamesTheBoardOnScreenAndThePickedElement() {

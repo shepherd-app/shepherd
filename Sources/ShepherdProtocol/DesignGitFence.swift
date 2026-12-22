@@ -13,24 +13,16 @@ public enum DesignGitFence {
     /// The fence ahead of the message, then a blank line. A brief that would close the fence
     /// early can't: the nonce is new for every message.
     public static func fenced(_ brief: String, nonce: String = DesignViewRecord.nonce()) -> String {
-        "\(preamble)\n<design-git nonce=\"\(nonce)\">\n\(brief)\n</design-git nonce=\"\(nonce)\">\n\n"
+        "\(preamble)\n" + NonceFence.wrap(brief, tag: "design-git", nonce: nonce) + "\n"
     }
 
     /// `text` starts with a Git merge fence.
     public static func opens(_ text: String) -> Bool {
-        text.hasPrefix(preamble + "\n<design-git nonce=\"")
+        NonceFence.opens(text, preamble: preamble, tag: "design-git")
     }
 
     /// The brief a message starts with, and the words after it; nil when it starts with none.
     public static func parse(_ message: String) -> (brief: Substring, text: Substring)? {
-        let head = preamble + "\n<design-git nonce=\""
-        guard message.hasPrefix(head) else { return nil }
-        let rest = message.dropFirst(head.count)
-        let nonce = rest.prefix { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
-        guard nonce.count == 12, rest.dropFirst(12).hasPrefix("\">\n") else { return nil }
-        let body = rest.dropFirst(15)
-        let close = "\n</design-git nonce=\"\(nonce)\">\n\n"
-        guard let end = body.range(of: close) else { return nil }
-        return (body[..<end.lowerBound], body[end.upperBound...])
+        NonceFence.parseOne(message, preamble: preamble, tag: "design-git").map { ($0.body, $0.rest) }
     }
 }

@@ -29,6 +29,24 @@ struct TerminalFirstResponderTests {
         }
 
         var firstResponder: NSResponder? { window.window.firstResponder }
+
+        /// Shows the panes with the left one focused and waits for its surface to take the keyboard.
+        @discardableResult
+        func focusLeft() async throws -> NSView {
+            show(leftFocused: true, rightFocused: false)
+            try await eventuallyOnMain("the left surface to take the keyboard") {
+                firstResponder != nil && firstResponder === surface(of: left)
+            }
+            return try #require(surface(of: left))
+        }
+
+        func key(_ type: NSEvent.EventType = .keyDown, characters: String, keyCode: UInt16,
+                 modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: 1,
+                windowNumber: window.window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+        }
     }
 
     @Test func eachMountedPaneIsFoundByItsOwnerNotItsPositionInTheTree() async throws {
@@ -73,10 +91,7 @@ struct TerminalFirstResponderTests {
         let panes = Panes()
         defer { panes.window.close() }
 
-        panes.show(leftFocused: true, rightFocused: false)
-        try await eventuallyOnMain("the left surface to take the keyboard") {
-            panes.firstResponder != nil && panes.firstResponder === panes.surface(of: panes.left)
-        }
+        try await panes.focusLeft()
 
         panes.show(leftFocused: false, rightFocused: true)
         try await eventuallyOnMain("focus to move to the right surface") {
@@ -139,15 +154,8 @@ struct TerminalFirstResponderTests {
     @Test func newThreadShortcutReachesTheMenuFromAFocusedTerminal() async throws {
         let panes = Panes()
         defer { panes.window.close() }
-        panes.show(leftFocused: true, rightFocused: false)
-        try await eventuallyOnMain("the left surface to take the keyboard") {
-            panes.firstResponder != nil && panes.firstResponder === panes.surface(of: panes.left)
-        }
-        let surface = try #require(panes.surface(of: panes.left))
-        let event = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 1,
-            windowNumber: panes.window.window.windowNumber, context: nil,
-            characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
+        let surface = try await panes.focusLeft()
+        let event = try panes.key(characters: "n", keyCode: 45, modifiers: .command)
         #expect(!surface.performKeyEquivalent(with: event), "Command+N must reach File > New Thread")
     }
 
@@ -156,17 +164,10 @@ struct TerminalFirstResponderTests {
         defer { panes.window.close() }
         var input = Data()
         panes.left.onInput = { input.append($0) }
-        panes.show(leftFocused: true, rightFocused: false)
-        try await eventuallyOnMain("the left surface to take the keyboard") {
-            panes.firstResponder != nil && panes.firstResponder === panes.surface(of: panes.left)
-        }
-        let surface = try #require(panes.surface(of: panes.left))
+        let surface = try await panes.focusLeft()
         for modifiers: NSEvent.ModifierFlags in [[], .shift] {
             input.removeAll()
-            let event = try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 1,
-                windowNumber: panes.window.window.windowNumber, context: nil,
-                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+            let event = try panes.key(characters: " ", keyCode: 49, modifiers: modifiers)
             let handled = surface.performKeyEquivalent(with: event)
             if modifiers.isEmpty {
                 #expect(handled, "plain Space must not fall through to SwiftUI control activation")
@@ -183,10 +184,7 @@ struct TerminalFirstResponderTests {
     @Test func aCanvasCannotStealSpaceFromATerminalOrWhileHidden() async throws {
         let panes = Panes()
         defer { panes.window.close() }
-        panes.show(leftFocused: true, rightFocused: false)
-        try await eventuallyOnMain("the terminal to take the keyboard") {
-            panes.firstResponder != nil && panes.firstResponder === panes.surface(of: panes.left)
-        }
+        try await panes.focusLeft()
         let parent = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
         let canvas = SHCanvasInput.InputView(frame: parent.bounds)
         parent.addSubview(canvas)
@@ -194,11 +192,7 @@ struct TerminalFirstResponderTests {
         content.addSubview(parent)
         defer { parent.removeFromSuperview() }
         let pointer = canvas.convert(CGPoint(x: 50, y: 50), to: nil)
-        func space(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 1,
-                windowNumber: panes.window.window.windowNumber, context: nil,
-                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
-        }
+        func space(_ type: NSEvent.EventType) throws -> NSEvent { try panes.key(type, characters: " ", keyCode: 49) }
         #expect(!canvas.handleSpace(try space(.keyDown), pointer: pointer), "a visible canvas leaves terminal input alone")
         panes.left.releaseKeyboardFocus()
         panes.window.window.makeFirstResponder(nil)
@@ -217,10 +211,7 @@ struct TerminalFirstResponderTests {
     @Test func releasingFocusOnlyGivesUpThePanesOwnSurface() async throws {
         let panes = Panes()
         defer { panes.window.close() }
-        panes.show(leftFocused: true, rightFocused: false)
-        try await eventuallyOnMain("the left surface to take the keyboard") {
-            panes.firstResponder != nil && panes.firstResponder === panes.surface(of: panes.left)
-        }
+        try await panes.focusLeft()
 
         panes.right.releaseKeyboardFocus()
         #expect(panes.firstResponder === panes.surface(of: panes.left), "another pane's release leaves the keyboard alone")
