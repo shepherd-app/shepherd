@@ -304,8 +304,6 @@ extension AppLayout {
     /// The menu behind a remote thread's "on mini" (GXRemote).
     static let remoteMenuWidth: CGFloat = 280
     static let branchCardHeaderHeight: CGFloat = 44
-    /// The folded card's widest; a long branch truncates in the middle.
-    static let branchCardCompactMaxWidth: CGFloat = 280
     /// The card's own column at the thread's right: the card and the 16pt beside it, 8pt under the toolbar.
     static let branchCardColumn: CGFloat = branchCardWidth + SH.Space.xl
     static let branchCardTop: CGFloat = SH.Space.m

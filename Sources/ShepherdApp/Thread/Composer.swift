@@ -140,6 +140,8 @@ struct Composer: View, Equatable {
     private var queueStack: QueueStackState { queueState ?? ownQueueStack }
     /// The subagent tray's collapse and "Show N more".
     @State private var trayState = SubagentTrayState()
+    /// The thread details card lists the subagents (ThreadDetailsCard), so no tray docks here.
+    @Environment(\.subagentsInDetailsCard) private var subagentsInCard
     /// pi's question the user shrank to its hidden line.
     @State private var questionHiding = NativeQuestionHiding()
     /// The queued message with keyboard focus, if one has it.
@@ -357,7 +359,7 @@ struct Composer: View, Equatable {
             + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
-    private var showsTray: Bool { subagents != nil && store.hasTray }
+    private var showsTray: Bool { subagents != nil && store.hasTray && !subagentsInCard }
 
     /// What the tray's rows do.
     private var subagents: SubagentActions? {
@@ -477,7 +479,7 @@ struct Composer: View, Equatable {
             }
             // The subagents and "Up next" grow upward from the card, which never moves.
             if showsTray || (queueStack.isVisible && !joinsQueue) {
-                ComposerDock(store: store, trayState: trayState, actions: subagents,
+                ComposerDock(store: store, trayState: trayState, actions: showsTray ? subagents : nil,
                              showsQueue: queueStack.isVisible && !joinsQueue) {
                     if queueStack.isVisible && !joinsQueue {
                         QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray,
