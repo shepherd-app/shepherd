@@ -383,6 +383,15 @@ struct NativeThreadWireTests {
         #expect(try Wire.object(snapshot)["parkedForUpdate"] as? Bool == true)
     }
 
+    /// A suggested prompt round trips, and stays off the wire when there is none.
+    @Test func aSuggestedPromptRoundTripsAndStaysOffTheWireWithoutOne() throws {
+        var snapshot = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 2, running: false, supportedActions: [],
+                                            dialogsSupported: true, dialogs: [], messages: [], provisional: [], clipped: false)
+        #expect(try Wire.object(snapshot)["suggestedPrompt"] == nil)
+        snapshot.suggestedPrompt = "Run the ledger tests"
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
+    }
+
     /// What a snapshot shortened round trips, an older host's snapshot says nothing of it (the client
     /// then reads `clipped` alone), and a fact that is not set stays off the wire.
     @Test func whatASnapshotClippedRoundTripsAndStaysOffTheWireWhenNothingWas() throws {

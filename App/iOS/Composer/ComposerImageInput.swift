@@ -166,8 +166,15 @@ final class ComposerPasteTextView: UITextView {
     /// A hardware keyboard's keys, for dictation's hold-to-talk key (iPad): true when a press was taken.
     var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
 
+    /// Tab with no modifier, on a hardware keyboard: true when it was taken.
+    var tab: (() -> Bool)?
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let taken = presses.filter { press in press.key.map { self.presses?($0.keyCode, true) ?? false } ?? false }
+        let taken = presses.filter { press in
+            guard let key = press.key else { return false }
+            if key.keyCode == .keyboardTab, key.modifierFlags.isDisjoint(with: [.shift, .control, .alternate, .command]), tab?() == true { return true }
+            return self.presses?(key.keyCode, true) ?? false
+        }
         let rest = presses.subtracting(taken)
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }

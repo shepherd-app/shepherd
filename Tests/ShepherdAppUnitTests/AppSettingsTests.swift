@@ -316,6 +316,7 @@ struct AppSettingsTests {
         settings.defaultServiceTier = .fast
         settings.textGenerationModel = "google/gemini-2.5-flash"
         settings.visionModel = "google/gemini-2.5-flash"
+        settings.promptSuggestions = false
         settings.uiDensity = 1.3
         settings.uiTextScale = 1.2
         settings.sidebarWidth = 300
@@ -326,7 +327,7 @@ struct AppSettingsTests {
         settings.resetToDefaults()
 
         #expect(settings.terminalFontSize == 12.5 && settings.defaultModel.isEmpty && settings.textGenerationModel.isEmpty && settings.visionModel.isEmpty)
-        #expect(settings.defaultServiceTier == .standard)
+        #expect(settings.defaultServiceTier == .standard && settings.promptSuggestions)
         #expect(settings.uiDensity == 1 && settings.uiTextScale == 1)
         #expect(settings.sidebarWidth == AppSettings.defaultSidebarWidth)
         #expect(settings.worktreeGeneratePRDescription && !settings.worktreeCloseOnMerge && settings.childConcurrency == 4)

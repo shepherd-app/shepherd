@@ -78,6 +78,10 @@ struct PiLaunchTests {
             line: PiLaunch.draft(home: home, model: "anthropic/claude-haiku-4-5", prompt: "Summarise it's change"),
             script: "exec \(launcher)"
                 + #" --print --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --thinking low --model 'anthropic/claude-haiku-4-5' -- 'Summarise it'"'"'s change'"#),
+        Row(name: "a one-shot draft that keeps its prompt out of the arguments",
+            line: PiLaunch.draft(home: home, model: "anthropic/claude-haiku-4-5", promptFile: URL(fileURLWithPath: "/tmp/it's")),
+            script: "exec \(launcher)"
+                + #" --print --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --thinking low --model 'anthropic/claude-haiku-4-5' < '/tmp/it'"'"'s'"#),
         Row(name: "a start Shepherd refuses",
             line: PiLaunch.refused(PiHomeProblem("the homes overlap")),
             script: #"print -r -u2 -- 'Shepherd won'"'"'t start pi: the homes overlap'; exit 78"#),
