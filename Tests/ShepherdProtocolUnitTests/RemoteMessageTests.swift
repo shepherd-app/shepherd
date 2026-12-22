@@ -899,6 +899,13 @@ struct RemoteRequestTests {
 
     static let wireSamples = samples + additionalWireSamples
 
+    private static let iconState: ShepherdState = {
+        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
+        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
+        return state
+    }()
+    private static let iconReplies: [RemoteReply] = [.state(id: 1, state: iconState), .stateChanged(state: iconState)]
+
     // Exact NDJSON cannot pin the order of these multi-member Sets.
     static let roundTripOnly: [RemoteRequest] = [
         pushRegistrationWithMultipleTopics,
@@ -1250,10 +1257,10 @@ struct RemoteReplyTests {
     static let roundTripOnly = [suggestionsWithMultipleFiles]
 
     @Test func sidebarIconsTravelInFetchAndPushButNotSavedState() throws {
-        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
-        let legacy = state
-        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
-        for reply in [RemoteReply.state(id: 1, state: state), .stateChanged(state: state)] {
+        let state = Self.iconState
+        var legacy = state
+        legacy.sidebarIcons = nil
+        for reply in Self.iconReplies {
             #expect(try Wire.roundTrip(reply) == reply)
         }
         #expect(state.persisted == legacy)
@@ -1280,6 +1287,7 @@ struct RemoteReplyTests {
         samples += S.configResults.map { .hostConfig(id: 1, result: $0) }
         samples += ForgeSamples.wireReplies + RemoteDesignSamples.wireReplies + RemoteDesignSamples.pushes
         samples += ProjectsSamples.wireReplies + LogicalProjectsSamples.wireReplies
+        samples += iconReplies
         samples += BrowserTunnelTests.frames.map(RemoteReply.tunnel)
         samples += BrowserDriveTests.pushes.map(RemoteReply.browserDrive)
         samples += NativeProjectActionWireTests.wireReplies
