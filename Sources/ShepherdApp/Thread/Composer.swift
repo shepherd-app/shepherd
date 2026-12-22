@@ -213,7 +213,8 @@ struct Composer: View, Equatable {
         return store.model ?? projectSend?.model?.current
     }
     private var modelName: String? {
-        modelID ?? projectSend?.model.map { _ in ProjectConversationModel.defaultName }
+        guard let modelID else { return projectSend?.model.map { _ in ProjectConversationModel.defaultName } }
+        return pickerCurrent.flatMap { harnessListing?.names?[$0] } ?? catalog?.model(modelID)?.name ?? modelID
     }
     /// A Project's model is its owner's setting, settable whether or not its coordinator's pi runs.
     private var modelSettable: Bool {
@@ -1184,7 +1185,7 @@ struct Composer: View, Equatable {
         if let listing {
             entries = HarnessModelPicker.entries(listing.everyHarness)
         } else if let catalog {
-            entries = catalog.models.map { HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast) }
+            entries = catalog.models.map { HarnessModelPicker.Entry(id: harness.qualified($0.id), name: $0.name, context: $0.context, fast: $0.fast) }
         } else {
             return nil
         }

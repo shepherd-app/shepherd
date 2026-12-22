@@ -514,6 +514,8 @@ public struct ModelListing: Hashable, Sendable {
     public var serviceTiers: [String: [String]]?
     /// Context-window labels for picker rows, absent from older hosts.
     public var contexts: [String: String]?
+    /// Readable names per model where the harness supplies them; absent from older hosts and harnesses without names: rows show the id.
+    public var names: [String: String]?
     /// The models whose catalog input kinds lack images; nil when the host does not say, in
     /// which case every model is offered where an image-capable one is picked.
     public var withoutImages: [String]?
@@ -527,7 +529,7 @@ public struct ModelListing: Hashable, Sendable {
 
     public init(models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
-                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil) {
+                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, names: [String: String]? = nil) {
         self.newThreadModels = newThreadModels
         self.enabledHarnesses = enabledHarnesses
         self.models = models
@@ -536,6 +538,7 @@ public struct ModelListing: Hashable, Sendable {
         self.thinkingLevels = thinkingLevels
         self.serviceTiers = serviceTiers
         self.contexts = contexts
+        self.names = names
         self.withoutImages = withoutImages
     }
 
@@ -2043,7 +2046,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     /// `newThreadModels` and `enabledHarnesses`: models and tabs for thread pickers (`ModelListing`).
     case models(id: Int, models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
-                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil)
+                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, names: [String: String]? = nil)
     /// Space created on the host (the state push carries the full snapshot).
     case spaceAdded(id: Int, spaceID: SpaceID)
     /// Agent created and its pi process spawned on the host.
@@ -2168,7 +2171,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case sessionID, data, exitCode, spaceID, agentID, paneID
         case hostBuild, hostID, name, build, fleetEnabled, myTokenHash, sync, manifest
         case sample, readiness, record, check
-        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, attachment, options
+        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, names, attachment, options
         case snapshot, settings, status
         case designID, revision, commentsRevision
         case url, push
@@ -2417,7 +2420,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
                 contexts: try c.decodeIfPresent([String: String].self, forKey: .contexts),
                 withoutImages: try c.decodeIfPresent([String].self, forKey: .withoutImages),
                 newThreadModels: try c.decodeIfPresent([String].self, forKey: .newThreadModels),
-                enabledHarnesses: try c.decodeIfPresent([String].self, forKey: .enabledHarnesses)
+                enabledHarnesses: try c.decodeIfPresent([String].self, forKey: .enabledHarnesses),
+                names: try c.decodeIfPresent([String: String].self, forKey: .names)
             )
         case .spaceAdded:
             return .spaceAdded(
@@ -2711,7 +2715,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(path, forKey: .path)
             try c.encodeIfPresent(parent, forKey: .parent)
             try c.encode(dirs, forKey: .dirs)
-        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses):
+        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let names):
             try c.encode(Kind.models, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(models, forKey: .models)
@@ -2723,6 +2727,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encodeIfPresent(withoutImages, forKey: .withoutImages)
             try c.encodeIfPresent(newThreadModels, forKey: .newThreadModels)
             try c.encodeIfPresent(enabledHarnesses, forKey: .enabledHarnesses)
+            try c.encodeIfPresent(names, forKey: .names)
         case .spaceAdded(let id, let spaceID):
             try c.encode(Kind.spaceAdded, forKey: .type)
             try c.encode(id, forKey: .id)

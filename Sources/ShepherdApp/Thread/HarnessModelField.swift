@@ -20,6 +20,7 @@ struct HarnessModelField: View {
     @Environment(\.modelPickerContext) private var context
     @State private var picker = HarnessPickerState()
     @State private var presented = false
+    @State private var names: [String: String]?
 
     private var owner: UUID? { hostID == PageHost.localID ? nil : hostID }
 
@@ -28,7 +29,8 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, bare) = AgentEngine.parse(selection)
-        return piOnly ? bare : HarnessModelPicker.name(of: engine) + " · " + bare
+        let name = names?[catalogID] ?? bare
+        return piOnly ? name : HarnessModelPicker.name(of: engine) + " · " + name
     }
 
     var body: some View {
@@ -41,6 +43,12 @@ struct HarnessModelField: View {
         .buttonStyle(.plain)
         .shFocusRing(radius: SH.Radius.xs, color: .sh.running)
         .accessibilityLabel(title).accessibilityValue(label)
+        .task(id: owner) {
+            names = nil
+            guard AgentEngine.parse(selection).engine == .claude else { return }
+            let listing = await loadListing()
+            if !Task.isCancelled { names = listing?.names }
+        }
         .popover(isPresented: $presented, arrowEdge: .bottom) {
             HarnessPicker(state: picker, thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
                           resetTitle: resetTitle, choose: { choice in
@@ -55,16 +63,20 @@ struct HarnessModelField: View {
             }, close: { presented = false })
             .frame(width: SHHarnessPickerMetrics.width)
             .task(id: owner) {
-                let listing: ModelListing?
-                if let owner { listing = await context?.remoteListing(owner) }
-                else { listing = await context?.listing() }
+                let listing = await loadListing()
                 guard !Task.isCancelled else { return }
+                names = listing?.names
                 let models = Self.catalog(listing ?? ModelListing(models: [], defaultModel: nil),
                                           imagesOnly: imagesOnly, piOnly: piOnly,
                                           enabled: owner == nil ? context?.harnesses : nil)
                 picker.update(models, current: catalogID)
             }
         }
+    }
+
+    private func loadListing() async -> ModelListing? {
+        if let owner { return await context?.remoteListing(owner) }
+        return await context?.listing()
     }
 
     static func catalog(_ listing: ModelListing, imagesOnly: Bool, piOnly: Bool,

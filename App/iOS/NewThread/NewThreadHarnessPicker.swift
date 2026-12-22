@@ -23,7 +23,7 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, model) = AgentEngine.parse(selection)
-        return HarnessModelPicker.name(of: engine) + " · " + model
+        return HarnessModelPicker.name(of: engine) + " · " + (listing.names?[engine.qualified(model)] ?? model)
     }
 
     static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {
@@ -161,7 +161,7 @@ final class MobileHarnessPicker {
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model)
+                                  name: $0.name)
             })
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {

@@ -329,6 +329,11 @@ public struct NativeModelSection: Equatable, Identifiable, Sendable {
 }
 
 public enum NativeModelChoices {
+    public static func searchKey(_ id: String, name: String?) -> String {
+        guard let name else { return id.lowercased() }
+        return (id + " " + name).lowercased()
+    }
+
     /// "provider/model" → "model".
     public static func shortName(_ model: String) -> String {
         guard let slash = model.firstIndex(of: "/") else { return model }
@@ -370,8 +375,8 @@ public enum NativeModelChoices {
     /// typed appears in the id, ignoring case), each with its line from `thinking` (`thinkingLines`).
     /// The current model is marked, and listed even when the host's catalog lacks it.
     public static func sections(_ models: [String], current: String?, query: String = "",
-                                thinking: [String: String] = [:]) -> [NativeModelSection] {
-        // Each word typed must appear in the id: ids join words with hyphens, people type spaces.
+                                thinking: [String: String] = [:], names: [String: String]? = nil) -> [NativeModelSection] {
+        // Each word typed must appear in the name or id: ids join words with hyphens, people type spaces.
         let words = query.lowercased().split(separator: " ").map(String.init)
         var ids = models
         if let current, !ids.contains(current) { ids.insert(current, at: 0) }
@@ -379,11 +384,11 @@ public enum NativeModelChoices {
         var byProvider: [String: [NativeModelChoice]] = [:]
         var seen: Set<String> = []
         for id in ids where seen.insert(id).inserted {
-            let key = id.lowercased()
+            let key = searchKey(id, name: names?[id])
             guard words.allSatisfy({ key.contains($0) }) else { continue }
             let provider = provider(id)
             if byProvider[provider] == nil { order.append(provider) }
-            byProvider[provider, default: []].append(NativeModelChoice(id: id, title: shortName(id), thinking: thinking[id],
+            byProvider[provider, default: []].append(NativeModelChoice(id: id, title: names?[id] ?? shortName(id), thinking: thinking[id],
                                                                        isCurrent: id == current))
         }
         return order.map { NativeModelSection(title: $0, models: byProvider[$0] ?? []) }

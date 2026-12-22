@@ -25,7 +25,7 @@ final class ComposerState {
     private(set) var rows: [NativeQueueStackRow] = []
     /// The queued messages (not steering), in the order they go: Steer all and Clear.
     private(set) var queuedIDs: [UUID] = []
-    /// The host's model catalog, once asked: whether the thread's model takes a thinking level.
+    /// The host's model catalog, including readable names and thinking support.
     private(set) var models: ModelListing?
     /// The commands a "/…" draft matches.
     private(set) var matches: NativeSlashMatches?
@@ -262,6 +262,10 @@ final class ComposerState {
     /// Asks the host's catalog (once per connection, `ComposerStates`) for the thinking chip.
     func loadModels(host: MobileHost?) async {
         guard !forgotten, let host, let listing = await ComposerStates.shared.listing(for: host), !forgotten else { return }
+        adoptModels(listing)
+    }
+
+    func adoptModels(_ listing: ModelListing) {
         if listing != models { models = listing }
     }
 

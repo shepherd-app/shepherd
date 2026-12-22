@@ -23,6 +23,21 @@ struct HarnessModelPickerTests {
         #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
+    @Test func readableNamesDoNotReplaceModelIDs() throws {
+        let model = "anthropic/claude-opus-5-6"
+        let id = AgentEngine.claude.qualified(model)
+        let listing = ModelListing(models: [], defaultModel: nil, newThreadModels: [id], names: [id: "Opus 5.6"])
+        #expect(listing.models(of: .claude).names == [model: "Opus 5.6"])
+        let picker = Picker(listing: listing.everyHarness)
+        for query in ["OPUS 5.6", model] {
+            let row = try #require(picker.sections(tab: .recent, query: query, current: id).first?.rows.first)
+            #expect(row.id == id && row.title == "Opus 5.6" && row.isCurrent)
+            #expect(picker.rail(query: query).last?.count == 1)
+            let sections = NativeModelChoices.sections([id], current: id, query: query, names: listing.names)
+            #expect(sections.first?.models.first?.title == "Opus 5.6")
+        }
+    }
+
     @Test func claudeCodeKeepsItsOwnModelAndSettingsDestination() {
         let model = "anthropic/claude-sonnet"
         let id = AgentEngine.claude.qualified(model)

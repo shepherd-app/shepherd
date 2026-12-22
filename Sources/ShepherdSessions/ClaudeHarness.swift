@@ -32,11 +32,13 @@ public struct ClaudeHarness: AgentHarness {
         }
         let models = available(executable)
         let ids = models.map { "anthropic/" + $0.id }
+        var names: [String: String] = [:]
+        for model in models { names["anthropic/" + model.id] = model.name }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            withoutImages: [])
+                            withoutImages: [], names: names.isEmpty ? nil : names)
     }
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific

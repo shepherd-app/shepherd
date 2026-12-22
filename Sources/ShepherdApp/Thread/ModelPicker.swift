@@ -13,8 +13,8 @@ struct ModelCatalog: Sendable {
     struct Model: Sendable, Equatable {
         let id: String
         let provider: String
-        /// "claude-opus-4-5" for "anthropic/claude-opus-4-5".
-        let title: String
+        let name: String?
+        var title: String { name ?? nativeModelShortName(id) }
         let context: String?
         let reasoning: Bool
         /// The row's second line: the levels the model takes ("Off, Minimal, Low, Medium,
@@ -23,7 +23,7 @@ struct ModelCatalog: Sendable {
         /// The levels the model takes (pi's spellings; none without reasoning): what a Project's reasoning menu offers before its
         /// coordinator serves.
         let levels: [String]
-        /// The id, lowercased: what a query matches.
+        /// The id and optional readable name, lowercased.
         let key: String
         /// The model offers a raised service tier (Fast) on the host that listed it.
         let fast: Bool
@@ -44,16 +44,16 @@ struct ModelCatalog: Sendable {
     /// a host without `thinking.levels.v1` (`hostTakesAllLevels` false) takes only Off to High.
     /// `serviceTiers` are the tiers the host offers each model (`ModelListing.serviceTiers`).
     init(_ entries: [PiModelCatalog.Entry], levels: [String: [String]]? = nil, serviceTiers: [String: [String]]? = nil,
-         hostTakesAllLevels: Bool = true) {
+         names: [String: String]? = nil, hostTakesAllLevels: Bool = true) {
         var listing = ModelListing(entries: entries, defaultModel: nil)
         listing.thinkingLevels = levels
         let levels = NativeModelChoices.thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels)
         models = entries.map {
-            Model(id: $0.id, provider: $0.provider, title: nativeModelShortName($0.id), context: $0.context, reasoning: $0.reasoning,
-                  thinking: NativeThinkingLevel.line(levels[$0.id] ?? []), levels: levels[$0.id] ?? [], key: $0.id.lowercased(),
+            Model(id: $0.id, provider: $0.provider, name: names?[$0.id], context: $0.context, reasoning: $0.reasoning,
+                  thinking: NativeThinkingLevel.line(levels[$0.id] ?? []), levels: levels[$0.id] ?? [], key: NativeModelChoices.searchKey($0.id, name: names?[$0.id]),
                   fast: (serviceTiers?[$0.id] ?? []).contains { $0 != ServiceTier.standard.rawValue })
         }
-        settingsSearchModels = models.map { SHModelOption(id: $0.id, title: $0.id, fast: $0.fast) }
+        settingsSearchModels = models.map { SHModelOption(id: $0.id, title: $0.name ?? $0.id, fast: $0.fast) }
         index = Dictionary(models.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var providers: [String: Set<String>] = [:]
         // Within a harness: Kestrel's gpt-6 beside pi's is told apart by the harness, not the provider.
@@ -76,7 +76,7 @@ struct ModelCatalog: Sendable {
 
     /// The row's title where no provider header says which it is: the short name, or the whole id
     /// when another provider offers the same name.
-    func title(_ id: String) -> String { isAmbiguous(id) ? id : nativeModelShortName(id) }
+    func title(_ id: String) -> String { model(id)?.name ?? (isAmbiguous(id) ? id : nativeModelShortName(id)) }
 
     /// The picker's list for `query`: Recent (the `recent` ids that match, or all of them for no
     /// query, even ones the catalog lacks), then one section per provider in catalog order,
@@ -84,7 +84,7 @@ struct ModelCatalog: Sendable {
     /// own for the `current` model when the thread reports them (`currentLevels`), else the
     /// catalog's. `currentLevel` (pi's id for it) is the level in use, set bold in the current model's row.
     func list(query: String, recent: [String], current: String?, currentLevels: [String]? = nil, currentLevel: String? = nil) -> SHModelList {
-        // Each word typed must appear in the id: ids join words with hyphens, people type spaces.
+        // Each word typed must appear in the name or id: ids join words with hyphens, people type spaces.
         let words = query.lowercased().split(separator: " ").map(String.init)
         func matches(_ key: String) -> Bool { words.allSatisfy { key.contains($0) } }
         let currentLine = currentLevels.flatMap { $0.isEmpty ? nil : NativeThinkingLevel.line($0) }
@@ -153,7 +153,7 @@ struct ModelCatalog: Sendable {
         let task = loadingLocal[key] ?? Task.detached(priority: .utility) {
             let entries = source.entriesOrConfigured()
             let listing = source.listing()
-            return ModelCatalog(entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers)
+            return ModelCatalog(entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers, names: listing.names)
         }
         loadingLocal[key] = task
         let catalog = await task.value
@@ -164,7 +164,8 @@ struct ModelCatalog: Sendable {
     /// A catalog another host served, derived off the main actor.
     static func derive(_ listing: ModelListing, hostTakesAllLevels: Bool) async -> ModelCatalog {
         await Task.detached(priority: .userInitiated) {
-            ModelCatalog(listing.entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers, hostTakesAllLevels: hostTakesAllLevels)
+            ModelCatalog(listing.entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers,
+                         names: listing.names, hostTakesAllLevels: hostTakesAllLevels)
         }.value
     }
 }

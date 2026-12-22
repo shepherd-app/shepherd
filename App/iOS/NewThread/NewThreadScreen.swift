@@ -260,7 +260,7 @@ private struct NewThreadForm: View {
 
     /// "claude-opus ⌄", with the thinking level after it on iPad: opens the sheet (popover on iPad) that chooses both.
     private var modelChip: some View {
-        let short = NewThreadRules.shortModel(model.defaults.model)
+        let short = model.models?.names?[model.defaults.model] ?? NewThreadRules.shortModel(model.defaults.model)
         return Button { open(.model) } label: {
             HStack(spacing: SH.Space.xs) {
                 // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6").

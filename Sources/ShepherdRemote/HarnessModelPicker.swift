@@ -23,12 +23,14 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// A model as listed (`AgentEngine.qualified`: pi's bare, another harness's led by its id), what the row draws beside it.
     public struct Entry: Equatable, Sendable {
         public var id: String
+        public var name: String?
         public var context: String?
         /// It offers a raised service tier (Fast).
         public var fast: Bool
 
-        public init(id: String, context: String? = nil, fast: Bool = false) {
+        public init(id: String, name: String? = nil, context: String? = nil, fast: Bool = false) {
             self.id = id
+            self.name = name
             self.context = context
             self.fast = fast
         }
@@ -55,6 +57,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         /// As listed: what a pick passes on.
         public var id: String
         public var title: String
+        /// The readable name or full provider/model for accessibility and help.
+        public var name: String
         public var context: String?
         public var fast: Bool
         public var isCurrent: Bool
@@ -73,7 +77,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         var provider: String
         /// The provider as a header names it ("Anthropic"); "openai" and "openai-codex" are both "OpenAI".
         var providerTitle: String
-        /// The id without its harness, lowercased: what a search matches.
+        /// The id without its harness and any readable name, lowercased.
         var key: String
     }
 
@@ -88,7 +92,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
             let (engine, bare) = AgentEngine.parse(entry.id)
             let provider = NativeModelChoices.provider(bare)
             return Model(entry: entry, engine: engine, provider: provider, providerTitle: NativeTurnError.providerName(provider),
-                         key: bare.lowercased())
+                         key: NativeModelChoices.searchKey(bare, name: entry.name))
         }
         var harnesses = on ?? []
         for model in models where !harnesses.contains(where: { $0.id == model.engine }) { harnesses.append(Harness(model.engine)) }
@@ -105,7 +109,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// The listing's models as rows list them.
     public static func entries(_ listing: ModelListing) -> [Entry] {
         listing.models.map {
-            Entry(id: $0, context: listing.contexts?[$0], fast: (listing.serviceTiers?[$0] ?? []).contains { $0 != ServiceTier.standard.rawValue })
+            Entry(id: $0, name: listing.names?[$0], context: listing.contexts?[$0], fast: (listing.serviceTiers?[$0] ?? []).contains { $0 != ServiceTier.standard.rawValue })
         }
     }
 
@@ -129,7 +133,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Whether `engine` has a model to offer.
     public func offersModels(_ engine: AgentEngine) -> Bool { models.contains { $0.engine == engine } }
 
-    /// Each word typed appears in the model's id (without its harness), ignoring case: ids join words with hyphens, people
+    /// Each word typed appears in the model's name or id (without its harness), ignoring case: ids join words with hyphens, people
     /// type spaces.
     private static func words(_ query: String) -> [String] { query.lowercased().split(separator: " ").map(String.init) }
 
@@ -202,11 +206,15 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return order.map { key in
             let group = members[key] ?? []
             var names: [String: Int] = [:]
-            for model in group { names[NativeModelChoices.shortName(model.key), default: 0] += 1 }
+            for model in group {
+                let bare = AgentEngine.parse(model.entry.id).model
+                names[NativeModelChoices.shortName(bare).lowercased(), default: 0] += 1
+            }
             return Section(id: key, title: titles[key] ?? key, rows: group.map { model in
                 let bare = AgentEngine.parse(model.entry.id).model
                 let short = NativeModelChoices.shortName(bare)
-                return Row(id: model.entry.id, title: (names[short.lowercased()] ?? 0) > 1 ? bare : short, context: model.entry.context,
+                let title = model.entry.name ?? ((names[short.lowercased()] ?? 0) > 1 ? bare : short)
+                return Row(id: model.entry.id, title: title, name: model.entry.name ?? bare, context: model.entry.context,
                            fast: model.entry.fast, isCurrent: model.entry.id == current)
             })
         }
@@ -254,6 +262,7 @@ extension ModelListing {
         listing.thinkingLevels = keyed(thinkingLevels)
         listing.serviceTiers = keyed(serviceTiers)
         listing.contexts = keyed(contexts)
+        listing.names = keyed(names)
         listing.withoutImages = withoutImages.map { blind in listed.filter(blind.contains).map(bare) }
         return listing
     }

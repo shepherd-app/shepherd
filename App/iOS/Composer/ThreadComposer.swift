@@ -78,6 +78,7 @@ struct ThreadComposer: View {
         let store = project?.store ?? threads.store(for: ref)
         let state = project?.composer ?? ComposerStates.shared.state(for: ref)
         let host = hosts.host(ref.host)
+        let needsModels = conversation?.model?.lead == nil && (offersModel(store) || store.thinking != nil)
         // A Project's conversation takes a message before its coordinator exists or while it is off: the owner starts it.
         let live = (project?.enabled ?? true) && (conversation != nil || store.isLive) && host?.phase.isConnected == true
         let wide = sizeClass == .regular
@@ -254,9 +255,9 @@ struct ThreadComposer: View {
         .onChange(of: store.ready && store.supportedActions.contains("send") ? acceptsImages(store) : nil, initial: true) { _, takes in
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
-        // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
-        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
-            if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
+        // Names are useful even for a model without a thinking level.
+        .task(id: needsModels ? host?.modelCatalogID : nil) {
+            if needsModels { await state.loadModels(host: host) }
         }
         .sheet(isPresented: Binding(get: { presentation.showingContext }, set: { presentation.showingContext = $0 }).whenActive(detailActive)) {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }
@@ -287,10 +288,15 @@ struct ThreadComposer: View {
                           project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings)
     }
 
-    /// Asks the catalog again for a new connection, or once the thread reports a thinking level.
-    private struct ModelsAsk: Hashable {
-        var session: UUID?
-        var thinking: Bool
+    private func chipModel(_ store: NativeThreadStore, state: ComposerState) -> String? {
+        let engine = project?.engine ?? hosts.agent(ref)?.engine ?? .pi
+        if let model = conversation?.model {
+            guard let id = model.modelID(store, engine: engine) else { return "Default model" }
+            let listing = model.lead == nil ? state.models : model.lead?.catalog
+            return listing?.names?[id] ?? id
+        }
+        let id = ProjectConversationModel.liveModel(store, engine: engine)
+        return id.flatMap { state.models?.names?[$0] } ?? store.model
     }
 
     private func offersModel(_ store: NativeThreadStore) -> Bool {
@@ -359,7 +365,7 @@ struct ThreadComposer: View {
             if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
+                ModelChip(model: chipModel(store, state: state),
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true

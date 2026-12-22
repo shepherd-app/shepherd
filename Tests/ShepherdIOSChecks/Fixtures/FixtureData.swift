@@ -59,6 +59,7 @@ struct FixtureHostData {
     var serviceTiers: [String: [String]]? = nil
     /// The context sizes `listModels` gives the pickers' rows (`ModelListing.contexts`).
     var contexts: [String: String]? = nil
+    var modelNames: [String: String]? = nil
     /// The models `listModels` says take no images; nil answers as an older host does.
     var withoutImages: [String]? = nil
     /// The model `listModels` names as the host's default; nil is the first listed.

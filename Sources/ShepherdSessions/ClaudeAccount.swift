@@ -150,6 +150,7 @@ public struct ClaudeAccount: Sendable {
     package struct Model: Equatable, Sendable {
         package let id: String
         package let effortLevels: [String]
+        package var name: String?
     }
 
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
@@ -206,14 +207,18 @@ public struct ClaudeAccount: Sendable {
             let resolved = (row["resolvedModel"] as? String).flatMap { validModel($0) ? $0 : nil }
             let id = value.contains("[") ? value : resolved ?? value
             let levels = row["supportsEffort"] as? Bool == false ? [] : row["supportedEffortLevels"] as? [String] ?? []
-            let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains))
+            let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = Model(id: id, effortLevels: levels.filter(ClaudeAdapter.effortLevels.contains),
+                              name: name?.isEmpty == false ? name : nil)
             if value == "default" {
                 if resolved != nil { first = model }
                 continue
             }
             if seen.insert(id).inserted { result.append(model) }
         }
-        if let first {
+        if var first {
+            // Keep the default's effort settings, but never label a model “Default (recommended)”.
+            first.name = result.first { $0.id == first.id }?.name
             result.removeAll { $0.id == first.id }
             result.insert(first, at: 0)
         }
