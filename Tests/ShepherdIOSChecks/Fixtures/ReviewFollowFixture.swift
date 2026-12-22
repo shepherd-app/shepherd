@@ -103,16 +103,20 @@ import ShepherdRemote
         check(store.viewed == [refund], "the viewed mark stays")
 
         // Away: the files change with no turn. Opening a changed file from the thread shows them.
-        if app.navigator.layout == .phone { app.navigator[path: app.navigator.tab].removeLast() } else { app.navigator.sidePane.isOpen = false }
+        // Half open (iPhone Duo) the review is pushed over the thread too, on the split view's stack.
+        let navigator = app.navigator
+        if navigator.layout == .phone { navigator[path: navigator.tab].removeLast() }
+        else if navigator.padFolded { navigator.padPath.removeLast() } else { navigator.sidePane.isOpen = false }
         await FixtureWindows.wait("the review left the screen", seconds: 20) { store.viewers == 0 }
         stage.value = 2
-        ReviewHooks.open(thread: ref, file: refund, navigator: app.navigator)
+        ReviewHooks.open(thread: ref, file: refund, navigator: navigator)
         await FixtureWindows.wait("the diff as it is now", seconds: 60) { store.list?.revision.new == "stage2" && !store.loading }
-        if app.navigator.layout == .phone {
-            check(Array(app.navigator[path: app.navigator.tab].suffix(2)) == [.review(.changes(ref, file: nil)), .review(.diff(ref, path: refund))],
+        if navigator.layout == .phone || navigator.padFolded {
+            let path = navigator.layout == .phone ? navigator[path: navigator.tab] : navigator.padPath
+            check(Array(path.suffix(2)) == [.review(.changes(ref, file: nil)), .review(.diff(ref, path: refund))],
                   "a changed file in the thread opens its diff, over the list of files")
         } else {
-            check(app.navigator.sidePane.isOpen && store.currentFile == refund, "a changed file in the thread opens in the side pane")
+            check(navigator.sidePane.isOpen && store.currentFile == refund, "a changed file in the thread opens in the side pane")
         }
         await ReviewFixture.until { store.diff(refund)?.hunks.first?.lines.first?.text.contains("stage2") == true && store.texts[refund] != nil }
         let shown = store.unifiedRows(refund, gaps: false)
