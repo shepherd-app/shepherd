@@ -20,6 +20,8 @@ public struct SidebarSentInfo: Equatable {
     /// The line in place of `line` when the thread isn't under the thread that sent it and is back: "mini, sent by Speed up checkout CI".
     public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
+    /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
+    var spoken = false
     var hostName: String?
     var status: String?
 }
@@ -55,6 +57,7 @@ extension SidebarDerivation {
             if let work = threads.first(where: { $0.id == started.agentID })?.orchestrator?.work(of: agent.id), let words = outcome(work) {
                 info.line = words.text
                 info.tone = words.tone
+                info.spoken = true
             }
             return info
         }
@@ -204,7 +207,7 @@ public enum SidebarSent {
             guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
             row.subtitle = .init(line, tone: .init(info.tone))
-            if row.section == .needsYou {
+            if row.section == .needsYou || info.spoken {
                 row.accessibilityLabel += ", " + line
                 row.help += " · " + line
             }

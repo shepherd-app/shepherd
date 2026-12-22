@@ -184,6 +184,24 @@ struct SidebarPairedTests {
         #expect(headers.first == .header(.working, count: 1, collapsed: false), "a nested thread is counted with its sender")
     }
 
+    /// The row shows "In review" where its own thread is only done, so VoiceOver must say it too.
+    @Test func anOrchestratorsThreadsNestUnderItAndSayHowTheirWorkStands() throws {
+        var lead = agent("lead", .done, at: 5), sent = agent("sent", .done, at: 6)
+        let now = Date(timeIntervalSince1970: 1)
+        var record = OrchestratorLead()
+        let id = try record.add(.init(title: "Fix", brief: "Do it", spaceID: SpaceID()), at: now)
+        let claimed = record.claim(id, thread: sent.id, branch: "fix", at: now)
+        #expect(claimed)
+        record.turnEnded(sent.id, text: "Opened it", pullRequest: .init(number: 4, url: "u", merged: false), at: now)
+        lead.orchestrator = record
+        sent.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 10, depth: 1)
+        let result = lists([SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [lead, sent]))])
+        #expect(result.orchestrators.map(\.title) == ["lead", "sent"])
+        #expect(result.orchestrators.map { $0.subtitle?.text } == ["1 in review", "In review · #4"])
+        #expect(result.orchestrators.allSatisfy { $0.accessibilityLabel.contains($0.subtitle?.text ?? "nothing") })
+        #expect(result.done.isEmpty && result.recents.isEmpty, "listed once")
+    }
+
     @Test func completionsAreTheOnesFleetStateObserved() {
         let ref = FleetRef(host: studio, agent: AgentID(rawValue: "done"))
         var done = agent("done", .done, at: 9)
