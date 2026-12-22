@@ -78,6 +78,37 @@ final class FixtureHost: @unchecked Sendable {
         }
     }
 
+    /// What a UI flow changed (`orchestrate`); nil while the host serves what it was given.
+    private var changed: ShepherdState?
+
+    /// For UI flows: stops and resumes an Orchestrator as a host does, so a tap's result shows. A start answers with a thread the
+    /// fixture already has, renamed to what was asked: it has no agent to run a new one.
+    private func orchestrate(_ id: Int, _ command: OrchestratorRequest) -> RemoteReply {
+        var state = lock.withLock { changed } ?? data.state
+        func index(_ agent: AgentID) -> Int? { state.agents.firstIndex { $0.id == agent } }
+        let reply: RemoteReply
+        switch command {
+        case .stop(let agent):
+            guard let at = index(agent), state.agents[at].orchestrator != nil else { return .error(id: id, code: "fixture", message: "Not an Orchestrator.") }
+            _ = state.agents[at].orchestrator?.stop(at: Date())
+            reply = .ok(id: id)
+        case .resume(let agent):
+            guard let at = index(agent), state.agents[at].orchestrator != nil else { return .error(id: id, code: "fixture", message: "Not an Orchestrator.") }
+            _ = state.agents[at].orchestrator?.resume(at: Date())
+            reply = .ok(id: id)
+        case .start(let start):
+            guard let at = state.agents.firstIndex(where: { data.threads[$0.id] != nil }), let prompt = start.prompt else {
+                return .error(id: id, code: "fixture", message: "No thread to answer with.")
+            }
+            state.agents[at].name = prompt
+            state.agents[at].orchestrator = OrchestratorLead()
+            reply = .agentCreated(id: id, agentID: state.agents[at].id)
+        }
+        lock.withLock { changed = state }
+        push(state)
+        return reply
+    }
+
     /// Pushes a new state to every connected client, as a host does after it changes.
     func push(_ state: ShepherdState) {
         guard let encoded = try? NDJSON.encode(RemoteReply.stateChanged(state: state)) else { return }
@@ -180,7 +211,7 @@ final class FixtureHost: @unchecked Sendable {
             return [.helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities, hostID: data.fleetID)]
         case .stateFetch(let id):
             note("stateFetch")
-            return [.state(id: id, state: data.state)]
+            return [.state(id: id, state: lock.withLock { changed } ?? data.state)]
         case .nativeThread(let id, let agentID, let command):
             guard case .snapshot(_, _, let after) = command else {
                 note("nativeThread." + Self.kind(command))
@@ -296,8 +327,9 @@ final class FixtureHost: @unchecked Sendable {
             return [.error(id: id, code: "unsupported", message: "Fixture has no executor.")]
         case .logicalProjects(let id, _), .projectRequest(let id, _):
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve logical projects.")]
-        case .orchestrators(let id, _):
+        case .orchestrators(let id, let command):
             mutation("orchestrators")
+            if ProcessInfo.processInfo.environment["FIXTURE_FLOWS"] == "1" { return [orchestrate(id, command)] }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]
         case .automation(let id, _, let command):
             // Reading an automation's runs or its trigger's status changes nothing; nor does reading a loop.

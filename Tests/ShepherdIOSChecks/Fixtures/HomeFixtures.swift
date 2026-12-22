@@ -24,6 +24,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "home", prepare: settle),
             // An Orchestrator with its threads under it, each saying what its work has come to; and the form that starts one.
             FixtureScreen(name: "sidebar-orchestrators", hosts: orchestrated, prepare: settle),
+            // Home on a Mac with Orchestrators on and none made yet, for the flow that starts the first.
+            FixtureScreen(name: "home-orchestrators-none", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), prepare: settle),
             FixtureScreen(name: "newthread-orchestrator", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), presented: .newThread(.orchestrator(host: FixtureData.studio)), prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
