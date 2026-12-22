@@ -117,9 +117,8 @@ public typealias SHPlatformFont = UIFont
 public enum SHFonts {
     public static let sansFamily = "SF Pro"
     public static let monoFamily = "SF Mono"
-    /// The CSS stacks that reach the system faces in a web view (Mermaid, page overlays).
+    /// The CSS stack that reaches the system face in a web view (Mermaid, page overlays).
     public static let sansCSS = "-apple-system, BlinkMacSystemFont, system-ui, sans-serif"
-    public static let monoCSS = "ui-monospace, SFMono-Regular, Menlo, monospace"
 
     /// Registers the bundled Geist once (iOS), for the editors that still name it; a no-op on the Mac.
     public static func register() {
@@ -129,17 +128,9 @@ public enum SHFonts {
     }
 
     /// The face for `mono` at `weight` and `size` points, as an AppKit or UIKit font.
-    public static func platform(mono: Bool, weight: Font.Weight, size: CGFloat, italic: Bool = false) -> SHPlatformFont {
-        #if os(macOS)
+    public static func platform(mono: Bool, weight: Font.Weight, size: CGFloat) -> SHPlatformFont {
         let w = platformWeight(weight)
-        let font: NSFont = mono ? .monospacedSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
-        return italic ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font
-        #else
-        let w = platformWeight(weight)
-        let font: UIFont = mono ? .monospacedSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
-        guard italic, let descriptor = font.fontDescriptor.withSymbolicTraits(.traitItalic) else { return font }
-        return UIFont(descriptor: descriptor, size: size)
-        #endif
+        return mono ? .monospacedSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
     }
 
     static func platformWeight(_ weight: Font.Weight) -> SHPlatformFont.Weight {
@@ -173,18 +164,6 @@ public enum SHFonts {
             CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
         }
     }()
-
-    static func postScriptName(mono: Bool, weight: Font.Weight, italic: Bool = false) -> String {
-        let face: String = switch weight {
-        case .medium: "Medium"
-        case .semibold: "SemiBold"
-        case .bold, .heavy, .black: "Bold"
-        default: "Regular"
-        }
-        if mono { return "GeistMono-\(face)" }
-        if italic { return face == "Regular" ? "Geist-Italic" : "Geist-\(face)Italic" }
-        return "Geist-\(face)"
-    }
     #endif
 }
 

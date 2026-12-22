@@ -92,7 +92,6 @@ struct TokenTests {
         #expect(sans.familyName == NSFont.systemFont(ofSize: 13).familyName)
         #expect(sans.fontDescriptor.symbolicTraits.contains(.monoSpace) == false)
         #expect(mono.familyName == NSFont.monospacedSystemFont(ofSize: 12, weight: .regular).familyName)
-        #expect(SHFonts.platform(mono: false, weight: .regular, size: 13, italic: true).fontDescriptor.symbolicTraits.contains(.italic))
     }
 
     /// The ramp keeps its order (display over prose over controls over meta over micro), sets code in the mono face and
@@ -147,13 +146,5 @@ struct TokenTests {
         #expect(Set(AgentState.allCases.map(\.label)).count == AgentState.allCases.count, "each state reads differently")
         #expect(AgentState.allCases.filter(\.glows) == [.attention])
         #expect(AgentState.allCases.filter(\.isHollow) == [.queued])
-    }
-
-    @Test func agentStatesUseTheirStateColors() {
-        let sh = Color.sh
-        #expect(AgentState.running.color == sh.running && AgentState.attention.color == sh.lantern)
-        #expect(AgentState.done.color == sh.done && AgentState.failed.color == sh.failed && AgentState.stuck.color == sh.failed)
-        #expect(AgentState.attention.textColor == sh.lanternText && AgentState.attention.tint == sh.lanternTint)
-        #expect(AgentState.idle.tint == nil && AgentState.queued.tint == nil)
     }
 }

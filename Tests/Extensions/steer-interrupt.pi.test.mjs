@@ -5,6 +5,7 @@
 // Set STEER_INTERRUPT_TRACE=1 to print each test's event order.
 import "./hermetic-env.mjs";
 import { piCLI } from "./fixtures/pi-cli.mjs";
+import { sleep, until } from "./fixtures/pi-rpc-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -17,11 +18,6 @@ import { spawn, execFileSync } from "node:child_process";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, fn, timeout = 20000) {
-  const end = Date.now() + timeout;
-  while (!fn()) { if (Date.now() > end) throw Error(`Timed out waiting for ${what}`); await sleep(10); }
-}
 
 // A fake OpenAI chat-completions endpoint. `script(body, index)` returns the steps for request `index`:
 //   { text }                        one content chunk
