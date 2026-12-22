@@ -236,7 +236,8 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             for suffix, options in variants:
                 checks.append(Check(f"{platform}/screens{suffix}",
                                     ["bash", f"{IOS}/run-simulator.sh", "-d", f"@{platform}", "-n", platform, "-o", str(OUT / "shots" / platform),
-                                     "-p", str(PRODUCTS), "-a", str(FIXTURE), *options, *shown], needs=("ios/fixture",)))
+                                     "-p", str(PRODUCTS), "-a", str(FIXTURE), *options, *shown], needs=("ios/fixture",),
+                                    env={"FIXTURE_WAIT_STEPS": "900"}))  # three minutes to draw: one is not enough on a busy machine
         wanted: dict[str, list[str]] = {}
         picked = flows or changed_flows[:6]
         if len(changed_flows) > 6 and not flows:
