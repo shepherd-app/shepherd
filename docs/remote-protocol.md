@@ -266,7 +266,10 @@ show it read-only. A file the host can't read is never treated as empty: replies
   as for an unused one, and a foreign register writes nothing. Revocation removes registrations and
   pending deliveries. Only the opaque ID and send credential reach the host; the APNs token stays with
   phone and relay. Alert text is redacted and truncated before it leaves (title 100, preview 240
-  scalars), and thinking and tool logs are never sources. A damaged registration file answers
+  scalars), and thinking and tool logs are never sources. A question's
+  `eventID` is made from the question (`NotificationAnswer.eventID`), so an answer from the phone
+  reaches that one or none; for an older host's random id the phone answers only when the alert's words
+  single out one waiting question. A damaged registration file answers
   `push_registration` and suspends delivery.
 - **`host.update.v1`** (only an installed, supported app has it; a headless host relays to the app):
   install needs explicit confirmation of the current offer (expires in 5 min); no channel switch or

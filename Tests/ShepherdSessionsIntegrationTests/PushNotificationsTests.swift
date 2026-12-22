@@ -1003,6 +1003,37 @@ struct PushNotificationsTests {
         #expect(payloads.current[0]["preview"] == "Child asks: keep logs for 30 days?")
     }
 
+    /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
+    @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let asked = Locked<[UUID?]>([])
+        try host.server.queue.sync {
+            try host.server.pushNotifications.register(registration())
+            host.server.pushNotifications.transport = { request, finished in
+                let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                if body["kind"] as? String == "needsAnswer" {
+                    asked.withValue { $0.append((body["eventID"] as? String).flatMap(UUID.init(uuidString:))) }
+                }
+                finished(202)
+                return {}
+            }
+        }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("ask-same", from: try await pi.ready())
+        let both = try await pi.snapshot("both questions wait") { $0.dialogs.count == 2 }
+        #expect(Set(both.dialogs.map(\.title)).count == 1)
+        let ids = ["same-1", "same-2"].map { NotificationAnswer.eventID(generation: both.generation, dialog: $0) }
+        try await eventually("the first question is pushed") { asked.current == [ids[0]] }
+        let answer = try NotificationAnswer.request(.words("Yes"), to: .push(ids[0]), in: both)
+        _ = try await pi.request(answer)
+        try await eventually("the second question is pushed") { asked.current == ids }
+        let left = try await pi.snapshot { $0.dialogs.count == 1 }
+        #expect(throws: NotificationAnswer.Refusal.answered) {
+            try NotificationAnswer.request(.words("Yes"), to: .push(ids[0]), in: left)
+        }
+    }
+
     @Test func settledSenderUsesLatestReplyAndTitleWhileThreadIsWatched() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

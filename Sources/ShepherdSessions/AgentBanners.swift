@@ -231,15 +231,6 @@ public enum AgentBanners {
         return actions.isEmpty ? [.open] : actions
     }
 
-    /// What a banner's action answers: an option by its number, or the words typed into Reply….
-    public static func answer(_ prompt: NativeQuestionPrompt, option: Int?, words: String?) -> NativeQuestionAnswer? {
-        if let option {
-            return prompt.options.first { $0.number == option }.map { .option($0) }
-        }
-        let text = words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? nil : .words(prompt.reply == .editor ? words ?? text : text)
-    }
-
     public static func identifier(_ kind: String, _ target: BannerTarget) -> String { "shepherd-\(kind)-\(target.key)" }
 
     public static func group(_ target: BannerTarget) -> String { "thread:\(target.key)" }

@@ -630,8 +630,7 @@ final class MobileHosts {
         onHostDisconnected?(host)
     }
 
-    /// Connects to the first of the host's routes that answers (`RemoteHostRecord.routes`, in order). A refused token or another
-    /// protocol fails the same way on every route, so it ends the round; any other failure goes on to the next route.
+    /// Connects to the first of the host's routes that answers (`RemoteHostRecord.firstRoute`).
     private func connect(_ host: MobileHost) {
         guard foreground, hosts.contains(where: { $0 === host }) else { return }
         let token: String
@@ -653,17 +652,23 @@ final class MobileHosts {
         let record = host.record
         let expecting = expectedFleetID(host, token: token)
         host.connectTask = Task { [weak self, weak host] in
-            var failure: RemoteHostFailure?
-            for (index, route) in record.routes.enumerated() {
-                guard let self, let host, !Task.isCancelled, host.attempt == attempt else { return }
-                let client = self.makeClient(for: host, attempt: attempt)
-                host.client = client
-                do {
-                    let state = try await client.connect(host: route.host, port: route.port, token: token, clientName: self.clientName,
+            do {
+                // A newer attempt always cancels this one's task (`disconnect`), which ends the round.
+                try await record.firstRoute { index, route in
+                    guard let self, let host, host.attempt == attempt else { throw CancellationError() }
+                    let client = self.makeClient(for: host, attempt: attempt)
+                    host.client = client
+                    let state: ShepherdState
+                    do {
+                        state = try await client.connect(host: route.host, port: route.port, token: token, clientName: self.clientName,
                                                          capabilities: Self.clientCapabilities, expectingHostID: expecting)
+                    } catch {
+                        client.disconnect()
+                        throw error
+                    }
                     guard !Task.isCancelled, host.attempt == attempt else {
                         client.disconnect()
-                        return
+                        throw CancellationError()
                     }
                     // A push can land before the handshake's own fetch resumes here.
                     if host.stateRevision == revision { host.adopt(state) }
@@ -680,16 +685,11 @@ final class MobileHosts {
                     host.tokenGrace = 0
                     self.onHostConnected?(host)
                     self.follow(host)
-                    return
-                } catch {
-                    client.disconnect()
-                    guard !Task.isCancelled, host.attempt == attempt else { return }
-                    failure = RemoteHostFailure(error)
-                    if failure?.retries == false { break }
                 }
+            } catch {
+                guard let self, let host, !Task.isCancelled else { return }
+                self.failed(host, RemoteHostFailure(error), attempt: attempt)
             }
-            guard let self, let host, !Task.isCancelled, let failure else { return }
-            self.failed(host, failure, attempt: attempt)
         }
     }
 

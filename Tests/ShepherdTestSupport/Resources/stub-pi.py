@@ -57,6 +57,7 @@
   "widgets"      emits setStatus/setWidget/notify/setTitle (with ANSI colour)
   "widgets-clear" clears the status and widget from "widgets"
   "select" emits a select extension_ui_request (no timeout) and waits
+  "ask-same" two selects in the same words at once ("same-1", "same-2"); answering the second ends the run
   "ask-choice" a select of three options, the first "(Recommended)" with a line under each
   "ask-input" / "ask-editor" an input (with a placeholder) or an editor (with a prefill)
   "ask-short" / "ask-long" an ask_user tool call (with a `short` reason, or without one) whose
@@ -2279,6 +2280,11 @@ for raw in sys.stdin.buffer:
         elif message in ("boundary-row", "boundary-hidden", "entry-custom", "entry-usage", "entry-compaction", "malformed-record"):
             turn_thread = threading.Thread(target=boundary_turn, args=(message,), daemon=True)
             turn_thread.start()
+        elif message == "ask-same":
+            pending_ui = "same-2"
+            emit({"type": "agent_start"})
+            for id in ("same-1", "same-2"):
+                emit({"type": "extension_ui_request", "id": id, "method": "select", "title": "Run it?", "options": ["Yes", "No"]})
         elif message == "ask-choice":
             pending_ui = "uuid-7"
             emit({"type": "agent_start"})
