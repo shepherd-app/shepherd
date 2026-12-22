@@ -21,6 +21,8 @@ public struct SHHostChip: View {
             }
             .foregroundStyle(hovering ? Color.sh.textSecondary : Color.sh.textTertiary)
             .padding(.leading, SH.Space.xxs)
+            // As tall as the toolbar's other controls, so the pointer finds it above and below the words.
+            .frame(height: SH.Height.controlM)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

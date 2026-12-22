@@ -659,6 +659,10 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?
+    /// What the person might send next, written by the host once a turn finished well and dropped when another starts
+    /// (`HostSettings.promptSuggestions`). Only ever offered in an empty composer, never sent for them. nil when there is none,
+    /// and from older hosts.
+    public var suggestedPrompt: String?
     /// Read-only warning from the host for damaged thread origins and saved questions.
     public var originsProblem: String?
 

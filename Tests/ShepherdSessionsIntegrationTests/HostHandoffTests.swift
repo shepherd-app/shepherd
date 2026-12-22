@@ -100,6 +100,33 @@ struct HostHandoffTests {
         }
     }
 
+    /// A suggested prompt crosses an update: the next build shows it and asks the model for nothing until another turn ends.
+    @Test func aSuggestedPromptGoesOnWithoutAskingAgain() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+            let asks = Locked<Int>(0)
+            let suggest: @Sendable (SessionServer) -> Void = { server in
+                server.promptSuggester = { _ in "Suggestion \(asks.withValue { $0 += 1; return $0 })" }
+                server.setPromptSuggestions(true, model: "")
+            }
+            let old = try ScratchServer.fresh()
+            suggest(old.server)
+            let pi = try await PiAgent.launch(on: old)
+            _ = try await pi.send("tools:0 add refund events", from: try await pi.ready())
+            _ = try await pi.snapshot("the suggestion") { $0.suggestedPrompt == "Suggestion 1" }
+
+            let next = try await HostHandoffTests.handOver(old, configure: suggest)
+            defer { next.stop() }
+            let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+            let resumed = try await after.snapshot("the same suggestion") { $0.suggestedPrompt != nil && $0.messages.contains { $0.role == "assistant" } }
+            #expect(resumed.suggestedPrompt == "Suggestion 1")
+            _ = try await after.send("tools:0 more", from: resumed)
+            let settled = try await after.snapshot("the next turn's suggestion") { !$0.running && $0.suggestedPrompt != nil && $0.suggestedPrompt != "Suggestion 1" }
+            #expect(settled.suggestedPrompt == "Suggestion 2" && asks.current == 2, "the update itself asked for none")
+            }
+        }
+    }
+
     /// What the program before told the one after it, beside the hand-over itself.
     struct Note: Codable {
         static let key = "SHEPHERD_TEST_HANDOFF"

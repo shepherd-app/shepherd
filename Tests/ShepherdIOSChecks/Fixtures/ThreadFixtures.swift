@@ -20,6 +20,10 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)]),
             FixtureScreen(name: "composer-pi", hosts: ThreadFixtures.runningComposer(kestrel: false), routes: [.thread(preview)]),
             FixtureScreen(name: "composer-kestrel", hosts: ThreadFixtures.runningComposer(kestrel: true), routes: [.thread(preview)]),
+            // SuggestBPhone, SuggestBDuo, SuggestBPad: a finished turn's suggested prompt in the empty composer.
+            FixtureScreen(name: "thread-suggestion", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.suggesting()), routes: [.thread(preview)]),
+            // Settings, Models ▸ Suggested prompts on hosts that take the change, and stop suggesting at once.
+            FixtureScreen(name: "settings-suggestions", hosts: ThreadFixtures.suggestionSwitch(), routes: [.settings(.models)], tab: .settings),
             FixtureScreen(name: "thread-origins-damaged", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.thread().withDamagedOrigins()),
                           routes: [.thread(preview)]),
             // AppsRunning: the header's Run shows the space's app running with its port; then its
@@ -183,6 +187,53 @@ enum ThreadFixtures {
     static let deleted = UUID(uuidString: "5E0A0000-0000-4000-8000-0000000000A4")!
 
     /// The default hosts, with Studio's preview, extensions and dock threads replaced.
+    /// The suggesting thread's hosts, answering the switch from one state as a host does.
+    static func suggestionSwitch() -> [FixtureHostData] {
+        final class Switch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var on = true, changes: UInt64 = 0
+            var isOn: Bool { get { lock.withLock { on } } set { lock.withLock { on = newValue; changes += 1 } } }
+            var revision: UInt64 { lock.withLock { changes } }
+        }
+        let state = Switch()
+        let base = FixtureData.hostSettings()
+        @Sendable func settings() -> HostSettings {
+            var settings = base
+            settings.promptSuggestions = state.isOn
+            return settings
+        }
+        let shown = suggesting()
+        let preview = FixtureData.preview
+        return hosts(preview: shown).map { host in
+            var host = host
+            let id = host.id
+            host.accepts = { request in
+                guard case .hostSettings(let request, .change(.promptSuggestions(let on))) = request else { return nil }
+                state.isOn = on
+                FixtureHost.running(id)?.pushThreadChanged(preview)
+                return .hostSettings(id: request, settings: settings())
+            }
+            host.reply = { request in
+                switch request {
+                case .hostSettings(let id, .fetch): return .hostSettings(id: id, settings: settings())
+                case .nativeThread(let id, preview, .snapshot):
+                    var value = shown
+                    value.suggestedPrompt = state.isOn ? shown.suggestedPrompt : nil
+                    value.revision = shown.revision + state.revision
+                    return .nativeThread(id: id, result: .snapshot(value: value))
+                default: return nil
+                }
+            }
+            return host
+        }
+    }
+
+    static func suggesting() -> NativeThreadSnapshot {
+        var snapshot = thread()
+        snapshot.suggestedPrompt = "Start on slash commands"
+        return snapshot
+    }
+
     static func hosts(preview: NativeThreadSnapshot = thread(), running: NativeThreadSnapshot = approval(),
                       dock: NativeThreadSnapshot = select()) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()

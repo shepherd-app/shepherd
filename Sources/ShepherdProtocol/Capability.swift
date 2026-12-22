@@ -86,6 +86,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let hostSettingsAgentDefaults = Capability("hostSettings.agentDefaults.v1")
     public static let hostSettingsBackgroundService = Capability("hostSettings.backgroundService.v1")
     public static let hostSettingsCloseOnMerge = Capability("hostSettings.closeOnMerge.v1")
+    public static let hostSettingsPromptSuggestions = Capability("hostSettings.promptSuggestions.v1")
     public static let hostSettingsSubThreads = Capability("hostSettings.subThreads.v1")
     public static let hostSettingsTextGenerationModel = Capability("hostSettings.textGenerationModel.v1")
     public static let hostSettingsV2 = Capability("hostSettings.v2")

@@ -403,7 +403,7 @@ enum RemoteSamples {
 
     static let hostSettings = HostSettings(
         shepherdVersion: "0.4.2", piVersion: "0.87.1", defaultModel: "anthropic/claude-opus", defaultThinking: .high,
-        defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
+        defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", promptSuggestions: false, visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
         backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true,
@@ -462,7 +462,7 @@ enum RemoteSamples {
         .threadGroupsEnabled(true),
         .harness(id: "kestrel", on: true),
         .loopsEnabled(true),
-        .threadsStartThreads(true), .subThreadPlace(.worktree),
+        .threadsStartThreads(true), .subThreadPlace(.worktree), .promptSuggestions(false),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
         .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "review", on: false),
         .closeOnMerge(true), .closeOnMerge(false),
@@ -1446,6 +1446,7 @@ struct RemoteReplyTests {
         #expect(try JSONDecoder().decode(HostSettings.self, from: JSONSerialization.data(withJSONObject: json)) == expected)
         #expect(HostSettingChange.defaultServiceTier(.fast).capability == RemoteProtocol.hostSettingsAgentDefaultsCapability)
         #expect(HostSettingChange.textGenerationModel(nil).capability == RemoteProtocol.hostSettingsTextGenerationModelCapability)
+        #expect(HostSettingChange.promptSuggestions(false).capability == RemoteProtocol.hostSettingsPromptSuggestionsCapability)
         #expect(HostSettingChange.visionModel(nil).capability == RemoteProtocol.hostSettingsVisionModelCapability)
         #expect(HostSettingChange.defaultModel(nil).capability == nil)
         var applied = HostSettings()
@@ -1712,7 +1713,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeContextCapability,
             RemoteProtocol.createAgentImagesCapability, RemoteProtocol.createAgentNoSpaceCapability,
             RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability, RemoteProtocol.dictationVocabularyCapability,
-            RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability,
+            RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability, RemoteProtocol.hostSettingsPromptSuggestionsCapability,
             RemoteProtocol.hostInventoryCapability, RemoteProtocol.changesRevertCapability, RemoteProtocol.changesCwdCapability,
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,
             RemoteProtocol.projectMCPCapability, RemoteProtocol.projectResourcesCapability, RemoteProtocol.projectInheritanceCapability, RemoteProtocol.projectInheritedResourcesCapability, RemoteProtocol.projectParentCapability, RemoteProtocol.spaceLifecycleCapability, RemoteProtocol.piSkillsCapability,

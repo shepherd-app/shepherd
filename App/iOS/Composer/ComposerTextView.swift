@@ -22,16 +22,26 @@ struct ComposerTextView: View {
     var caret: DictationCaret? = nil
     /// A hardware keyboard's key going down or up (iPad's hold-to-talk key); true when it was taken.
     var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)? = nil
+    /// The next prompt the empty field offers in the placeholder's place, with Use beside it (SuggestBPad) or, `suggestionFills`,
+    /// at the row's end (SuggestBPhone).
+    var suggestion: String? = nil
+    var suggestionFills = false
+    var useSuggestion: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Field(text: $text, focused: $focused, font: .sh(style, category: UIContentSizeCategory(dynamicTypeSize)),
-              dark: colorScheme == .dark, label: label, pasteImages: pasteImages, dictation: dictation, caret: caret, presses: presses)
+              dark: colorScheme == .dark, label: label, pasteImages: pasteImages, dictation: dictation, caret: caret, presses: presses,
+              tab: suggestion == nil ? nil : { useSuggestion(); return true })
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(placeholder).font(.sh(style)).foregroundStyle(Color.sh.textTertiary)
-                        .allowsHitTesting(false).accessibilityHidden(true)
+                    if let suggestion {
+                        SHTouchSuggestion(suggestion, fills: suggestionFills, use: useSuggestion)
+                    } else {
+                        Text(placeholder).font(.sh(style)).foregroundStyle(Color.sh.textTertiary)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
             }
     }
@@ -46,6 +56,7 @@ struct ComposerTextView: View {
         let dictation: DictationDisplay?
         let caret: DictationCaret?
         let presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
+        let tab: (() -> Bool)?
 
         func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -65,6 +76,7 @@ struct ComposerTextView: View {
             coordinator.parent = self
             view.pasteImages = pasteImages
             view.presses = presses
+            view.tab = tab
             view.tintColor = UIColor(Color.sh.lantern)
             view.accessibilityLabel = label
             let restyled = coordinator.drawn != Drawn(font: font, dark: dark)

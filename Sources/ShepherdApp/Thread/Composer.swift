@@ -952,8 +952,23 @@ struct Composer: View, Equatable {
         return commands.isEmpty ? "Follow up" : skills ? "Follow up, / for commands, $ for skills" : "Follow up, or / for commands"
     }
 
+    /// The next prompt the empty field offers: a thread's own composer, with no attachment waiting and nothing being dictated.
+    private var suggestion: String? {
+        guard projectSend == nil, workerStyle == nil, !designChat, active, dictationLive == nil,
+              input.attachments.isEmpty, input.capture == nil else { return nil }
+        return store.composerSuggestion
+    }
+
+    /// Puts the suggestion in the field, to edit or send.
+    private func useSuggestion() {
+        guard let suggestion else { return }
+        store.draft = suggestion
+        composing = true
+    }
+
     private var field: some View {
-        ComposerTextField(text: $store.draft, caret: caret, placeholder: placeholder,
+        let suggestion = suggestion
+        return ComposerTextField(text: $store.draft, caret: caret, placeholder: suggestion ?? placeholder,
                           label: "Message the agent", focus: $composing, attach: attach,
                           lineSpacing: max(0, SHTextStyle.body.lineSpacing - 1))
             .dictating(dictates ? dictationLive?.display : nil)
@@ -985,7 +1000,7 @@ struct Composer: View, Equatable {
                     return .handled
                 }
             }
-            .onComposerKey(.tab) {
+            .onComposerKey(.tab) { press in
                 if let login = loginQuery {
                     let matches = loginMatches
                     guard matches.indices.contains(commandIndex) else { return .handled }
@@ -994,6 +1009,11 @@ struct Composer: View, Equatable {
                 }
                 if mentionShown, commandQuery == nil {
                     if let row = mentions.highlightedRow { chooseMention(row) }
+                    return .handled
+                }
+                if self.suggestion != nil {
+                    guard press.modifiers.isDisjoint(with: [.shift, .control, .option, .command]) else { return .ignored }
+                    useSuggestion()
                     return .handled
                 }
                 let matches = commandMatches
@@ -1067,6 +1087,9 @@ struct Composer: View, Equatable {
                                           current: shownThinking, levels: shownThinkingLevels.map(\.id),
                                           choose: { level in pickThinking(level) }))
             .accessibilityLabel("Message the agent")
+            .overlay(alignment: .leading) {
+                if let suggestion { ComposerSuggestionKey(suggestion: suggestion, use: useSuggestion) }
+            }
     }
 
     // MARK: Controls
@@ -1527,6 +1550,26 @@ struct Composer: View, Equatable {
 }
 
 // MARK: The draft's readers
+
+/// Tab's cap after a suggested prompt (SuggestB): the field draws the words as its placeholder, and these unseen ones place
+/// the cap after them. A click on either is Tab; the rest of the field takes the caret.
+private struct ComposerSuggestionKey: View {
+    let suggestion: String
+    let use: () -> Void
+
+    var body: some View {
+        Button(action: use) {
+            HStack(spacing: SH.Space.m) {
+                Text(suggestion).font(.sh(.body)).lineLimit(1).opacity(0)
+                SHKeycap(keys: ["Tab"])
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Use suggestion")
+        .accessibilityLabel("Use suggestion: \(suggestion)")
+    }
+}
 
 /// The field's slot, the one reader of the draft that keystrokes reach: a prose key reruns this and
 /// the field, never the composer's body (the store derives what the body reads, once per edit). Each
