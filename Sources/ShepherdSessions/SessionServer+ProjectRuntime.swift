@@ -160,7 +160,7 @@ extension SessionServer {
         // needs no whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
         switch request {
-        case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder, .askDecision, .closeDecision, .answerDecision, .rememberPerson, .pin, .unpin: additive = true
+        case .assign, .remember, .proposeSpace, .decideSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder, .askDecision, .closeDecision, .answerDecision, .rememberPerson, .pin, .unpin: additive = true
         default: additive = false
         }
         let fence: UInt64? = additive ? nil : expectedRevision
