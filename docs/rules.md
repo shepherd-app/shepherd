@@ -342,8 +342,8 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
 - Shepherd may remove or prune worktrees it created. Settings ▸ Git ▸ Worktree storage also permits
   one confirmed target in a linked checkout registered with a space's repository, including external
   locations. Recheck activity, identity and contents before acting. Remove only clean merged
-  checkouts, without force and keeping branches, or move a verified ignored compiler cache to Trash.
-  Never accept a client-provided path or infer ownership from a temporary directory.
+  checkouts (squash-merged included, judged without fetching or writing into the repository), without
+  force and keeping branches, or move verified ignored build output to Trash. Never accept a client-provided path or infer ownership from a temporary directory.
 
 ## Reviews dock; they don't split
 
