@@ -2,9 +2,8 @@ import Foundation
 import Observation
 
 /// Find in a page (⌘F over a focused Browser page, Mac and iPad): the bar's query and what the
-/// page answered. The platform session owns the searching — `WKWebView.find` highlights and
-/// steps — and reports back through `record(found:total:current:)`: whether anything matched,
-/// how many matches the page's text holds, and which one the page's selection is on. The total
+/// page answered. `search` asks the platform's web view, whose `WKWebView.find` highlights and
+/// steps, and keeps the answer: whether anything matched, how many matches the page's text holds, and which one the page's selection is on. The total
 /// and current come from counting the page's text (`BrowserScripts.findCount`); a match
 /// WebKit finds where that count cannot see (a shadow tree, a cross-origin frame) reports a
 /// found with no total, and the bar says so instead of inventing a number.
