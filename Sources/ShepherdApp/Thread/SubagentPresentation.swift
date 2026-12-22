@@ -94,8 +94,8 @@ enum SubagentPresentation {
     // MARK: Inspector
 
     /// The shared secondary role and metadata, ending with a finished run's state-colored time.
-    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current) -> (meta: String, accent: String?) {
-        nativeRunInspectorMeta(run, timeZone: timeZone)
+    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current, names: ModelNameLookup = .none) -> (meta: String, accent: String?) {
+        nativeRunInspectorMeta(run, timeZone: timeZone, names: names)
     }
 
     /// The card's subtitle (GXSubagents' `.gsv-st`): "Worker, running for " and then the run's time, live from `since` or

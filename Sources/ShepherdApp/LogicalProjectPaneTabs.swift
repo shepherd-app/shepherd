@@ -164,7 +164,7 @@ struct LogicalProjectUsage: View {
     private func load() async {
         do {
             let usage = try await vm.logicalProjects.usage(ref)
-            state = .loaded(ProjectUsagePresentation(usage, listed: Set(project.tasks.map(\.id))))
+            state = .loaded(ProjectUsagePresentation(usage, listed: Set(project.tasks.map(\.id)), names: ModelNames.shared.lookup))
         } catch {
             if case .loaded = state { return }
             state = .failed(LogicalProjectsModel.usageMessage(error))

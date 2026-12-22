@@ -347,6 +347,13 @@ public enum NativeModelChoices {
         return "\(parts[1].capitalized) \(parts[2]).\(parts[3])" + suffix
     }
 
+    /// A composer chip's model, beside its harness's mark: the name its harness gives it without the "Claude" family
+    /// ("Claude Opus 5.6" → "Opus 5.6"), else the id spelled the same way (`composerName`).
+    public static func chipTitle(_ model: String, name: String?) -> String {
+        guard let name else { return composerName(shortName(AgentEngine.parse(model).model)) }
+        return name.hasPrefix("Claude ") ? String(name.dropFirst("Claude ".count)) : name
+    }
+
     /// "provider/model" → "model".
     public static func shortName(_ model: String) -> String {
         guard let slash = model.firstIndex(of: "/") else { return model }
@@ -366,6 +373,9 @@ public enum NativeModelChoices {
         if name.hasPrefix(family), name.count > family.count { name.removeFirst(family.count) }
         return name.isEmpty ? model : name
     }
+
+    /// A model as people read it: the name its harness gives it (`ModelListing.names`), else the id after its provider.
+    public static func title(_ model: String, name: String?) -> String { name ?? shortName(model) }
 
     /// "provider/model" → "provider" ("Other" without one).
     public static func provider(_ model: String) -> String {

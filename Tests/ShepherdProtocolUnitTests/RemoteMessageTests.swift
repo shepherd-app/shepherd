@@ -1133,6 +1133,8 @@ struct RemoteReplyTests {
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
                 withoutImages: ["openai/gpt-5"]),
+        .models(id: 15, models: ["anthropic/claude-4"], defaultModel: nil, newThreadModels: ["anthropic/claude-4", "kestrel:openai/gpt-5"],
+                names: ["anthropic/claude-4": "Claude 4", "kestrel:openai/gpt-5": "GPT-5"]),
         .spaceAdded(id: 6, spaceID: S.space),
         .agentCreated(id: 7, agentID: S.agent),
         .automationResult(id: 22, result: .runs(S.runs)),

@@ -24,7 +24,7 @@ struct AgentModelGroups: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             SettingsGroup(title: "Defaults for new threads") {
-                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
+                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel.map { ModelNames.shared.name(of: $0) ?? $0 } : nil) {
                     HarnessModelField(title: "Default model", selection: $settings.defaultModel,
                                       resetTitle: "Use the agent’s default", onChoose: settings.preferNewThreadModel)
                 }

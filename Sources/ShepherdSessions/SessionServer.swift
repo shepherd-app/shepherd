@@ -1704,6 +1704,7 @@ public final class SessionServer: @unchecked Sendable {
     /// `modelListing` is.
     func offeredModels() -> ModelListing {
         var listing = modelCatalog()
+        defer { harnessOffer.remember(names: listing.names) }
         let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
@@ -1731,7 +1732,8 @@ public final class SessionServer: @unchecked Sendable {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
-                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses))
+                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
+                                 names: listing.names))
                 }
             }
         default:

@@ -215,6 +215,11 @@ struct Composer: View, Equatable {
     private var modelName: String? {
         modelID ?? projectSend?.model.map { _ in ProjectConversationModel.defaultName }
     }
+    /// What the model's harness calls it: the thread's catalog says, else the names the app's listings gave.
+    private var modelDisplayName: String? {
+        guard let modelID else { return nil }
+        return catalog?.model(modelID)?.name ?? ModelNames.shared.name(of: projectSource == nil ? harness.qualified(modelID) : modelID)
+    }
     /// A Project's model is its owner's setting, settable whether or not its coordinator's pi runs.
     private var modelSettable: Bool {
         if let projectSource, projectSource.home == nil { return false }
@@ -1072,7 +1077,7 @@ struct Composer: View, Equatable {
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, harness: projectSettingsOnly ? NativeModelChoices.selectedHarness(projectSend?.model?.current) ?? harness : harness,
-            modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
+            modelDisplayName: modelDisplayName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
             modelChangeable: store.supportedActions.contains("setModel") || projectSend?.model != nil,
             modelEnabled: modelSettable, modelsOpen: menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
@@ -1184,7 +1189,9 @@ struct Composer: View, Equatable {
         if let listing {
             entries = HarnessModelPicker.entries(listing.everyHarness)
         } else if let catalog {
-            entries = catalog.models.map { HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast) }
+            entries = catalog.models.map {
+                HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast, name: $0.name)
+            }
         } else {
             return nil
         }
@@ -1199,7 +1206,7 @@ struct Composer: View, Equatable {
             if let index = entries.firstIndex(where: { $0.id == current }) {
                 entries[index].fast = entries[index].fast || speedOffered
             } else if projectSource == nil {
-                entries.insert(HarnessModelPicker.Entry(id: current, fast: speedOffered), at: 0)
+                entries.insert(HarnessModelPicker.Entry(id: current, fast: speedOffered, name: ModelNames.shared.name(of: current)), at: 0)
             }
         }
         // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
@@ -1565,6 +1572,8 @@ struct ComposerControlsModel: Equatable {
     var attachFull: Bool
     var model: String?
     var harness: AgentEngine? = nil
+    /// What the model's harness calls it, where a listing said (`ModelListing.names`).
+    var modelDisplayName: String?
     /// Another provider offers a model of the same name: the chip keeps the provider.
     var modelQualified = false
     /// The host lets the model change (the chevron); `modelEnabled` is whether it can right now.
@@ -1737,7 +1746,7 @@ struct ComposerControls: View, Equatable {
             let label = [model.harness.map { HarnessModelPicker.name(of: $0) }, name].compactMap { $0 }.joined(separator: ", ")
             let summary = ModelSettingsSummary(model: AgentEngine.parse(name).model, thinking: model.thinking, thinkingOffered: model.thinkingShown, speed: model.speed,
                                                speedOffered: model.speedShown, shortenedName: compact, dropsThinking: compact,
-                                               qualified: model.modelQualified)
+                                               qualified: model.modelQualified, displayName: model.modelDisplayName)
             Button(action: actions.models) {
                 SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast,
                                      changeable: model.modelChangeable || model.thinkingShown || model.speedShown,
@@ -1748,7 +1757,7 @@ struct ComposerControls: View, Equatable {
             .background { if let dismissal { ComposerMenuRegion(dismissal: dismissal) } }
             .disabled(!model.modelEnabled && !(model.thinkingShown && model.thinkingEnabled) && !(model.speedShown && model.speedEnabled))
             .help("Model settings: \(label)")
-            .accessibilityLabel("Model settings: \(name)")
+            .accessibilityLabel("Model settings: \(model.modelDisplayName ?? name)")
             .accessibilityValue(summary.value)
         }
     }

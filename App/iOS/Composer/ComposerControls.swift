@@ -89,7 +89,9 @@ struct ModelChip: View {
     let open: () -> Void
 
     var body: some View {
-        let title = model.map { NativeModelChoices.composerName(NativeModelChoices.shortName(AgentEngine.parse($0).model)) } ?? "Model"
+        // What its harness calls it, where a listing said; else the id without its provider.
+        let name = model.flatMap { ModelNames.shared.name(of: $0) }
+        let title = model.map { NativeModelChoices.chipTitle($0, name: name) } ?? "Model"
         let identity = harness.map { HarnessModelPicker.name(of: $0) + ", " } ?? ""
         Button(action: open) {
             HStack(spacing: SH.Space.xs) {
@@ -106,7 +108,7 @@ struct ModelChip: View {
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
-        .accessibilityLabel("Model, \(identity)\(model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
+        .accessibilityLabel("Model, \(identity)\(name ?? model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
         .accessibilityHint(canChange ? "Choose the agent's model, thinking level and speed" : "")
     }
 }

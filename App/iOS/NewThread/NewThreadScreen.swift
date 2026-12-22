@@ -249,7 +249,8 @@ private struct NewThreadForm: View {
 
     /// "claude-opus ⌄", with the thinking level after it on iPad: opens the sheet (popover on iPad) that chooses both.
     private var modelChip: some View {
-        let short = NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
+        let short = ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+            ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
         return Button { open(.model) } label: {
             HStack(spacing: SH.Space.xs) {
                 if let harness = model.selectedHarness { SHComposerHarnessMark(id: harness.rawValue) }
