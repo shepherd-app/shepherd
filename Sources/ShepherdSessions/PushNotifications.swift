@@ -24,11 +24,12 @@ final class PushNotifications: @unchecked Sendable {
         var relevance: Double?
         /// The long-press preview's data (shepherd-landing#4); a relay without it hears the rest.
         var detail: PushDetail?
-        /// The same event for a relay at `level`: one without `detail` drops it, and the oldest
-        /// hears only the basic fields.
+        /// The same event for a relay at `level`: one that doesn't take a question's id gets the options alone,
+        /// one without `detail` drops it, and the oldest hears only the basic fields.
         func shaped(for level: Relay) -> Event {
             var event = self
-            if level != .detail { event.detail = nil }
+            if level > .question { event.detail?.question = nil }
+            if level > .detail || event.detail == PushDetail() { event.detail = nil }
             if level == .legacy {
                 (event.group, event.subtitle, event.level, event.relevance) = (nil, nil, nil, nil)
             }
@@ -37,7 +38,7 @@ final class PushNotifications: @unchecked Sendable {
     }
     /// What the relay accepts, newest first: an older one answers 400 to fields it doesn't know.
     enum Relay: Int, Comparable, CaseIterable {
-        case detail, rich, legacy
+        case question, detail, rich, legacy
         static func < (a: Relay, b: Relay) -> Bool { a.rawValue < b.rawValue }
     }
     private struct Delivery {
@@ -67,7 +68,7 @@ final class PushNotifications: @unchecked Sendable {
     private var eventCount = 0
     /// The newest shape the relay took; a 400 steps down one shape, and from then on that's all it gets.
     /// ponytail: remembered until the host restarts, so a relay upgrade is picked up on the next launch.
-    private(set) var relay = Relay.detail
+    private(set) var relay = Relay.question
     var transport: Transport
     /// How long a delivery may hang before its request is cancelled (tests shorten it).
     var deliveryBound: TimeInterval = 10
@@ -377,7 +378,7 @@ final class PushNotifications: @unchecked Sendable {
         let (level, relevance) = Self.presentation(kind)
         let detail = detail?.mapText { Self.notificationText($0, limit: 240) ?? "" }
         let event = Event(agentID: agentID, kind: kind,
-            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: 240),
+            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: NotificationAnswer.wordsLimit),
             group: group ?? "thread:\(agentID.rawValue)", subtitle: Self.notificationText(subtitle, limit: 60),
             level: level, relevance: relevance,
             detail: detail == PushDetail() ? nil : detail)
@@ -389,7 +390,7 @@ final class PushNotifications: @unchecked Sendable {
         var bodies: [(Relay, Data)] = []
         for level in Relay.allCases where level >= relay {
             guard let body = try? encoder.encode(event.shaped(for: level)) else { return }
-            if bodies.last?.1 != body, level != .detail || body.count <= 2048 { bodies.append((level, body)) }
+            if bodies.last?.1 != body, level > .detail || body.count <= 2048 { bodies.append((level, body)) }
         }
         guard !bodies.isEmpty else { return skip("no body fits the relay") }
         // No pending queue: overload drops deliveries rather than growing memory or replaying later.

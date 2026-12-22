@@ -48,13 +48,6 @@ struct PushTests {
         assert(PushButtons.optionText("option:2", userInfo: asked) == nil && PushButtons.optionText("open", userInfo: asked) == nil)
         let categories = Dictionary(uniqueKeysWithValues: PushButtons.categories.map { ($0.identifier, $0.actions.map(\.identifier)) })
         assert(categories == ["needsAnswer": ["reply", "open"], "error": ["open"], "done": ["review"]])
-        // Reply…'s words pick the option they name, or answer a question that takes words.
-        let pick = NativeThreadDialog(id: "d1", kind: .select, title: "Which key joins a refund to the funnel?",
-                                      options: ["order_id", "payment_id"])
-        assert(PushActions.answer(" Payment_ID ", to: pick) == .select(value: "payment_id"))
-        assert(PushActions.answer("", to: pick) == nil)
-        assert(PushActions.answer("Rename new ones", to: NativeThreadDialog(id: "d2", kind: .input, title: "Rename?"))
-               == .input(value: "Rename new ones"))
 
         let suite = FileManager.default.temporaryDirectory.appendingPathComponent("push-check-\(UUID())").path
         let defaults = UserDefaults(suiteName: suite)!
@@ -62,6 +55,7 @@ struct PushTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(atPath: suite + ".plist")
         }
+        try await answers(defaults: defaults)
         let memory = PushKeychainMemory()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RelayStub.self]
@@ -255,6 +249,53 @@ struct PushTests {
         }
         assert(!allowed, "push enabled during permission must suppress the local post")
         print("PUSH CHECK COMPLETE: payload, renewal, durable intent, failed revoke/forget, multiwindow taps, local goal availability, permission race")
+    }
+}
+
+extension PushTests {
+    /// Reply… goes over the first of the Mac's routes that answers, to the question the push asked or to none.
+    @MainActor static func answers(defaults: UserDefaults) async throws {
+        let fleet = FakeFleet(), hostID = UUID()
+        let mac = try FakeMac(name: "Mac mini", fleet: fleet)
+        defer { mac.stop() }
+        let record = RemoteHostRecord(id: hostID, name: "Mac mini", routes: [
+            RemoteHostRoute(host: "127.0.0.1", port: 1), RemoteHostRoute(host: "127.0.0.1", port: mac.port),
+        ])
+        defaults.set(RemoteHostRecord.encodeList([record]), forKey: MobileHosts.recordsKey)
+        let tokens = HostTokens.memory()
+        try tokens.save(fleet.pastedToken, hostID)
+        let hosts = MobileHosts(defaults: defaults, tokens: tokens)
+        defer { defaults.removeObject(forKey: MobileHosts.recordsKey) }
+
+        func push(_ detail: [String: Any]?, alert: String) -> PushPayload {
+            var shepherd: [String: Any] = ["hostID": hostID.uuidString, "agentID": UUID().uuidString,
+                                           "eventID": UUID().uuidString, "kind": "needsAnswer"]
+            shepherd["detail"] = detail
+            var payload = PushPayload.from(["shepherd": shepherd])!
+            payload.alert = alert
+            return payload
+        }
+        func reply(_ text: String, to payload: PushPayload) async -> String? {
+            do {
+                try await PushActions.perform(PushButtons.reply, text: text, payload: payload, hosts: hosts)
+                return nil
+            } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
+        }
+        fleet.dialogs = [NativeThreadDialog(id: "d1", kind: .input, title: "Which key?"),
+                         NativeThreadDialog(id: "d2", kind: .input, title: "Which branch?")]
+        let second = push(["question": "d2"], alert: "Which branch?")
+        var failure = await reply("main", to: second)
+        assert(failure == nil && fleet.answers == ["d2": .input(value: "main")], "the second route answers the question asked: \(failure ?? "")")
+        failure = await reply("order_id", to: push(nil, alert: "Which key?"))
+        assert(failure == nil && fleet.answers["d1"] == .input(value: "order_id"), "an older host's push is matched by its words")
+        fleet.dialogs = [NativeThreadDialog(id: "d3", kind: .input, title: "Which branch?")]
+        failure = await reply("main", to: second)
+        assert(failure == "That question was already answered." && fleet.answers["d3"] == nil, "the same words, another question")
+        failure = await reply("order_id", to: push(["options": 7], alert: "Which key?"))
+        assert(failure == NotificationAnswer.Refusal.unsure.message && fleet.answers["d3"] == nil)
+        let kept = PushActions.failure(failure!, text: " order_id ", thread: "thread:x")
+        assert(kept.body == "\(failure!)\nYour answer: order_id" && kept.threadIdentifier == "thread:x")
+        print("PASS: push answers")
     }
 }
 

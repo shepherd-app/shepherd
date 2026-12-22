@@ -373,8 +373,10 @@
     secret. Thinking and tool logs are not preview sources. It also receives `group` (the APNs thread-id:
     `thread:<agentID>` or `automation:<id>` for a run that never started), `subtitle` (60),
     `level` (`passive` for finished work, else `active`) and `relevance` (the Scheduled Summary
-    rank); a relay that answers 400 to them gets the same event without them, and only the old
-    fields until the host restarts. A registration may carry `preferences` (Settings ▸ General
+    rank), and `detail`: a question's `options` (its buttons) and `question` (its dialog id, which an answer
+    from the push names; a push without one is answered only when the alert's words single out one waiting question).
+    A relay that answers 400 gets the same event in the next older shape (without `question`, then
+    without `detail`, then only the old fields), and only that shape until the host restarts. A registration may carry `preferences` (Settings ▸ General
     on the phone: which topics and away-only); the host sends that phone only
     what they allow, and an older phone's registration without them gets everything. Hosts without this capability cannot register destinations.
   - `hostSettings` (`hostSettings.v1`): what the host's Settings ▸ Models, Agents, Tools and Git set,

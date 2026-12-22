@@ -413,8 +413,9 @@ final class RPCThreadState {
     private var askingCalls: [(id: String, reason: String?)] = []
 
     /// What the thread asks first: a question's title, and the agent's word or two for it
-    /// ("retention?") when its asking tool gave one.
+    /// ("retention?") when its asking tool gave one. Its dialog's id tells it from the next question in the same words.
     struct AgentQuestion: Equatable {
+        var id: String
         var title: String
         var reason: String?
     }
@@ -423,7 +424,7 @@ final class RPCThreadState {
     static func question(in dialogs: [NativeThreadDialog], reasons: [String: String] = [:]) -> AgentQuestion? {
         for dialog in dialogs {
             let title = dialog.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !title.isEmpty { return AgentQuestion(title: title, reason: reasons[dialog.id]) }
+            if !title.isEmpty { return AgentQuestion(id: dialog.id, title: title, reason: reasons[dialog.id]) }
         }
         return nil
     }
@@ -514,6 +515,7 @@ final class RPCThreadState {
     // Ephemeral push eligibility: restored history/recovery never replays notifications.
     var pushRunArmed = false
     var pushAwaitingStart = false
+    /// The dialog id of the question last pushed.
     var pushQuestion: String?
     /// The user stopped this run: pi ends a run stopped mid-tool-call with an error reply,
     /// which is not a turn that failed.

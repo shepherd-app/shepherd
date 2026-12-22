@@ -902,6 +902,34 @@ struct PushNotificationsTests {
         #expect(sent.count == 3 && sent[2].json["detail"] == nil, "from then on, no detail and no second try")
     }
 
+    /// The relay #4 deployed refuses a detail key it doesn't know: the alert keeps its buttons and goes without the id.
+    @Test func aRelayThatRefusesTheQuestionsIDStillGetsItsOptions() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "push.question")
+        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let details = Locked<[[String: AnyHashable]?]>([])
+        try queue.sync {
+            try pushes.register(registration())
+            pushes.transport = { request, finished in
+                let json = (try? JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]) ?? [:]
+                let detail = json["detail"] as? [String: AnyHashable]
+                details.withValue { $0.append(detail) }
+                finished(detail?["question"] == nil ? 202 : 400)
+                return {}
+            }
+            pushes.send(agentID: AgentID(), kind: .needsAnswer, detail: PushDetail(options: ["Yes", "No"], question: "d1"))
+        }
+        try queue.sync {}
+        #expect(details.current == [["options": ["Yes", "No"], "question": "d1"], ["options": ["Yes", "No"]]])
+        try queue.sync {
+            #expect(pushes.relay == .detail)
+            pushes.send(agentID: AgentID(), kind: .needsAnswer, detail: PushDetail(question: "d2"))
+        }
+        try queue.sync {}
+        #expect(details.current.count == 3 && details.current[2] == nil, "from then on the id is left out, and nothing is asked twice")
+    }
+
     @Test func eachPhoneGetsOnlyWhatItsSettingsAskForAndKeepsThemAcrossRestarts() throws {
         let dir = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1001,6 +1029,36 @@ struct PushNotificationsTests {
         #expect(events.current == ["needsAnswer"])
         #expect(payloads.current[0]["title"] == "Parent thread")
         #expect(payloads.current[0]["preview"] == "Child asks: keep logs for 30 days?")
+    }
+
+    /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
+    @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let asked = Locked<[String?]>([])
+        try host.server.queue.sync {
+            try host.server.pushNotifications.register(registration())
+            host.server.pushNotifications.transport = { request, finished in
+                let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                if body["kind"] as? String == "needsAnswer" {
+                    asked.withValue { $0.append((body["detail"] as? [String: Any])?["question"] as? String) }
+                }
+                finished(202)
+                return {}
+            }
+        }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("ask-same", from: try await pi.ready())
+        let both = try await pi.snapshot("both questions wait") { $0.dialogs.count == 2 }
+        #expect(Set(both.dialogs.map(\.title)).count == 1)
+        try await eventually("the first question is pushed") { asked.current == ["same-1"] }
+        let answer = try NotificationAnswer.request(.words("Yes"), to: .dialog("same-1"), in: both)
+        _ = try await pi.request(answer)
+        try await eventually("the second question is pushed") { asked.current == ["same-1", "same-2"] }
+        let left = try await pi.snapshot { $0.dialogs.count == 1 }
+        #expect(throws: NotificationAnswer.Refusal.answered) {
+            try NotificationAnswer.request(.words("Yes"), to: .dialog("same-1"), in: left)
+        }
     }
 
     @Test func settledSenderUsesLatestReplyAndTitleWhileThreadIsWatched() async throws {

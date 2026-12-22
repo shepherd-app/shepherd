@@ -175,13 +175,9 @@ public final class ThreadBanners {
         let request: NativeThreadRequest
         switch action {
         case .option, .reply:
-            let option: Int? = if case .option(let number, _) = action { number } else { nil }
-            guard let question, let dialog = thread.dialogs.first(where: { $0.id == question }) else { return }
-            let prompt = NativeQuestionPrompt(dialog: dialog)
-            guard let reply = AgentBanners.answer(prompt, option: option, words: text),
-                  let answer = prompt.dialogAnswer(reply) else { return }
-            request = .answer(expectedSessionID: thread.piSessionID, generation: thread.generation,
-                              operationID: UUID(), dialogID: dialog.id, answer: answer)
+            let given: NotificationAnswer.Given = if case .option(let number, _) = action { .option(number) } else { .words(text ?? "") }
+            guard let question, let answer = try? NotificationAnswer.request(given, to: .dialog(question), in: thread) else { return }
+            request = answer
         case .retry:
             guard let recovery, AgentBanners.matchesRecovery(recovery, in: thread) else { return }
             request = recovery

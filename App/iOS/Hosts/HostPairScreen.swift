@@ -130,7 +130,8 @@ struct PairForm: View {
     private var gets: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             getsRow(true, "Your threads on every Mac in the fleet: read them, send, start new ones and answer questions")
-            getsRow(false, "No sign-ins and no settings. A device is a client, and can't pair or remove Macs.")
+            getsRow(true, "Each Mac's settings and sign-ins: change them from here. Accounts and keys stay on the Mac.")
+            getsRow(false, "It can't pair or remove Macs or other devices.")
         }
         .font(.sh(.ui))
         .foregroundStyle(Color.sh.textSecondary)
