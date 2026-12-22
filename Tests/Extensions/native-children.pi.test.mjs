@@ -47,6 +47,8 @@ after(() => { watchSpy.mock.restore(); syncBuiltinESMExports(); });
 process.env.PI_PACKAGE_DIR = packageRoot(pkg);
 await import(path.join(pkg, "dist/config.js"));
 process.env.PI_PACKAGE_DIR = pkg;
+// Direct extension imports have no CLI parent; give them the same entry as a hosted thread.
+process.argv[1] = path.join(root, "Extensions/shepherd-pi/cli.mjs");
 const mod = await jiti.import(source);
 const { SessionManager, ProjectTrustStore, CONFIG_DIR_NAME } = await import(path.join(pkg, "dist/index.js"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

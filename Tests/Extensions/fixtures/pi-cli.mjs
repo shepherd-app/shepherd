@@ -15,6 +15,8 @@ if (import.meta.main) {
   if (process.platform === 'darwin') process.env.SHEPHERD_MCP_EXECUTABLE ??=
     fileURLToPath(new URL('../../../.build/debug/shepherd-kestrel-engine', import.meta.url));
   if (sdkEntry === "dist/index.js") {
+    // Nested children reuse the parent entry rather than falling back to stock Pi's bundled CLI.
+    process.argv[1] = fileURLToPath(new URL('../../../Extensions/shepherd-pi/cli.mjs', import.meta.url));
     await import("../../../Extensions/shepherd-pi/cli.mjs");
   } else if (sdkEntry === "stock-bundle") {
     // Isolate the bundle's virtual extension modules from the modular adapter.
