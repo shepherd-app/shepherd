@@ -96,6 +96,7 @@ class SkipTests(unittest.TestCase):
         self.during = lambda: None
         self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
 
+    @unittest.skipUnless(sys.platform == "darwin", "looks with the Mac's lsof")
     def test_the_build_folder_stays_open_until_the_run_ends(self):
         seen = []
         with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "run", lambda *_: seen.append(self.is_open())):
