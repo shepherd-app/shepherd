@@ -232,26 +232,12 @@ public enum CrossHostSearch {
         return ranked.map(\.target)
     }
 
-    /// The agents whose conversations to ask about: on a searchable host, and not already a
-    /// title match (as on the Mac, a thread shows once).
-    public static func contentTargets(_ query: String, in targets: [SearchTarget]) -> [SearchTarget] {
-        guard searchesConversations(query) else { return [] }
-        let titled = Set(threadMatches(query, in: targets).map(\.id))
-        return targets.filter { $0.searchable && !titled.contains($0.id) }
-    }
-
-    /// The rows for `query`: title matches, then the conversations that answered with a snippet
-    /// (in the hosts' order, so a late answer never reorders what is already on screen), with
-    /// the progress over `contentTargets` and why any host was left out.
-    public static func results(_ query: String, targets: [SearchTarget], hosts: [SearchHost],
-                               outcomes: [SearchTarget.ID: SearchOutcome]) -> SearchResults {
-        Prepared(query, targets: targets, hosts: hosts).results(outcomes: outcomes)
-    }
-
     /// Stable work for one query and host-state snapshot. Streaming answers reuse the title
     /// ranking/highlights and the exact content-target order instead of preparing them again.
     public struct Prepared: Sendable {
         public let query: String
+        /// The agents whose conversations to ask about: on a searchable host, and not already a
+        /// title match (as on the Mac, a thread shows once).
         public let contentTargets: [SearchTarget]
         public let contentIDs: Set<SearchTarget.ID>
         private let threads: [SearchResultRow]
@@ -279,6 +265,9 @@ public enum CrossHostSearch {
                             hostName: target.hostName, status: target.status, online: target.online)
         }
 
+        /// The rows for `query`: title matches, then the conversations that answered with a snippet
+        /// (in the hosts' order, so a late answer never reorders what is already on screen), with
+        /// the progress over `contentTargets` and why any host was left out.
         public func results(outcomes: [SearchTarget.ID: SearchOutcome]) -> SearchResults {
             guard !query.isEmpty else { return .empty }
             var conversations: [SearchResultRow] = []

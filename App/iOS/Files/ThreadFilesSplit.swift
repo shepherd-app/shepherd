@@ -66,28 +66,10 @@ struct ThreadFilesSplit: View {
         }
     }
 
-    @ViewBuilder private var treeRows: some View {
-        switch model.phase {
-        case .loading:
-            ThreadFilesMessage(text: "Loading files…")
-        case .failed(let message):
-            SHFileNotice(.failed(message)) { Task { await model.loadIfNeeded() } }
-        case .loaded where model.rows.isEmpty:
-            ThreadFilesMessage(text: model.filter.isEmpty ? "This folder is empty." : "No files match in the open folders.")
-        case .loaded:
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(model.rows) { row in
-                        ThreadFilePadRow(row: row, selected: row.id == model.openPath, agentWorking: row.id == agentPath) {
-                            Task {
-                                if case .folder = row.kind { await model.toggle(row.id) } else if row.kind == .file { await model.open(row.id) }
-                            }
-                        }
-                        .equatable()
-                    }
-                }
-                .padding(SH.Space.s)
-            }
+    private var treeRows: some View {
+        ThreadFilesTree(model: model, horizontalPadding: SH.Space.s, verticalPadding: SH.Space.s) { row, tap in
+            ThreadFilePadRow(row: row, selected: row.id == model.openPath, agentWorking: row.id == agentPath, tap: tap)
+                .equatable()
         }
     }
 
