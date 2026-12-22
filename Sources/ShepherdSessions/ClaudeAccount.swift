@@ -167,7 +167,7 @@ public struct ClaudeAccount: Sendable {
     /// only arrive near a limit, so without this the meter would stay empty.
     package func refreshSubscriptionUsage(now: Double = Date().timeIntervalSince1970) throws {
         let generation = try ClaudeUsage.generation(home: root)
-        let response = try control(["subtype": "initialize"], then: ["subtype": "get_usage", "skip_behaviors": true])
+        let response = try control(["subtype": "initialize"], ["subtype": "get_usage", "skip_behaviors": true])
         guard response["rate_limits_available"] as? Bool == true, let limits = response["rate_limits"] as? [String: Any] else { return }
         ClaudeUsage.record(limits, home: root, generation: generation, now: now)
     }
