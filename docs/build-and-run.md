@@ -56,7 +56,15 @@ Keep `-onlyUsePackageVersionsFromResolvedFile`: without it, a build from a fresh
 commit a bumped `Package.resolved` by accident.
 
 **iPhone and iPad:** the `Shepherd iOS` scheme builds from `App/iOS`. See
-[simulator renders](testing.md#simulator-renders).
+[simulator renders](testing.md#simulator-renders). For the simulator:
+
+```bash
+xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath .build/ios-dd -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+```
+
+Keep `ARCHS=arm64`: a generic simulator destination otherwise compiles everything again for Intel. Keep one
+derived data folder per checkout, inside `.build`, and reuse it.
 
 **Private managed-engine tests** use `python3 scripts/managed_dev.py`, not an ordinary Dev build. It
 needs staged Pi and a populated SwiftPM `.build`, builds a scratch copy under `/tmp` without embedded or
