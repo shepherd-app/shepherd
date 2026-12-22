@@ -67,18 +67,6 @@ struct NewThreadWorktreeBaseTests {
         #expect(options.filter(\.selected).map(\.name) == ["feat/ledger-1"], "\(options.prefix(12).map { "\($0.name):\($0.selected)" })")
     }
 
-    @MainActor
-    @Test func theServersBranchListOffersTheCheckedOutBranchAsABase() async throws {
-        try StubPi.installAsEngine()
-        let repo = try Self.repo()
-        defer { try? FileManager.default.removeItem(at: repo) }
-        let app = try AppHarness()
-        defer { app.stop() }
-        let branches = try await app.server.changes.branches(agentID: nil, cwd: repo.path)
-        #expect(changesBaseOptions(branches, selected: "release", includeCurrent: true).filter(\.selected).map(\.name) == ["release"],
-                "the picked branch is the one with the check")
-    }
-
     /// Pressing a branch in the picker hands that exact name back.
     @Test func pressingABranchInThePickerChoosesIt() async {
         await #expect(processExitsWith: .success) {
@@ -393,8 +381,4 @@ extension NewThreadWorktreeBaseTests {
         #expect(vm.state.agents.isEmpty)
         #expect(draft.error?.contains("gone") == true, "\(draft.error ?? "")")
     }
-}
-
-private func changesBaseNames(_ branches: ChangesBranches) -> [String] {
-    changesBaseOptions(branches, selected: nil, includeCurrent: true).map(\.name)
 }

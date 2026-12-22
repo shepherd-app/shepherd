@@ -26,8 +26,6 @@ struct BranchPickerList: Equatable {
 
     struct Row: Equatable, Identifiable {
         var name: String
-        /// "1d", "in use · Add refund events · move here", "remote · 1d".
-        var detail: String
         /// What trails the row in the picker (GXBranchPicker): "HEAD", "3d", "Remote", "In use by Add refund events".
         var word: String = ""
         /// Checked out here.
@@ -57,7 +55,7 @@ struct BranchPickerList: Equatable {
         return ordered.map { branch in
             let age = ForgePresentation.age(Date(timeIntervalSince1970: branch.committedAt), now: now)
             guard !branch.isCurrent, let worktree = branch.worktree else {
-                return Row(name: branch.name, detail: branch.isRemote ? "remote · \(age)" : age,
+                return Row(name: branch.name,
                            word: branch.isCurrent ? "HEAD" : branch.isRemote ? "Remote" : age, current: branch.isCurrent,
                            pick: .checkout, inUse: false)
             }
@@ -66,7 +64,7 @@ struct BranchPickerList: Equatable {
             let pick: Pick = moves && busy == nil ? .move(worktree) : .none
             let action = moves ? busy.map { "can’t move while \($0)" } ?? "move here" : nil
             let who = holder.map { "In use by \($0)" } ?? "In use"
-            return Row(name: branch.name, detail: ["in use", holder, action].compactMap { $0 }.joined(separator: " · "),
+            return Row(name: branch.name,
                        word: [who, action].compactMap { $0 }.joined(separator: " · "), current: false, pick: pick, inUse: true)
         }
     }
