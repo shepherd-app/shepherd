@@ -19,8 +19,12 @@ extension FixtureCatalog {
                                                             at: FixtureData.start + Double(index), depth: 1)
             if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
         }
+        let orchestrated = HomeFixtureData.orchestrated()
         return [
             FixtureScreen(name: "home", prepare: settle),
+            // An Orchestrator with its threads under it, each saying what its work has come to; and the form that starts one.
+            FixtureScreen(name: "sidebar-orchestrators", hosts: orchestrated, prepare: settle),
+            FixtureScreen(name: "newthread-orchestrator", hosts: orchestrated, presented: .newThread(.orchestrator(host: FixtureData.studio)), prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
@@ -454,6 +458,35 @@ enum HomeFixtureData {
         hosts[1].state.agents[0].group = launch
         hosts[1].state.agents[1].group = cleanup
         return hosts
+    }
+
+    /// Studio with Orchestrators on: one whose threads work, ask, and wait for a merge, and one piece not started.
+    static func orchestrated() -> [FixtureHostData] {
+        var host = ThreadFixtures.hosts()[0]
+        host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
+        host.state.automations = []
+        let now = Date(timeIntervalSince1970: FixtureData.start / 1000), space = FixtureData.shepherdSpace.id
+        let workers = host.state.agents.map(\.id).filter { $0 != FixtureData.extensions }.prefix(3)
+        var lead = OrchestratorLead()
+        for (index, thread) in workers.enumerated() {
+            guard let id = try? lead.add(.init(title: "Piece \(index + 1)", brief: "Do it", spaceID: space), at: now) else { continue }
+            _ = lead.claim(id, thread: thread, branch: "orchestrator/w\(id)", at: now)
+            _ = lead.started(id, thread: thread, model: nil)
+            if index == 1 { lead.needsPerson(thread, "Asked you a question in its thread", tellLead: false, at: now) }
+            if index == 2 { lead.turnEnded(thread, text: "Opened it", pullRequest: .init(number: 412, url: "https://example.com/412", merged: false), at: now) }
+        }
+        _ = try? lead.add(.init(title: "Add low-stock filter", brief: "Do it", spaceID: space, after: [1]), at: now)
+        host.state.agents.removeAll { $0.id != FixtureData.extensions && !workers.contains($0.id) }
+        for index in host.state.agents.indices {
+            if host.state.agents[index].id == FixtureData.extensions {
+                host.state.agents[index].name = "Storefront"
+                host.state.agents[index].orchestrator = lead
+            } else {
+                host.state.agents[index].startedBy = StartedBy(agentID: FixtureData.extensions, agentTitle: "Storefront",
+                                                               at: FixtureData.start + Double(index), depth: 1)
+            }
+        }
+        return [host]
     }
 
     /// `count` Macs with a notice and no thread. Unreachable ones keep retrying, so their notices flip between Retry and

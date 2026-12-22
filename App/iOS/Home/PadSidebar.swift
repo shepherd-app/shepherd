@@ -108,7 +108,7 @@ struct SidebarItem: View, Equatable {
 
     /// New Orchestrator: the New thread form for the first connected Mac that has them on.
     private var newOrchestrator: (title: String, action: () -> Void)? {
-        hosts.hosts.first { $0.connectedClient != nil && $0.supports(.orchestrators) }.map { host in
+        hosts.hosts.first { $0.connectedClient != nil && $0.supports(RemoteProtocol.orchestratorsCapability) }.map { host in
             ("New Orchestrator", { navigator.present(.newThread(.orchestrator(host: host.id))) })
         }
     }
