@@ -1676,8 +1676,8 @@ struct FleetDispatchTests {
         _ = try await viaA.fleetDispatchCreate(FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
                                                                   from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentID: AgentID(),
                                                                                             agentTitle: "Ship", depth: 2)))
-        try await Self.wait("a dispatched thread") { !b.dispatched.isEmpty }
-        let sent = try #require(b.dispatched.first)
+        // Its worktree exists once it runs: it sends work from there.
+        let sent = try await b.runningThread()
         #expect(sent.threadDepth == 3)
         let dispatched = Parent(agent: sent, extension: try ExtensionClient(path: b.host.socketPath), mac: b)
         try dispatched.hello()
@@ -1705,13 +1705,22 @@ struct FleetDispatchTests {
         defer { a.stop(); b.stop() }
         let parent = try await a.parent()
         try parent.hello()
-        let id = try #require(UUID(uuidString: try parent.info(try await parent.dispatch(key: "held", host: "Nowhere")).dispatchID))
+        _ = try parent.info(try await parent.dispatch(key: "first", host: "Mac mini"))
+        try await Self.wait("the first to run") { b.dispatched.count == 1 }
+        // As an older build saved one past its limit: accepted, and placed nowhere yet.
+        var held = try #require(a.sent().first)
+        held.id = UUID()
+        held.state = .heldLimit
+        held.targetHostID = nil
+        held.targetHostName = nil
+        held.remoteAgentID = nil
+        held.branch = nil
+        let older = held
         a.server.queue.sync {
-            a.server.fleet?.dispatch.outbound[id]?.state = .heldLimit
-            a.server.fleet?.dispatch.outbound[id]?.requestedHost = "Mac mini"
+            a.server.fleet?.dispatch.outbound[older.id] = older
             a.server.fleet?.dispatch.evaluate()
         }
-        try await Self.wait("the held dispatch to run") { b.dispatched.count == 1 }
+        try await Self.wait("the held dispatch to run") { b.dispatched.contains { $0.dispatchedFrom?.dispatchID == older.id } }
     }
 
     // MARK: Stop and delete

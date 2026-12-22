@@ -315,6 +315,12 @@ public struct SidebarLists: Equatable {
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
 
+    /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
+    public var dispatchedByOrchestrators: Set<SidebarRowID> {
+        let leads = Set(orchestrators.filter(\.orchestrator).map(\.id))
+        return Set(orchestrators.filter { $0.sentRoot.map(leads.contains) ?? false }.map(\.id))
+    }
+
     /// Needs you, Designs, Automations and thread groups have no digit; folded groups and the threads under a closed sender have no
     /// visible hint or target. The badges and ⌘1–9 both read this.
     public var shortcutRows: [SidebarListRow] { shortcutRows(collapsed: []) }

@@ -200,6 +200,7 @@ struct SidebarPairedTests {
         #expect(result.orchestrators.map { $0.subtitle?.text } == ["1 in review", "In review · #4"])
         #expect(result.orchestrators.allSatisfy { $0.accessibilityLabel.contains($0.subtitle?.text ?? "nothing") })
         #expect(result.done.isEmpty && result.recents.isEmpty, "listed once")
+        #expect(result.dispatchedByOrchestrators == [result.orchestrators[1].id])
     }
 
     @Test func anOrchestratorsWorkSaysWhatIsYoursAndNeverClaimsAReviewWithoutAPullRequest() throws {

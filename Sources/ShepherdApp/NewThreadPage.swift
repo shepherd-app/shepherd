@@ -788,8 +788,8 @@ extension ShepherdViewModel {
     /// The most recent running thread (automation runs and offline hosts' threads aside, pinned or
     /// not), for the New thread page. Not one an Orchestrator runs: that is the Orchestrator's to continue.
     var continueCard: ContinueCard? {
-        let lists = sidebarLists, leads = Set(lists.orchestrators.filter(\.orchestrator).map(\.id))
-        for row in lists.activity where row.leading == .dot(.running) && !row.offline && !(row.sentRoot.map(leads.contains) ?? false) {
+        let lists = sidebarLists, dispatched = lists.dispatchedByOrchestrators
+        for row in lists.activity where row.leading == .dot(.running) && !row.offline && !dispatched.contains(row.id) {
             switch row.id {
             case .local(let id):
                 return ContinueCard(id: row.id, title: row.title, since: statusSince[id])
