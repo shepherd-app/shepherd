@@ -29,12 +29,17 @@ class SkipTests(unittest.TestCase):
         self.write(".gitignore", ".build/")
         self.git("add", ".")
         self.git("-c", "user.name=Atlas", "-c", "user.email=atlas@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first")
-        self.builds, self.status, self.during = 0, 0, lambda: None
-        for name, value in (("ROOT", self.root), ("BUILD", self.root / ".build"), ("LOCK", self.root / ".build.lock"), ("build", self.build)):
-            patcher = patch.object(check, name, value)
+        self.builds, self.status, self.during, self.cleanups = 0, 0, lambda: None, []
+        real = patch.object(check.build_storage, "make_room", lambda: self.cleanups.append(self.builds) or [])  # never this Mac's worktrees
+        real.start()
+        self.addCleanup(real.stop)
+        queue = tempfile.TemporaryDirectory()  # its own queue, on a machine that is never busy
+        self.addCleanup(queue.cleanup)
+        for patcher in (patch.object(check, "ROOT", self.root), patch.object(check, "BUILD", self.root / ".build"),
+                        patch.object(check, "build", self.build), patch.dict(os.environ, SHEPHERD_QUEUE_DIR=queue.name),
+                        patch.object(check.machine_queue, "overloaded", lambda: False)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.write(".git/info/exclude", ".build.lock")
 
     def git(self, *arguments):
         subprocess.run(["git", "-C", str(self.root), *arguments], check=True, capture_output=True)
@@ -61,6 +66,7 @@ class SkipTests(unittest.TestCase):
 
     def test_an_unchanged_checkout_builds_once(self):
         self.assertEqual([self.run_builds(), self.run_builds(), self.run_builds(rebuild=True)], [1, 0, 1])
+        self.assertEqual(self.cleanups, [0, 1], "disk space is checked before each real build, and only then")
 
     def test_every_kind_of_change_builds_again(self):
         source = self.root / "Sources/Atlas.swift"
@@ -91,6 +97,19 @@ class SkipTests(unittest.TestCase):
         self.assertEqual(self.run_builds(), 1)
         self.during = lambda: None
         self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
+
+    def test_no_cleanup_can_claim_the_output_until_the_run_ends(self):
+        claimable = []
+
+        def claim(*_):
+            with check.build_storage.claim(self.root) as unused:
+                claimable.append(unused)
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "run", claim):
+            check.check(TARGET, None, [], False, False)
+            check.check(TARGET, None, [], False, False)
+        claim()
+        self.assertEqual((self.builds, claimable), (1, [False, False, True]))
 
     def test_nothing_is_skipped_outside_git(self):
         with patch.object(check, "fingerprint", lambda: None):

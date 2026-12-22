@@ -38,6 +38,27 @@ previews in both appearances. Name a test as a sentence of the behavior
 - Record the clean candidate SHA, fixture, reset and launch commands, actions, platform, configuration,
   expected and observed result, and `pass`, `fail` or `not run` per criterion, with safe evidence.
 
+## Verify a change
+
+`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into the checks it needs, and runs them one at a time:
+
+| Changed | Checks |
+| --- | --- |
+| docs | the link guard |
+| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares |
+| `App/iOS/<Area>` | the iOS logic checks, one build, the area's fixture screens in light and dark on iPhone, iPad and Duo (closed and open), and the area's motion flow if it has one |
+| `Packages/ShepherdUI`, `Sources/ShepherdSidebar` | the unit and preview suites, and the core screens on every platform |
+| `Extensions`, `scripts` | the Node or Python tests |
+
+It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
+`--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
+A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
+
+**Sharing the machine.** `scripts/machine_queue.py` allows one heavy build and one simulator at a time across every checkout, gives a build half the
+cores at low priority, and waits up to five minutes when something else has overloaded the Mac. `check.py`, `verify.py` and the simulator scripts take
+their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`. A run can wait a while for its turn,
+so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
+
 ## Local validation
 
 Run the smallest selection that protects the affected behavior. These are independent examples, not a
@@ -63,7 +84,9 @@ dependencies; `swift test --filter` builds every test target, about twice the CP
 lock, so builds from several worktrees queue; a whole integration or preview suite (no filter) also
 queues while it runs. When no file has changed since the target last built, it skips the build and the
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
-test per core; Swift Testing's default is no limit. It prints errors, failures and the summary
+test per core; Swift Testing's default is no limit. With under 40 GB free, a build first removes build
+output from worktrees unused for 2 hours (`scripts/build_storage.py`, `--dry-run` to look): `.build/out`
+and Xcode's derived data folders inside `.build`, never source or anything open. It prints errors, failures and the summary
 (`--verbose` for everything). Validate once edits settle, and check that the summary counts the tests
 you meant to run. Use [Xcode](build-and-run.md) only when the change needs app-level validation.
 Docs-only changes need the docs guards, not Swift builds.
@@ -116,11 +139,11 @@ provider.
 
 ## Simulator renders
 
-`bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> --set <dir> -o <dir> <screen>...`
-saves light and dark PNGs of fixture screens headless (`--list` prints the screens). Devices are
-created in a custom set (`--set` or `SHEPHERD_SIMULATOR_SET`) and deleted afterwards; `-d <udid>`
-reuses one you own. iPhone and iPad use the iOS 27.0 runtime, Duo iOS 27.1. Duo poses (`-f`) need Xcode
-27.1 (`DEVELOPER_DIR=…`, SwiftUI 8.0.85+). A device that cannot be created prints `not run`.
+`bash Tests/ShepherdIOSChecks/run-simulator.sh --platform <iphone|ipad|duo> -o <dir> <screen>...`
+saves light and dark PNGs of fixture screens headless (`--list` prints the screens). It reuses
+this Mac's `Shepherd Verify` device for the platform, as the flows and `verify.py` do: a new simulator's first boot is
+its most expensive. `--set <dir>` creates a clean one there and deletes it, only for a run that needs it; `-d <udid>` uses another. Each uses the newest installed runtime that has it. Duo poses (`-f`) need Xcode
+27.1 or newer (`DEVELOPER_DIR=…`, SwiftUI 8.0.85+). A device that cannot be created prints `not run`.
 
 ## UI flows (motion)
 
