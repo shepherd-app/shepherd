@@ -14,11 +14,4 @@ struct PushDetailTests {
         let kept = PushDetail(options: ["Use checkout_id"]).mapText { $0 }
         #expect(kept.options == ["Use checkout_id"])
     }
-
-    @Test func aQuestionsIDGoesWholeWithOrWithoutOptions() {
-        #expect(PushDetail.question(id: "d1", options: []) == PushDetail(question: "d1"))
-        #expect(PushDetail.question(id: "d1", options: ["Yes", "No"]) == PushDetail(options: ["Yes", "No"], question: "d1"))
-        #expect(PushDetail.question(id: String(repeating: "x", count: 129), options: []) == nil)
-        #expect(PushDetail(question: "d1").mapText { _ in "[redacted]" } == PushDetail(), "a changed id would name another question")
-    }
 }

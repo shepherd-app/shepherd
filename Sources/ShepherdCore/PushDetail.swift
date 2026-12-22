@@ -6,30 +6,21 @@ import Foundation
 public struct PushDetail: Codable, Hashable, Sendable {
     /// A question's options, each a button under the push.
     public var options: [String]?
-    /// The question's dialog id, which an answer from the push names. Absent from an older host, and through a
-    /// relay that doesn't take it.
-    public var question: String?
 
-    public init(options: [String]? = nil, question: String? = nil) {
+    public init(options: [String]? = nil) {
         self.options = options
-        self.question = question
     }
 
     /// The relay's bounds (shepherd-landing `detail`): counts, then characters per string.
     public enum Limit {
-        public static let options = 4, option = 40, question = 128
+        public static let options = 4, option = 40
     }
 
-    /// A question's id, and its options as buttons, each only when it fits whole: a clipped title would answer something
-    /// else. Nil with neither.
-    public static func question(id: String? = nil, options: [String]) -> PushDetail? {
-        func fits(_ text: String, _ limit: Int) -> Bool {
-            !text.isEmpty && text.unicodeScalars.count <= limit && !text.contains(where: \.isNewline)
-        }
-        let detail = PushDetail(
-            options: !options.isEmpty && options.count <= Limit.options && options.allSatisfy { fits($0, Limit.option) } ? options : nil,
-            question: id.flatMap { fits($0, Limit.question) ? $0 : nil })
-        return detail == PushDetail() ? nil : detail
+    /// A question's options as buttons, only when every one fits whole: a clipped title would answer something else.
+    public static func question(options: [String]) -> PushDetail? {
+        guard !options.isEmpty, options.count <= Limit.options,
+              options.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.count <= Limit.option && !$0.contains(where: \.isNewline) }) else { return nil }
+        return PushDetail(options: options)
     }
 
     /// Every string, through `transform` (the host's redaction). What the relay would refuse is
@@ -38,7 +29,6 @@ public struct PushDetail: Codable, Hashable, Sendable {
         var detail = self
         // An option is sent whole or not at all.
         if let options, options.map(transform) != options || Self.question(options: options) == nil { detail.options = nil }
-        if let question, transform(question) != question || Self.question(id: question, options: []) == nil { detail.question = nil }
         return detail
     }
 }

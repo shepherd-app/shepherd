@@ -7,24 +7,19 @@ import ShepherdRemote
 /// What a push's buttons do: Reply… and an option answer the question. The buttons themselves
 /// are `PushButtons`, shared with the content extension.
 enum PushActions {
-    /// Runs `action` on `payload`'s host. Throws `GlanceFailure` with the words to show.
+    /// Answers `payload`'s question on its host. Throws `GlanceFailure` with the words to show.
     @MainActor
-    static func perform(_ action: String, text: String?, payload: PushPayload, hosts: MobileHosts) async throws {
+    static func answer(_ given: NotificationAnswer.Given, payload: PushPayload, hosts: MobileHosts) async throws {
         guard let ref = payload.agentRef else { return }
-        switch action {
-        case PushButtons.reply:
-            try await hosts.withClient(ref.host) { client in
-                guard case .snapshot(let thread) = try await client.nativeThread(agentID: ref.agent, request: .snapshot()) else {
-                    throw GlanceFailure("Open Shepherd to answer this one.")
-                }
-                let request: NativeThreadRequest
-                do { request = try NotificationAnswer.request(.words(text ?? ""), to: payload.asked, in: thread) }
-                catch let refusal as NotificationAnswer.Refusal { throw GlanceFailure(refusal.message) }
-                let result = try await client.nativeThread(agentID: ref.agent, request: request)
-                if case .failure(_, let message) = result { throw GlanceFailure(message) }
+        try await hosts.withClient(ref.host) { client in
+            guard case .snapshot(let thread) = try await client.nativeThread(agentID: ref.agent, request: .snapshot()) else {
+                throw GlanceFailure("Open Shepherd to answer this one.")
             }
-        default:
-            return
+            let request: NativeThreadRequest
+            do { request = try NotificationAnswer.request(given, to: payload.asked, in: thread) }
+            catch let refusal as NotificationAnswer.Refusal { throw GlanceFailure(refusal.message) }
+            let result = try await client.nativeThread(agentID: ref.agent, request: request)
+            if case .failure(_, let message) = result { throw GlanceFailure(message) }
         }
     }
 

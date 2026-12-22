@@ -47,6 +47,22 @@ struct NotificationAnswerTests {
         #expect(throws: Refusal.answered) { try answer(.words("order_id"), to: .dialog("d1"), among: []) }
     }
 
+    /// The push's own id finds the question, not a later one in the same words or the same dialog id of another launch.
+    @Test func aPushsIDNamesItsQuestion() throws {
+        let id = NotificationAnswer.eventID(generation: "g1", dialog: "d2")
+        #expect(NotificationAnswer.namesQuestion(id) && !NotificationAnswer.namesQuestion(UUID()))
+        #expect(try answer(.words("main"), to: .push(id), among: [Self.key, Self.name]).dialog == "d2")
+        #expect(throws: Refusal.answered) { try answer(.words("main"), to: .push(id), among: [Self.key]) }
+        let earlier = NotificationAnswer.eventID(generation: "g0", dialog: "d2")
+        #expect(throws: Refusal.answered) { try answer(.words("main"), to: .push(earlier), among: [Self.name]) }
+    }
+
+    @Test func optionsThatReadTheSameAreToldApartByNumber() throws {
+        let deploy = NativeThreadDialog(id: "d", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])
+        #expect(try answer(.option(2), to: .dialog("d"), among: [deploy]).answer == .select(value: "Deploy\nto production"))
+        #expect(throws: Refusal.unanswerable) { try answer(.words("Deploy"), to: .dialog("d"), among: [deploy]) }
+    }
+
     @Test func withoutAnIDTheAlertsWordsMustNameOneQuestion() throws {
         let long = NativeThreadDialog(id: "long", kind: .input, title: String(repeating: "word ", count: 60) + "?")
         let cut = String(long.title.prefix(NotificationAnswer.wordsLimit)).trimmingCharacters(in: .whitespaces)

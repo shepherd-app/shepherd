@@ -311,7 +311,8 @@ extension MobileHosts {
                 }
             }
         } catch {
-            throw GlanceFailure("\(mobile.name) is unreachable.")
+            // A Mac that refused this device answered: trying later won't help.
+            throw GlanceFailure(RemoteHostFailure(error).retries ? "\(mobile.name) is unreachable." : "Open Shepherd to reconnect to \(mobile.name).")
         }
         defer { client.disconnect() }
         return try await body(client)

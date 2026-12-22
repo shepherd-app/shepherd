@@ -9,10 +9,10 @@ struct PushPayload: Codable, Hashable, Sendable {
     let agentID: String
     let eventID: String
     let kind: String
-    /// A question's id and options (`PushDetail`); one this build can't read is left out.
+    /// A question's options (`PushDetail`); one this build can't read is left out.
     let detail: PushDetail?
 
-    /// The alert's words, which stand for the question when the push carries no id; not part of `shepherd`.
+    /// The alert's words, which stand for the question where the push's id names none; not part of `shepherd`.
     var alert = ""
     /// Where a tap or an action goes; not part of the push.
     var destination = Destination.thread
@@ -41,7 +41,8 @@ struct PushPayload: Codable, Hashable, Sendable {
 
     /// The question an answer from this push is for.
     var asked: NotificationAnswer.Asked {
-        detail?.question.map { .dialog($0) } ?? .words(alert, options: detail?.options)
+        if let id = UUID(uuidString: eventID), NotificationAnswer.namesQuestion(id) { return .push(id) }
+        return .words(alert, options: detail?.options)
     }
 
     /// The agent reference to navigate to, if the host is known.

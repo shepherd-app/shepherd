@@ -43,9 +43,9 @@ struct PushTests {
         pickPush.destination = .loopPick(automationID)
         assert(PushRouter.route(pickPush) == .automations(.pick(host: hostID, automation: AutomationID(rawValue: automationID))))
         assert(PushButtons.actions(kind: "needsAnswer", options: []) == nil)
-        let asked: [AnyHashable: Any] = ["shepherd": ["detail": ["options": ["order_id", "payment_id"]]]]
-        assert(PushButtons.optionText("option:1", userInfo: asked) == "payment_id")
-        assert(PushButtons.optionText("option:2", userInfo: asked) == nil && PushButtons.optionText("open", userInfo: asked) == nil)
+        let options = ["order_id", "payment_id"]
+        assert(PushButtons.optionIndex("option:1", of: options) == 1)
+        assert(PushButtons.optionIndex("option:2", of: options) == nil && PushButtons.optionIndex("open", of: options) == nil)
         let categories = Dictionary(uniqueKeysWithValues: PushButtons.categories.map { ($0.identifier, $0.actions.map(\.identifier)) })
         assert(categories == ["needsAnswer": ["reply", "open"], "error": ["open"], "done": ["review"]])
 
@@ -267,9 +267,10 @@ extension PushTests {
         let hosts = MobileHosts(defaults: defaults, tokens: tokens)
         defer { defaults.removeObject(forKey: MobileHosts.recordsKey) }
 
-        func push(_ detail: [String: Any]?, alert: String) -> PushPayload {
+        func push(_ detail: [String: Any]? = nil, dialog: String? = nil, alert: String) -> PushPayload {
+            let event = dialog.map { NotificationAnswer.eventID(generation: "g1", dialog: $0) } ?? UUID()
             var shepherd: [String: Any] = ["hostID": hostID.uuidString, "agentID": UUID().uuidString,
-                                           "eventID": UUID().uuidString, "kind": "needsAnswer"]
+                                           "eventID": event.uuidString, "kind": "needsAnswer"]
             shepherd["detail"] = detail
             var payload = PushPayload.from(["shepherd": shepherd])!
             payload.alert = alert
@@ -277,22 +278,28 @@ extension PushTests {
         }
         func reply(_ text: String, to payload: PushPayload) async -> String? {
             do {
-                try await PushActions.perform(PushButtons.reply, text: text, payload: payload, hosts: hosts)
+                try await PushActions.answer(.words(text), payload: payload, hosts: hosts)
                 return nil
             } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
         }
         fleet.dialogs = [NativeThreadDialog(id: "d1", kind: .input, title: "Which key?"),
                          NativeThreadDialog(id: "d2", kind: .input, title: "Which branch?")]
-        let second = push(["question": "d2"], alert: "Which branch?")
+        let second = push(dialog: "d2", alert: "Which branch?")
         var failure = await reply("main", to: second)
         assert(failure == nil && fleet.answers == ["d2": .input(value: "main")], "the second route answers the question asked: \(failure ?? "")")
-        failure = await reply("order_id", to: push(nil, alert: "Which key?"))
+        failure = await reply("order_id", to: push(alert: "Which key?"))
         assert(failure == nil && fleet.answers["d1"] == .input(value: "order_id"), "an older host's push is matched by its words")
         fleet.dialogs = [NativeThreadDialog(id: "d3", kind: .input, title: "Which branch?")]
         failure = await reply("main", to: second)
         assert(failure == "That question was already answered." && fleet.answers["d3"] == nil, "the same words, another question")
         failure = await reply("order_id", to: push(["options": 7], alert: "Which key?"))
         assert(failure == NotificationAnswer.Refusal.unsure.message && fleet.answers["d3"] == nil)
+        // The app's own handling of a button: the second of two options that read the same.
+        let taps = PushAppDelegate()
+        taps.mobileHosts = hosts
+        fleet.dialogs = [NativeThreadDialog(id: "d4", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])]
+        await taps.act("option:1", text: nil, payload: push(["options": ["Deploy", "Deploy"]], dialog: "d4", alert: "Deploy?"), thread: "thread:x")
+        assert(fleet.answers["d4"] == .select(value: "Deploy\nto production"), "an option button answers by its number")
         let kept = PushActions.failure(failure!, text: " order_id ", thread: "thread:x")
         assert(kept.body == "\(failure!)\nYour answer: order_id" && kept.threadIdentifier == "thread:x")
         print("PASS: push answers")

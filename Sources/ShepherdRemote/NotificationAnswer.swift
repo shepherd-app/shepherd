@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -9,8 +10,10 @@ public enum NotificationAnswer {
     public enum Asked: Equatable, Sendable {
         /// pi's dialog id.
         case dialog(String)
-        /// A push without the id (an older host, or a relay that refuses it): the alert's words, and the
-        /// options its buttons offered, when it had them.
+        /// The id of the push that asked it (`eventID`).
+        case push(UUID)
+        /// A push from an older host, whose id names no question: the alert's words, and the options its
+        /// buttons offered, when it had them.
         case words(String, options: [String]? = nil)
     }
 
@@ -43,20 +46,37 @@ public enum NotificationAnswer {
     /// The longest question a push's alert carries, in Unicode scalars; the host cuts the rest.
     public static let wordsLimit = 240
 
+    /// The id of a question's push, made from the question, so the phone finds the one it asked. `generation` is the
+    /// agent process's, new with each launch. Version 8 (RFC 9562, made by a rule) tells it from an older host's
+    /// random id.
+    public static func eventID(generation: String, dialog: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("\(generation)\n\(dialog)".utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0F | 0x80
+        bytes[8] = bytes[8] & 0x3F | 0x80
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
+
+    /// Whether a push's id names its question (`eventID(generation:dialog:)`).
+    public static func namesQuestion(_ event: UUID) -> Bool { event.uuid.6 >> 4 == 8 }
+
     /// The request that answers the question `asked` in `thread`. Throws `Refusal`.
     public static func request(_ given: Given, to asked: Asked, in thread: NativeThreadSnapshot,
                                operationID: UUID = UUID()) throws -> NativeThreadRequest {
-        let prompt = try question(asked, in: thread.dialogs)
+        let prompt = try question(asked, in: thread)
         guard prompt.blocked == nil, let answer = prompt.answer(given).flatMap(prompt.dialogAnswer) else { throw Refusal.unanswerable }
         return .answer(expectedSessionID: thread.piSessionID, generation: thread.generation, operationID: operationID,
                        dialogID: prompt.id, answer: answer)
     }
 
-    private static func question(_ asked: Asked, in dialogs: [NativeThreadDialog]) throws -> NativeQuestionPrompt {
+    private static func question(_ asked: Asked, in thread: NativeThreadSnapshot) throws -> NativeQuestionPrompt {
+        let dialogs = thread.dialogs
         guard !dialogs.isEmpty else { throw Refusal.answered }
         switch asked {
         case .dialog(let id):
             guard let dialog = dialogs.first(where: { $0.id == id }) else { throw Refusal.answered }
+            return NativeQuestionPrompt(dialog: dialog)
+        case .push(let id):
+            guard let dialog = dialogs.first(where: { eventID(generation: thread.generation, dialog: $0.id) == id }) else { throw Refusal.answered }
             return NativeQuestionPrompt(dialog: dialog)
         case .words(let words, let options):
             let named = dialogs.filter { alert($0.title) == words }
@@ -76,7 +96,7 @@ public enum NotificationAnswer {
 }
 
 extension NativeQuestionPrompt {
-    /// The answer `given` makes; nil for no words, or an option the question doesn't have.
+    /// The answer `given` makes; nil for no words, an option the question doesn't have, or words two options share.
     func answer(_ given: NotificationAnswer.Given) -> NativeQuestionAnswer? {
         switch given {
         case .option(let number):
@@ -84,10 +104,10 @@ extension NativeQuestionPrompt {
         case .words(let typed):
             let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !words.isEmpty else { return nil }
-            if let option = options.first(where: { $0.title == words })
-                ?? options.first(where: { $0.title.caseInsensitiveCompare(words) == .orderedSame }) {
-                return .option(option)
-            }
+            let exact = options.filter { $0.title == words }
+            let named = exact.isEmpty ? options.filter { $0.title.caseInsensitiveCompare(words) == .orderedSame } : exact
+            guard named.count < 2 else { return nil }
+            if let option = named.first { return .option(option) }
             // An editor's answer is the text as typed.
             return .words(reply == .editor ? typed : words)
         }

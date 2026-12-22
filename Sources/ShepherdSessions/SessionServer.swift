@@ -8524,7 +8524,8 @@ public final class SessionServer: @unchecked Sendable {
             // Its options become buttons under the push (NotifPhoneRich's per-question actions).
             let prompt = thread.dialogs.first { $0.id == dialogID }.map(NativeQuestionPrompt.init(dialog:))
             sendPush(agentID: agentID, kind: .needsAnswer, preview: question,
-                     detail: prompt.flatMap { PushDetail.question(id: $0.id, options: $0.blocked == nil ? $0.options.map(\.title) : []) })
+                     detail: prompt.flatMap { $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
+                     eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
         } else if question == nil {
             thread?.pushQuestion = nil
         }
@@ -12806,7 +12807,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: push an alert about `agentID`. An automation's failed run stacks under the
     /// automation's name; a thread stacks on its own under its name.
-    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil) {
+    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil, eventID: UUID? = nil) {
         let line = switch kind {
         case .needsAnswer: "Question"
         case .error: "Turn failed"
@@ -12822,7 +12823,7 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         pushNotifications.send(agentID: agentID, kind: kind, title: agent?.name,
-                               preview: preview, subtitle: line, detail: detail)
+                               preview: preview, subtitle: line, detail: detail, eventID: eventID ?? UUID())
     }
 
     private func pushIfSettled(agentID: AgentID, thread: RPCThreadState) {

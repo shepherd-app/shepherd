@@ -106,10 +106,8 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         guard var payload = PushPayload.from(content.userInfo) else { return completionHandler() }
         payload.alert = content.body
         let thread = content.threadIdentifier
-        // An option button answers with its option, the way Reply… answers with the words.
-        let option = PushButtons.optionText(response.actionIdentifier, userInfo: content.userInfo)
-        let action = option == nil ? response.actionIdentifier : PushButtons.reply
-        let text = option ?? (response as? UNTextInputNotificationResponse)?.userText
+        let action = response.actionIdentifier
+        let text = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor [payload] in
             await act(action, text: text, payload: payload, thread: thread)
             completionHandler()
@@ -120,11 +118,14 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// saying so in a notification when it couldn't.
     @MainActor
     func act(_ action: String, text: String?, payload: PushPayload, thread: String) async {
+        // An option button answers by its number: two options can read the same.
+        let option = PushButtons.optionIndex(action, of: payload.detail?.options)
         switch action {
-        case PushButtons.reply:
+        case _ where option != nil || action == PushButtons.reply:
             guard let hosts = mobileHosts else { return }
+            let text = option.flatMap { payload.detail?.options?[$0] } ?? text
             do {
-                try await PushActions.perform(action, text: text, payload: payload, hosts: hosts)
+                try await PushActions.answer(option.map { .option($0 + 1) } ?? .words(text ?? ""), payload: payload, hosts: hosts)
             } catch {
                 let failure = (error as? GlanceFailure)?.message ?? error.localizedDescription
                 try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
