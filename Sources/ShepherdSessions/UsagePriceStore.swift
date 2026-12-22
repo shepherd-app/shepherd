@@ -3,7 +3,8 @@ import ShepherdProtocol
 
 /// The prices the person set on the Usage page (`RemoteUsageRequest.setPrice`), by model, in dollars per million tokens:
 /// `usage-prices.json` in the support folder. Shepherd estimates a model's cost with its price here before its list price, for
-/// past use as well as future. A lock makes each read or write whole; a missing or damaged file reads as no prices.
+/// past use as well as future. A lock makes each read or write whole; a missing or damaged file reads as no prices. Fleet keeps
+/// the file the same on every Mac (`FleetUsagePricesSource`).
 public final class UsagePriceStore: @unchecked Sendable {
     private struct File: Codable {
         var prices: [String: UsagePrice] = [:]
@@ -25,6 +26,16 @@ public final class UsagePriceStore: @unchecked Sendable {
 
     public func prices() -> [String: UsagePrice] {
         lock.withLock { read().prices }
+    }
+
+    /// The prices, or nil while the file is there and doesn't read: for the fleet, which must not take that for no prices.
+    func readablePrices() -> [String: UsagePrice]? {
+        lock.withLock {
+            guard let data = try? Data(contentsOf: url) else {
+                return FileManager.default.fileExists(atPath: url.path) ? nil : [:]
+            }
+            return (try? JSONDecoder().decode(File.self, from: data))?.prices
+        }
     }
 
     /// Sets `model`'s price, or clears it with nil. Answers with every price afterwards.

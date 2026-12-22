@@ -99,7 +99,8 @@ extension SessionServer {
         return UsageDashboardReader.dashboard(threads, query: query, now: now, listPrices: listPrices, prices: usagePrices.prices())
     }
 
-    /// `RemoteRequest.usage`: the dashboard, read off the queue and answered on it; or a price set, which answers with them all.
+    /// `RemoteRequest.usage`: the dashboard, read off the queue and answered on it; or a price set, which answers with them all and
+    /// goes to the fleet's other Macs (`FleetUsagePricesSource`).
     func remoteUsage(_ input: RouteInput) {
         guard case .usage(let id, let request) = input.request else { return }
         switch request {
@@ -117,6 +118,7 @@ extension SessionServer {
             }
             do {
                 input.send(.usage(id: id, result: .prices(try usagePrices.set(price, for: model))))
+                queue.async { [weak self] in self?.fleet?.syncEngine.localChanged() }
             } catch {
                 input.send(.error(id: id, code: "write_failed", message: "Couldn't save the price: \(error.localizedDescription)"))
             }

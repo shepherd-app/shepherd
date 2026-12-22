@@ -2148,7 +2148,7 @@ public final class SessionServer: @unchecked Sendable {
     private var repoKeysRefreshing = false
 
     /// The content a fleet syncs beside the settings and instructions: MCP servers, hooks, subagent
-    /// profiles and spaces. Each is read and written through the code that owns it, and each announces
+    /// profiles, spaces and the Usage page's prices. Each is read and written through the code that owns it, and each announces
     /// a synced write the way the person's own save would.
     private func addFleetContentSources(to service: FleetService) {
         let directory = supportDirectory.appendingPathComponent("fleet", isDirectory: true)
@@ -2178,6 +2178,8 @@ public final class SessionServer: @unchecked Sendable {
         let spaces = FleetSpacesSource(host: host, directory: directory)
         fleetSpacesSource = spaces
         sync.add(spaces)
+        // The prices the Usage page estimates with, a model at a time.
+        sync.add(FleetUsagePricesSource(usagePrices))
         // Designs and design systems: the same on every Mac of the fleet (`fleet.designs.v2`), unless this host stands in for an older one.
         if advertisedCapabilities.contains(RemoteProtocol.fleetDesignsCapability) { sync.add(fleetDesignsSource()) }
         sync.beforeScan = { [weak self] in self?.refreshRepoKeys() }

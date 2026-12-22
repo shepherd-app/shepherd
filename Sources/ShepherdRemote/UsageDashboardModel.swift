@@ -120,18 +120,21 @@ public final class UsageDashboardModel {
         derive()
     }
 
-    /// Sets (or clears) `model`'s price on every Mac that answers, then reads again. Throws when no Mac took it.
+    /// Sets (or clears) `model`'s price on one Mac, then reads again: the Mac the page is narrowed to, else the first that
+    /// answers (This Mac, on a Mac). The fleet's sync takes it to every other Mac of the fleet, asleep ones when they wake, so it
+    /// isn't sent to each. One that fails passes it to the next. Throws when no Mac took it.
     public func setPrice(_ price: UsagePrice?, for model: String) async throws {
-        let asked = hosts.filter(\.answers).compactMap(\.client)
-        var saved = false
+        let answering = hosts.filter(\.answers)
+        let ordered = answering.filter { $0.id == host } + answering.filter { $0.id != host }
         var failure: Error?
-        for client in asked {
+        for client in ordered.compactMap(\.client) {
             do {
                 _ = try await client.usage(.setPrice(model: model, price: price))
-                saved = true
+                failure = nil
+                break
             } catch { failure = error }
         }
-        if !saved, let failure { throw failure }
+        if let failure { throw failure }
         await reload()
     }
 

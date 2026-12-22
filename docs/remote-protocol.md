@@ -156,7 +156,8 @@ them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.m
 - A call's cost is `reported` when the harness priced it, else `estimated` at the person's price or
   the list price in pi's catalog, else its tokens are `unpricedTokens`, never $0.
 - `.setPrice(model:price:)` keeps or clears a price in the host's `usage-prices.json`. The client
-  sends it to every Mac it reaches; prices are not fleet-synced.
+  sends it to one Mac (the one the page is narrowed to, else the first that answers, the next if it
+  fails); fleet sync takes it to the others (`usagePrice:`).
 - The client asks every Mac at once and adds the answers. A Mac that is offline, lacks the
   capability or fails becomes a coverage line. Older hosts are refused before transmission.
 
@@ -384,6 +385,9 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
   harness starts, the host catches up on rotated credentials (at most 3 s).
   `fleet/credentials-excluded.json` keeps providers out.
 - Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local.
+- Usage prices (`usagePrice:<model>`, inline) sync a model at a time: the later write wins, and a
+  clear is the unit's deletion, so a Mac that slept through it drops the price instead of resending it.
+  A prices file that doesn't read is waited out, never read as no prices.
 - `fleet.sync.compact.v1` folds ops every known peer acked into a snapshot. Ops older than 30 days
   fold past a silent peer that has the capability; it resyncs from the snapshot. A peer without it
   blocks folding past its last ack and is never sent a snapshot. With no known peer nothing folds, so

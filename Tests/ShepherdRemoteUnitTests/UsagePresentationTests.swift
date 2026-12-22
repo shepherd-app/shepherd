@@ -134,12 +134,44 @@ struct UsagePresentationTests {
         #expect(good.prices["meta/muse-code"] == UsagePrice(input: 1, output: 2))
         #expect(good.dashboardReads == 2)
     }
+
+    /// A price goes to one Mac, and the fleet's sync takes it to the others: the Mac the page is narrowed to, else the first that
+    /// answers; one that fails passes it on.
+    @MainActor @Test func aPriceGoesToOneMacForTheFleetToShare() async throws {
+        let start = 1_800_000_000_000.0
+        let usage = RemoteProtocol.usageDashboardCapability
+        let this = StubUsageClient(.success(dashboard(start, pi: .init())))
+        let studio = StubUsageClient(.success(dashboard(start, pi: .init())))
+        let studioID = UUID()
+        let model = UsageDashboardModel(hosts: [
+            UsageHost(id: UUID(), name: "This Mac", client: this, capabilities: [usage]),
+            UsageHost(id: studioID, name: "Studio Mac", client: studio, capabilities: [usage]),
+        ], zone: TimeZone(identifier: "UTC")!)
+        let price = UsagePrice(input: 1, output: 2)
+
+        try await model.setPrice(price, for: "meta/muse-code")
+        #expect(this.priceWrites == 1 && studio.priceWrites == 0)
+
+        model.host = studioID
+        try await model.setPrice(nil, for: "meta/muse-code")
+        #expect(this.priceWrites == 1 && studio.priceWrites == 1)
+
+        model.host = nil
+        this.refusesPrices = true
+        try await model.setPrice(price, for: "meta/muse-code")
+        #expect(studio.priceWrites == 2 && studio.prices["meta/muse-code"] == price)
+
+        studio.refusesPrices = true
+        await #expect(throws: RemoteHostClientError.self) { try await model.setPrice(price, for: "meta/muse-code") }
+    }
 }
 
 private final class StubUsageClient: UsageClient, @unchecked Sendable {
     let answer: Result<UsageDashboard, Error>
     var prices: [String: UsagePrice] = [:]
     var dashboardReads = 0
+    var priceWrites = 0
+    var refusesPrices = false
 
     init(_ answer: Result<UsageDashboard, Error>) { self.answer = answer }
 
@@ -149,6 +181,8 @@ private final class StubUsageClient: UsageClient, @unchecked Sendable {
             dashboardReads += 1
             return .dashboard(try answer.get())
         case .setPrice(let model, let price):
+            if refusesPrices { throw RemoteHostClientError.rejected(code: "write_failed", message: "disk") }
+            priceWrites += 1
             prices[model] = price
             return .prices(prices)
         }

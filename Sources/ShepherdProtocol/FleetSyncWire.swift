@@ -173,7 +173,8 @@ public struct FleetOp: Codable, Hashable, Sendable {
 
 /// Unit names: `<kind>:<name>`. `setting` (`host.<key>` and `pi.<key>` and the `fleet.<key>` policy,
 /// `hooks.readers`), `instruction` (`AGENTS.md`, `APPEND_SYSTEM.md`), `mcpServer` (a server's name),
-/// `hook` (an id from what the hook does), `subagent` (the profile's file) and `space` (a space's id).
+/// `hook` (an id from what the hook does), `subagent` (the profile's file), `space` (a space's id) and `usagePrice` (a model the
+/// Usage page has a price for).
 /// Skills and extensions follow: `skill:<name>/<path>` is each file in a skill and `skillstate:<name>` the
 /// skill's state (on or off, where it came from, a digest of its files); `extension:<path>` is a
 /// file under `your-extensions/` and `extmeta:<id>` says what one extension is (its name, the files
