@@ -455,12 +455,11 @@ final class ReviewStore {
     /// list in one step, so the reader keeps their place and never sees the diff empty out.
     private func filesOnHand(at list: ChangesList, options: ChangesOptions) async -> [FileKey: ChangesFileDiff] {
         guard let shown = self.list, shown.scope == list.scope, shown.revision != list.revision, listOptions == options else { return [:] }
-        let files = list.files.filter { diffs[$0.id] != nil && !$0.isBinary }
+        let keys = list.files.filter { diffs[$0.id] != nil && !$0.isBinary }.map { fileKey($0, list: list) }
         return await withTaskGroup(of: (FileKey, ChangesFileDiff)?.self) { group in
-            var pending = files.makeIterator()
+            var pending = keys.makeIterator()
             func next() {
-                guard let file = pending.next() else { return }
-                let key = fileKey(file, list: list)
+                guard let key = pending.next() else { return }
                 group.addTask { @MainActor in
                     guard case .changesFile(let diff)? = try? await self.query(.changesFile(revision: key.revision, path: key.path, oldPath: key.oldPath,
                                                                                             options: key.options)) else { return nil }
