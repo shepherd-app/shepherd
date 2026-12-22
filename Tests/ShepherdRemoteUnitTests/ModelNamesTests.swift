@@ -44,8 +44,8 @@ struct ModelNamesTests {
 
     @Test func chipsShowTheNameElseTheirIDForm() {
         #expect(NativeModelChoices.title("anthropic/claude-opus-4-5-20251101", name: nil) == "claude-opus-4-5-20251101")
-        #expect(NativeModelChoices.compactTitle("anthropic/claude-opus-4-5-20251101", name: nil) == "opus-4-5")
-        #expect(NativeModelChoices.compactTitle("anthropic/claude-opus-4-5-20251101", name: "Claude Opus 4.5") == "Claude Opus 4.5")
+        #expect(NativeModelChoices.chipTitle("anthropic/claude-opus-4-5-20251101", name: nil) == "Opus 4.5-20251101")
+        #expect(NativeModelChoices.chipTitle("kestrel:anthropic/claude-opus-4-5-20251101", name: "Claude Opus 4.5") == "Opus 4.5")
     }
 
     @Test func runsAndLoopStepsNameTheirModels() {
