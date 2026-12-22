@@ -974,18 +974,30 @@ extension SessionServer {
             return latest.tasks.first { task in task.phase == .queued && (try? self.validateProjectPlacement(latest, host: task.destination, spaceID: task.spaceID)) != nil }
         }) {
             let defaultModel = task.destination == .local ? nil : await onProjectDefaultModel?()
-            let reserved = try await updateRuntimeProject(id, expectedEpoch: epoch) { p in
-                guard !p.paused, self.projectRunStarts[id] != nil,
-                      let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
-                try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
-                if task.destination != .local {
-                    let brief = p.tasks[i].carryBrief(p.brief)
-                    p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, brief: brief, defaultModel: defaultModel)
+            // Held from before the assignment commits, so no hint reads the executor ahead of its execute.
+            let placing = task.destination == .local ? nil : ProjectExecutionKey(ownerID: p.ownerID, projectID: id, operationID: task.operationID)
+            if let placing { try await enqueue { _ = self.projectPlacementExecutes.insert(placing) } }
+            let reserved: Project
+            do {
+                reserved = try await updateRuntimeProject(id, expectedEpoch: epoch) { p in
+                    guard !p.paused, self.projectRunStarts[id] != nil,
+                          let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
+                    try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
+                    if task.destination != .local {
+                        let brief = p.tasks[i].carryBrief(p.brief)
+                        p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, brief: brief, defaultModel: defaultModel)
+                    }
+                    p.tasks[i].phase = .reserved; p.tasks[i].revision += 1
                 }
-                p.tasks[i].phase = .reserved; p.tasks[i].revision += 1
+            } catch {
+                if let placing { queue.async { self.projectPlacementExecutes.remove(placing) } }
+                throw error
             }
             try await enqueue {
-                guard self.activeProject(id) != nil else { return }
+                guard self.activeProject(id) != nil else {
+                    if let placing { self.projectPlacementExecutes.remove(placing) }
+                    return
+                }
                 if let assigned = reserved.tasks.first(where: { $0.id == task.id }), let assignment = assigned.executionAssignment {
                     self.requestProjectPlacement(assigned, request: .execute(assignment)); return
                 }
