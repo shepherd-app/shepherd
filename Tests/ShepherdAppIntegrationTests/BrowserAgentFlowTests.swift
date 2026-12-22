@@ -12,35 +12,6 @@ import Testing
 @Suite("Browser agent flow", .mainActorExclusive)
 @MainActor
 struct BrowserAgentFlowTests {
-    /// A raw browser connection of one agent, as its extension keeps.
-    private final class Connection: @unchecked Sendable {
-        let client: ExtensionClient
-        let agentID: AgentID
-        private var next = 0
-
-        init(socketPath: String, agent: AgentID, register: Bool = true) throws {
-            client = try ExtensionClient(path: socketPath)
-            agentID = agent
-            if register { try client.send(.helloBrowser(agentID: agent)) }
-        }
-
-        /// One request, and its reply (the main actor answers it, so the wait is off the actor).
-        func ask(_ request: BrowserRequest, as agent: AgentID? = nil) async throws -> ExtensionReply {
-            next += 1
-            let id = next
-            try client.send(.browser(id: id, agentID: agent ?? agentID, request: request))
-            let client = client
-            return try await Task.detached { try client.readReply(timeout: .seconds(30)) }.value
-        }
-
-        func text(_ request: BrowserRequest) async throws -> String {
-            guard case .browserResult(_, let text, _) = try await ask(request) else { throw FlowError("not a result") }
-            return text
-        }
-    }
-
-    private struct FlowError: Error { let message: String; init(_ message: String) { self.message = message } }
-
     /// The tools are driven from this process, as the extension drives them from pi's: the server
     /// binds a connection to the agent's own pi process, so this process is allowed explicitly
     /// (`BrowserRelayTests` checks the real rule).
@@ -64,7 +35,7 @@ struct BrowserAgentFlowTests {
         vm.selectAgent(other.agent.id)
         let layouts = app.server.state.tabs.map(\.layout)
 
-        let connection = try Connection(socketPath: app.scratch.socketPath, agent: mine.agent.id)
+        let connection = try AgentConnection(socketPath: app.scratch.socketPath, agent: mine.agent.id)
         let opened = try await connection.text(.open(url: web.url("/checkout").absoluteString, note: "opening the checkout"))
         #expect(opened.contains("Page: Checkout — \(web.origin)/checkout"))
 
@@ -98,9 +69,9 @@ struct BrowserAgentFlowTests {
         let otherProject = Fixture.space("other project", path: app.dir.appendingPathComponent("other").path)
         let c = Fixture.agent("c", in: otherProject)
         let vm = try await app.start(with: Fixture.state(spaces: [space, otherProject], agents: [a, b, c]))
-        let first = try Connection(socketPath: app.scratch.socketPath, agent: a.agent.id)
-        let second = try Connection(socketPath: app.scratch.socketPath, agent: b.agent.id)
-        let third = try Connection(socketPath: app.scratch.socketPath, agent: c.agent.id)
+        let first = try AgentConnection(socketPath: app.scratch.socketPath, agent: a.agent.id)
+        let second = try AgentConnection(socketPath: app.scratch.socketPath, agent: b.agent.id)
+        let third = try AgentConnection(socketPath: app.scratch.socketPath, agent: c.agent.id)
 
         _ = try await first.text(.open(url: web.url("/checkout").absoluteString, note: nil))
         _ = try await second.text(.open(url: web.url("/checkout").absoluteString, note: nil))
@@ -119,9 +90,8 @@ struct BrowserAgentFlowTests {
             return
         }
         let readB = try await second.text(.read(selector: nil, maxChars: nil))
-        let apply = try #require(readB.split(separator: "\n").first { $0.contains("Apply promo") }
-            .flatMap { line in line.range(of: "[e").map { String(line[$0.upperBound...].prefix { $0 != "]" }) } })
-        _ = try await second.text(.click(ref: "e" + apply, double: false, note: nil))
+        let apply = try browserRef(in: readB, "Apply promo")
+        _ = try await second.text(.click(ref: apply, double: false, note: nil))
         let counts = try await first.text(.eval(expression: "document.getElementById('count').textContent", note: nil))
         #expect(counts.contains("Result: \"0\""), "a's page did not hear b's click")
         let countB = try await second.text(.eval(expression: "document.getElementById('count').textContent", note: nil))
@@ -142,7 +112,7 @@ struct BrowserAgentFlowTests {
         let live = try await app.liveAgent("live", in: space)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [live]))
         let ready = try await app.readyThread(live.agent.id)
-        let connection = try Connection(socketPath: app.scratch.socketPath, agent: live.agent.id)
+        let connection = try AgentConnection(socketPath: app.scratch.socketPath, agent: live.agent.id)
         let read = { try await connection.text(.open(url: web.url("/checkout").absoluteString, note: nil)) }
         _ = try await read()
         let page = try #require(vm.browsers.existing(live.agent.id))

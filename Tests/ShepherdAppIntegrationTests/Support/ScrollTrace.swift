@@ -155,30 +155,6 @@ final class ScrollTrace {
         }
     }
 
-    /// The largest distance from the tail in the drawn frames from `step` on.
-    func worstDistance(from step: String? = nil) -> CGFloat {
-        drawn(from: step).map(\.distance).max() ?? 0
-    }
-
-    /// How long, in seconds, the view stood more than `band` above its tail in the drawn frames from
-    /// `step` on (each frame counted until the next one).
-    func secondsAwayFromTheTail(band: CGFloat = 80, from step: String? = nil) -> Double {
-        let slice = Array(drawn(from: step))
-        guard slice.count > 1 else { return 0 }
-        return (0..<(slice.count - 1)).filter { slice[$0].distance > band }.reduce(0) { $0 + slice[$1 + 1].t - slice[$1].t }
-    }
-
-    /// How long, in seconds, the numbers called the view the tail (within `band`) while SwiftUI said the
-    /// bottom marker was not in view and the guard was not walking it: the thread rests on rows that are
-    /// not its end, and nothing in its own numbers says so. Needs `probe`.
-    func secondsOnThePhantomTail(band: CGFloat = 80, from step: String? = nil) -> Double {
-        let slice = Array(drawn(from: step))
-        guard slice.count > 1 else { return 0 }
-        return (0..<(slice.count - 1)).filter {
-            slice[$0].tail == false && !slice[$0].repairing && slice[$0].distance <= band && slice[$0].distance >= -2
-        }.reduce(0) { $0 + slice[$1 + 1].t - slice[$1].t }
-    }
-
     /// The trace as lines, for a failure message: every drawn frame (`allFrames` false) or every change.
     func report(from step: String? = nil, limit: Int = 60, allFrames: Bool = false) -> String {
         let source: [Frame]

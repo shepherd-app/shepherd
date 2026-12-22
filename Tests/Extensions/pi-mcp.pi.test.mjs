@@ -2,8 +2,7 @@
 // stand-in MCP servers on stdio and loopback HTTP (fixtures/fake-mcp-*.mjs) and a fake provider. Each test pins one thing
 // the layering relies on, so a pi that changes it fails here before a release: what each exposure puts in a prompt,
 // the flow of a deferred tool, where `${VAR}` expands, what a stdio server inherits, the explicit -e that turns the
-// built-ins on over the home's switch, the `pi mcp` commands and OAuth against a local authorization server, and what
-// /mcp and a changed mcp.json do in a running session.
+// built-ins on over the home's switch.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp.pi.test.mjs
 // What pi itself does with MCP (`pi mcp`, /mcp, /reload, codemode events) is in pi-mcp.canary.test.mjs.
 import "./hermetic-env.mjs";
@@ -12,35 +11,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { withPi, runPiCli, fakeBrowserBin, script, sleep, until } from "./fixtures/pi-rpc-harness.mjs";
+import { withPi, script, sleep } from "./fixtures/pi-rpc-harness.mjs";
 import { startFakeMcpHttp } from "./fixtures/fake-mcp-http.mjs";
+import { stdio, OFF, AGENT_FLAGS, mcpTools, server, mcpFile, tool, notices, connected } from "./fixtures/mcp-helpers.mjs";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const stdio = path.join(root, "Tests/Extensions/fixtures/fake-mcp-stdio.mjs");
-const oauthServer = path.join(root, "Tests/Extensions/fixtures/fake-mcp-oauth.py");
-
-// What Shepherd's home carries (PiHome.disabledBuiltIns), and the explicit flags an agent's launch adds.
-const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
-const AGENT_FLAGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search"];
 const BASE_TOOLS = ["read", "bash", "edit", "write"];
-const mcpTools = (names) => names.filter((name) => name.startsWith("mcp__"));
-const server = (env = {}, extra = {}) => ({ command: process.execPath, args: [stdio], env, ...extra });
-const mcpFile = (servers) => () => ({ "mcp.json": { mcpServers: servers } });
-const tool = (name, args = {}) => ({ tool: { name, arguments: args } });
 const total = (sent) => sent.toolsJSON.length + sent.system.length;
-const notices = (pi, from = 0) => pi.events.slice(from).filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message);
-
-/** pi connects servers in the background after it starts; a first request waits only for `direct` ones. */
-async function connected(pi, name) {
-  await until(`${name} to connect`, async () => {
-    const mark = pi.events.length;
-    await pi.request({ type: "prompt", message: "/mcp" });
-    await sleep(50);
-    return notices(pi, mark).some((text) => new RegExp(`^${name}: connected`, "m").test(text));
-  });
-}
 
 test("a deferred server costs a tool_search declaration and a line of prompt, not its tools", { timeout: 120000 }, async (t) => {
   let none, deferred, direct;

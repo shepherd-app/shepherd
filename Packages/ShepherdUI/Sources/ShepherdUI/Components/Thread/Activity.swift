@@ -484,11 +484,6 @@ public struct SHActivityCalls<Menu: View>: View {
     let onShowAll: (String) -> Void
     let menu: (SHActivityCallRow) -> Menu
 
-    public init(_ rows: [SHActivityCallRow], onSelect: @escaping (String) -> Void, onShowAll: @escaping (String) -> Void,
-                @ViewBuilder menu: @escaping (SHActivityCallRow) -> Menu) {
-        self.init(steps: rows.map(SHActivityStep.call), onSelect: onSelect, onShowAll: onShowAll, menu: menu)
-    }
-
     public init(steps: [SHActivityStep], onSelect: @escaping (String) -> Void, onShowAll: @escaping (String) -> Void,
                 @ViewBuilder menu: @escaping (SHActivityCallRow) -> Menu) {
         self.steps = steps
@@ -549,12 +544,6 @@ struct SHActivityRail<Content: View>: View {
             .padding(.leading, SHThreadMetrics.railInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
-    }
-}
-
-extension SHActivityCalls where Menu == EmptyView {
-    public init(_ rows: [SHActivityCallRow], onSelect: @escaping (String) -> Void, onShowAll: @escaping (String) -> Void) {
-        self.init(rows, onSelect: onSelect, onShowAll: onShowAll) { _ in EmptyView() }
     }
 }
 
@@ -726,7 +715,7 @@ public enum SHChangesMore: Equatable, Sendable {
 /// Ends every turn that edited files (ChangesCard(turn.changes), SHThread, Main): a header with
 /// a 30pt tile, "Edited 5 files" over its diff stat, Undo and Review; then the first three files
 /// as plain paths (the folder dims, the name reads first, "new" on a created file) and "Show N
-/// more", which lists the next files (`SHChangesMore`). Review and the rows open the Changes pane on this turn. After Undo the card is one dashed line,
+/// more", which lists the next files (`SHChangesMore`). Review and the rows open the Changes pane on this turn. After Undo the card is one line,
 /// "Undid the agent’s edits to 5 files", with Redo (ChangesCard · after Undo).
 public struct SHChangesCard: View {
     public enum Phase: Equatable, Sendable {
@@ -830,9 +819,8 @@ public struct SHChangesCard: View {
     }
 
     /// The Mac's (GXExpanded): the same raised card as the edited one, "Undid the agent’s edits to 7 files" in
-    /// `textSecondary` and Redo as a word at its end; the iPhone and iPad keep the dashed line.
+    /// `textSecondary` and Redo as a word at its end.
     @ViewBuilder private var undone: some View {
-        #if os(macOS)
         let sh = Color.sh
         HStack(spacing: SH.Space.m + SH.Space.xxs) {
             Text(title).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
@@ -849,32 +837,6 @@ public struct SHChangesCard: View {
         .frame(maxWidth: .infinity)
         .shLift(RoundedRectangle(cornerRadius: SHThreadMetrics.changesRadius))
         .shBorder(sh.lineSubtle, radius: SHThreadMetrics.changesRadius)
-        .accessibilityElement(children: .contain)
-        #else
-        dashedUndone
-        #endif
-    }
-
-    private var dashedUndone: some View {
-        let sh = Color.sh
-        return HStack(spacing: 10) {
-            Image(systemName: "arrow.uturn.backward").font(.system(size: 11, weight: .medium)).foregroundStyle(sh.textSecondary)
-                .accessibilityHidden(true)
-            Text(title).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let onRedo {
-                Button("Redo", action: onRedo)
-                    .buttonStyle(.sh(.ghost, size: .s))
-                    .disabled(busy)
-                    .help("Put the agent’s edits back")
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, SH.Space.l)
-        .overlay {
-            RoundedRectangle(cornerRadius: SHThreadMetrics.changesRadius)
-                .strokeBorder(sh.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        }
         .accessibilityElement(children: .contain)
     }
 

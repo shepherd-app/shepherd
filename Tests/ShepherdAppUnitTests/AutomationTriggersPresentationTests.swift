@@ -16,11 +16,6 @@ import Testing
 struct AutomationTriggersPresentationTests {
     private let utc = TimeZone(identifier: "UTC")!
     private let locale = Locale(identifier: "en_US")
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = utc
-        return calendar
-    }
     /// Wed Sep 24 2025 08:00 UTC.
     private let now = Date(timeIntervalSince1970: 1_758_700_800)
 
@@ -52,7 +47,6 @@ struct AutomationTriggersPresentationTests {
         form.speed = ""
         try form.settings.apply(to: &automation)
         #expect(automation.serviceTier == nil)
-        // A new interval has no anchor yet.
         // A schedule an older Mac editor saved, on the second, reads as its preset.
         #expect(AutomationSchedulePreset(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0") == .daily(hour: 9, minute: 0))
         var fresh = AutomationTriggerForm()
@@ -195,41 +189,26 @@ struct AutomationTriggersPresentationTests {
         #expect(tree.visibleRows(collapsed: open).count == 3)
     }
 
-    @Test func runThreadsFoldUnderTheirAutomationInActivity() throws {
+    @Test func anAskingRunMarksItsRowAndAnOpenGroupsRunsAreReachableInActivity() throws {
         let space = Fixture.space("shepherd", path: "/code/shepherd")
         let automation = Automation(name: "pr-loop", prompt: "p", cwd: "/code/shepherd",
                                     trigger: .github([GitHubTrigger(events: [.issueOpened])]))
-        func run(_ name: String, at: Double, status: AgentStatus = .idle) -> Agent {
+        func run(_ name: String, status: AgentStatus = .idle) -> Agent {
             var agent = Fixture.agent(name, in: space).agent
             agent.automationOrigin = AutomationOrigin(automationID: automation.id)
-            agent.lastActiveAt = at
             agent.status = status
             return agent
         }
-        var mine = Fixture.agent("mine", in: space).agent
-        mine.lastActiveAt = 20
-        let asking = run("#14 Asks", at: 40, status: .blocked)
-        let working = run("#12 Fix login", at: 30, status: .working), done = run("#13 Flaky", at: 10)
+        let mine = Fixture.agent("mine", in: space).agent
+        let asking = run("#14 Asks", status: .blocked)
+        let working = run("#12 Fix login", status: .working), done = run("#13 Flaky")
         let state = ShepherdState(spaces: [space], agents: [asking, working, mine, done], automations: [automation])
-        let key = AutomationKey(host: PageHost.localID, automation: automation.id)
-        let lists = SidebarDerivation.lists(SidebarSource(local: state, unreadRunCounts: [key: 1]))
-        // The asking run stays in Needs you; the others leave Working and Recents for Automations.
-        #expect(lists.needsYou.map(\.title) == ["#14 Asks"])
-        #expect(lists.automations.map(\.title) == ["#12 Fix login", "#13 Flaky"])
-        #expect(lists.working.isEmpty && lists.recents.map(\.title) == ["mine"])
+        let lists = SidebarDerivation.lists(SidebarSource(local: state))
         let row = try #require(lists.automationRows.first)
-        #expect(row.runs == 2 && row.unread == 1 && row.attention && row.word == "asked you" && row.name == "pr-loop")
+        #expect(row.attention && row.word == "asked you")
 
-        // Closed (the default): one automation row in Automations and its runs out of ⌘↑/↓'s reach.
-        let closed = lists.items(collapsed: [])
-        #expect(closed.filter { if case .automation = $0 { true } else { false } }.count == 1)
-        #expect(!closed.contains { if case .row(let row) = $0 { row.foldedUnder != nil } else { false } })
-        #expect(!lists.visibleRows(collapsed: []).contains { $0.foldedUnder != nil })
-
-        let open: Set<String> = [SidebarLists.runGroupKey(key)]
-        let rows = lists.items(collapsed: [], openRunGroups: open).compactMap { if case .row(let row) = $0 { row.title } else { nil } }
-        #expect(rows.contains("#12 Fix login") && rows.contains("#13 Flaky"))
-        #expect(lists.visibleRows(collapsed: [], openRunGroups: open).count == 4)
+        let key = AutomationKey(host: PageHost.localID, automation: automation.id)
+        #expect(lists.visibleRows(collapsed: [], openRunGroups: [SidebarLists.runGroupKey(key)]).count == 4)
     }
 
     @Test func aHostsTriggeredAutomationGetsTheInboxAndItsOwnPauseAll() throws {

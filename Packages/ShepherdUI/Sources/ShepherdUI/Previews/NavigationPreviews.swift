@@ -64,13 +64,6 @@ private let started = Date().addingTimeInterval(-41 * 60)
     }
 }
 
-#Preview("Organize by") {
-    @Previewable @State var style = SHSidebarStyle.projects
-    SHPreviewBoth {
-        SHSidebarStylePicker(selection: $style).frame(width: 560)
-    }
-}
-
 #Preview("Toolbar and pane header") {
     SHPreviewBoth {
         VStack(spacing: SH.Space.l) {

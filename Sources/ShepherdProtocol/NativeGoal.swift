@@ -2,7 +2,7 @@ import Foundation
 
 public enum NativeGoalState: String, Codable, Hashable, Sendable, CaseIterable {
     /// Goal is on with no task yet: the user's next message becomes the goal. Sent only to clients that
-    /// list `RemoteProtocol.nativeGoalReadyCapability`; older ones cannot decode it (`forClient`).
+    /// list `RemoteProtocol.nativeGoalReadyCapability`; older ones cannot decode it.
     case ready
     case working, checking, met, paused, needsYou
 }
@@ -59,11 +59,6 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
 
     public var isResting: Bool { state == .working && restingUntil != nil }
     public var restingUntilDate: Date? { isResting ? restingUntil.map { Date(timeIntervalSince1970: $0 / 1000) } : nil }
-
-    /// The goal as a client without Ready reads it: none, since it decodes no state it doesn't know.
-    public func forClient(readsReady: Bool) -> NativeGoal? {
-        state == .ready && !readsReady ? nil : self
-    }
 
     public var isActive: Bool { state == .working || state == .checking }
     public var clockStart: Date? {

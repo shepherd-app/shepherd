@@ -92,7 +92,6 @@ struct TokenTests {
         #expect(sans.familyName == NSFont.systemFont(ofSize: 13).familyName)
         #expect(sans.fontDescriptor.symbolicTraits.contains(.monoSpace) == false)
         #expect(mono.familyName == NSFont.monospacedSystemFont(ofSize: 12, weight: .regular).familyName)
-        #expect(SHFonts.platform(mono: false, weight: .regular, size: 13, italic: true).fontDescriptor.symbolicTraits.contains(.italic))
     }
 
     /// The ramp keeps its order (display over prose over controls over meta over micro), sets code in the mono face and

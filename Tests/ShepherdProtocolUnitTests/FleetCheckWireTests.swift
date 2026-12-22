@@ -50,12 +50,6 @@ struct FleetCheckWireTests {
         #expect(FleetCheckReport(items: [FleetCheckItem(id: "models", group: .access, name: "m", state: .ok, value: "All answer", kind: .provider, subjects: ["muse"])]).lacks.isEmpty)
     }
 
-    @Test func attentionLeavesOutWhatWasSetAside() {
-        let report = RemoteSamples.fleetCheck
-        #expect(report.attention().map(\.id) == ["need:node:22", "tool:muse"])
-        #expect(report.attention(ignoring: ["tool:muse"]).map(\.id) == ["need:node:22"])
-    }
-
     // MARK: Ignore on <Mac>
 
     @Test func theIgnoreSettingIsOneUnitPerMacWithTheIdsAsJSON() throws {

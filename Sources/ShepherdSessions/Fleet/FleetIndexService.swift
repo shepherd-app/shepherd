@@ -422,12 +422,8 @@ final class FleetIndexService: @unchecked Sendable {
 
     func peerHead(of peer: UUID, repo: String) -> FleetManifestHead? { peerCopies.copy(of: peer, repo: repo)?.head }
 
-    func peerRepos(_ peer: UUID) -> [String] { peerCopies.repos(of: peer) }
-
     /// What this Mac holds of `repo`, as of the last flush.
     func localManifest(repo: String) -> FleetManifest? { manifests[repo]?.manifest }
-
-    func localHead(repo: String) -> FleetManifestHead? { manifests[repo]?.head }
 
     /// Tests: the index of the checkout at `path`.
     func index(at path: String) -> FleetContentIndex? {

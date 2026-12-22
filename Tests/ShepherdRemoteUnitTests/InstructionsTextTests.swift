@@ -48,13 +48,6 @@ struct InstructionsTextTests {
         #expect(InstructionsText.changedLines(saved: "same\n", draft: "same\n") == [])
     }
 
-    @Test func aChangedLineCountsOnceAmongTheDifferences() {
-        #expect(InstructionsText.differingLineCount("a\nb\nc\n", "a\nx\nc\n") == 1)
-        #expect(InstructionsText.differingLineCount("a\nb\n", "a\nb\nc\nd\n") == 2)
-        #expect(InstructionsText.differingLineCount("a\nb\nc\n", "x\ny\n") == 3)
-        #expect(InstructionsText.differingLineCount("same\n", "same\n") == 0)
-    }
-
     @Test(arguments: [
         ("", "- Never force-push.\n", "Added “Never force-push.”"),
         ("a\n", "a\nb\nc\n", "Added 2 lines"),

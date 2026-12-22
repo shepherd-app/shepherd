@@ -85,7 +85,7 @@ extension FixtureCatalog {
             // Home's Issues & PRs row (iPhone) and the iPad sidebar's row with its pins.
             FixtureScreen(name: "forge-home", hosts: IssuesPRsFixture.hosts(), prepare: { app in
                 let store = ForgeStore.of(app.hosts)
-                await FixtureCheck.wait("the pins", seconds: 10) { !store.pins.isEmpty }
+                await FixtureCheck.wait("the pins", seconds: 10) { !store.sidebarPins.pins.isEmpty }
             }),
             // A damaged forge-pins.json: the list and the pages work, the iPad sidebar's Pinned says why there are no pins,
             // and pinning from a page is refused with the host's words (the iPhone shows pins nowhere else).

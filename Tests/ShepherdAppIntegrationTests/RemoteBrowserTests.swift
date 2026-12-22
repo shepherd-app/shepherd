@@ -48,29 +48,15 @@ struct RemoteBrowserTests {
         return (Setup(local: local, remote: remote, vm: vm, connection: connection, ref: refs[0]), refs)
     }
 
-    /// The page's text.
-    private func text(_ session: BrowserSession) async throws -> String {
-        let view = try #require(session.webView)
-        return try await view.callAsyncJavaScript("return document.body ? document.body.innerText : ''", arguments: [:], in: nil,
-                                                  contentWorld: .page) as? String ?? ""
-    }
-
     private func url(_ port: UInt16, _ path: String) throws -> URL {
         try #require(URL(string: "http://localhost:\(port)\(path)"))
     }
 
     /// A viewer port to forward, mapped to the dev server's port on the "host".
     private func map(_ session: BrowserSession, to hostPort: UInt16) throws -> UInt16 {
-        let viewerPort = try unusedPort()
+        let viewerPort = try unusedLoopbackPort()
         session.remote?.hostPorts[Int(viewerPort)] = Int(hostPort)
         return viewerPort
-    }
-
-    private func unusedPort() throws -> UInt16 {
-        let server = try LoopbackServer { _ in }
-        let port = server.port
-        server.stop()
-        return port
     }
 
     // MARK: The page
@@ -124,7 +110,7 @@ struct RemoteBrowserTests {
 
         b.load(try url(portB, "/cookie"))
         try await eventuallyAsync("the shared cookie to reach the second page") { (try? await Self.bodyText(b)) == "sid=from-a" }
-        #expect(try await text(b) == "sid=from-a")
+        #expect(try await Self.bodyText(b) == "sid=from-a")
         #expect(a.webView !== b.webView)
         #expect(a.webView?.configuration.websiteDataStore === b.webView?.configuration.websiteDataStore)
         let projectID = try #require(s.connection.state.agents.first { $0.id == refs[0].agentID }).spaceID
@@ -218,7 +204,7 @@ struct RemoteBrowserTests {
         let (s, _) = try await setup()
         defer { s.stop() }
         let ran = Locked<[RemoteAgentAction]>([])
-        let hostPort = try unusedPort()
+        let hostPort = try unusedLoopbackPort()
         let dev = Locked<DevServerFixture?>(nil)
         defer { dev.current?.stop() }
         s.remote.host.server.onRemoteAgentAction = { _, action, done in
@@ -228,7 +214,7 @@ struct RemoteBrowserTests {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { dev.withValue { $0 = try? DevServerFixture(port: hostPort) } }
         }
         let session = s.session()
-        let viewerPort = try unusedPort()
+        let viewerPort = try unusedLoopbackPort()
         session.remote?.hostPorts[Int(viewerPort)] = Int(hostPort)
         let server = DevServer(script: "dev", command: "pnpm dev", packageName: "acme-web", directory: "/host/acme-web",
                                manifest: "package.json", port: Int(viewerPort))
@@ -290,7 +276,7 @@ struct RemoteBrowserTests {
         let (s, refs) = try await setup(threads: 2)
         defer { s.stop() }
         let a = s.session(refs[0]), b = s.session(refs[1])
-        let portA = try unusedPort(), portB = try unusedPort()
+        let portA = try unusedLoopbackPort(), portB = try unusedLoopbackPort()
         #expect(a.remote?.forward(try url(portA, "/hello"), tab: a.tabID) == nil)
         #expect(b.remote?.forward(try url(portB, "/hello"), tab: b.tabID) == nil)
         a.prepareWebView()
@@ -329,36 +315,6 @@ struct RemoteBrowserTests {
     }
 
     // MARK: A closed tab's ports
-
-    /// A plain TCP connection to this Mac's loopback at `port`; -1 when it is refused.
-    private func connectLoopback(_ port: UInt16) -> Int32 {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return -1 }
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
-        let status = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        if status != 0 { close(fd); return -1 }
-        return fd
-    }
-
-    /// Whether `fd`'s peer closed it: a read that ends (0 bytes, or a reset) and does not time out.
-    private func peerClosed(_ fd: Int32) async -> Bool {
-        await Task.detached {
-            var byte: UInt8 = 0
-            while true {
-                let n = read(fd, &byte, 1)
-                if n < 0, errno == EINTR { continue }
-                return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
-            }
-        }.value
-    }
 
     /// The tab forwards `viewerPort`.
     private func hold(_ page: BrowserSession, _ viewerPort: UInt16) throws {

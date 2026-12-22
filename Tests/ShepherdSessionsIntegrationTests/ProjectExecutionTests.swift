@@ -72,6 +72,25 @@ struct ProjectExecutionTests {
         func receipt(_ assignment: ProjectExecutionAssignment) -> ProjectExecutionReceipt? {
             host.server.state.projectExecutions.first { $0.key == assignment.key }
         }
+        /// An owner Project on the owner host, whose id `assignment` takes as its owner.
+        func ownerProject(for assignment: inout ProjectExecutionAssignment) async throws -> Project {
+            guard case .project(let project) = try await owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
+            assignment.key.ownerID = project.ownerID
+            return project
+        }
+        /// Gives `project` its one task, placed on `host`; `customize` changes more in the same update.
+        func seedRemoteTask(_ project: Project, _ assignment: ProjectExecutionAssignment, on host: ProjectHostReference, phase: ProjectTask.Phase,
+                            customize: @escaping @Sendable (inout Project) -> Void = { _ in }) async throws {
+            _ = try await owner.server.updateRuntimeProject(project.id) { owner in
+                owner.settings.allowedHosts = [host]
+                owner.linkedSpaces = [.init(spaceID: assignment.executorSpaceID, linkedAt: 0, host: host)]
+                var task = ProjectTask(id: assignment.taskID, operationID: assignment.key.operationID, workerAgentID: assignment.reservedWorkerID,
+                    spaceID: assignment.executorSpaceID, title: assignment.title, prompt: assignment.prompt, phase: phase, host: host)
+                task.executionAssignment = assignment
+                owner.tasks = [task]
+                customize(&owner)
+            }
+        }
         /// Deterministically puts manual input into the async send-reservation write window.
         func queueBehindManual(_ assignment: ProjectExecutionAssignment, precedingManual: Bool) async throws -> PiAgent {
             _ = try await host.server.projectExecution(.execute(assignment))
@@ -106,19 +125,11 @@ struct ProjectExecutionTests {
     @Test func aNormalRemoteSettleRecordsNoError() async throws {
         let rig = try Rig(); defer { rig.stop() }
         var assignment = try await rig.assignment("tools:0")
-        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
-        assignment.key.ownerID = project.ownerID
+        let project = try await rig.ownerProject(for: &assignment)
         let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let space = try #require(rig.host.server.state.spaces.first { $0.id == assignment.executorSpaceID })
         let assigned = assignment
-        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
-            owner.settings.allowedHosts = [host]
-            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
-            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
-                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .running, host: host)
-            task.executionAssignment = assigned
-            owner.tasks = [task]
-        }
+        try await rig.seedRemoteTask(project, assigned, on: host, phase: .running)
         rig.owner.server.setProjectExecutionSpaces([host: [space]])
         rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
         let client = try await rig.remote.typed(); defer { client.disconnect() }
@@ -147,19 +158,10 @@ struct ProjectExecutionTests {
     @Test func aReceiptForAnotherAssignmentFailsTheTask() async throws {
         let rig = try Rig(); defer { rig.stop() }
         var assignment = try await rig.assignment("tools:0")
-        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
-        assignment.key.ownerID = project.ownerID
+        let project = try await rig.ownerProject(for: &assignment)
         let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let space = try #require(rig.host.server.state.spaces.first { $0.id == assignment.executorSpaceID })
-        let assigned = assignment
-        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
-            owner.settings.allowedHosts = [host]
-            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
-            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
-                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .reserved, host: host)
-            task.executionAssignment = assigned
-            owner.tasks = [task]
-        }
+        try await rig.seedRemoteTask(project, assignment, on: host, phase: .reserved)
         rig.owner.server.setProjectExecutionSpaces([host: [space]])
         rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
         let client = try await rig.remote.typed(); defer { client.disconnect() }
@@ -181,23 +183,15 @@ struct ProjectExecutionTests {
     /// An owner project whose one remote task has settled its first turn on the executor.
     private func ownerWithSettledTask(_ rig: Rig) async throws -> (id: ProjectID, assignment: ProjectExecutionAssignment, host: ProjectHostReference) {
         var assignment = try await rig.assignment("hello")
-        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
-        assignment.key.ownerID = project.ownerID
+        let project = try await rig.ownerProject(for: &assignment)
         _ = try await rig.host.server.projectExecution(.execute(assignment))
         try await eventually("first turn settled on executor") { rig.receipt(assignment)?.phase == .settled }
         let firstReceipt = try #require(rig.receipt(assignment))
         let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let space = try #require(rig.host.server.state.spaces.first { $0.id == assignment.executorSpaceID })
-        let assigned = assignment
-        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
+        try await rig.seedRemoteTask(project, assignment, on: host, phase: .settled) { owner in
             owner.settings.threadModel = "anthropic/claude-opus-4-5"
-            owner.settings.allowedHosts = [host]
-            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
-            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
-                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .settled, host: host)
-            task.executionAssignment = assigned
-            task.executionReceipt = firstReceipt
-            owner.tasks = [task]
+            owner.tasks[0].executionReceipt = firstReceipt
         }
         rig.owner.server.setProjectExecutionSpaces([host: [space]])
         rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
