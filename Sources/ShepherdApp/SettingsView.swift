@@ -540,7 +540,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context",
                        "Shepherd's pi", "Models"]
-        case .models: ["Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for"]
+        case .models: ["Model", "Thinking", "Speed", "Short text", "Suggested prompts", "Describe images for"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Profiles"]
         case .worktrees: ["Worktree storage", "Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
         case .subagents: ["New profile", "Restore defaults", "Folder"]
@@ -578,7 +578,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                            "Keep idle threads": ["archive", "idle"],
                            "Font": ["ghostty", "monospace", "terminal", "font family"], "Size": ["terminal", "font size"],
                            "Shell": ["zsh", "bash", "fish", "terminal"]]
-        case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Titles and commit messages": ["name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
+        case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Short text": ["titles and commit messages", "name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
+                       "Suggested prompts": ["suggestion", "next prompt", "follow up", "autocomplete"],
                        "Describe images for": ["vision", "images", "screenshots", "pictures", "describe", "multimodal", "image reading"], "Thinking": ["reasoning", "effort", "default thinking level"],
                        "Speed": ["fast", "fast mode", "priority", "service tier", "codex", "openai", "standard", "speed for new threads"]]
         case .pi: ["Pi": ["engine", "agent", "harness"], "Add a provider": ["sign-in extension", "provider extension", "custom sign-in"],

@@ -16,6 +16,8 @@ final class ShepherdHostTools: @unchecked Sendable {
     private let lock = NSLock()
     private var tools: [String: ShepherdTool] = [:]
     private var calls: [String: ToolCallCancellation] = [:]
+    /// What each call in flight asked, for the build an update hands this thread to.
+    private var asked: [String: Handoff] = [:]
     private var ended = false
 
     /// `connect` makes one bound connection to the host; `send` writes a command to the thread's process, from any thread.
@@ -63,6 +65,27 @@ final class ShepherdHostTools: @unchecked Sendable {
         return RPCHostTool(name: tool.name, description: tool.description, parameters: schema)
     }
 
+    /// A call in flight, as an update hands it to the next build.
+    struct Handoff: Codable { var id: String; var name: String; var arguments: JSONValue?; var toolCallID: String? }
+
+    /// Tools that only wait for something to become true: the next build asks again and the agent gets the one answer. Any other
+    /// tool may already have done its work, so an update lets it answer first rather than run it twice.
+    static let repeatable: Set<String> = ["agent_wait", "fleet_wait"]
+
+    /// The calls in flight, nil while one must finish here. Its answer goes out
+    /// through the session's queue, which the hand-over holds.
+    func handoff() -> [Handoff]? {
+        lock.withLock {
+            guard asked.values.allSatisfy({ Self.repeatable.contains($0.name) }) else { return nil }
+            return Array(asked.values)
+        }
+    }
+
+    /// Asks again what a previous build was waiting on, once `registration` has filled the tools.
+    func adopt(_ calls: [Handoff]) {
+        for call in calls { self.call(id: call.id, name: call.name, arguments: call.arguments, toolCallID: call.toolCallID) }
+    }
+
     /// Runs one call and answers it, unless it is cancelled first. Any thread; returns at once.
     func call(id: String, name: String, arguments: JSONValue?, toolCallID: String? = nil) {
         let cancellation = ToolCallCancellation()
@@ -70,6 +93,7 @@ final class ShepherdHostTools: @unchecked Sendable {
         let tool: ShepherdTool? = lock.withLock {
             guard !ended, !id.isEmpty, calls[id] == nil else { return nil }
             calls[id] = cancellation
+            asked[id] = Handoff(id: id, name: name, arguments: arguments, toolCallID: toolCallID)
             return tools[name]
         }
         guard lock.withLock({ calls[id] === cancellation }) else { return }
@@ -107,7 +131,7 @@ final class ShepherdHostTools: @unchecked Sendable {
 
     /// Kestrel no longer waits for `id`: what it waits on ends, and its answer is dropped.
     func cancel(id: String) {
-        lock.withLock { calls.removeValue(forKey: id) }?.cancel()
+        lock.withLock { asked[id] = nil; return calls.removeValue(forKey: id) }?.cancel()
     }
 
     /// The thread's process ended: every call is cancelled, and the host's connections and the computer use driver close.
@@ -131,6 +155,7 @@ final class ShepherdHostTools: @unchecked Sendable {
         guard lock.withLock({ () -> Bool in
             guard calls[id] === cancellation, !cancellation.isCancelled else { return false }
             calls[id] = nil
+            asked[id] = nil
             return true
         }) else { return }
         send(.toolResponse(id: id, content: content.map(Self.block), isError: isError))

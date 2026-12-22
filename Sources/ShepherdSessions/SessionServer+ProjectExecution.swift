@@ -146,6 +146,10 @@ extension SessionServer {
                     }
                 }
             case .snapshot:
+                // Still saving its first receipt: busy, not unknown, or the owner takes it as refused.
+                if existing == nil, executionPending.contains(key) {
+                    throw LogicalProjectsError("execution_busy", "Execution reservation is being saved. Retry the same identity.")
+                }
                 guard let existing else { throw LogicalProjectsError("no_such_execution", "No execution receipt exists.") }
                 executionSnapshot(existing, completion: completion)
             case .execute(let assignment):

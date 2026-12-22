@@ -324,6 +324,68 @@ final class RPCSession: @unchecked Sendable {
         _ = fcntl(stdinFD, F_SETNOSIGPIPE, 1)
     }
 
+    /// A live child as an update hands it to the next build (`HostHandoff`): the pipes and pid the process keeps across
+    /// `execve`, and every byte already read from or not yet written to them.
+    struct Handoff: Codable {
+        var id: SessionID
+        var cwd: String
+        var command: [String]
+        var pid: pid_t
+        var stdin: Int32
+        var stdout: Int32
+        var stderr: Int32
+        var launchAgentID: AgentID?
+        var textGenerationModel: String?
+        var hasGoalController: Bool
+        var nextRequestID: Int
+        var stdoutBuffer: Data
+        var discardingRecord: Bool
+        var stderrBuffer: Data
+        var pendingOutput: Data
+
+        var descriptors: [Int32] { [stdin, stdout, stderr] }
+    }
+
+    /// Why this session can't be handed over right now, nil when it can: a request whose answer this process waits for,
+    /// or a record being decoded. Each ends by itself in moments. Must run under the session's queue hierarchy.
+    var handoffBlocker: String? {
+        if !isAlive || reaped || stdinClosed || stdoutClosed || stderrClosed || isShutDown || !sourcesStarted { return "starting or stopping" }
+        if !pendingRequests.isEmpty { return "waiting for an answer" }
+        if !preparations.isEmpty { return "preparing a request" }
+        return recordsInFlight ? "decoding" : nil
+    }
+
+    /// Must run under the session's queue hierarchy, with `handoffBlocker` nil, in the queue turn that ends in `execve`.
+    var handoff: Handoff {
+        Handoff(id: id, cwd: cwd, command: command, pid: childPID, stdin: stdinFD, stdout: stdoutFD, stderr: stderrFD,
+                launchAgentID: launchAgentID, textGenerationModel: textGenerationModel, hasGoalController: hasGoalController,
+                nextRequestID: nextRequestID, stdoutBuffer: stdoutBuffer, discardingRecord: discardingRecord,
+                stderrBuffer: stderrBuffer, pendingOutput: Data(pendingOutput.dropFirst(pendingOutputOffset)))
+    }
+
+    /// The child a previous build of this host spawned, still this process's own after `execve`.
+    init(adopting handoff: Handoff, queue: DispatchQueue, workBudget: ThreadReadCache = .shared) {
+        id = handoff.id
+        self.queue = queue
+        self.workBudget = workBudget
+        cwd = handoff.cwd
+        command = handoff.command
+        launchAgentID = handoff.launchAgentID
+        textGenerationModel = handoff.textGenerationModel
+        hasGoalController = handoff.hasGoalController
+        childPID = handoff.pid
+        ownedProcesses = OwnedProcessTree(root: handoff.pid)
+        stdinFD = handoff.stdin
+        stdoutFD = handoff.stdout
+        stderrFD = handoff.stderr
+        nextRequestID = handoff.nextRequestID
+        stdoutBuffer = handoff.stdoutBuffer
+        discardingRecord = handoff.discardingRecord
+        stderrBuffer = handoff.stderrBuffer
+        // What the previous build had not finished writing goes ahead of anything this one sends.
+        pendingOutput = handoff.pendingOutput
+    }
+
     /// Begin reading stdout/stderr and watching for exit. Call after wiring callbacks.
     func start() {
         queue.async { self.startSources() }
@@ -579,6 +641,7 @@ final class RPCSession: @unchecked Sendable {
         ps.activate()
         procSource = ps
 
+        if pendingInputBytes > 0 { drainPendingOutput() }
         drainStdout(budget: .max)
         drainStderr()
         _ = reap()

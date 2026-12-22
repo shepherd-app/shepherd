@@ -346,8 +346,13 @@ public final class NativeThreadStore {
             chromeVersion &+= 1
             let shows = tray != nil
             if shows != hasTray { hasTray = shows }
+            let summary = tray?.detailsSummary
+            if summary != traySummary { traySummary = summary }
         }
     }
+    /// What the subagents are doing in a few words ("2 running", "All done"), kept by `tray` and written only when it changes:
+    /// the folded thread details card reads it, so a child's tool call, which moves the rows, leaves the card alone.
+    public private(set) var traySummary: String?
     /// Whether the tray shows, kept by `tray`. Written only when it flips: the composer docks the
     /// tray on this, and the tray's own view reads the rows, which move with each child tool call.
     public private(set) var hasTray = false
@@ -376,6 +381,11 @@ public final class NativeThreadStore {
     /// redraw its readers with every snapshot.
     public private(set) var originsProblem: String? { didSet { threadVersion &+= 1 } }
     /// Extension widgets of the kinds this client draws.
+    /// The next prompt the host suggests (`NativeThreadSnapshot.suggestedPrompt`), until a message goes. Views read
+    /// `composerSuggestion`, which also holds it back while the composer isn't empty.
+    public private(set) var suggestedPrompt: String? { didSet { chromeVersion &+= 1 } }
+    /// The suggestion that showed when a message left: the emptied composer never offers it again while the host catches up.
+    @ObservationIgnored private var retiredSuggestion: String?
     public private(set) var widgets: [NativeThreadWidget] = [] { didSet { chromeVersion &+= 1 } }
     public private(set) var goal: NativeGoal? {
         didSet {
@@ -1314,6 +1324,9 @@ public final class NativeThreadStore {
         if originsProblem != self.originsProblem { self.originsProblem = originsProblem }
         let goal = value?.goal.flatMap { $0.isValid ? $0 : nil }
         if goal != self.goal { self.goal = goal }
+        if value?.suggestedPrompt != retiredSuggestion { retiredSuggestion = nil }
+        let suggestion = settledRunning || value?.running == true || !dialogs.isEmpty || retiredSuggestion != nil ? nil : value?.suggestedPrompt
+        if suggestion != suggestedPrompt { suggestedPrompt = suggestion }
         let widgets = (value?.widgets ?? []).filter { $0.kind != .unknown }
         if widgets != self.widgets { self.widgets = widgets }
         let commands = value?.commands ?? []
@@ -2705,6 +2718,18 @@ public final class NativeThreadStore {
         draftHasText || !attachedFiles.isEmpty || !attachedReferences.isEmpty || !attachedElements.isEmpty
     }
 
+    /// The suggested prompt an empty composer offers now: none with anything in it, waiting in the queue or on its way, nor
+    /// while Goal has its own words there.
+    public var composerSuggestion: String? {
+        guard let suggestedPrompt, draft.isEmpty, !hasDraft, queue.isEmpty, !busy, goal?.state != .ready, goal?.isActive != true else { return nil }
+        return suggestedPrompt
+    }
+
+    private func retireSuggestion() {
+        retiredSuggestion = snapshot?.suggestedPrompt
+        if suggestedPrompt != nil { suggestedPrompt = nil }
+    }
+
     private static let blank = CharacterSet.whitespacesAndNewlines
 
     /// Derives what the composer reads of the draft, once per write, each property written only
@@ -3228,6 +3253,7 @@ public final class NativeThreadStore {
             let interval = Self.signposter.beginInterval("Thread submit capture")
             submissions.append(submission)
             retainedSubmissionBytes += submissionBytes
+            retireSuggestion()
             clearCapturedDraft(submission.typed, files: files, references: references, elements: elements)
             onCapture?()
             Self.signposter.endInterval("Thread submit capture", interval)
@@ -3274,6 +3300,7 @@ public final class NativeThreadStore {
                 if let sentText {
                     lastSendQueued = queued
                     lastSendShownEarly = submission != nil && !current.running
+                    retireSuggestion()
                     sentCount += 1
                     if landedSends.contains(operation) {
                         // The history showed it before the host answered: there is nothing to stand in for.

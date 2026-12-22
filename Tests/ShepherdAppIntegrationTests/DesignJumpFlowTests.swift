@@ -36,27 +36,15 @@ struct DesignJumpFlowTests {
     private static func open() async throws -> Opened {
         AccessibilityNode.enable()
         let app = try AppHarness()
-        app.settings.designToolEnabled = true
-        let space = Fixture.space(path: app.dir.path)
-        var drawer = try await app.liveAgent("Checkout", in: space, order: 0)
-        let thread = try await app.liveAgent("thread", in: space, order: 1)
-        let design = Design(name: "Checkout", agentID: drawer.agent.id, createdAt: 1_000)
-        drawer.agent.designID = design.id
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [drawer, thread]))
-        vm.designNetwork = .none
-        _ = try await app.server.createDesign(design)
-        try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: app.server, perRow: 3)
         let other = Design(name: "Onboarding", createdAt: 500)
-        _ = try await app.server.createDesign(other)
-        try await DesignFixtures.draw([DesignFixtures.checkout[3]], in: other.id, on: app.server)
-        vm.selectAgent(drawer.agent.id)
-        let window = OffscreenWindow(size: CGSize(width: 1400, height: 900), dark: true, WorkspaceView(vm: vm))
-        let screen = vm.designScreen(design.id)
-        try await eventuallyOnMain("the canvas to draw", timeout: .seconds(60)) {
-            window.layout()
-            return screen.isDrawn && !screen.visibleBoards.isEmpty && vm.state.designs.count == 2
+        let canvas = try await app.openDesignCanvas(besideThread: true) { design in
+            try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: app.server, perRow: 3)
+            _ = try await app.server.createDesign(other)
+            try await DesignFixtures.draw([DesignFixtures.checkout[3]], in: other.id, on: app.server)
         }
-        return Opened(app: app, vm: vm, window: window, design: design, other: other, thread: thread)
+        try await eventuallyOnMain("the second design to arrive", timeout: .seconds(60)) { canvas.vm.state.designs.count == 2 }
+        return Opened(app: app, vm: canvas.vm, window: canvas.window, design: canvas.design, other: other,
+                      thread: try #require(canvas.thread))
     }
 
     /// ⇧⌘P reaches Jump (the View menu item's chord, as the toolbar's field draws it) over a design

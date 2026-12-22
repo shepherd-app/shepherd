@@ -11,7 +11,8 @@ final class PushNotifications: @unchecked Sendable {
     typealias Transport = (URLRequest, @escaping @Sendable (Int?) -> Void) -> (() -> Void)
     enum Kind: String, Codable { case done, error, needsAnswer }
     private struct Event: Encodable {
-        let eventID = UUID()
+        /// A question's names it (`NotificationAnswer.eventID`); any other is random. The relay sends it on to the phone.
+        var eventID = UUID()
         let agentID: AgentID
         var kind: Kind
         let title: String?
@@ -65,7 +66,7 @@ final class PushNotifications: @unchecked Sendable {
     private var deliveries: [UUID: Delivery] = [:]
     private var window = Date.distantPast
     private var eventCount = 0
-    /// The newest shape the relay took; a 400 steps down one shape, and from then on that's all it gets.
+    /// The newest shape the relay took; a 400 to a thread's push steps down one shape, and from then on that's all it gets.
     /// ponytail: remembered until the host restarts, so a relay upgrade is picked up on the next launch.
     private(set) var relay = Relay.detail
     var transport: Transport
@@ -351,7 +352,7 @@ final class PushNotifications: @unchecked Sendable {
     /// `group` stacks the alert with its thread's others; `subtitle` names the kind.
     func send(agentID: AgentID, kind: Kind, title: String? = nil, preview: String? = nil,
               group: String? = nil, subtitle: String? = nil,
-              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil) {
+              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil, eventID: UUID = UUID()) {
         let topic = topic ?? Self.topic(kind)
         let skip = { (why: String) in ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) skipped: \(why)") }
         do { try refreshAndExpire() }
@@ -376,8 +377,8 @@ final class PushNotifications: @unchecked Sendable {
         eventCount += 1
         let (level, relevance) = Self.presentation(kind)
         let detail = detail?.mapText { Self.notificationText($0, limit: 240) ?? "" }
-        let event = Event(agentID: agentID, kind: kind,
-            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: 240),
+        let event = Event(eventID: eventID, agentID: agentID, kind: kind,
+            title: Self.notificationText(title, limit: 100), preview: Self.notificationText(preview, limit: NotificationAnswer.wordsLimit),
             group: group ?? "thread:\(agentID.rawValue)", subtitle: Self.notificationText(subtitle, limit: 60),
             level: level, relevance: relevance,
             detail: detail == PushDetail() ? nil : detail)
@@ -395,7 +396,8 @@ final class PushNotifications: @unchecked Sendable {
         // No pending queue: overload drops deliveries rather than growing memory or replaying later.
         var posted = 0
         for registration in wanted where deliveries.count < 16 {
-            post(bodies[...], to: registration)
+            // Every relay with stacks takes a thread's; a loop's or an automation's may be refused for its name alone.
+            post(bodies[...], to: registration, learns: event.group?.hasPrefix("thread:") == true)
             posted += 1
         }
         ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) posted to \(posted) of \(wanted.count) phones")
@@ -420,8 +422,8 @@ final class PushNotifications: @unchecked Sendable {
     }
 
     /// One delivery of `bodies.first`; the rest are the same event in older relays' shapes, each sent once
-    /// if the one before is refused.
-    private func post(_ bodies: ArraySlice<(Relay, Data)>, to registration: Registration) {
+    /// if the one before is refused. `learns`: a refusal says which shape the relay takes from then on.
+    private func post(_ bodies: ArraySlice<(Relay, Data)>, to registration: Registration, learns: Bool) {
         guard let body = bodies.first?.1 else { return }
         let id = UUID()
         var request = URLRequest(url: URL(string: "https://api.useshepherd.app/api/push/registrations/\(registration.id)/events")!)
@@ -440,8 +442,8 @@ final class PushNotifications: @unchecked Sendable {
                     do { try self.refreshAndExpire() }
                     catch { return }
                     guard self.registrations[registration.id] == registration, self.canDeliver(to: registration) else { return }
-                    self.relay = max(self.relay, older.0)
-                    self.post(bodies.dropFirst(), to: registration)
+                    if learns { self.relay = max(self.relay, older.0) }
+                    self.post(bodies.dropFirst(), to: registration, learns: learns)
                     return
                 }
                 guard status == 401 || status == 410 else { return }

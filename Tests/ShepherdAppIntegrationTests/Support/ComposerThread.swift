@@ -38,9 +38,10 @@ final class ComposerThread {
          focused: Bool = false, animated: Bool = true, speed: Bool = false, fast: Bool = false, model: String = "anthropic/claude-opus-4-5",
          thinkingLevels: [String]? = nil, designReferences: DesignReferenceChips? = nil, running: Bool = false, images: Bool = false,
          slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil, harnessListing: ModelListing? = nil,
-         harness: AgentEngine = .pi) {
+         harness: AgentEngine = .pi, suggestedPrompt: String? = nil) {
         self.size = size
         snapshot = Self.snapshot(messages: messages, commands: commands, dialogs: dialogs, model: speed ? "openai/gpt-6-luna" : model, speed: speed)
+        snapshot.suggestedPrompt = suggestedPrompt
         if images { snapshot.supportedActions.append("sendImages") }
         if fast { snapshot.serviceTier = "fast" }
         if running { snapshot.running = true }

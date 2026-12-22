@@ -48,7 +48,7 @@ only use Kestrel: stage before the first build and whenever `scripts/pi-engine-p
 ```bash
 python3 scripts/pi_engine.py stage           # downloads to .build/pi-engine-cache, checks the pin
 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd (Dev)' -destination 'platform=macOS' \
-  -onlyUsePackageVersionsFromResolvedFile build
+  -derivedDataPath .build/mac-dd -clonedSourcePackagesDirPath .build -onlyUsePackageVersionsFromResolvedFile build
 ```
 
 Keep `-onlyUsePackageVersionsFromResolvedFile`: without it, a build from a fresh DerivedData rewrites
@@ -60,11 +60,14 @@ commit a bumped `Package.resolved` by accident.
 
 ```bash
 scripts/machine_queue.py run build -- xcodebuild -project Shepherd.xcodeproj -scheme 'Shepherd iOS' -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath .build/ios-dd -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath .build/ios-dd -clonedSourcePackagesDirPath .build -onlyUsePackageVersionsFromResolvedFile \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
 Keep `ARCHS=arm64`: a generic simulator destination otherwise compiles everything again for Intel. Keep one
-derived data folder per checkout, inside `.build`, and reuse it.
+derived data folder per checkout, inside `.build`, and reuse it. Keep `-clonedSourcePackagesDirPath .build`:
+without it every derived data folder unpacks its own 1.6 GB of packages. A queued build in a new worktree
+first clones them from another worktree, which takes almost no space (`scripts/shared_packages.py`).
 
 **Private managed-engine tests** use `python3 scripts/managed_dev.py`, not an ordinary Dev build. It
 needs staged Pi and a populated SwiftPM `.build`, builds a scratch copy under `/tmp` without embedded or

@@ -134,8 +134,6 @@ enum CaptureKeyframes {
         }
         return changes
     }
-
-    static func visualChanges(_ samples: [Sample]) -> [TimeInterval] { changes(samples).map(\.at) }
 }
 
 // MARK: Crop

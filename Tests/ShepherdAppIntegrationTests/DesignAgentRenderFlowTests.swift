@@ -58,23 +58,10 @@ struct DesignAgentRenderFlowTests {
         return Workspace(app: app, vm: vm, design: design)
     }
 
-    /// The pixel at (x, y) of an image, as 0...255 red, green and blue.
-    private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (Int, Int, Int) {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
-        return (Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
-    }
-
     private func decode(_ rendered: DesignRendered) throws -> CGImage {
         let data = try #require(Data(base64Encoded: rendered.image.data))
         let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
         return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-    }
-
-    private func near(_ color: (Int, Int, Int), _ expected: (Int, Int, Int), tolerance: Int = 12) -> Bool {
-        abs(color.0 - expected.0) <= tolerance && abs(color.1 - expected.1) <= tolerance && abs(color.2 - expected.2) <= tolerance
     }
 
     @Test func aBoardIsDrawnOffScreenAndItsPixelsAreTheBoards() async throws {

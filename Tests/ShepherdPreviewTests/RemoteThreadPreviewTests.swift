@@ -51,7 +51,7 @@ struct RemoteThreadPreviewTests {
                                                              perform: { _ in }))
         await store.refresh()
         try await Preview.render("remote-card", size: CGSize(width: 420, height: 240)) {
-            BranchCardOverlay(store: store, branch: card.branch, active: true, wide: true, runsOn: "mini")
+            BranchCardOverlay(store: store, active: true, wide: true, runsOn: "mini")
                 .frame(width: 420, height: 240, alignment: .topTrailing)
                 .background(Color.sh.bgWindow)
         }
