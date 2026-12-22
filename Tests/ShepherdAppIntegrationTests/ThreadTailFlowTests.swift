@@ -481,9 +481,8 @@ struct ThreadTailFlowTests {
     static var beforeMacOS27: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 }
 
     /// A deck over a long history, open on its tail, for `body`, and then `expectSettled`. It
-    /// follows its tail by scrolling alone unless `native` anchors it, and with `guarding` off it is
-    /// left as the lazy stack leaves it. `history` replaces the host's generated one, `configure`
-    /// sets the host up, `previewing` gives the thread what it previewed from pi's session file, and
+    /// follows its tail by scrolling alone unless `native` anchors it. `history` replaces the
+    /// host's generated one, `configure` sets the host up, `previewing` gives the thread what it previewed from pi's session file, and
     /// `repairs` is how many times the guard may put the thread back over the whole sequence.
     ///
     /// An anchored thread in a short window stays blank for seconds at its opening on the macOS 26
@@ -494,7 +493,7 @@ struct ThreadTailFlowTests {
     /// anchored cases: the runner's stack strands a 9,000 pt-row thread at its opening in them too
     /// (1400x1100 timed out on #190), and the guard exists for macOS 27's stack, so before 27 the whole
     /// sequence is an intermittent known issue.
-    static func withDeck(size: CGSize, mix: Mix = .moderate, native: Bool = false, guarding: Bool = true, turns: Int = 120,
+    static func withDeck(size: CGSize, mix: Mix = .moderate, native: Bool = false, turns: Int = 120,
                          history: [NativeThreadMessage]? = nil, previewing: Bool = false,
                          repairs: Int = ThreadTailGuard.maxAttempts * 3, configure: (FlowHost) -> Void = { _ in },
                          _ body: (Deck) async throws -> Void) async throws {
@@ -504,7 +503,6 @@ struct ThreadTailFlowTests {
         let snapshot = host.snapshot()
         let preview: NativeThreadStore.Preview? = previewing ? { @Sendable in snapshot } : nil
         let deck = Deck(host: host, size: size, native: native, preview: preview)
-        deck.tailGuard.enabled = guarding
         SHRenderProbe.start()
         defer {
             SHRenderProbe.stop()
@@ -603,8 +601,8 @@ struct ThreadTailFlowTests {
     /// An agent opens a terminal in the middle of a turn: the panel slides in under the thread,
     /// goes again, comes back, and the turn finishes into its footer and its card with the panel
     /// open. In the 900x600 window with the 260 pt panel the thread has 194 pt of room.
-    static func aTurnWithATerminalPanelOpeningAndClosing(_ c: PanelCase, guarding: Bool = true) async throws {
-        try await withDeck(size: c.size, native: c.native, guarding: guarding) { deck in
+    static func aTurnWithATerminalPanelOpeningAndClosing(_ c: PanelCase) async throws {
+        try await withDeck(size: c.size, native: c.native) { deck in
             deck.model.panelHeight = c.panel
             try await deck.open()
             let promptAt = Fx.base + 20_000 * 60_000

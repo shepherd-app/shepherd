@@ -40,13 +40,11 @@ public struct SHUserBubbleMetrics: Equatable, Sendable {
 }
 
 extension SHUserBubbleMetrics {
-    /// The bubble's corner and line: the redesign's 18pt and none on the Mac; the iPhone and iPad keep 8pt and a strong line.
+    /// The bubble's corner: the redesign's on the Mac, the touch one on iPhone and iPad. On iPhone and iPad a steered bubble has a line.
     #if os(macOS)
     static let radius = SH.Radius.bubble
-    @MainActor static var line: Color { .clear }
     #else
     static let radius = SH.Radius.touchBubble
-    @MainActor static var line: Color { .clear }
     #endif
 }
 
@@ -146,11 +144,7 @@ public struct SHUserBubble<Leading: View>: View {
                         #if os(macOS)
                         if let title { line(title, weight: .regular) } // the redesign's answer is one plain line
                         #else
-                        #if os(macOS)
-                        if let title { line(title, weight: .regular) } // the redesign's answer is one plain line
-                        #else
                         if let title { line(title, weight: .semibold) }
-                        #endif
                         #endif
                         if !text.isEmpty { line(text, weight: nil) }
                     }
@@ -163,7 +157,7 @@ public struct SHUserBubble<Leading: View>: View {
             // bubble's edge isn't crossed by it.
             .background {
                 RoundedRectangle(cornerRadius: SHUserBubbleMetrics.radius).fill(sh.bgBubble)
-                    .shBorder(steered ? Self.steeredLine : SHUserBubbleMetrics.line, radius: SHUserBubbleMetrics.radius)
+                    .shBorder(steered ? Self.steeredLine : Color.clear, radius: SHUserBubbleMetrics.radius)
             }
             .frame(maxWidth: metrics.maxWidth, alignment: .trailing)
             if !metrics.overlaysCaption, timestamp != nil || note != nil {
@@ -469,7 +463,6 @@ public struct SHThinking: View {
     @MainActor static var font: Font { .sh(.ui, weight: .regular) }
     @MainActor static var headingFont: Font { .sh(.ui, weight: .semibold) }
     @MainActor static var lineSpacing: CGFloat { SH.Space.xs }
-    static let italic = false
 
     /// What the row is: only a disclosure has something to open, so only it wears a chevron
     /// and takes a press.
