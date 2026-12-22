@@ -5,7 +5,7 @@
     scripts/check.py --tier fast|slow [--build-only] [--rebuild] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
-dependencies. Builds from every worktree take one lock (scripts/machine_queue.py), so a second agent waits instead of
+dependencies. Builds from every worktree take turns (scripts/machine_queue.py), so another agent waits instead of
 competing for cores and memory. A whole integration or preview suite (no filter) takes a second
 lock while it runs, so helpers working in parallel run those one at a time. Before an integration or preview
 target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
