@@ -244,18 +244,17 @@ struct Composer: View, Equatable {
     /// A level. An ordinary thread sets its own. A Project's conversation saves it as the Project's FIRST, then sets the live thread's; an
     /// owner that cannot save one (an older remote host) leaves the live thread's own setting, as before.
     private func pickThinking(_ level: String) {
-        guard let save = projectSend?.model?.chooseThinking else { Task { await store.setThinking(level) }; return }
-        Task {
-            guard await save(level) else {
+        guard let save = projectSend?.model?.chooseThinking else { Task.immediate { await store.setThinking(level) }; return }
+        Task.immediate {
+            if await !store.setThinking(level, savingFirst: { await save($0) }) {
                 referenceError = projectSend?.refusal() ?? "The reasoning level could not be saved. Try again."
-                return
             }
-            if store.supports("setThinking") { await store.setThinking(level) }
         }
     }
     /// The level the chip names: pi's while it serves, else the Project's saved one (the history's while none is saved).
     private var shownThinking: String? {
-        projectSettingsOnly ? (projectSend?.model?.thinking ?? store.thinking) : store.thinking
+        if let saving = store.savingThinking { return saving }
+        return projectSettingsOnly ? (projectSend?.model?.thinking ?? store.thinking) : store.thinking
     }
     /// The levels offered: pi's for its model while it serves, else those the catalog lists for the Project's model (the standard four
     /// for a model the catalog does not know; none for one without reasoning).
@@ -274,7 +273,7 @@ struct Composer: View, Equatable {
     }
     private var speedSettable: Bool { projectSend?.model?.speed != nil || store.supports("setServiceTier") }
     private func pickSpeed(_ tier: ServiceTier) {
-        guard let speed = projectSend?.model?.speed else { Task { await store.setServiceTier(tier) }; return }
+        guard let speed = projectSend?.model?.speed else { Task.immediate { await store.setServiceTier(tier) }; return }
         if !speed.choose(tier) { referenceError = projectSend?.refusal() ?? "The speed could not be saved. Try again." }
     }
     private var thinkingSettable: Bool { projectSend?.model?.chooseThinking != nil || store.supports("setThinking") }

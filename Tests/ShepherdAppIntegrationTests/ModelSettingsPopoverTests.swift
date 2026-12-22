@@ -57,6 +57,104 @@ struct ModelSettingsPopoverTests {
         }
     }
 
+    @Test func pickerStaysLitWhileTheHostCatchesUp() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario {
+                for dark in [false, true] { try await Self.delayedPicker(dark: dark) }
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    @MainActor
+    static func delayedPicker(dark: Bool) async throws {
+        AccessibilityNode.enable()
+        let thread = ComposerThread(dark: dark, speed: true, thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"])
+        let reply = Gate()
+        thread.thinkingReply = reply
+        defer { reply.open(); thread.close() }
+        try await thread.waitUntilReady()
+        try await openPopover(thread)
+        try await thread.settle()
+        let window = thread.window
+        let track = try #require(window.elements().first { $0.role == "AXGroup" && $0.label == "Thinking" }).frame
+        let speed = try #require(ControlPress.controls(in: "Speed", under: window.host).first).frame
+        let rows = window.host.convert(window.window.convertFromScreen(track.union(speed)), from: nil).integral
+        let initial = FrameTimer.capture(window, rows)
+        try window.press("High", in: "Thinking")
+        try await eventuallyOnMain("High before any reply") { thread.store.thinking == "high" && thread.store.busy }
+        try await thread.settle()
+        #expect(FrameTimer.capture(window, rows) != initial)
+        try window.press("Fast", in: "Speed")
+        try await eventuallyOnMain("Fast before any reply") {
+            ControlPress.controls(in: "Speed", under: window.host).first?.value == "Fast"
+        }
+        try window.press("Fast", in: "Speed")
+        try window.press("Medium", in: "Thinking")
+        try await thread.settle()
+        #expect(thread.store.busy && thread.store.thinking == "medium" && thread.store.serviceTier == .standard)
+        #expect(FrameTimer.capture(window, rows) == initial, "Returning to the same choices must restore the same pixels, not disabled rows")
+        reply.open()
+        var changed = false
+        try await eventuallyOnMain("the final choices to reach the host", poll: .milliseconds(1)) {
+            window.layout()
+            if FrameTimer.capture(window, rows) != initial { changed = true }
+            return !thread.store.busy && thread.snapshot.thinking == "medium" && thread.snapshot.serviceTier == "standard"
+        }
+        #expect(!changed, "An intermediate reply must not flash the old selection")
+        try await thread.settle()
+        #expect(FrameTimer.capture(window, rows) == initial, "The acknowledgement must not repaint the choices")
+    }
+
+    @Test func scrubReleaseKeepsThePreviewUntilTheReply() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario {
+                try #require(await SyntheticMouse.reachesSwiftUIGestures(), "Off-screen drag delivery unavailable")
+                for dark in [false, true] { try await Self.scrubbing(dark: dark) }
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    @MainActor
+    static func scrubbing(dark: Bool) async throws {
+        AccessibilityNode.enable()
+        let thread = ComposerThread(dark: dark, speed: true)
+        let reply = Gate()
+        thread.thinkingReply = reply
+        defer { reply.open(); thread.close() }
+        try await thread.waitUntilReady()
+        try await openPopover(thread)
+        try await thread.settle()
+        let window = thread.window
+        let levels = window.buttons(in: "Thinking")
+        let low = window.window.convertFromScreen(try #require(levels.first { $0.label == "Low" }).frame)
+        let high = window.window.convertFromScreen(try #require(levels.first { $0.label == "High" }).frame)
+        let speed = try #require(ControlPress.controls(in: "Speed", under: window.host).first)
+        let end = window.window.convertFromScreen(speed.frame).maxX
+        let row = window.host.convert(CGRect(x: low.minX, y: low.minY, width: end - low.minX, height: low.height), from: nil).integral
+        let mouse = SyntheticMouse(window: window.window, y: low.midY)
+        let initial = FrameTimer.capture(window, row)
+        try mouse.press(at: low.midX)
+        try mouse.move(to: high.midX)
+        try await thread.settle()
+        let preview = FrameTimer.capture(window, row)
+        #expect(initial != preview && thread.store.thinking == "medium")
+        try mouse.release(at: high.midX)
+        var flashed = false
+        try await eventuallyOnMain("High to remain visible on release", poll: .milliseconds(1)) {
+            window.layout()
+            if FrameTimer.capture(window, row) != preview { flashed = true }
+            return thread.store.thinking == "high"
+        }
+        try await thread.settle()
+        #expect(!flashed && FrameTimer.capture(window, row) == preview)
+        reply.open()
+        try await eventuallyOnMain("High to be acknowledged") { thread.snapshot.thinking == "high" && !thread.store.busy }
+        try await thread.settle()
+        #expect(FrameTimer.capture(window, row) == preview)
+    }
+
     @Test func oneRowOfLevelsAndOneSwitchHaveFullHitAreas() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.measuringSegments() }

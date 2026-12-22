@@ -53,7 +53,7 @@ struct ProjectConversationModel {
     }
 
     func shownThinking(_ store: NativeThreadStore) -> String? {
-        serving(store) ? store.thinking : thinking ?? store.thinking
+        store.savingThinking ?? (serving(store) ? store.thinking : thinking ?? store.thinking)
     }
 
     func levels(_ store: NativeThreadStore, engine: AgentEngine, listing: ModelListing?, allLevels: Bool) -> [NativeThinkingLevel] {
@@ -90,7 +90,10 @@ struct ProjectConversationModel {
     }
 
     func pickThinking(_ level: String, store: NativeThreadStore) async {
-        if let chooseThinking, !(await chooseThinking(level)) { return }
-        if lead == nil { await store.setThinking(level) }
+        guard let chooseThinking else {
+            if lead == nil { await store.setThinking(level) }
+            return
+        }
+        await store.setThinking(level, live: lead == nil, savingFirst: { await chooseThinking($0) })
     }
 }
