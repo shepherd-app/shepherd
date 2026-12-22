@@ -33,6 +33,8 @@ struct ThreadComposer: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(MobileNavigator.self) private var navigator
+    /// The thread's details card lists its subagents (TDPhoneB, TDPad), so no tray docks here.
+    @Environment(\.subagentsInDetailsCard) private var subagentsInCard
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
     @Environment(\.composerBottomPadding) private var composerBottomPadding
@@ -140,7 +142,7 @@ struct ThreadComposer: View {
             // A Project conversation's waiting messages are its owner's, drawn in the transcript: no native queue here.
             if conversation == nil, store.dialogs.isEmpty {
                 // A design's chat draws the pill alone (iPadDesign): the subagents are on the thread's own screen.
-                if !designChat, store.hasTray {
+                if !designChat, store.hasTray, !subagentsInCard {
                     SHDockStack(size: wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
                         SubagentTraySection(ref: project?.helpersThread ?? ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
                     } queue: {

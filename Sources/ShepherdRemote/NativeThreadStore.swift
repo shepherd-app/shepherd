@@ -346,8 +346,13 @@ public final class NativeThreadStore {
             chromeVersion &+= 1
             let shows = tray != nil
             if shows != hasTray { hasTray = shows }
+            let summary = tray?.detailsSummary
+            if summary != traySummary { traySummary = summary }
         }
     }
+    /// What the subagents are doing in a few words ("2 running", "All done"), kept by `tray` and written only when it changes:
+    /// the folded thread details card reads it, so a child's tool call, which moves the rows, leaves the card alone.
+    public private(set) var traySummary: String?
     /// Whether the tray shows, kept by `tray`. Written only when it flips: the composer docks the
     /// tray on this, and the tray's own view reads the rows, which move with each child tool call.
     public private(set) var hasTray = false
