@@ -52,7 +52,7 @@ struct SidebarContent: View {
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
-            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
+            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: phone))
         let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) ? .automations
             : pushed?.isForge == true ? .forge : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
@@ -61,9 +61,16 @@ struct SidebarContent: View {
             automations: SidebarDerivation.automationsTrailing(unread: automations.unreadRuns.count, statuses: automations.triggerStatuses.values,
                                                                allPaused: !automations.allPaused.isEmpty && automations.allPaused.values.allSatisfy { $0 }),
             forge: forgeShown ? forge.needsYou : 0)
+            // The phone's bar has New thread, and Designs and Loops are its tabs.
+            .filter { !phone || $0.target == .page(.forge) }
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
+                if !phone {
+                    // The way back to the overview once a thread is selected: the detail shows it only while nothing is.
+                    SHSidebarDestination("Overview", icon: .symbol("house"), selected: navigator.showsOverview) { navigator.openOverview() }
+                        .equatable()
+                }
                 ForEach(destinations) { row in
                     SHSidebarDestination(row.title, icon: row.icon, selected: row.selected, child: row.child, trailing: row.trailing) {
                         open(row)

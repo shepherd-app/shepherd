@@ -163,6 +163,33 @@ struct AttentionReplies: View {
     }
 }
 
+/// Under a Needs you row on the phone's Home: the question and its answers, as the iPad overview answers in place. Nothing where the
+/// answer needs the thread (typed words, a long list).
+struct HomeAnswer: View {
+    let ref: FleetRef
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let feed = HomeFeed.of(hosts)
+        if let item = feed.model.needsYou.first(where: { $0.ref == ref }), item.reply != .open {
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                Text(item.question).shText(.body).foregroundStyle(Color.sh.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                SHWrapStack(spacing: SH.Space.m, lineSpacing: SH.Space.m) {
+                    AttentionReplies(item: item, busy: feed.answering.contains(item.id))
+                }
+                if let failure = feed.failures[item.id] {
+                    Text(failure).shText(.caption).foregroundStyle(Color.sh.failed)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SH.Space.xl)
+            .padding(.bottom, SH.Space.l)
+            .accessibilityElement(children: .contain)
+        }
+    }
+}
+
 /// The hosts that are not connected, one `HostNotice` each in a card: Home's first section, and the iPad overview's top.
 struct HostNotices: View {
     let cards: [FleetHostCard]

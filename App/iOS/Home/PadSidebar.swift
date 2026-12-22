@@ -150,6 +150,9 @@ struct SidebarItem: View, Equatable {
                 groupRow(group, open: open)
             case .row(let row):
                 threadRow(row)
+                if phone, row.section == .needsYou, case .remote(let ref) = row.id {
+                    HomeAnswer(ref: FleetRef(host: ref.hostID, agent: ref.agentID))
+                }
             }
         }
     }
