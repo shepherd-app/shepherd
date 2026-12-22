@@ -91,6 +91,7 @@ public enum SessionHost {
             source.activate()
             return source
         }
+        server.keepsWorkThroughUpdate = !supervised && HostHandoff.accepts(bundle)
         do {
             try server.start()
         } catch where SessionServerError.isWorkspaceInUse(error) {
@@ -131,7 +132,19 @@ public enum SessionHost {
         Task { @MainActor in
             // Handoff: a changed bundle, or a newer app's `drain`, lets the host exit once quiet.
             // The app's own child is the app's build already, and stops with it.
-            let drain = HostDrain(server: server, exit: stop)
+            // The background host becomes the new build where it stands (`HostHandoff`), when that build can take over.
+            var handOver: (@MainActor () async -> String?)?
+            if !supervised, bundle.pathExtension == "app" {
+                let absence = BundleAbsence()
+                handOver = { () async -> String? in
+                    // An updater may move the old bundle away before the new one is in place: that gap is not an app in the Trash.
+                    guard BundleVersionWatch.version(of: bundle) != nil else { return absence.lasts(.seconds(60)) ? nil : "waiting for the new build" }
+                    absence.end()
+                    guard HostHandoff.accepts(bundle) else { return nil }
+                    return await server.becomeBuild(at: bundle)
+                }
+            }
+            let drain = HostDrain(server: server, handOver: handOver, exit: stop)
             if !supervised { server.onDrainRequest = { drain.begin("a newer app asked") } }
             if !supervised, bundle.pathExtension == "app" {
                 watch = BundleVersionWatch(bundle: bundle, running: server.hostBuild) {
@@ -170,6 +183,8 @@ public enum SessionHost {
         server.holdFleetStartUntilListening()
         configure?(server)
         StartTimeline.mark("host.configured")
+        // Agents, terminals and apps from before an update, ahead of anything that could launch one again.
+        await server.adoptHandoff()
         if let threads { server.serveThreads(threads(server)) }
         // The app's way in (`host.sock`), once its threads are served.
         do {
@@ -195,10 +210,24 @@ public enum SessionHost {
             await server.wakeProjectsInterruptedByRestart()
         }
         StartTimeline.mark("host.recovered")
+        if HostHandoff.received != nil { Task { await server.refreshAdoptedEngines(respawn) } }
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
         if automations != nil { await server.autoStartAutomations() }
         return observer
     }
+}
+
+/// How long the app's bundle has been missing from its path.
+@MainActor private final class BundleAbsence {
+    private var since: ContinuousClock.Instant?
+
+    func lasts(_ limit: Duration) -> Bool {
+        let start = since ?? .now
+        since = start
+        return start.duration(to: .now) >= limit
+    }
+
+    func end() { since = nil }
 }
 
 extension SessionServerError {

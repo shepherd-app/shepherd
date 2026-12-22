@@ -45,7 +45,15 @@ final class KestrelFeatures {
     /// Kestrel is running a turn (`agent_start` … `agent_settled`).
     private(set) var running = false
     private var calls: [String: () -> Void] = [:]
+    /// What each open call asked, so the build an update hands this thread to can wait for the same answer.
+    private var asked: [String: Handoff.Call] = [:]
+    /// Gates Kestrel waits on the host's answer to.
+    private var gates: Set<String> = []
     private var dialogs: [String: (DialogAnswer) -> Void] = [:]
+    /// Questions the build before this one asked, open in the thread before anything here waits on them again (their pictures
+    /// may still be read), and what a person answered in that time.
+    private var carried: Set<String> = []
+    private var early: [String: DialogAnswer] = [:]
     private var ended = false
 
     /// `stateDirectory` keeps what the host remembers of a thread between its launches (a goal).
@@ -92,16 +100,18 @@ final class KestrelFeatures {
     }
 
     /// Runs one of its tools; the answer goes back under `id` unless the call is cancelled first.
-    func call(id: String, name: String, arguments: JSONValue?) {
+    func call(id: String, name: String, arguments: JSONValue?, tested: [String: JSONValue]? = nil) {
         let arguments = arguments ?? .object([:])
         let answer: (String, Bool) -> Void = { [weak self] text, isError in
             guard let self, self.calls.removeValue(forKey: id) != nil else { return }
+            self.asked[id] = nil
             self.session?.send(.toolResponse(id: id, content: [.text(text)], isError: isError))
         }
         calls[id] = {}
+        asked[id] = Handoff.Call(id: id, name: name, arguments: arguments)
         switch name {
         case KestrelAsk.tool.name: KestrelAsk.call(id: id, arguments: arguments, features: self, answer: answer)
-        case KestrelHooks.proposeTool.name: hooks?.propose(id: id, arguments: arguments, answer: answer)
+        case KestrelHooks.proposeTool.name: hooks?.propose(id: id, arguments: arguments, tested: tested, answer: answer)
         case KestrelDeferred.describeTool.name:
             let (text, isError) = describe(arguments)
             answer(text, isError)
@@ -113,8 +123,12 @@ final class KestrelFeatures {
 
     /// Kestrel no longer waits for `id`: what it waits on goes, and its answer is dropped.
     func cancel(id: String) {
+        asked[id] = nil
         calls.removeValue(forKey: id)?()
     }
+
+    /// A proposed hook's test is done: its card now waits on the person.
+    func tested(_ id: String, _ result: [String: JSONValue]) { asked[id]?.tested = result }
 
     /// What a cancelled call stops: run when Kestrel gives up on `id`.
     func onCancel(_ id: String, _ stop: @escaping () -> Void) {
@@ -225,10 +239,63 @@ final class KestrelFeatures {
         hooks?.sessionEnd()
     }
 
+    // MARK: - Handing over to another build
+
+    /// These features' part of a live thread, as an update hands it to the next build (`HostHandoff`).
+    struct Handoff: Codable {
+        /// A tool call waiting on a person's answer.
+        struct Call: Codable { var id: String; var name: String; var arguments: JSONValue; var tested: [String: JSONValue]? }
+
+        var running: Bool
+        var calls: [Call]
+        var goal: KestrelGoal.Handoff?
+        var hooks: KestrelHooks.Handoff?
+        var namer: KestrelNamer.Handoff?
+        var goalToolsShown: Bool
+        var goalReminder: String
+        var sentHidden: Set<String>?
+        var sentInstructions: String?
+        var contextWindow: Int?
+    }
+
+    /// Why they can't be handed over right now, nil when they can: a hook, a title or a sign-in this process is answering
+    /// with. A question that waits on a person is carried, not waited for.
+    var handoffBlocker: String? {
+        if hooks?.isRunning == true || !gates.isEmpty { return "running a hook" }
+        if namer?.isNaming == true { return "naming itself" }
+        // A call that opened no question yet is still doing something of its own.
+        return calls.keys.contains { id in !dialogs.keys.contains { $0.hasSuffix(id) } } ? "running a tool" : nil
+    }
+
+    var handoff: Handoff {
+        Handoff(running: running, calls: Array(asked.values), goal: goal?.handoff, hooks: hooks?.handoff, namer: namer?.handoff,
+                goalToolsShown: goalToolsShown, goalReminder: goalReminder, sentHidden: sentHidden, sentInstructions: sentInstructions,
+                contextWindow: contextWindow)
+    }
+
+    /// The questions an adopted thread shows from its first moment, before `adopt`: an answer to one is kept for it.
+    func carry(questions: [String]) { carried.formUnion(questions) }
+
+    /// Takes up a thread a previous build served, in place of `start()`: Kestrel already has the gates, commands and tools.
+    /// Its thread's dialogs are back (`RPCThreadState.adopt`), so a question waits for its answer without being asked again.
+    func adopt(_ saved: Handoff) {
+        running = saved.running
+        goalToolsShown = saved.goalToolsShown
+        goalReminder = saved.goalReminder
+        sentHidden = saved.sentHidden
+        sentInstructions = saved.sentInstructions
+        contextWindow = saved.contextWindow
+        if let goal, let kept = saved.goal { goal.adopt(kept) }
+        if let hooks, let kept = saved.hooks { hooks.adopt(kept) }
+        if let namer, let kept = saved.namer { namer.adopt(kept) }
+        for call in saved.calls { self.call(id: call.id, name: call.name, arguments: call.arguments, tested: call.tested) }
+    }
+
     // MARK: - Events
 
     /// A request Kestrel waits on the host's answer to (`RPCEvent.harnessRequest`).
     func handle(kind: String, id: String, fields: JSONValue) {
+        gates.insert(id)
         switch kind {
         case "tool_gate":
             guard let hooks else { respond("tool_gate", id: id, ["action": .string("allow")]); return }
@@ -270,6 +337,7 @@ final class KestrelFeatures {
                 let batch = streaming ? [] : self.children?.continuationNotices(forNewInput: true) ?? []
                 let input = self.withNotices(batch, before: rows)
                 let fields: [String: JSONValue] = ["action": .string("continue"), "messages": .array(input.map(\.json))]
+                self.gates.remove(id)
                 if self.session?.send(.harness(type: "input_gate_response", fields: fields), id: id) != true, !batch.isEmpty {
                     self.respond("input_gate", id: id, ["action": .string("continue"), "messages": .array(rows.map(\.json))])
                 }
@@ -313,6 +381,7 @@ final class KestrelFeatures {
         let fields: [String: JSONValue] = ["messages": .array(rows.map(\.json)), "continue": .bool(continues)]
         // A successful pipe write is not a receipt. Kestrel emits the custom message
         // on its run stream once it has actually joined the conversation.
+        gates.remove(id)
         if session?.send(.harness(type: "settle_gate_response", fields: fields), id: id) != true, !batch.isEmpty {
             // The combined frame was too large. Leave the notices queued and let this run settle.
             respond("settle_gate", id: id, ["messages": .array([]), "continue": .bool(false)])
@@ -338,7 +407,11 @@ final class KestrelFeatures {
     func intercept(_ command: RPCCommand, answer: @escaping (RPCResponse) -> Void) -> Bool {
         switch command {
         case .extensionUIResponse(let id, let value, let confirmed, let cancelled):
-            guard let reply = dialogs.removeValue(forKey: id) else { return false }
+            guard let reply = dialogs.removeValue(forKey: id) else {
+                guard carried.contains(id) else { return false }
+                early[id] = cancelled == true ? .cancelled : confirmed.map { .confirmed($0) } ?? value.map { .value($0) } ?? .cancelled
+                return true
+            }
             if cancelled == true { reply(.cancelled) }
             else if let confirmed { reply(.confirmed(confirmed)) }
             else { reply(value.map(DialogAnswer.value) ?? .cancelled) }
@@ -385,6 +458,7 @@ final class KestrelFeatures {
     }
 
     func respond(_ kind: String, id: String, _ fields: [String: JSONValue]) {
+        gates.remove(id)
         send(kind + "_response", fields, id: id)
     }
 
@@ -416,7 +490,14 @@ final class KestrelFeatures {
     func openDialog(id: String, method: String, title: String, options: [String]? = nil, placeholder: String? = nil,
                     reply: @escaping (DialogAnswer) -> Void) {
         guard !ended, let thread else { reply(.cancelled); return }
+        carried.remove(id)
+        if let answer = early.removeValue(forKey: id) {
+            queue.async { reply(answer) }
+            return
+        }
         dialogs[id] = reply
+        // Asked by the build that handed this thread over, and still open.
+        guard !thread.dialogs.contains(where: { $0.id == id }) else { return }
         thread.handle(.extensionUIRequest(RPCExtensionUIRequest(id: id, method: method, title: title, options: options,
                                                                 placeholder: placeholder)))
         hooks?.notify(reason: "question", message: String(title.split(separator: "\n", maxSplits: 1).first ?? ""))

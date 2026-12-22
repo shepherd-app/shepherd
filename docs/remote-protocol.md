@@ -24,8 +24,9 @@
   `terminalFlow(sessionID, paused)` (fire-and-forget): while its parser is behind it keeps reading
   its socket, so replies are never stuck behind terminal output, and the host stops reading the
   paused terminals' PTYs until `paused: false`, a `detach` or the disconnect. Past a hard backlog
-  limit, or without the capability, the client leaves its socket unread instead. The host keeps serving and exits once no agent is working,
-  blocked or starting, or after two hours (`HostDrain`). It drains on its own when its bundle's
+  limit, or without the capability, the client leaves its socket unread instead. The host becomes the new build in place, usually
+  within a second: every client's connection closes and dials back in, and sessions keep their ids (`HostHandoff`). For a build that can't
+  take over, it keeps serving and exits once no agent is working, blocked or starting, or after two hours (`HostDrain`). It drains on its own when its bundle's
   `CFBundleVersion` on disk changes or the bundle is gone (`BundleVersionWatch`). Local clients
   alone may send `spaceAction` (rename,
   base, hide, reorder or remove a space), `projectRequest` (register, edit or add a child space,

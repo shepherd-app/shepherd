@@ -8,8 +8,16 @@ final class ChildProcess: @unchecked Sendable {
     /// The frames the runtime acts on; an oversized frame of any other type is dropped.
     static let received: Set<String> = ["response", "tool_execution_start", "tool_execution_end", "message_start", "message_end", "extension_ui_request", "agent_settled", "tool_request", "tool_cancel"]
 
-    let process = Process()
-    private let input = Pipe(), output = Pipe(), errors = Pipe()
+    /// Nil for a helper a previous build of this host started (`init(adopting:)`), which `exitWatch` watches instead.
+    private let process: Process?
+    private let adopted: pid_t
+    private var exitWatch: DispatchSourceProcess?
+    private let input: FileHandle, output: FileHandle, errors: FileHandle
+    private let pipes: (input: Pipe, output: Pipe, errors: Pipe)?
+    /// Held for each read and what it delivers, so a hand-over stops between two reads with nothing in neither build.
+    private let reading = NSLock()
+    /// The frame being read, and whether an oversized one is being skipped. Under `reading`.
+    private var parts = Data(), skipping = false, failed = false
     private let lock = NSLock()
     private var stderrTail = ""
     private var stdinClosed = false
@@ -29,47 +37,131 @@ final class ChildProcess: @unchecked Sendable {
     var onClose: ((Int32?, Int32?) -> Void)?
 
     init(argv: [String], environment: [String: String], cwd: String) {
+        let process = Process(), pipes = (input: Pipe(), output: Pipe(), errors: Pipe())
+        self.process = process
+        self.pipes = pipes
+        adopted = 0
+        input = pipes.input.fileHandleForWriting
+        output = pipes.output.fileHandleForReading
+        errors = pipes.errors.fileHandleForReading
         process.executableURL = URL(fileURLWithPath: argv[0])
         process.arguments = Array(argv.dropFirst())
         process.environment = environment
         process.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
+        process.standardInput = pipes.input
+        process.standardOutput = pipes.output
+        process.standardError = pipes.errors
     }
 
-    var pid: Int32 { process.processIdentifier }
+    /// A live helper as an update hands it to the next build (`HostHandoff`).
+    struct Handoff: Codable {
+        var pid: pid_t
+        var input: Int32
+        var output: Int32
+        var errors: Int32
+        var parts: Data
+        var skipping: Bool
+        var stderr: String
+        var descriptors: [Int32] { [input, output, errors] }
+    }
+
+    /// Stops reading between two frames and describes the helper; nil when it is ending, or something reads or writes right now.
+    /// Nothing is read after it until `resumeAfterHandoff`.
+    func handoff() -> Handoff? {
+        guard reading.try() else { return nil }
+        let out: Handoff? = lock.withLock {
+            guard isRunning, !stdinClosed, !exitSeen, !failed, writer.wait(timeout: .now()) == .success else { return nil }
+            writer.signal()
+            return Handoff(pid: pid, input: input.fileDescriptor, output: output.fileDescriptor, errors: errors.fileDescriptor,
+                           parts: parts, skipping: skipping, stderr: stderrTail)
+        }
+        if out == nil { reading.unlock() }
+        return out
+    }
+
+    func resumeAfterHandoff() { reading.unlock() }
+
+    /// The helper a previous build started, still this process's child after `execve`. `start()` reads and watches it.
+    init(adopting handoff: Handoff) {
+        process = nil
+        pipes = nil
+        adopted = handoff.pid
+        input = FileHandle(fileDescriptor: handoff.input, closeOnDealloc: true)
+        output = FileHandle(fileDescriptor: handoff.output, closeOnDealloc: true)
+        errors = FileHandle(fileDescriptor: handoff.errors, closeOnDealloc: true)
+        parts = handoff.parts
+        skipping = handoff.skipping
+        stderrTail = handoff.stderr
+    }
+
+    var pid: Int32 { process?.processIdentifier ?? adopted }
+    var isRunning: Bool { process?.isRunning ?? !lock.withLock { exitSeen } }
     var stderr: String { lock.withLock { stderrTail } }
 
     func start() throws {
-        let fd = input.fileHandleForWriting.fileDescriptor
+        let fd = input.fileDescriptor
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+        guard let process, let pipes else {
+            watchAdopted()
+            Thread.detachNewThread { [weak self] in self?.readFrames() }
+            Thread.detachNewThread { [weak self] in self?.readErrors() }
+            return
+        }
         process.terminationHandler = { [weak self] process in
-            guard let self else { return }
-            self.closeInput()
             let signalled = process.terminationReason == .uncaughtSignal
-            self.lock.withLock {
-                self.exitSeen = true
-                self.exitStatus = (signalled ? nil : process.terminationStatus, signalled ? process.terminationStatus : nil)
-            }
-            // Drain buffered protocol bytes before closing; don't wait forever for a command that left inherited stdio open.
-            DispatchQueue.global().async {
-                if self.readerDone.wait(timeout: .now() + 0.5) == .timedOut {
-                    try? self.output.fileHandleForReading.close()
-                    _ = self.readerDone.wait(timeout: .now() + 1)
-                }
-                self.closeOnce()
-            }
+            self?.exited(code: signalled ? nil : process.terminationStatus, signal: signalled ? process.terminationStatus : nil)
         }
         try process.run()
-        try? output.fileHandleForWriting.close()
-        try? errors.fileHandleForWriting.close()
-        try? input.fileHandleForReading.close()
+        try? pipes.output.fileHandleForWriting.close()
+        try? pipes.errors.fileHandleForWriting.close()
+        try? pipes.input.fileHandleForReading.close()
         Thread.detachNewThread { [weak self] in self?.readFrames() }
         Thread.detachNewThread { [weak self] in self?.readErrors() }
+    }
+
+    /// The process ended, however this build came by it.
+    private func exited(code: Int32?, signal: Int32?) {
+        closeInput()
+        lock.withLock {
+            exitSeen = true
+            exitStatus = (code, signal)
+        }
+        // Drain buffered protocol bytes before closing; don't wait forever for a command that left inherited stdio open.
+        DispatchQueue.global().async {
+            if self.readerDone.wait(timeout: .now() + 0.5) == .timedOut {
+                try? self.output.close()
+                _ = self.readerDone.wait(timeout: .now() + 1)
+            }
+            self.closeOnce()
+        }
+    }
+
+    /// Foundation watches only what it started, so an adopted helper is watched and reaped here.
+    private func watchAdopted() {
+        let pid = adopted
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        let reaped = NSLock()
+        var done = false
+        let reap = { [weak self] in
+            var status: Int32 = 0
+            let ended: Bool = reaped.withLock {
+                guard !done, waitpid(pid, &status, WNOHANG) == pid else { return false }
+                done = true
+                return true
+            }
+            guard ended else { return }
+            self?.exitWatch?.cancel()
+            let signal = status & 0x7f
+            self?.exited(code: signal == 0 ? (status >> 8) & 0xff : nil, signal: signal == 0 ? nil : signal)
+        }
+        source.setEventHandler(handler: reap)
+        exitWatch = source
+        source.activate()
+        // It may have ended while no build watched it.
+        DispatchQueue.global().async(execute: reap)
     }
 
     private func closeOnce() {
@@ -97,7 +189,7 @@ final class ChildProcess: @unchecked Sendable {
             var descriptor = pollfd(fd: -1, events: Int16(POLLOUT), revents: 0)
             let count = lock.withLock { () -> Int in
                 guard !stdinClosed else { return -1 }
-                descriptor.fd = input.fileHandleForWriting.fileDescriptor
+                descriptor.fd = input.fileDescriptor
                 let n = data.withUnsafeBytes { Darwin.write(descriptor.fd, $0.baseAddress! + sent, data.count - sent) }
                 return n < 0 && (errno == EAGAIN || errno == EINTR) ? 0 : n
             }
@@ -119,21 +211,25 @@ final class ChildProcess: @unchecked Sendable {
         lock.withLock {
             guard !stdinClosed else { return }
             stdinClosed = true
-            try? input.fileHandleForWriting.close()
+            try? input.close()
         }
     }
 
     func signal(_ signal: Int32) {
-        guard process.isRunning else { return }
-        kill(process.processIdentifier, signal)
+        guard isRunning else { return }
+        kill(pid, signal)
     }
 
     private func readFrames() {
         defer { readerDone.signal() }
-        let fd = output.fileHandleForReading.fileDescriptor
-        var parts = Data(), skipping = false, failed = false
+        let fd = output.fileDescriptor
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
+            // Wait outside `reading`, so a hand-over never waits on a quiet helper.
+            var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, -1) > 0 else { if errno == EINTR { continue }; break }
+            reading.lock()
+            defer { reading.unlock() }
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n < 0 && errno == EINTR { continue }
             guard n > 0 else { break }
@@ -183,7 +279,7 @@ final class ChildProcess: @unchecked Sendable {
     }
 
     private func readErrors() {
-        let fd = errors.fileHandleForReading.fileDescriptor
+        let fd = errors.fileDescriptor
         var chunk = [UInt8](repeating: 0, count: 16 * 1024)
         while true {
             let n = Darwin.read(fd, &chunk, chunk.count)

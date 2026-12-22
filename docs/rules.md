@@ -119,7 +119,12 @@ escalates to SIGKILL.
   and settles design agents into the designs space. Never keep a run agent across a server start.
   A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the
   launch of the app's own child host. Relaunching the app while launchd's host runs is not one:
-  the host keeps its shells, terminals and runs.
+  the host keeps its shells, terminals and runs. Nor is an update that the host takes in place
+  (`HostHandoff`): the next build adopts what is running and startup reconciliation is skipped.
+- State a live agent depends on that is not saved crosses an update only if `HostHandoff` carries it. When you add
+  such state to `SessionServer`, `RPCThreadState`, `RPCSession`, `PTYSession`, `AppProcesses`, `HostChildren` or
+  `KestrelFeatures`, carry it (optional, so an older build's state still decodes) or name it in a `handoffBlocker`
+  that ends by itself. Raise `HostHandoff.version` and the Info.plist key together when the shapes stop being readable.
 - Agent names settle once: `setAgentName` never overwrites a final name, a `provisional` one (the
   namer's quick title from the opening message) leaves it open for the namer's second, naming never
   blocks the harness, and moving an agent to a different conversation session clears `nameIsFinal`.

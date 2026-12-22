@@ -24,9 +24,15 @@ otherwise. Who starts the host:
 
 - **The background service** (installed Shepherd and Shepherd Nightly, while Login Items allows it): launchd runs it
   (`Contents/Library/LaunchAgents/<bundle id>.host.plist`, registered by `BackgroundService`).
-  Quitting the app leaves agents running; the host drains and restarts on its own when an update
-  replaces the bundle (`HostDrain`): each working agent holds at its next clean boundary, and the new
-  build resumes it.
+  Quitting the app leaves agents running. When an update replaces the bundle, the host becomes the new
+  build in place (`HostHandoff`): it hands its live state and open descriptors to itself across
+  `execve`, so its pid, its agents' processes, their turns, terminals, dev servers, helpers and open
+  questions go on, and no agent is told anything. It waits (`HostDrain`, moments) only for an instant
+  when it owes no answer (`SessionServer.handoffBlocker`), after running the new build once to see that it starts; an Orchestrator team's calls and a Kestrel
+  workflow script run inside the host, so those finish first. Clients dial back in. Each agent keeps the
+  engine it has and moves to the new one once idle and unwatched (`refreshAdoptedEngines`). A build
+  whose Info.plist lacks the current `ShepherdHostHandoffVersion` is not handed anything: agents hold
+  at their next clean boundary, the host exits, and launchd's new host resumes them.
 - **The app's own child** (Dev, Prod, the service off, a failed registration): `HostSupervisor`
   runs `Shepherd --host --supervised`, restarts it after a crash with backoff (shown after three
   failed starts in a row, with Try Again or Quit; a child alive but silent on `host.sock` for 10 s is

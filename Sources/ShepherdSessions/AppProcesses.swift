@@ -81,17 +81,18 @@ public final class AppProcesses: @unchecked Sendable {
         var revision = 0
         var exitSource: DispatchSourceProcess?
         var readSource: DispatchSourceRead?
+        var reader: Int32?
         /// What the command started outside its group: an interactive bash (a login shell of bash)
         /// gives each job its own group, so `kill(-pid)` alone misses them (as RPCSession).
         let tree: OwnedProcessTree
 
-        init(pid: pid_t, directory: String, command: String, port: Int?) {
+        init(pid: pid_t, directory: String, command: String, port: Int?, portFromAddress: Bool? = nil) {
             self.pid = pid
             tree = OwnedProcessTree(root: pid)
             self.directory = directory
             self.command = command
             self.port = port
-            portFromAddress = port != nil
+            self.portFromAddress = portFromAddress ?? (port != nil)
         }
 
         var snapshot: AppProcessSnapshot {
@@ -269,9 +270,21 @@ public final class AppProcesses: @unchecked Sendable {
         failures[key] = nil
         let process = Process(pid: pid, directory: directory, command: command, port: port)
         processes[key] = process
+        _ = fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK)
+        watch(process, reader: fds[0])
 
-        let reader = fds[0]
-        _ = fcntl(reader, F_SETFL, fcntl(reader, F_GETFL, 0) | O_NONBLOCK)
+        queue.asyncAfter(deadline: .now() + settle) { [weak self, weak process] in
+            guard let process, process.status == .starting else { return }
+            process.status = .running
+            self?.scheduleNotify()
+        }
+        return process.snapshot
+    }
+
+    /// Reads `process`'s output from `reader` and watches for its exit.
+    private func watch(_ process: Process, reader: Int32) {
+        let pid = process.pid
+        process.reader = reader
         let read = DispatchSource.makeReadSource(fileDescriptor: reader, queue: queue)
         read.setEventHandler { [weak self, weak process, weak read] in
             var buffer = [UInt8](repeating: 0, count: 64 << 10)
@@ -295,13 +308,67 @@ public final class AppProcesses: @unchecked Sendable {
         exit.resume()
         // A process that died before the source was armed never fires it.
         if Self.exitedUnreaped(pid) { exited(process) }
+    }
 
-        queue.asyncAfter(deadline: .now() + settle) { [weak self, weak process] in
-            guard let process, process.status == .starting else { return }
-            process.status = .running
-            self?.scheduleNotify()
+    // MARK: Handing over to another build
+
+    /// A live app as an update hands it to the next build (`HostHandoff`).
+    struct Handoff: Codable {
+        /// Nil for an app saved for every space on this Mac.
+        var space: SpaceID?
+        var name: String
+        var pid: pid_t
+        var reader: Int32
+        var directory: String
+        var command: String
+        var port: Int?
+        var portFromAddress: Bool
+        var lines: [String]
+        var dropped: Int
+        var partial: String
+        var revision: Int
+    }
+
+    /// The live apps, with none started and nothing read from them after: this process is replaced next, or
+    /// `resumeAfterHandoff` is called. Nil while one is being stopped, whose SIGKILL deadline is this process's.
+    func handoff() -> [Handoff]? {
+        queue.sync {
+            guard !closed, !processes.values.contains(where: { $0.stopping && $0.status.isLive }) else { return nil }
+            closed = true
+            // Nothing more runs here, an app's exit included: what happens from now on is the next build's to see.
+            queue.suspend()
+            return processes.compactMap { key, process in
+                guard process.status.isLive, let reader = process.reader else { return nil }
+                let space: SpaceID? = if case .space(let id) = key.scope { id } else { nil }
+                return Handoff(space: space, name: key.name, pid: process.pid, reader: reader, directory: process.directory,
+                               command: process.command, port: process.port, portFromAddress: process.portFromAddress,
+                               lines: process.lines, dropped: process.dropped, partial: process.partial, revision: process.revision)
+            }
         }
-        return process.snapshot
+    }
+
+    /// The hand-over didn't happen: apps are read, watched and started again as before.
+    func resumeAfterHandoff() {
+        queue.resume()
+        queue.sync { closed = false }
+    }
+
+    /// Takes over the apps a previous build of this host ran, still this process's children after `execve`.
+    func adopt(_ apps: [Handoff]) {
+        queue.sync {
+            for app in apps {
+                let process = Process(pid: app.pid, directory: app.directory, command: app.command, port: app.port,
+                                      portFromAddress: app.portFromAddress)
+                process.status = .running
+                process.lines = app.lines
+                process.dropped = app.dropped
+                process.partial = app.partial
+                process.revision = app.revision
+                processes[AppKey(scope: app.space.map(AppScope.space) ?? .mac, name: app.name)] = process
+                watch(process, reader: app.reader)
+            }
+            scheduleNotify()
+        }
     }
 
     private func fail(_ key: AppKey, _ message: String, command: String, directory: String) -> AppProcessSnapshot {

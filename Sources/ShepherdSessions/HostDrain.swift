@@ -26,15 +26,19 @@ public final class HostDrain {
     private let server: SessionServer
     private let cap: Duration
     private let poll: Duration
+    /// Becomes the new build with everything still running (`HostHandoff`); returns only when it didn't: why not at this instant,
+    /// or nil when the build there now can't take over.
+    private let handOver: (@MainActor () async -> String?)?
     private let exit: @MainActor () -> Void
     private var task: Task<Void, Never>?
 
     /// `exit` ends the host (stop the server, exit the process); tests pass their own.
     public init(server: SessionServer, cap: Duration = HostDrain.cap, poll: Duration = .seconds(5),
-                exit: @escaping @MainActor () -> Void) {
+                handOver: (@MainActor () async -> String?)? = nil, exit: @escaping @MainActor () -> Void) {
         self.server = server
         self.cap = cap
         self.poll = poll
+        self.handOver = handOver
         self.exit = exit
     }
 
@@ -43,6 +47,28 @@ public final class HostDrain {
         guard !draining else { return }
         draining = true
         ShepherdLog.info("host draining (build \(server.hostBuild ?? "?")): \(reason)")
+        guard let handOver else { return waitAndExit() }
+        task = Task { [weak self] in
+            var said: String?
+            let started = ContinuousClock.now
+            while !Task.isCancelled {
+                guard let reason = await handOver() else {
+                    ShepherdLog.warning("the new build can't take over a running host; waiting for the agents instead")
+                    self?.waitAndExit()
+                    return
+                }
+                if reason != said {
+                    ShepherdLog.info("host waiting to become the new build: \(reason)")
+                    said = reason
+                }
+                // What it waits for passes in moments, so it looks often at first.
+                try? await Task.sleep(for: started.duration(to: .now) < .seconds(30) ? .milliseconds(100) : .seconds(1))
+            }
+        }
+    }
+
+    /// The way out for a build that can't take over: agents hold or finish, then the host exits and launchd starts the new one.
+    private func waitAndExit() {
         // From now on each agent holds at its next clean boundary (`parkForUpdate`) rather than the host waiting for every
         // one to finish: the next build resumes the parked turns.
         server.queue.async { [server] in server.beginParkingForUpdate() }
