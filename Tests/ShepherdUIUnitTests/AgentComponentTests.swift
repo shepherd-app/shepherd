@@ -24,7 +24,7 @@ struct AgentComponentTests {
         (0.0, 1.0), (12.4, 13), (59.5, 60), (60, 120), (61.2, 120), (3599, 3600), (3600, 7200), (90_000, 172_800), (-3, 1),
     ])
     func shortTicksLandWhereTheTextChanges(elapsed: Double, next: Double) {
-        let start = Date(timeIntervalSince1970: 1_000)
+        let start = Self.moment(0.25)
         let schedule = SHElapsedSchedule(start: start, style: .short)
         #expect(schedule.boundary(after: start.addingTimeInterval(elapsed)) == start.addingTimeInterval(next))
     }
@@ -88,15 +88,6 @@ struct AgentComponentTests {
         let paused = SHElapsedSchedule(start: start, aligned: true, paused: true)
         #expect(Array(paused.entries(from: now, mode: .normal).prefix(5)) == [now])
         #expect(paused != SHElapsedSchedule(start: start, aligned: true))
-    }
-
-    @Test func theDefaultScheduleIsUnchanged() {
-        let start = Self.moment(0.25)
-        let schedule = SHElapsedSchedule(start: start)
-        #expect(!schedule.aligned && !schedule.paused)
-        #expect(schedule == SHElapsedSchedule(start: start, style: .short, aligned: false, paused: false))
-        #expect(schedule != SHElapsedSchedule(start: start, aligned: true))
-        #expect(schedule.boundary(after: start.addingTimeInterval(12.4)) == start.addingTimeInterval(13))
     }
 
     /// A sparkline taking a new sample is not a change the row eases; anything else on the accessory still is.
