@@ -188,6 +188,14 @@ import ShepherdRemote
         await turned(rootTurn)
         check(store.loadError == nil && store.entries.map(\.path) == ["Refund.swift"], "and loads when tapped again")
 
+        // The same turn asked for again while the host fails keeps its diff, with the error over it.
+        for _ in 0..<2 {
+            failsList.value = 1
+            if store.loadError == nil { store.refresh() } else { ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator) }
+            await FixtureWindows.wait("the failed reload", seconds: 20) { failsList.value == 0 && !store.loading && store.loadError != nil }
+        }
+        check(store.loaded && store.entries.map(\.path) == ["Refund.swift"], "a turn on hand stays through reloads that fail")
+
         // A half-written comment stays through its file leaving the diff, and the file is shown when it returns.
         guard let before else { check(false, "the first scope"); return }
         store.show(before)

@@ -113,7 +113,9 @@ final class ReviewStore {
     /// The scope the reviewer picked; nil follows the host's default.
     private(set) var pickedScope: ChangesScope?
     /// The picked scope's list has not come: what is on hand is another scope's.
-    @ObservationIgnored private var awaitsScope = false
+    private(set) var awaitsScope = false
+    /// That list's load was cancelled, so nothing is on its way.
+    var scopeIdle: Bool { awaitsScope && loadCancelled && !loading }
     private(set) var options = ChangesOptions()
     /// Changed words get a stronger tint (the More menu's Word diffs).
     private(set) var wordDiffs = true
@@ -565,7 +567,7 @@ final class ReviewStore {
     /// where the new one lists the same file.
     func pick(_ scope: ChangesScope) {
         pickedScope = scope
-        awaitsScope = true
+        awaitScope()
         reloadList()
     }
 
@@ -577,14 +579,22 @@ final class ReviewStore {
     func show(_ scope: ChangesScope) {
         pullRequest = scope == .pullRequest
         // Asked for again after it failed to load, it is tried again.
-        guard pickedScope != scope || loadError != nil else { return }
+        guard pickedScope != scope || loadError != nil || scopeIdle else { return }
         pickedScope = scope
-        awaitsScope = true
+        awaitScope()
         // A load under way is for the scope left behind.
         loadID = UUID()
         loadedKey = nil
         // Off screen, the review loads as it is shown.
         if viewers > 0 { refresh() }
+    }
+
+    /// The picked scope's list is on its way, unless it is the one on hand, which stays if this load fails. A file still waited
+    /// for belonged to the scope left behind.
+    private func awaitScope() {
+        awaitsScope = usesChanges ? list == nil || list?.scope != pickedScope : filesArePR != pullRequest
+        pendingFocus = nil
+        loadCancelled = false
     }
 
     /// A changes card's Review: the turn it ended.

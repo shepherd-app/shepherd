@@ -18,7 +18,9 @@ struct DiffScreen: View {
 
     var body: some View {
         let store = ReviewStores.shared.store(for: ref)
-        let entry = store.entry(shown) ?? store.entry(matching: path)
+        // Not from the scope being left behind, which can hold a file whose path only ends the same.
+        let waits = store.awaitsScope && store.loaded
+        let entry = waits ? nil : store.entry(shown) ?? store.entry(matching: path)
         let summary = store.summaries.first { $0.id == entry?.id }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -32,6 +34,8 @@ struct DiffScreen: View {
                     } else {
                         ReviewFileNotice(state: state) { store.ensure(entry.id) }
                     }
+                } else if waits {
+                    ReviewFileNotice(state: store.scopeIdle ? .idle : .loading) { store.refresh() }
                 } else {
                     ReviewLoadState(store: store) { store.refresh() }
                     if store.loaded, !store.entries.isEmpty {
