@@ -65,7 +65,7 @@ A view moves to `ShepherdViews` when both apps draw the same content from the sa
 | Make one | Share the model, draw per platform | Keep separate |
 | --- | --- | --- |
 | Buttons, switch, segments, field, card, touch row, notice, status word | Home and sidebar; places and commands (⌘K, Search) | Navigation bars, sheets, native menus |
-| "Needs you": one rule for badge, list, page and Next | Question dock and panel; review rows and comments | Composer geometry; Return on Mac, tap on touch |
+| "Needs you": one count for the badge and Next | Question dock and panel; review rows and comments | Composer geometry; Return on Mac, tap on touch |
 | Thread menu; side pane tabs; activity line, error and hook rows | Settings pages, from one description of each row and which Mac it changes | Scrolling engines, text editors, terminals |
 | Loop pick, orchestrator work and model picker state | Designs, Fleet and Loops lists | Mac hover, density, windows and Keyboard settings |
 
@@ -76,7 +76,7 @@ Each row is one or more PRs, covering Mac, iPhone, Duo and iPad together. Shared
 | # | Slice | Size | Needs |
 | --- | --- | --- | --- |
 | 1 | **Same behavior.** Review reloads and re-anchors comments like the Mac; notification replies match the question; complete loop picks; offline status; false copy | M, several PRs | nothing; the question ID needs a host and possibly a relay change |
-| 2 | **Same rules.** One "Needs you" rule, thread menu, pane tab list, model picker state and set of names | M | nothing |
+| 2 | **Same rules.** One "Needs you" count, thread menu, pane tab list, model picker state and set of names | M | nothing |
 | 3 | **Same parts.** One touch and Mac control set in `ShepherdUI`; retire the copies in Settings and Review; correct `DESIGN.md` | M | land after `chore/shared-ui-components` |
 | 4 | **Same lists.** Home, iPad sidebar and Overview, Mac sidebar | M | 2, 3 |
 | 5 | **Same thread.** Header, line above the composer, composer rows, activity, error and hook rows | M | 2, 3; overlaps the thread details and goal lanes |
@@ -87,7 +87,7 @@ Start with 1: it needs no design. For each slice, check the same fixture on Mac,
 
 ## Decided
 
-1. A pinned thread that is blocked shows in Needs you while it is blocked.
+1. A pinned thread that is blocked stays under Pinned, as on the Mac ("Pinning wins", `SidebarPinnedTests`), and counts in the badge. The phone's badge left it out.
 2. The shipped code is the rulebook, so `DESIGN.md` is corrected to it. Amber means "needs you" only.
 3. "Space" and "Loop" are the words everywhere.
 

@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 
 // The Project page's right pane (ProjectLead-Started, -Paused, -Resolved, -ThreadRunning): the Threads tab (the
 // owner's real tasks, grouped by what they need from you) or one task's thread opened beside the conversation.

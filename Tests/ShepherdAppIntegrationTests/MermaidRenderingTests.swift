@@ -5,6 +5,7 @@ import WebKit
 import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdUI
+import ShepherdViews
 @testable import ShepherdApp
 
 @Suite("Mermaid rendering", .serialized, .mainActorExclusive)
@@ -215,7 +216,7 @@ struct MermaidRenderingTests {
         let closed = nativeMarkdownParse("```mermaid\nflowchart LR\nA-->B\n```\n", streaming: true)
         #expect(open.endsInOpenFence)
         #expect(!closed.endsInOpenFence)
-        #expect(SHProseBlock.lastCodePath(Prose.proseBlocks(closed.blocks)) == [0])
+        #expect(SHProseBlock.lastCodePath(ProseBlocks.styled(closed.blocks)) == [0])
         let repeated = nativeMarkdownParse("```mermaid\nflowchart LR\nA-->B\n```\n```mermaid\nflowchart LR\nA-->B", streaming: true)
         let window = OffscreenWindow(Prose(blocks: repeated.blocks, writingFence: repeated.endsInOpenFence))
         defer { window.close() }

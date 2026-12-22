@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "ShepherdProtocol", targets: ["ShepherdProtocol"]),
         .library(name: "ShepherdRemote", targets: ["ShepherdRemote"]),
         .library(name: "ShepherdSidebar", targets: ["ShepherdSidebar"]),
+        .library(name: "ShepherdViews", targets: ["ShepherdViews"]),
         .library(name: "ShepherdSessions", targets: ["ShepherdSessions"]),
         .library(name: "TerminalSurfaceKit", targets: ["TerminalSurfaceKit"]),
         .library(name: "DesignSurfaceKit", targets: ["DesignSurfaceKit"]),
@@ -62,6 +63,12 @@ let package = Package(
             dependencies: ["ShepherdCore", "ShepherdProtocol", "ShepherdRemote", .product(name: "ShepherdUI", package: "ShepherdUI")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // SwiftUI views the Mac app and the iPhone and iPad client both draw from the app's models (ShepherdUI knows none of them).
+        .target(
+            name: "ShepherdViews",
+            dependencies: ["ShepherdProtocol", "ShepherdRemote", .product(name: "ShepherdUI", package: "ShepherdUI")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         // The pty child side (fork → exec) in C: nothing in Swift may run between fork and exec.
         .target(name: "ShepherdPTYSpawn"),
         .target(
@@ -106,7 +113,7 @@ let package = Package(
         .target(
             name: "ShepherdApp",
             dependencies: [
-                "ShepherdCore", "ShepherdProtocol", "ShepherdSessions", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdSpeech",
+                "ShepherdCore", "ShepherdProtocol", "ShepherdSessions", "ShepherdSidebar", "ShepherdViews", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdSpeech",
                 .product(name: "ShepherdUI", package: "ShepherdUI"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "Sentry", package: "sentry-cocoa"),
@@ -151,7 +158,7 @@ let package = Package(
         .testTarget(name: "ShepherdSidebarUnitTests", dependencies: ["ShepherdSidebar", "ShepherdCore", "ShepherdProtocol", "ShepherdRemote", "ShepherdTestKit",
                                                          .product(name: "ShepherdUI", package: "ShepherdUI")]),
         .testTarget(name: "ShepherdSessionsUnitTests", dependencies: ["ShepherdSessions", "ShepherdTestKit"], swiftSettings: engineSettings),
-        .testTarget(name: "ShepherdAppUnitTests", dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdTestKit", "ShepherdTestSupport"], swiftSettings: engineSettings),
+        .testTarget(name: "ShepherdAppUnitTests", dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdViews", "ShepherdTestKit", "ShepherdTestSupport"], swiftSettings: engineSettings),
         .testTarget(name: "ShepherdSpeechUnitTests", dependencies: ["ShepherdSpeech", "ShepherdTestKit"]),
         .testTarget(name: "ShepherdCLIUnitTests", dependencies: ["shepherd-cli"]),
         .testTarget(name: "TerminalSurfaceKitUnitTests", dependencies: ["TerminalSurfaceKit", "ShepherdTestKit"],
@@ -184,12 +191,12 @@ let package = Package(
         ),
         .testTarget(
             name: "ShepherdAppIntegrationTests",
-            dependencies: ["ShepherdApp", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")],
+            dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdViews", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")],
             swiftSettings: engineSettings
         ),
         .testTarget(
             name: "ShepherdPreviewTests",
-            dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")]
+            dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdViews", "ShepherdTestSupport", .product(name: "ShepherdUI", package: "ShepherdUI")]
         ),
     ]
 )

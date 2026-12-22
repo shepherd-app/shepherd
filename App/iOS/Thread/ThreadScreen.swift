@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdViews
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -128,6 +129,7 @@ struct ThreadScreen: View {
         .background(Color.sh.bgWindow)
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
+        .environment(\.turnErrorSignIn, signInAgain(agent))
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
         .modifier(ThreadImagesHost(ref: ref, store: store))
@@ -208,6 +210,13 @@ struct ThreadScreen: View {
             let agentID = ref.agent
             await viewers.run(connection: session) { request in try await client.nativeThread(agentID: agentID, request: request) }
         }
+    }
+
+    /// An error card's Sign in again: the page with this thread's harness's accounts. Settings changes one Mac's sign-ins, so the
+    /// card offers it only where that Mac is this thread's.
+    private func signInAgain(_ agent: Agent?) -> (() -> Void)? {
+        guard let agent, SettingsStore.of(hosts).settingsHost?.id == ref.host else { return nil }
+        return { navigator.open(.settings(SettingsPage.harness(agent.engine ?? .pi).route(host: ref.host))) }
     }
 
     /// The bar's buttons ahead of the ••• menu: the side pane's, a waiting question's Stop, and the space's apps. In the bar's trailing group,

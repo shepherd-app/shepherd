@@ -25,6 +25,7 @@
 		15000000000000000000B204 /* ShepherdUI in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C004 /* ShepherdUI */; };
 		15000000000000000000B205 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C005 /* SwiftTerm */; };
 		15000000000000000000B208 /* ShepherdSidebar in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C008 /* ShepherdSidebar */; };
+		15000000000000000000B210 /* ShepherdViews in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C010 /* ShepherdViews */; };
 		15000000000000000000B209 /* ShepherdSpeech in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C009 /* ShepherdSpeech */; };
 		15000000000000000000B207 /* Sentry-Dynamic in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C007 /* Sentry-Dynamic */; };
 		15000000000000000000B206 /* DesignSurfaceKit in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C006 /* DesignSurfaceKit */; };
@@ -243,6 +244,7 @@
 				15000000000000000000B203 /* ShepherdRemote in Frameworks */,
 				15000000000000000000B204 /* ShepherdUI in Frameworks */,
 				15000000000000000000B208 /* ShepherdSidebar in Frameworks */,
+				15000000000000000000B210 /* ShepherdViews in Frameworks */,
 				15000000000000000000B209 /* ShepherdSpeech in Frameworks */,
 				15000000000000000000B205 /* SwiftTerm in Frameworks */,
 				15000000000000000000B206 /* DesignSurfaceKit in Frameworks */,
@@ -437,6 +439,7 @@
 				15000000000000000000C003 /* ShepherdRemote */,
 				15000000000000000000C004 /* ShepherdUI */,
 				15000000000000000000C008 /* ShepherdSidebar */,
+				15000000000000000000C010 /* ShepherdViews */,
 				15000000000000000000C009 /* ShepherdSpeech */,
 				15000000000000000000C005 /* SwiftTerm */,
 				15000000000000000000C006 /* DesignSurfaceKit */,
@@ -1445,6 +1448,10 @@
 		15000000000000000000C008 /* ShepherdSidebar */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ShepherdSidebar;
+		};
+		15000000000000000000C010 /* ShepherdViews */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ShepherdViews;
 		};
 		15000000000000000000C009 /* ShepherdSpeech */ = {
 			isa = XCSwiftPackageProductDependency;

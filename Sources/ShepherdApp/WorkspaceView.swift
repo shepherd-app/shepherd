@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdViews
 import AppKit
 import ShepherdCore
 import ShepherdProtocol

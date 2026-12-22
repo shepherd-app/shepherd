@@ -69,7 +69,7 @@ What follows from them:
   row in Settings, and legacy permission choices have no effect.
 - **Status is a dot or glyph plus a word.** `AgentState` colors every status surface. Color is
   never the only signal.
-- **Lantern means you.** Amber marks the primary action and what needs you. Running blue marks
+- **Lantern means you.** Amber marks what needs you, and nothing else. The primary action is ink. Running blue marks
   work in progress, links and keyboard focus.
 - **The sidebar is the primary navigation.** The command palette is a second way to jump. In the
   Spaces layout, pinned spaces appear once in Pinned, below Projects and above Spaces, regardless
@@ -126,8 +126,8 @@ with a `#Preview` in both appearances.
 | --- | --- |
 | Surfaces | `bgBase` sidebar and chrome · `bgWindow` thread, toolbar, panes, dialogs · `bgRaised` cards, composer, menus, fields · `bgSunken` code, tool output, card headers · `bgBubble` user messages · `bgHover`, `bgSelected` |
 | Lines | `lineSubtle` dividers and card borders · `lineStrong` control borders, popovers, composer |
-| Text | `textPrimary` · `textSecondary` labels and previews · `textTertiary` meta, times, counts · `textOnLantern` |
-| Brand and state | `lantern` (+`lanternText`, `lanternTint`) primary action, needs you · `running` (+Tint) work, links, focus · `done` (+Tint) · `failed` (+Tint) destructive |
+| Text | `textPrimary` · `textSecondary` labels and previews · `textTertiary` meta, times, counts · `textOnLantern` · `textOnPrimary` |
+| Brand and state | `primary` the primary action · `lantern` (+`lanternText`, `lanternTint`) needs you · `running` (+Tint) work, links, focus · `done` (+Tint) · `failed` (+Tint) destructive |
 | Syntax | `syn*` for code blocks and diffs |
 
 - Views never branch on `colorScheme` for a color. A new color is a role on `ThemeColors`,
@@ -137,22 +137,27 @@ with a `#Preview` in both appearances.
   Never apply `.opacity(…)` to a role. Draw state with `SHStatusDot`, `SHStateGlyph` or
   `SHStatusPill`.
 
-**Type** is Geist for prose and chrome, and Geist Mono for anything the agent touched. Use only
+**Type** is SF Pro for prose and chrome, and SF Mono for anything the agent touched. Use only
 `Font.sh(_:)` or `.shText(_:)`, which follow Settings ▸ Appearance ▸ Text size on the Mac and
 Dynamic Type on iOS. Use `Font.shSans`/`shMono` only for a size a board gives outside the ramp.
 
-| Style | Mac | Use |
-| --- | --- | --- |
-| `display` · `title` · `headline` | 28/600 · 15/600 · 13.5/600 | onboarding · dialog titles · card titles, headings |
-| `body` · `ui` · `caption` | 13.5/400 · 12.5/500 · 11.5/400 | prose, bubbles, composer · rows, buttons · secondary info |
-| `code` · `mono` · `micro` | Mono 12 · 11.5 · 10.5/500 | code, output · paths, commands · section labels, counts |
+| Style | Mac | iPhone, iPad | Use |
+| --- | --- | --- | --- |
+| `display` | 22/600 | 28/700 | onboarding |
+| `title` · `headline` | 13/600 | 15/600 | dialog and card titles, headings |
+| `body` | 14/400 | 15/400 | prose, bubbles, composer |
+| `ui` | 13/400 | 15/500 | rows, buttons |
+| `caption` | 12/400 | 13/400 | secondary info |
+| `code` · `mono` | Mono 12 · 12 | Mono 13 · 12 | code, output · paths, commands |
+| `micro` | 11/500 | 11/500 | section labels, counts |
 
-**Space** (`SH.Space`, 4pt grid): 2, 4, 6, 8, 12, 16, 24, 32. **Radius** (`SH.Radius`): 4 pills
-and keycaps · 6 buttons, fields, rows · 8 cards, composer, code · 12 popovers, palette, sheets.
+**Space** (`SH.Space`, 4pt grid): 2, 4, 6, 8, 12, 16, 24, 32. **Radius** (`SH.Radius`): `xs` 4 pills,
+keycaps · `s` 7 rows, icon buttons · `m` 8 buttons, fields, output wells · `l` 12 popovers, menus, sheets · `xl` 14 cards, composer,
+panes, sidebar · `xxl` 16 palette, toolbar capsule · `bubble` 18 (20 on touch) user messages.
 **Height** (`SH.Height`): rows 22 · 28 · 36 (scaled by Density), controls 24 · 28 · 32 (never
 scaled), touch 44. Hairlines are 1px (`SHHairline`, `.shBorder`).
 
-**Elevation**: `.shCard()` is flat (raised fill, 1px `lineSubtle`, radius 8). `.shPopover()` is
+**Elevation**: `.shCard()` is flat (raised fill, 1px `lineSubtle`, radius `xl`). `.shPopover()` is
 the only shadow. **Focus**: `.shFocusRing()`, a 2pt `running` ring for keyboard focus only.
 
 **Icons**: SF Symbols, monochrome, weight `.medium`, 13 to 16pt, never emoji. Use the exact

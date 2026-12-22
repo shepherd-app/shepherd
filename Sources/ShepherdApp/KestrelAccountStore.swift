@@ -36,7 +36,7 @@ final class KestrelAccountStore {
     /// A Kestrel thread's turn failed: when the provider refused its sign-in or key, its row on Settings ▸ Kestrel says so.
     /// `provider` is Kestrel's id (`KestrelLaunch.kestrelProvider`).
     func noteTurnError(_ message: String, provider: String?) {
-        guard let provider, PiAuthText.isSignInFailure(message) || NativeTurnError(text: message).kind == .auth else { return }
+        guard let provider, SignInFailure.matches(message) || NativeTurnError(text: message).kind == .auth else { return }
         refused.insert(provider)
     }
 

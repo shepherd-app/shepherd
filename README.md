@@ -70,7 +70,7 @@ coherent over covering every use case.
   you.
 - **Keyboard-first.** A command palette (⌘K) with transcript search across every thread, and
   rebindable shortcuts in Settings ▸ Keyboard.
-- **Shepherd Design.** Shepherd's design system, in light and dark, set in Geist and Geist Mono,
+- **Shepherd Design.** Shepherd's design system, in light and dark, set in SF Pro and SF Mono,
   and also applied to terminals. Pi run by hand keeps its own theme.
 
 Settings ▸ Experiments holds features that are off until you turn them on:

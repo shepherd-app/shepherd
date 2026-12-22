@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ShepherdUI
+import ShepherdViews
 import ShepherdRemote
 import ShepherdSessions
 
@@ -77,46 +78,6 @@ struct Prose: View, Equatable {
         walk(blocks)
         return texts
     }
-
-    /// The parsed blocks for `SHAgentProse`, their inline runs styled once per text
-    /// (`SHProseInline`, or `inline`: a gate's kept parses).
-    static func proseBlocks(_ blocks: [NativeMarkdownBlock],
-                            inline: @MainActor (String) -> AttributedString = { SHProseInline.attributed($0) }) -> [SHProseBlock] {
-        blocks.map { block in
-            switch block {
-            case .heading(let level, let text): .heading(level: level, text: inline(text))
-            case .paragraph(let text): .paragraph(inline(text))
-            case .quote(let inner): .quote(proseBlocks(inner, inline: inline))
-            case .code(let text, let language): .code(text, language: language)
-            case .rule: .rule
-            case .list(let ordered, let start, let items):
-                .list(ordered: ordered, start: start, items: items.map {
-                    SHProseListItem(text: inline($0.text), task: $0.task.map { $0 == .done ? .done : .open },
-                                    children: proseBlocks($0.children, inline: inline))
-                })
-            case .table(let table): .table(proseTable(table, inline: inline))
-            case .image(let alt, let source): .image(SHProseImage(alt: alt, source: source))
-            case .details(let summary, let inner): .details(summary: inline(summary), blocks: proseBlocks(inner, inline: inline))
-            case .footnotes(let notes):
-                .footnotes(notes.map { SHProseFootnote(number: $0.number, text: inline($0.text)) })
-            }
-        }
-    }
-
-    static func proseTable(_ table: NativeMarkdownTable,
-                           inline: @MainActor (String) -> AttributedString = { SHProseInline.attributed($0) }) -> SHProseTable {
-        SHProseTable(
-            alignments: table.alignments.map {
-                switch $0 {
-                case .none, .leading: .leading
-                case .center: .center
-                case .trailing: .trailing
-                }
-            },
-            header: table.header.map(inline),
-            rows: table.rows.map { $0.map(inline) },
-            markdown: table.source)
-    }
 }
 
 /// One chunk of a reply's prose: the blocks `SHProseChunk` draws, their inline runs gated off the
@@ -138,7 +99,7 @@ struct ProseChunk: View, Equatable {
         let _ = SHRenderProbe.tick("prose.chunk")
         let _ = landed
         let shown = gate.blocks(for: chunk.blocks) { [$landed] in $landed.wrappedValue &+= 1 }
-        SHProseChunk<HighlightedCodeBlock>(Self.parts(of: chunk, drawing: Prose.proseBlocks(shown.blocks, inline: shown.attributed)),
+        SHProseChunk<HighlightedCodeBlock>(Self.parts(of: chunk, drawing: ProseBlocks.styled(shown.blocks, inline: shown.attributed)),
                                            writingFence: writingFence)
             .frame(maxWidth: maxWidth, alignment: .leading)
     }
@@ -179,7 +140,7 @@ struct ThinkingRow: View, Equatable {
     var body: some View {
         let _ = landed
         let shown = gate.blocks(for: blocks) { [$landed] in $landed.wrappedValue &+= 1 }
-        let blocks = Prose.proseBlocks(shown.blocks, inline: shown.attributed)
+        let blocks = ProseBlocks.styled(shown.blocks, inline: shown.attributed)
         let expanded = Binding(get: { isExpanded }, set: { if $0 != isExpanded { toggle() } })
         // Live: the shared summary so far opens under "Thinking… · 30s" (ResponseVisibility › B);
         // with none, the live line and its clock.
