@@ -256,6 +256,8 @@ final class RPCThreadState {
     /// from pi's settings files (never written).
     var usesMuseContext = false
     var usesClaudeContext = false
+    /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
+    var claudeContext: ClaudeContextBreakdown?
     var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
     private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
@@ -2619,6 +2621,7 @@ final class RPCThreadState {
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
             self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()

@@ -28,6 +28,9 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var usageEnvironment = [String: String]()
     private var tools = [String: String]()
     private var contextTokens: Int?
+    /// The running CLI's stdin. Open until Claude reports the turn's context breakdown, then
+    /// closed so the one-turn CLI exits.
+    private var input: FileHandle?
     private let relay: ClaudeToolRelay
     private let lock = NSLock()
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
@@ -75,7 +78,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         } else { try PiHome.write(Data(), to: file, mode: 0o600) }
         if let data = try? Data(contentsOf: statsURL), let saved = try? JSONSerialization.jsonObject(with: data) as? Frame {
             stats = saved
-            if saved["contextModel"] as? String != model { stats["contextUsage"] = nil }
+            if saved["contextModel"] as? String != model { stats["contextUsage"] = nil; stats["contextBreakdown"] = nil }
         }
         if FileManager.default.fileExists(atPath: binding.path) {
             let state = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: binding))
@@ -188,6 +191,7 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     private func stop() {
         aborted = true
+        closeInput()
         relay.cancelAll()
         guard let process, process.isRunning else { return }
         let tree = OwnedProcessTree(root: process.processIdentifier)
@@ -258,7 +262,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         relay.emit(["type": "agent_start"])
         relay.emit(["type": "message_start", "message": message]); try finish(message)
-        Thread.detachNewThread { try? writer.write(contentsOf: input); try? writer.close() }
+        self.input = writer
+        Thread.detachNewThread { try? writer.write(contentsOf: input) }
         Thread.detachNewThread { [self] in
             let stream = stdout.fileHandleForReading
             var buffer = Data()
@@ -372,8 +377,58 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(["type": "session_stats_changed"])
             finished = true
             try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
+            requestContextBreakdown()
+        case "control_response":
+            guard let reply = event["response"] as? Frame, reply["request_id"] as? String == Self.contextRequest else { return }
+            if reply["subtype"] as? String == "success", let response = reply["response"] as? Frame,
+               let breakdown = Self.breakdown(response) {
+                stats["contextBreakdown"] = breakdown
+                relay.emit(["type": "session_stats_changed"])
+                try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
+            }
+            closeInput()
         default: break
         }
+    }
+
+    private static let contextRequest = "shepherd-context"
+
+    /// Asks the finished turn's CLI for its own context breakdown (the Agent SDK's
+    /// `get_context_usage`); the CLI exits once stdin closes. Ten seconds at most.
+    private func requestContextBreakdown() {
+        guard let input else { return }
+        let request = #"{"type":"control_request","request_id":"shepherd-context","request":{"subtype":"get_context_usage"}}"# + "\n"
+        Thread.detachNewThread { try? input.write(contentsOf: Data(request.utf8)) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { if self.input === input { self.closeInput() } }
+        }
+    }
+
+    private func closeInput() {
+        try? input?.close()
+        input = nil
+    }
+
+    /// Claude Code's categories by its own ids, with its own names as labels. Only what is in the
+    /// context now: deferred tools, the autocompact buffer and free space are left out.
+    static func breakdown(_ response: Frame) -> Frame? {
+        guard let categories = response["categories"] as? [Frame] else { return nil }
+        let fixed: Set<String> = ["system_prompt", "system_tools", "mcp_tools", "custom_agents"]
+        let instructions: Set<String> = ["memory_files", "mcp_instructions", "skills"]
+        var system = 0, loaded = 0, messages: Int?
+        var systemParts = [Frame](), instructionParts = [Frame]()
+        for category in categories where category["kind"] as? String == "used" && category["isDeferred"] as? Bool != true {
+            guard let id = category["id"] as? String, let tokens = category["tokens"] as? Int, tokens >= 0 else { continue }
+            let part: Frame = ["label": category["name"] as? String ?? id, "tokens": tokens]
+            if fixed.contains(id) { system += tokens; systemParts.append(part) }
+            else if instructions.contains(id) { loaded += tokens; instructionParts.append(part) }
+            else if id == "messages" { messages = tokens }
+        }
+        guard system > 0 || loaded > 0 || messages != nil else { return nil }
+        var result: Frame = ["system": system, "instructions": loaded, "systemParts": systemParts, "instructionParts": instructionParts]
+        if let messages { result["messages"] = messages }
+        return result
     }
 
     static func tokens(_ usage: Frame) -> [String: Int] {
