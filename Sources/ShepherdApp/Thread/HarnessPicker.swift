@@ -41,7 +41,12 @@ extension ShepherdViewModel {
 
     /// Settings ▸ Pi, or the harness's own page.
     func openHarnessSettings(_ engine: AgentEngine, hostID: UUID? = nil) {
-        settingsSection = engine == .muse ? .muse : engine == .kestrel ? .kestrel : .pi
+        settingsSection = switch engine {
+        case .muse: .muse
+        case .claude: .claude
+        case .kestrel: .kestrel
+        default: .pi
+        }
         harnessSettingsHostID = hostID != localHost?.id ? hostID : nil
         showSettings = true
     }

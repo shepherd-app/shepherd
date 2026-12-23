@@ -167,6 +167,8 @@ public struct HostSignInProgress: Codable, Hashable, Sendable {
     /// The provider or MCP server.
     public var name: String
     public var authorizationURL: String?
+    /// Only a browser on the host Mac can return to the CLI's loopback listener.
+    public var localAuthorizationURL: String?
     /// A device sign-in: the code to enter at `authorizationURL`.
     public var deviceCode: String?
     /// The host waits for `complete`: a code from the page, or the address it ended on.

@@ -120,7 +120,10 @@ struct UserTurn: View, Equatable {
                         } else {
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
-                            if let command = bubble.command { SentCommandLine(command: command) }
+                            if let command = bubble.command {
+                                SentCommandLine(command: command)
+                                ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
+                            }
                             if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
                             // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                             if !bubble.imageRefs.isEmpty {

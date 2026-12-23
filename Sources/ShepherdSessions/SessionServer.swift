@@ -1721,6 +1721,7 @@ public final class SessionServer: @unchecked Sendable {
             invalidateHarnessModels(.kestrel)
         }
         invalidateHarnessModels(.muse)
+        invalidateHarnessModels(.claude)
         settingsChanged(.harnessAccounts)
     }
 
@@ -1794,6 +1795,7 @@ public final class SessionServer: @unchecked Sendable {
                                              globalDirectories: { [pi.home] }, pi: pi)
         let offer = HarnessOffer(pi: pi)
         self.harnessOffer = offer
+        harnesses[.claude] = ClaudeHarness(support: pi.home.deletingLastPathComponent())
         #if SHEPHERD_MANAGED_ENGINES
         if let root = pi.engine.managedRoot {
             let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
@@ -3441,7 +3443,7 @@ public final class SessionServer: @unchecked Sendable {
                         completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
-                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "pi stopped before it started.")
+                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
                 }
             } else {
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))
@@ -11351,7 +11353,9 @@ public final class SessionServer: @unchecked Sendable {
                 throw ProjectFileError("no_such_directory", missing)
             }
             let root = pi.sessionsRoot
-            let allowMissing = pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil
+            // Claude's native session and portable transcript are keyed by thread,
+            // not checkout. Move an earlier Pi conversation only if one exists.
+            let allowMissing = agent.engine == .claude || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
             // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
             let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
             if agent.engine == .kestrel, kestrel == nil {
@@ -11573,6 +11577,7 @@ public final class SessionServer: @unchecked Sendable {
             // pins it, whatever the environment says) and the project's own. Read, never written.
             let piDirectory = pi.home
             let cwd = params.cwd
+            thread.usesClaudeContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.claude.rawValue
             thread.usesMuseContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.muse.rawValue
             thread.compactionSettings = { model in PiConfig.compactionSettings(model: model, cwd: cwd, in: piDirectory) }
             // pi is idle and nothing continues (the run a done was held across has settled, or the

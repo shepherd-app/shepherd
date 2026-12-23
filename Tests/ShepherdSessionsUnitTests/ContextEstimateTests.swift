@@ -307,4 +307,46 @@ struct ContextEstimateTests {
         let history = RPCThreadState.projectHistory([Self.system, RPCMessage(role: "user", content: [.text("hi")], timestamp: 3)])
         #expect(history.map(\.role) == ["user"])
     }
+
+    /// Claude Code counts its own prompt, tools and messages (`get_context_usage`). Those replace the
+    /// estimate's sizing, the estimate only splits the messages, and the rest of the total is Other.
+    @Test func claudeCodeCountsReplaceTheEstimate() throws {
+        // The categories Claude Code 2.1.354 returned, with an MCP server's tools and a deferred group.
+        let response: [String: Any] = ["categories": [
+            ["id": "system_prompt", "name": "System prompt", "tokens": 3294, "kind": "used"],
+            ["id": "system_tools", "name": "System tools", "tokens": 9000, "kind": "used"],
+            ["id": "mcp_tools", "name": "MCP tools", "tokens": 40000, "kind": "used"],
+            ["id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 5000, "kind": "deferred", "isDeferred": true],
+            ["id": "skills", "name": "Skills", "tokens": 600, "kind": "used"],
+            ["id": "messages", "name": "Messages", "tokens": 1000, "kind": "used"],
+            ["id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "kind": "buffer"],
+            ["id": "free_space", "name": "Free space", "tokens": 363164, "kind": "free"],
+        ]]
+        let frame = try #require(ClaudeAdapter.breakdown(response))
+        let value = try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: frame))
+        let claude = try #require(ClaudeContextBreakdown(value))
+        #expect(claude.system == 52294 && claude.instructions == 600 && claude.messages == 1000)
+        #expect(claude.systemParts.map(\.label) == ["System prompt", "System tools", "MCP tools"])
+
+        let estimate = RPCThreadState.ContextEstimate(system: 0, messages: 300, toolResults: 100)
+        let split = try #require(RPCThreadState.scaled(RPCThreadState.measured(estimate, by: claude), to: 60_000)).split
+        #expect(split.system == 52294 && split.instructions == 600)
+        #expect(split.messages + split.toolResults == 1000 && split.toolResults == 250)
+        #expect(split.systemParts.first == NativeContextPart(label: "MCP tools", tokens: 40000))
+        #expect(split.other == 60_000 - 52294 - 600 - 1000)
+        // Without Claude's report the estimate stands as it was.
+        #expect(RPCThreadState.measured(estimate, by: nil) == estimate)
+    }
+
+    /// A turn's result names every model it called; the context is the thread's model's, not the
+    /// small model Claude Code uses for side tasks.
+    @Test func claudeContextWindowIsTheThreadModels() {
+        let usage: [String: [String: Any]] = ["claude-opus-5-6": ["contextWindow": 1_000_000],
+                                              "claude-haiku-5-5": ["contextWindow": 200_000]]
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-opus-5-6") == 1_000_000)
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-opus-5-6[1m]") == 1_000_000)
+        #expect(ClaudeAdapter.contextWindow(usage, model: "claude-sonnet-5-6") == nil)
+        #expect(ClaudeAdapter.contextWindow(["claude-sonnet-5-6-20261101": ["contextWindow": 400_000]], model: "sonnet") == 400_000)
+        #expect(ClaudeAdapter.contextWindow([:], model: "claude-opus-5-6") == nil)
+    }
 }

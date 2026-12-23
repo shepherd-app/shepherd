@@ -17,6 +17,14 @@ struct HarnessSupportTests {
         #expect(HarnessSupport.missing(harness: "someday").isEmpty, "a harness this build doesn't know is never named")
     }
 
+    @Test func claudeCodeSharesHostHooks() {
+        let claude = HostSettings.Harness(id: "claude", name: "Claude Code", note: "", on: true)
+        #expect(HarnessSupport.missing(harness: claude.id).isEmpty)
+        #expect(HarnessSupport.note(.hooks, among: [claude]) == nil)
+        #expect(HarnessSupport.pageFootnote(harness: claude)
+            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers.")
+    }
+
     @Test func noNoteWhileEveryHarnessThatIsOnRunsTheFeature() {
         for feature in HarnessFeature.allCases {
             #expect(HarnessSupport.note(feature, among: rows(kestrel: true)) == nil)

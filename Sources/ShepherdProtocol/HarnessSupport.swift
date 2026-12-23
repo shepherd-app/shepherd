@@ -17,11 +17,9 @@ public enum HarnessFeature: String, CaseIterable, Sendable {
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
-    /// Pi runs every Shepherd feature, and so does Kestrel: its hooks are the host's (`KestrelHooks`) and so are its
-    /// subagents (`HostChildren`). A harness this build doesn't know is assumed to have them, so Settings never names one it
-    /// can't speak for. A harness that lacks one names it here.
+    /// Kestrel and Claude Code share the host's hooks and subagents. As with Pi, neither lacks a feature.
+    /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
-        // e.g. `case ("codex", .hooks): true`
         false
     }
 
