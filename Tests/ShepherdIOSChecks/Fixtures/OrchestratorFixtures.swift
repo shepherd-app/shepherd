@@ -362,7 +362,7 @@ enum OrchestratorFixtures {
             }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 760 : nil),
             // iPad: a record opened in a narrow window and closed in a wide one is gone when it is narrow again.
             FixtureScreen(name: "orchestrator-record-resized", hosts: [shortHost], tab: .projects, prepare: { app in
-                guard UIDevice.current.userInterfaceIdiom == .pad, let client = app.orchestrators.session(FixtureData.studio)?.client else { return }
+                guard UIDevice.current.userInterfaceIdiom == .pad else { return }
                 let navigator = app.navigator
                 @MainActor func resize(_ width: CGFloat, _ layout: MobileNavigator.Layout) async {
                     FixtureWindows.shared.frameWidth = width
@@ -370,6 +370,7 @@ enum OrchestratorFixtures {
                     try? await Task.sleep(for: .seconds(1))
                 }
                 await openLead(app, lead, last: closing.id)
+                guard let client = app.orchestrators.session(FixtureData.studio)?.client else { FixtureCheck.fail("Missing Orchestrator client") }
                 client.inspect(replay.id)
                 await FixtureCheck.wait("the record is pushed", seconds: 8) { navigator.projectsPath.last == .projects(.orchestratorRecord(host: FixtureData.studio)) }
                 await resize(1000, .pad)
