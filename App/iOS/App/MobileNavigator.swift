@@ -49,7 +49,12 @@ final class MobileNavigator {
     }
     var homePath: [MobileRoute] = [] { didSet { phonePathChanged(.home) } }
     var designsPath: [MobileRoute] = [] { didSet { phonePathChanged(.designs) } }
-    var projectsPath: [MobileRoute] = [] { didSet { phonePathChanged(.projects) } }
+    var projectsPath: [MobileRoute] = [] {
+        didSet {
+            phonePathChanged(.projects)
+            orchestratorPathChanged(from: oldValue, to: projectsPath)
+        }
+    }
     var automationsPath: [MobileRoute] = [] { didSet { phonePathChanged(.automations) } }
     var settingsPath: [MobileRoute] = [] { didSet { phonePathChanged(.settings) } }
 
@@ -98,7 +103,7 @@ final class MobileNavigator {
     /// `MobileOrchestrators`). Cleared when a thread is chosen.
     var padOrchestratorHost: UUID?
     /// Screens pushed over the detail's root.
-    var padPath: [MobileRoute] = []
+    var padPath: [MobileRoute] = [] { didSet { orchestratorPathChanged(from: oldValue, to: padPath) } }
     /// Whether the sidebar card shows. `.all` from the start (`.automatic` reads as `.detailOnly`, which drew the first frames with
     /// the sidebar away and then slid it in); `PadShell` corrects it as soon as it knows the window's shape, without animating.
     var padColumns: NavigationSplitViewVisibility = .all
@@ -268,6 +273,25 @@ final class MobileNavigator {
         set { if layout == .pad { padPath = newValue } else { projectsPath = newValue } }
     }
 
+    /// An Orchestrator's record left the stack by Back or by leaving the chat: it closes. Not when it only moved beside the chat.
+    @ObservationIgnored var closedOrchestratorRecord: ((UUID) -> Void)?
+    @ObservationIgnored private var carryingRecord = false
+
+    private func orchestratorPathChanged(from old: [MobileRoute], to new: [MobileRoute]) {
+        guard !carryingRecord, !old.isEmpty else { return }
+        for case .projects(.orchestratorRecord(let host)) in old where !new.contains(.projects(.orchestratorRecord(host: host))) {
+            closedOrchestratorRecord?(host)
+        }
+    }
+
+    func drillIntoOrchestrator(host: UUID, beside: Bool, inspecting: Bool) {
+        let path = NavigationCarry.drillIn(orchestratorPath, host: host, beside: beside, inspecting: inspecting)
+        guard path != orchestratorPath else { return }
+        carryingRecord = beside
+        orchestratorPath = path
+        carryingRecord = false
+    }
+
     /// Shows an Orchestrator's conversation: on iPad the detail (no thread selected, nothing pushed over it); on iPhone the tab's
     /// root, whose list opens it (`OrchestratorsScreen`).
     func openOrchestrator(host: UUID) {
@@ -374,6 +398,9 @@ final class MobileNavigator {
     /// Carry the active stack across size classes, not an old selection from the other layout.
     func adopt(_ layout: Layout) {
         guard layout != self.layout else { return }
+        // Moving the stack between layouts closes nothing on it.
+        carryingRecord = true
+        defer { carryingRecord = false }
         switch layout {
         case .pad:
             let carry = NavigationCarry.widen(tab: tab, path: currentPhonePath)

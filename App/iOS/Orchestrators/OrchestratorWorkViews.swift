@@ -179,8 +179,8 @@ struct OrchestratorRefresh: ViewModifier {
     }
 }
 
-/// Work, full screen from the conversation (the phone's drill-in). A record chosen here is pushed over it by the conversation
-/// (`NavigationCarry.drillIn`), and its Back returns here with the search and tab as they were.
+/// Work, full screen from the conversation (the phone's drill-in). A record chosen here is pushed over it
+/// (`OrchestratorDrillIn`), and its Back returns here with the search and tab as they were.
 struct OrchestratorWorkScreen: View {
     let host: UUID
     @Environment(MobileOrchestrators.self) private var store
@@ -189,6 +189,7 @@ struct OrchestratorWorkScreen: View {
         if let client = store.session(host)?.client {
             OrchestratorWorkList(client: client)
                 .modifier(OrchestratorRefresh(host: host))
+                .modifier(OrchestratorDrillIn(host: host, client: client))
                 .navigationTitle("Work")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
@@ -205,6 +206,7 @@ struct OrchestratorEvidenceScreen: View {
         if let client = store.session(host)?.client {
             OrchestratorEvidence(host: host, client: client)
                 .modifier(OrchestratorRefresh(host: host))
+                .modifier(OrchestratorDrillIn(host: host, client: client))
                 .navigationTitle(OrchestratorWork.row(client.inspecting, in: client.inspection, client.thread)?.title ?? "Record")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)

@@ -69,18 +69,10 @@ private struct OrchestratorLeadContent: View {
     let connected: Bool
     @Environment(MobileNavigator.self) private var navigator
 
-    /// What decides whether Work or a record is pushed over the chat.
-    private struct DrillIn: Equatable {
-        let wide: Bool
-        let inspecting: AssignmentID?
-        let measured: Bool
-    }
-
     var body: some View {
         GeometryReader { proxy in
             let fold = proxy.verticalFold
-            let wide = fold != nil
-                || proxy.size.width >= MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+            let wide = OrchestratorDrillIn.hasRoom(proxy)
             let working = client.leads.first { $0.id == client.selected }?.working ?? 0
             // One stack either way, the conversation first: it keeps its identity (scroll position, focus) as the inspector comes and goes.
             HStack(spacing: 0) {
@@ -103,18 +95,38 @@ private struct OrchestratorLeadContent: View {
                     }
                 }
             }
-            // Work and a record are routes on the window's stack. Destinations of this view's own, nested in the pushed chat, sent
-            // SwiftUI around the covered screens for seconds as one opened.
-            .onChange(of: DrillIn(wide: wide, inspecting: client.inspecting, measured: proxy.size.width > 0), initial: true) { _, now in
-                guard now.measured else { return }
-                let path = NavigationCarry.drillIn(navigator.orchestratorPath, host: host, beside: now.wide, inspecting: now.inspecting != nil)
-                if path != navigator.orchestratorPath { navigator.orchestratorPath = path }
-            }
-            // Back from the record closes it.
-            .onChange(of: navigator.orchestratorPath.contains(.projects(.orchestratorRecord(host: host)))) { had, has in
-                if had, !has, !wide { client.inspect(nil) }
-            }
+            .modifier(OrchestratorDrillIn(host: host, client: client))
         }
+    }
+}
+
+/// Keeps the stack over an Orchestrator's conversation in step with its room and its inspected assignment (`NavigationCarry.drillIn`).
+/// Work and a record are routes on the window's stack: destinations of the chat's own, nested in the pushed screen, sent SwiftUI
+/// around the covered screens for seconds as one opened. The chat, Work and the record each carry this, since a covered screen
+/// hears of no change until it is shown again.
+struct OrchestratorDrillIn: ViewModifier {
+    let host: UUID
+    let client: OrchestratorClient
+    @Environment(MobileNavigator.self) private var navigator
+    /// Whether Work has room beside the chat; nil until measured.
+    @State private var beside: Bool?
+
+    private struct Key: Equatable {
+        let beside: Bool?
+        let inspecting: AssignmentID?
+    }
+
+    static func hasRoom(_ proxy: GeometryProxy) -> Bool {
+        proxy.verticalFold != nil || proxy.size.width >= MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool?.self) { proxy in proxy.size.width > 0 ? Self.hasRoom(proxy) : nil } action: { beside = $0 }
+            .onChange(of: Key(beside: beside, inspecting: client.inspecting), initial: true) { _, now in
+                guard let beside = now.beside else { return }
+                navigator.drillIntoOrchestrator(host: host, beside: beside, inspecting: now.inspecting != nil)
+            }
     }
 }
 

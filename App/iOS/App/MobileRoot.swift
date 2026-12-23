@@ -55,6 +55,9 @@ struct MobileRoot: View {
             if let arranged = navigator.sidePane.arranged, arranged != thread { navigator.sidePane.arranged = nil }
         }
         .onAppear {
+            self.navigator.closedOrchestratorRecord = { [orchestrators = app.orchestrators] host in
+                orchestrators.session(host)?.client.inspect(nil)
+            }
             self.navigator.closedSideChat = { [hosts = app.hosts, weak owner = self.navigator] thread in
                 guard let owner else { return }
                 SideChats.end(thread, hosts: hosts, navigator: owner)
