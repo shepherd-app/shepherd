@@ -352,7 +352,10 @@ enum OrchestratorFixtures {
             FixtureScreen(name: "orchestrator-work-turned-off", hosts: [shortHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
                 await showWork(test.title)
-                TriggerFlowCheck.check(app.navigator.orchestratorPath.contains { $0.isOrchestrator }, "Work is pushed over the chat")
+                // An open Duo has room for Work beside the chat, so it pushes nothing.
+                let beside = UIDevice.current.userInterfaceIdiom == .phone && app.navigator.layout == .pad
+                TriggerFlowCheck.check(app.navigator.orchestratorPath.contains(.projects(.orchestratorWork(host: FixtureData.studio))) != beside,
+                                       beside ? "Work shows beside the chat" : "Work is pushed over the chat")
                 FixtureHost.running(FixtureData.studio)?.push(capabilities: shortHost.defaultCapabilities.filter { $0 != RemoteProtocol.orchestratorsCapability })
                 await FixtureCheck.wait("the host stops serving", seconds: 8) { app.orchestrators.session(FixtureData.studio) == nil }
                 await FixtureCheck.wait("its screens leave the stack", seconds: 8) {
