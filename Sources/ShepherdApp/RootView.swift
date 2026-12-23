@@ -354,6 +354,7 @@ private struct DestinationLayer: View {
         case .automations?: AutomationsDestination(vm: vm, chrome: chrome)
         case .forge?: ForgeDestination(vm: vm, chrome: chrome)
         case .fleet?: FleetDestination(vm: vm, chrome: chrome).inWindowPadding()
+        case .usage?: UsageDestination(vm: vm, chrome: chrome)
         case .project?:
             LogicalProjectDestination(vm: vm, chrome: chrome)
         case nil: EmptyView()

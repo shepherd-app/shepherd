@@ -311,19 +311,21 @@ struct SidebarNeedsYouTests {
 }
 
 /// The destinations never move: New thread, Designs (while the Design tool is on),
-/// Automations, Issues & PRs. There is no More: the command palette opens Hosts, Design systems and Extensions.
+/// Automations, Issues & PRs, Usage. There is no More: the command palette opens Hosts, Design systems and Extensions.
 @Suite("Sidebar destinations")
 struct SidebarDestinationTests {
     @Test func theBoardsDrawNewThreadAndAutomationsAndDesignsWhileTheToolIsOn() {
         let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "⌘N")
-        #expect(off.map(\.title) == ["New thread", "Loops", "Issues & PRs"])
+        #expect(off.map(\.title) == ["New thread", "Loops", "Issues & PRs", "Usage"])
         #expect(off[0].trailing == .keycaps("⌘N"))
         #expect(off[0].icon == .newThread)
         #expect(off.allSatisfy { !$0.selected })
         let on = SidebarDerivation.destinations(shown: .designs, newThreadChord: "⇧⌘N", designs: true)
-        #expect(on.map(\.title) == ["New thread", "Designs", "Loops", "Issues & PRs"])
-        #expect(on.map(\.selected) == [false, true, false, false])
+        #expect(on.map(\.title) == ["New thread", "Designs", "Loops", "Issues & PRs", "Usage"])
+        #expect(on.map(\.selected) == [false, true, false, false, false])
         #expect(on[0].trailing == .keycaps("⇧⌘N"))
+        let usage = SidebarDerivation.destinations(shown: .usage, newThreadChord: "⌘N")
+        #expect(usage.last?.target == .page(.usage) && usage.last?.selected == true)
     }
 }
 

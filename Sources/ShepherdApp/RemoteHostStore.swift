@@ -253,6 +253,8 @@ final class RemoteHostStore {
         var skillsClient: (any SkillsClient)? { phase == .connected ? client : nil }
         /// What Settings' host picker reads and changes the host's settings through, while it's connected.
         var settingsClient: (any SettingsClient)? { phase == .connected ? client : nil }
+        /// What the Usage page reads the host's usage through, while it's connected.
+        var usageClient: (any UsageClient)? { phase == .connected ? client : nil }
         /// What the host told this Mac it can do, while connected.
         var capabilities: Set<String> { phase == .connected ? Set(client?.capabilities ?? []) : [] }
         /// The host takes every level pi has in `createAgent` (older hosts: Off to High).

@@ -152,6 +152,21 @@ them. Don't remove or repurpose the shapes. See [ADR 0009](adr/0009-replace-proj
 the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push that changes them carries the images and a
 `sidebarIconRevision`; later pushes on that connection carry the revision alone. A state over the reader's frame limit goes without them.
 
+## Usage
+
+- `usage.dashboard.v1` gates `RemoteRequest.usage`. `.dashboard(UsageDashboardQuery)` answers what
+  every thread the host holds, and its helpers, spent in the period: 24 hourly or 7, 30 or 90 daily
+  buckets in the client's time zone, by harness, model and space. Each harness's own records are
+  read off the server queue (pi session files, Kestrel's `.harness-transcript`, Muse Code's runtime
+  `sessions/**/session.jsonl`), and each call counts once.
+- A call's cost is `reported` when the harness priced it, else `estimated` at the person's price or
+  the list price in pi's catalog, else its tokens are `unpricedTokens`, never $0.
+- `.setPrice(model:price:)` keeps or clears a price in the host's `usage-prices.json`. The client
+  sends it to one Mac (the one the page is narrowed to, else the first that answers, the next if it
+  fails); fleet sync takes it to the others (`usagePrice:`).
+- The client asks every Mac at once and adds the answers. A Mac that is offline, lacks the
+  capability or fails becomes a coverage line. Older hosts are refused before transmission.
+
 ## Orchestrators
 
 - An Orchestrator is a thread whose `Agent.orchestrator` holds its work, sent with the rest of the state.
@@ -399,6 +414,9 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
   `fleet/credentials-excluded.json` keeps providers out.
 - Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local. A
   design's `comments.json` is merged by comment and reply id as it is written, and the merge sent back.
+- Usage prices (`usagePrice:<model>`, inline) sync a model at a time: the later write wins, and a
+  clear is the unit's deletion, so a Mac that slept through it drops the price instead of resending it.
+  A prices file that doesn't read is waited out, never read as no prices.
 - `fleet.sync.compact.v1` folds ops every known peer acked into a snapshot. Ops older than 30 days
   fold past a silent peer that has the capability; it resyncs from the snapshot. A peer without it
   blocks folding past its last ack and is never sent a snapshot. With no known peer nothing folds, so
