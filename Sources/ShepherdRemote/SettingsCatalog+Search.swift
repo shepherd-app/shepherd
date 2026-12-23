@@ -24,9 +24,11 @@ extension SettingsCatalog {
 
     /// What a page draws, in order. `olderHost` is a client's page for a host that predates `harnesses.v1`: the accounts are on
     /// Models, and Agents and Tools hold pi's rows. On a client a sub-page's rows are found under its parent, as it has no
-    /// other place for them.
-    public static func entries(on page: Page, for platform: Platform, shown: Shown = .everything, olderHost: Bool = false) -> [Entry] {
-        let parts = platform == .mac ? macParts(page) : olderHost ? olderMobileParts(page) : mobileParts(page)
+    /// other place for them. `accountsOnPi` is whether such a host's accounts are on Pi after all: another paired Mac has
+    /// harnesses, so Models doesn't draw them.
+    public static func entries(on page: Page, for platform: Platform, shown: Shown = .everything, olderHost: Bool = false,
+                               accountsOnPi: Bool = false) -> [Entry] {
+        let parts = platform == .mac ? macParts(page) : olderHost ? olderMobileParts(page, accountsOnPi: accountsOnPi) : mobileParts(page)
         return parts.flatMap { part -> [Entry] in
             switch part {
             case .group(let group):
@@ -212,9 +214,9 @@ extension SettingsCatalog {
         }
     }
 
-    private static func olderMobileParts(_ page: Page) -> [Part] {
+    private static func olderMobileParts(_ page: Page, accountsOnPi: Bool) -> [Part] {
         switch page {
-        case .pi: piInstructions
+        case .pi: piInstructions + (accountsOnPi ? providers + providerKeys : [])
         case .models: providers + providerKeys + groups(on: page).map { .group($0) }
         case .agents: olderHostGroups(on: page).map { .group($0) } + profileActions
         case .tools: mcpServers + [.group(.configuration), .group(.shepherdTools), .group(.subscriptions)] + extensions + [.group(.slashCommands)]

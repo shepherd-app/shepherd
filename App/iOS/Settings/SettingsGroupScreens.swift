@@ -45,7 +45,7 @@ struct ToolsScreen: View {
             if store.harnessLayout {
                 HostSettingsSections(store: store, groups: SettingsCatalog.groups(on: .tools))
             } else {
-                HostSettingsSections(store: store, groups: SettingsCatalog.olderHostGroups(on: .tools).filter { $0 != .slashCommands })
+                HostSettingsSections(store: store, groups: SettingsCatalog.olderHostGroups(on: .tools).filter { $0 != .slashCommands }, extensionsBelow: true)
                 PiExtensionSections(store: store)
                 SlashCommandsLinkSection(store: store)
                 InstalledExtensionSections(store: store)

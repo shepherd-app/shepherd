@@ -32,7 +32,7 @@ enum SettingsSearch {
             guard page != .pi || (showsPi ?? showsHarnesses), (page != .kestrel && page != .claude) || showsHarnesses else { return nil }
             // Models keeps the providers only where no host offers harnesses (Pi would list them); the others follow the settings host.
             let older = page == .models ? !showsHarnesses : !harnessLayout
-            let rows = SettingsCatalog.entries(on: page.catalog, for: .mobile, shown: shown, olderHost: older).filter { $0.matches(query) }.map(\.title)
+            let rows = SettingsCatalog.entries(on: page.catalog, for: .mobile, shown: shown, olderHost: older, accountsOnPi: showsHarnesses).filter { $0.matches(query) }.map(\.title)
             guard page.title.localizedCaseInsensitiveContains(query) || !rows.isEmpty else { return nil }
             return (page, rows)
         }

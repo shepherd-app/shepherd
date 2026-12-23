@@ -388,21 +388,26 @@ public enum SettingsCatalog {
     // MARK: Which Mac
 
     /// A client's line over a host's rows, while it is paired with several Macs: which one they change, and which rows change
-    /// every Mac of its fleet. Profiles and Worktree storage are left to their pages. `sharing` is whether the host is in a fleet
-    /// with another Mac (`ClientFleet.sharing`); nil while it hasn't said, when the line claims only that Mac.
-    public static func reachLine(_ groups: [Group], shown: Shown = .everything, host: String, sharing: Bool?) -> String? {
-        let rows = groups.flatMap { $0.rows(shown) }.filter { $0.setting != nil }
+    /// every Mac of its fleet. It names every row under it that differs, those that open a page too. `extensions` is whether the
+    /// page also draws the host's extensions below, whose switches a fleet shares (`FleetExtensionsSource`). `sharing` is whether
+    /// the host is in a fleet with another Mac (`ClientFleet.sharing`); nil while it hasn't said, when the line claims only that Mac.
+    public static func reachLine(_ groups: [Group], shown: Shown = .everything, extensions: Bool = false, host: String, sharing: Bool?) -> String? {
+        let rows = groups.flatMap { $0.rows(shown) }
         if rows.isEmpty { return nil }
-        let every = rows.filter { $0.reach == .everyMac }
-        let one = rows.filter { $0.reach != .everyMac }
-        if every.isEmpty || sharing == false { return "The settings below change \(host) only." }
         if sharing == nil { return "The settings below change \(host)." }
+        let every = rows.filter { $0.reach == .everyMac }.map(\.title) + (extensions ? [extensionsTitle] : [])
+        let one = rows.filter { $0.reach != .everyMac }.map(\.title)
+        if every.isEmpty || sharing == false { return "The settings below change \(host) only." }
         if one.isEmpty { return "The settings below change every Mac in \(host)’s fleet." }
-        func except(_ rows: [Row]) -> String {
-            "except \(rows.map(\.title).formatted(.list(type: .and))), which \(rows.count == 1 ? "changes" : "change")"
+        func except(_ titles: [String]) -> String {
+            let plural = titles.count > 1 || [Row.profiles.title, extensionsTitle].contains(titles[0])
+            return "except \(titles.formatted(.list(type: .and))), which \(plural ? "change" : "changes")"
         }
         return every.count <= one.count
             ? "The settings below change \(host), \(except(every)) every Mac in its fleet."
             : "The settings below change every Mac in \(host)’s fleet, \(except(one)) \(host) only."
     }
+
+    /// The section of a host's own extensions, on Pi (Tools on a host that predates `harnesses.v1`).
+    public static let extensionsTitle = "Extensions"
 }

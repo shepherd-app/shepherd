@@ -134,9 +134,10 @@ struct SettingsCatalogTests {
 
     @Test(arguments: [
         ([.newThreads, .smallJobs], "The settings below change every Mac in Studio’s fleet."),
-        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio, except Send queued messages, which changes every Mac in its fleet."),
+        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio, except Send queued messages and Profiles, which change every Mac in its fleet."),
         ([.configuration, .shepherdTools], "The settings below change Studio only."),
-        ([.storage, .newWorktrees, .workDone, .deleting], "The settings below change every Mac in Studio’s fleet."),
+        ([.storage, .newWorktrees, .workDone, .deleting],
+         "The settings below change every Mac in Studio’s fleet, except Worktree storage, which changes Studio only."),
         ([.context, .subagents], "The settings below change Studio, except Compact at, which changes every Mac in its fleet."),
         ([.slashCommands], "The settings below change Studio only."),
     ] as [([SettingsCatalog.Group], String)])
@@ -149,7 +150,23 @@ struct SettingsCatalogTests {
 
     @Test func nothingIsSaidWhereNothingChanges() {
         #expect(SettingsCatalog.reachLine([], host: "Studio", sharing: true) == nil)
-        #expect(SettingsCatalog.reachLine([.storage], host: "Studio", sharing: true) == nil)
+    }
+
+    /// A Mac that predates harnesses draws its extensions on Tools, and a fleet shares their switches.
+    @Test func anOlderMacsExtensionsAreNamed() {
+        let groups = SettingsCatalog.olderHostGroups(on: .tools).filter { $0 != .slashCommands }
+        #expect(SettingsCatalog.reachLine(groups, extensions: true, host: "Studio", sharing: true)
+                == "The settings below change Studio, except Extensions, which change every Mac in its fleet.")
+        #expect(SettingsCatalog.reachLine(groups, extensions: true, host: "Studio", sharing: false) == "The settings below change Studio only.")
+    }
+
+    @Test func anOlderMacsAccountsAreFoundWhereTheyAreDrawn() {
+        func pages(_ title: String, accountsOnPi: Bool) -> Bool {
+            SettingsCatalog.entries(on: .pi, for: .mobile, olderHost: true, accountsOnPi: accountsOnPi).contains { $0.title == title }
+        }
+        for title in ["Subscriptions", "API keys", "Switch accounts at a limit"] {
+            #expect(pages(title, accountsOnPi: true) && !pages(title, accountsOnPi: false), "\(title)")
+        }
     }
 
     // MARK: Search

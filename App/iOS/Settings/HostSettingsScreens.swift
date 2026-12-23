@@ -14,9 +14,10 @@ import ShepherdViews
 struct HostSettingsSections: View {
     let store: SettingsStore
     let groups: [SettingsCatalog.Group]
+    var extensionsBelow = false
 
     var body: some View {
-        HostSettingsBody(store: store, groups: groups) { settings, host in
+        HostSettingsBody(store: store, groups: groups, extensionsBelow: extensionsBelow) { settings, host in
             HostSettingsGroups(store: store, groups: groups, settings: settings, host: host)
         }
     }
@@ -398,6 +399,8 @@ extension SettingsPageScaffold where Actions == EmptyView {
 struct HostSettingsBody<Content: View>: View {
     let store: SettingsStore
     var groups: [SettingsCatalog.Group] = []
+    /// The page draws the host's extensions under these.
+    var extensionsBelow = false
     @ViewBuilder let content: (HostSettings, SettingsHost) -> Content
 
     var body: some View {
@@ -412,7 +415,8 @@ struct HostSettingsBody<Content: View>: View {
                 switch store.hostSettings.state(of: host) {
                 case .loaded(let settings):
                     if store.hosts.count > 1,
-                       let line = SettingsCatalog.reachLine(groups, shown: SettingsCatalog.Shown(settings, on: host), host: host.name,
+                       let line = SettingsCatalog.reachLine(groups, shown: SettingsCatalog.Shown(settings, on: host),
+                                                            extensions: extensionsBelow && store.hostConfig.servesExtensions(host), host: host.name,
                                                             sharing: store.fleet.sharing[host.id]) {
                         SettingsLead(line)
                     }
