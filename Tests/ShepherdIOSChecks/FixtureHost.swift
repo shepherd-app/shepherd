@@ -350,6 +350,10 @@ final class FixtureHost: @unchecked Sendable {
         case .hostInventory:
             // Reading the host's MCP servers, profiles, providers or extensions changes nothing.
             return nil
+        case .hostConfig(let id, .worktreeStorage(confirmation: nil)):
+            // A scan only reads; a confirmed cleanup is refused below.
+            note("hostConfig.worktreeStorage")
+            return [.hostConfig(id: id, result: .worktreeStorage(FixtureData.worktreeStorage))]
         case .hostConfig(let id, let command):
             // Every configuration request changes the host (or starts a sign-in on it).
             mutation("hostConfig." + String(describing: command).prefix { $0 != "(" })

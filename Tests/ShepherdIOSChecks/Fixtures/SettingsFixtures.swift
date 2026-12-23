@@ -43,6 +43,9 @@ extension FixtureCatalog {
             // Its lower half: When work is done and Deleting a worktree agent.
             FixtureScreen(name: "settings-worktrees-lower", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // Its Worktree storage page, the view the Mac draws too (`WorktreeStorageList`).
+            FixtureScreen(name: "settings-worktree-storage", hosts: FixtureData.inFleet(),
+                          routes: [.settings(.worktrees), .settings(.worktreeStorage)], tab: .settings),
             FixtureScreen(name: "settings-tools", routes: [.settings(.tools)], tab: .settings),
             // Root instructions, the fleet's (instructions.v1): one copy, no host to pick.
             FixtureScreen(name: "settings-instructions", routes: [.settings(.instructions)], tab: .settings),
@@ -181,6 +184,18 @@ extension FixtureData {
             return host
         }
     }
+
+    /// What a scan of a host's linked worktrees answers: one with build output to clear, one to remove, one in use.
+    static let worktreeStorage: [WorktreeStorageRow] = [
+        WorktreeStorageRow(repository: "acme-web", path: "/Users/robin/worktrees/acme-web/login-form", branch: "feat/login-form", ownership: "Shepherd",
+                           status: "Clean", bytes: 2_400_000_000,
+                           actions: [.init(id: UUID(uuidString: "00000000-0000-0000-0000-0000000005A1")!, output: "node_modules", bytes: 1_900_000_000)]),
+        WorktreeStorageRow(repository: "acme-web", path: "/Users/robin/worktrees/acme-web/old-nav", branch: "fix/old-nav", ownership: "Shepherd",
+                           status: "Merged", bytes: 310_000_000,
+                           actions: [.init(id: UUID(uuidString: "00000000-0000-0000-0000-0000000005A2")!, output: nil, bytes: 310_000_000)]),
+        WorktreeStorageRow(repository: "payments-api", path: "/Users/robin/src/payments-retry", branch: "feat/retry", ownership: "External",
+                           status: "In use", bytes: nil, actions: []),
+    ]
 
     /// The given hosts (the usual ones by default) as Macs of one fleet, so what a fleet keeps the same changes every Mac.
     static func inFleet(_ hosts: [FixtureHostData] = hosts()) -> [FixtureHostData] {
