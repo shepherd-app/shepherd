@@ -135,15 +135,37 @@ public struct UsageLimits: Hashable, Sendable {
         let usable = statuses.filter { $0.isSignedIn && !($0.usage ?? []).isEmpty }
         let status = providers.lazy.compactMap { id in usable.first { $0.id == id } }.first ?? usable.first
         guard let status, let usage = status.usage else { return nil }
-        let hour = usage.first { $0.name.localizedCaseInsensitiveContains("hour") || $0.name.localizedCaseInsensitiveContains("minute") }
-        let week = usage.first { $0.name.localizedCaseInsensitiveContains("week") }
-        let chosen = [hour, week].compactMap { $0 }
-        let windows = (chosen.isEmpty ? Array(usage.prefix(2)) : chosen).map { window in
+        // A plan with several groups names each window "group · span". The row shows one group: the one with the most of
+        // an hour and a week window, else the first.
+        let parsed = usage.map { window -> (group: String?, window: HostUsageWindow) in
+            let parts = window.name.components(separatedBy: " · ")
+            guard parts.count == 2 else { return (nil, window) }
+            return (parts[0], HostUsageWindow(name: parts[1], usedPercent: window.usedPercent, resetsAt: window.resetsAt))
+        }
+        var names: [String?] = []
+        for entry in parsed where !names.contains(entry.group) { names.append(entry.group) }
+        let groups = names.map { name in
+            let windows = parsed.filter { $0.group == name }.map(\.window)
+            return (name: name, windows: windows, spans: [span(["hour", "minute"], in: windows), span(["week"], in: windows)].compactMap { $0 })
+        }
+        guard let best = groups.max(by: { $0.spans.count < $1.spans.count }) else { return nil }
+        let windows = (best.spans.isEmpty ? Array(best.windows.prefix(2)) : best.spans).map { window in
             let used = max(0, window.usedPercent)
             return Window(short: short(window.name), name: window.name, fraction: min(1, used / 100),
                           percent: "\(Int(used.rounded()))%", hot: used > 80)
         }
-        return UsageLimits(account: status.activeAccount ?? status.detail ?? status.name, provider: status.name, windows: windows)
+        return UsageLimits(account: best.name ?? status.activeAccount ?? status.detail ?? status.name, provider: status.name, windows: windows)
+    }
+
+    /// The first window over one of `words`. Where several limits share that span ("Week (Pro)"), the most used of them,
+    /// named by the span alone so it fits the row.
+    private static func span(_ words: [String], in windows: [HostUsageWindow]) -> HostUsageWindow? {
+        guard let first = windows.first(where: { window in words.contains { window.name.localizedCaseInsensitiveContains($0) } }) else { return nil }
+        guard first.name.hasSuffix(")"), let cut = first.name.range(of: " (") else { return first }
+        let name = String(first.name[..<cut.lowerBound])
+        var most = windows.filter { $0.name.hasPrefix(name + " (") }.max { $0.usedPercent < $1.usedPercent } ?? first
+        most.name = name
+        return most
     }
 
     /// "5-hour" → "5h", "30-minute" → "30m"; other names as they are.

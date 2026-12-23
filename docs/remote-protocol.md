@@ -279,7 +279,8 @@ show it read-only. A file the host can't read is never treated as empty: replies
   `antigravity` is the harness id of the host's installed `agy` (`antigravity:google/…` models). Its switch row
   carries the optional `installed`, as Claude Code's and Codex's do: false for a missing, old or unsigned one,
   absent when the host doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version
-  in `detail`, or why no thread can run in `problem`; the only account action it takes is `check` (look again),
+  in `detail`, or why no thread can run in `problem`, with the account's limits in the optional `usage` and
+  `usageObservedAt` once the host has them; newer ones follow as a `harnessAccounts` change. The only account action it takes is `check` (look again),
   sent only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
   hide Compact then. Moving an Antigravity thread to another Mac is refused.
   A `models` reply's optional `failedHarnesses` names the harnesses whose list the host couldn't read, for now

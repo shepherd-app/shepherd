@@ -143,8 +143,14 @@ extension FixtureData {
     ]
     /// Antigravity's one row: a version for an agy that runs, or why none can.
     static func antigravity(_ auth: HostProviderStatus.Auth, problem: String? = nil) -> HostProviderStatus {
-        HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: auth,
-                           detail: problem == nil ? "1.6.2" : nil, problem: problem)
+        var row = HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: auth,
+                                     detail: problem == nil ? "1.6.2" : nil, problem: problem)
+        if auth == .signedIn {
+            row.usage = [HostUsageWindow(name: "Gemini models · 5-hour", usedPercent: 38),
+                         HostUsageWindow(name: "Gemini models · Week", usedPercent: 16),
+                         HostUsageWindow(name: "Claude and GPT models · Week", usedPercent: 71)]
+        }
+        return row
     }
 
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and

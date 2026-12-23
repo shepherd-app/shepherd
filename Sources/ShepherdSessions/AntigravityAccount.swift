@@ -2,22 +2,28 @@ import Foundation
 import ShepherdProtocol
 
 /// What Settings ▸ Antigravity reads of the installed agy, as the one row of its account answer, and agy's own
-/// `agy login`. agy does the sign-in and keeps it: Shepherd reads no token, email or plan.
+/// `agy login`. agy does the sign-in and keeps it: Shepherd reads no token, email or plan, only
+/// the quota `agy usage` answers.
 public struct AntigravityAccount: Sendable {
     public static let provider = "google"
     public static let unknownSignIn = "Couldn’t check sign-in."
 
     let discovery: AntigravityDiscovery
     let catalog: AntigravityModelCache
+    /// nil where there is no folder to keep limits in: none are read.
+    let usage: AntigravityUsage?
 
-    public init() {
+    /// `home` is Antigravity's own folder under Shepherd's support directory.
+    public init(home: URL) {
         discovery = .shared
         catalog = .shared
+        usage = AntigravityUsage(home: home)
     }
 
-    init(discovery: AntigravityDiscovery, catalog: AntigravityModelCache) {
+    init(discovery: AntigravityDiscovery, catalog: AntigravityModelCache, usage: AntigravityUsage? = nil) {
         self.discovery = discovery
         self.catalog = catalog
+        self.usage = usage
     }
 
     /// `detail` is the version of an agy threads can run on; without one, `problem` says why none can. With one, `auth`
@@ -32,11 +38,22 @@ public struct AntigravityAccount: Sendable {
         row.detail = version
         let environment = AntigravityHarness.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath)
         switch AntigravityModels.signedIn(binary: binary, environment: environment) {
-        case true?: row.auth = .signedIn
-        case false?: break
+        case true?:
+            row.auth = .signedIn
+            let known = usage?.known()
+            row.usage = known?.windows
+            row.usageObservedAt = known?.observedAt
+        case false?: usage?.clear()
         case nil: row.problem = Self.unknownSignIn
         }
         return row
+    }
+
+    /// Asks agy for the limits again when the kept ones are a minute old, and says whether they changed. Blocking.
+    public func refreshUsage() -> Bool {
+        guard let usage, case .ready(_, let binary) = discovery.refresh() else { return false }
+        let environment = AntigravityHarness.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath)
+        return usage.refresh(binary: binary, environment: environment)
     }
 
     package enum SignIn: Sendable {
@@ -79,6 +96,9 @@ public struct AntigravityAccount: Sendable {
         }
         let environment = AntigravityHarness.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath)
         let deadline = ContinuousClock.now + .seconds(timeout)
+        // The next account's limits aren't this one's.
+        usage?.clear()
+        defer { usage?.clear() }
         var lines = Data(), found = false
         let result: BoundedCommand.Result
         do {

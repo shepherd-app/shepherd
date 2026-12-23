@@ -47,6 +47,26 @@ struct AntigravityAccountTests {
         #expect(stub.launches().allSatisfy { $0.argv == ["--version"] || $0.argv == ["login", "--status"] })
     }
 
+    @Test func theRowAnswersAtOnceAndTheLimitsFollow() async throws {
+        let root = try makeScratchDirectory("agy-account-limits")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let answer = #"{"groups":[{"name":"Gemini models","buckets":[{"name":"Weekly Limit","remaining_fraction":0.25}]}]}"#
+        let stub = try StubAgy(installedIn: root, acp: ["usage": answer])
+        let discovery = AntigravityDiscovery(runtimes: HarnessRuntimeStore(root: root),
+                                             loginPath: { ProcessInfo.processInfo.environment["PATH"] }, verify: { _ in })
+        let store = AntigravityAccountStore(account: AntigravityAccount(
+            discovery: discovery, catalog: AntigravityModelCache(), usage: AntigravityUsage(home: root.appendingPathComponent("home"))))
+        var accounts = 0, limits = 0
+        store.didChange = { accounts += 1 }
+        store.usageDidChange = { limits += 1 }
+
+        #expect(await store.inventory().first?.usage == nil)
+        try await eventuallyOnMain("limits heard") { limits == 1 }
+        #expect(await store.inventory().first?.usage == [HostUsageWindow(name: "Weekly Limit", usedPercent: 75)])
+        #expect(accounts == 0, "limits are no change of account")
+        #expect(stub.launches().filter { $0.argv == ["usage", "--json"] }.count == 1)
+    }
+
     private func start(_ action: HarnessAccountAction, _ store: AntigravityAccountStore, _ runs: RemoteSignIns) async throws -> UUID {
         guard case .signIn(let started) = try await store.perform(action, provider: "google", runs: runs) else {
             throw RemoteCreateAgentError("no sign-in started")

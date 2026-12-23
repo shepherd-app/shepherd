@@ -135,6 +135,45 @@ struct UsagePresentationTests {
         #expect(good.dashboardReads == 2)
     }
 
+    /// Antigravity's limits are asked of a Mac only when it has Antigravity threads in the period, and its row's detail,
+    /// agy's version, is no plan name.
+    @MainActor @Test func antigravitysLimitsAreAskedOnlyWhereItRan() async throws {
+        let start = 1_800_000_000_000.0, usage = RemoteProtocol.usageDashboardCapability
+        let without = StubUsageClient(.success(dashboard(start, pi: UsageAmount(input: 10, reported: 1))))
+        var ran = dashboard(start, pi: UsageAmount(input: 10, reported: 1))
+        ran.harnesses.append(.init(harness: "antigravity", threads: 1, amount: UsageAmount(input: 5)))
+        let with = StubUsageClient(.success(ran))
+        for client in [without, with] {
+            let model = UsageDashboardModel(hosts: [UsageHost(id: UUID(), name: "Mac", client: client, capabilities: [usage])],
+                                            zone: TimeZone(identifier: "UTC")!)
+            await model.reload()
+            guard client === with else { continue }
+            let limits = try #require(model.page?.harnesses.first { $0.harness == "antigravity" }?.limits)
+            #expect(limits.account == "Gemini models" && limits.line == "Google · Gemini models")
+            #expect(limits.windows.map(\.short) == ["5h", "Week"] && limits.windows.map(\.name) == ["5-hour", "Week"])
+        }
+        #expect(!without.asked.contains("antigravity") && with.asked.contains("antigravity"))
+    }
+
+    /// The row takes both windows from one group, and the most used of limits that share a span.
+    @Test func limitsShowOneGroupsWindows() throws {
+        var status = HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: .signedIn)
+        status.usage = [HostUsageWindow(name: "Gemini models · Week", usedPercent: 10),
+                        HostUsageWindow(name: "Claude and GPT models · 5-hour", usedPercent: 20),
+                        HostUsageWindow(name: "Claude and GPT models · Week (Opus)", usedPercent: 30),
+                        HostUsageWindow(name: "Claude and GPT models · Week (Sonnet)", usedPercent: 90)]
+        let limits = try #require(UsageLimits.pick([status], providers: []))
+        #expect(limits.account == "Claude and GPT models")
+        #expect(limits.windows.map(\.name) == ["5-hour", "Week"] && limits.windows.map(\.percent) == ["20%", "90%"])
+    }
+
+    /// The page asks a Mac again once it says its accounts changed: the first answer can come before the limits do.
+    @Test func aMacsAccountsChangingAsksItAgain() {
+        let id = UUID()
+        func host(_ revision: String) -> UsageHost { UsageHost(id: id, name: "Mac", client: nil, capabilities: [], revision: revision) }
+        #expect(host("1").askKey == host("1").askKey && host("1").askKey != host("2").askKey)
+    }
+
     /// A price goes to one Mac, and the fleet's sync takes it to the others: the Mac the page is narrowed to, else the first that
     /// answers; one that fails passes it on.
     @MainActor @Test func aPriceGoesToOneMacForTheFleetToShare() async throws {
@@ -172,6 +211,7 @@ private final class StubUsageClient: UsageClient, @unchecked Sendable {
     var dashboardReads = 0
     var priceWrites = 0
     var refusesPrices = false
+    var asked: [String] = []
 
     init(_ answer: Result<UsageDashboard, Error>) { self.answer = answer }
 
@@ -189,6 +229,13 @@ private final class StubUsageClient: UsageClient, @unchecked Sendable {
     }
 
     func hostInventory(_ request: RemoteHostInventoryRequest) async throws -> RemoteHostInventoryResult {
+        if case .harnessAccounts(let harness) = request {
+            asked.append(harness)
+            guard harness == "antigravity" else { return .providers([]) }
+            return .providers([HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: .signedIn, detail: "1.6.3",
+                                                  usage: [HostUsageWindow(name: "Gemini models · 5-hour", usedPercent: 10),
+                                                          HostUsageWindow(name: "Gemini models · Week", usedPercent: 20)])])
+        }
         guard case .providers = request else { return .providers([]) }
         return .providers([HostProviderStatus(id: "anthropic", name: "Anthropic", badge: "Subscription", auth: .signedIn, detail: "Claude Max",
                                               usage: [HostUsageWindow(name: "5-hour", usedPercent: 62)])])

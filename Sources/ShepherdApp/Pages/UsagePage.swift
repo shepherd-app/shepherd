@@ -14,8 +14,7 @@ struct UsageDestination: View {
     var body: some View {
         let _ = SHRenderProbe.tick("page.usage")
         UsagePageView(state: UsagePageState(model), chrome: chrome, actions: actions)
-            // Asked again whenever a Mac connects, leaves or changes what it serves.
-            .task(id: hostsKey) {
+            .task(id: hosts.map(\.askKey)) {
                 model.hosts = hosts
                 await model.run()
             }
@@ -39,19 +38,15 @@ struct UsageDestination: View {
         var list: [UsageHost] = []
         if let local = vm.localHost {
             list.append(UsageHost(id: local.id, name: "This Mac", client: local.usageClient, capabilities: local.capabilities,
-                                  threads: local.state.agents.count))
+                                  threads: local.state.agents.count,
+                                  revision: "\(local.capabilityRevision)|\(vm.harnessAccountsRevision)"))
         }
         for connection in vm.remoteHosts.connections {
             list.append(UsageHost(id: connection.id, name: connection.config.name, client: connection.usageClient,
-                                  capabilities: connection.capabilities, threads: connection.state.agents.count))
+                                  capabilities: connection.capabilities, threads: connection.state.agents.count,
+                                  revision: "\(connection.capabilityRevision)|\(vm.harnessAccountsRevision)"))
         }
         return list
-    }
-
-    private var hostsKey: [String] {
-        ([vm.localHost].compactMap { $0 } + vm.remoteHosts.connections).map { connection in
-            "\(connection.id)|\(connection.phase == .connected)|\(connection.capabilityRevision)|\(connection.config.name)"
-        }
     }
 }
 
