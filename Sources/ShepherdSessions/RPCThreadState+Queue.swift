@@ -220,6 +220,7 @@ extension RPCThreadState {
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
+            if word == "pause" { refusedResume = nil }
             let starts = fromPerson && !["", "status", "pause", "clear", "off"].contains(word)
             let endStop: () -> Void = starts ? stopEnder() : {}
             session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { result in
@@ -1291,6 +1292,7 @@ extension RPCThreadState {
         onStopRequested?(explicit)
         refuseDialogs()
         goalYieldGeneration = nil
+        refusedResume = nil
         // pi's abort signal does not reach a nested pre-settlement model call. Cancel the
         // controller first; stdin preserves this command before clear_queue and abort.
         if goal?.isActive == true {

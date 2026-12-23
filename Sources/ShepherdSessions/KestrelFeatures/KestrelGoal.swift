@@ -15,6 +15,8 @@ final class KestrelGoal {
     static let limit: TimeInterval = 24 * 3600
     static let limitReason = "24h limit reached"
     static let pausedReason = "paused by you · the clock stops"
+    /// What a goal says when its run was cut off before it could settle.
+    static let cutShortReason = "work stopped before it finished"
     static let restartReason = "paused when shepherd restarted · the clock stops"
     static let maxIdleRuns = 3
     static let commandDescription = "Turn on Goal: your next message runs until it's done. /goal <task> starts one now; pause, resume, off"
@@ -528,7 +530,7 @@ final class KestrelGoal {
             startClock()
         case .agentSettled:
             questions.removeAll()
-            if active, !boundaryVisited, !pendingKickoff { transition(.needsYou, reason: "work stopped before it finished") }
+            if active, !boundaryVisited, !pendingKickoff { transition(.needsYou, reason: Self.cutShortReason) }
             workOwner = nil
             stopClock()
             if resting { scheduleRest() }
