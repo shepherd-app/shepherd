@@ -305,7 +305,7 @@ extension PushTests {
                          NativeThreadDialog(id: "d6", kind: .select, title: "Which key?", options: ["order_id", "payment_id"])]
         func glance(_ option: String, dialog: String) async -> String? {
             do {
-                try await GlanceBridge.answer(.select(value: option), dialogID: dialog, session: SHGlance.Session(piSessionID: "s", generation: "g1"),
+                try await GlanceBridge.answer(.select(value: option), dialogID: dialog, session: SHGlance.Session(piSessionID: "s1", generation: "g1"),
                                               host: hostID.uuidString, agent: UUID().uuidString, hosts: hosts)
                 return nil
             } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
