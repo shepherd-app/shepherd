@@ -79,11 +79,18 @@ final class ThreadInteractionFlows: FlowCase {
         guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the find bar") }
         step("type", watching: [title, field]) { app.typeText("speaker") }
         XCTAssertEqual(field.find(app).value as? String, "speaker", "the find field has the keyboard")
-        step("shift-return", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: .shift) }
+        // Once text is typed, the Duo's simulator hands the app only modifier keys (logged in UIApplication.sendEvent): the bar's button
+        // stands in for ⇧↩ there, and ↩ comes as typed text.
+        let duo = environment["FLOW_DEVICE"] == "duo"
+        step("shift-return", settle: 2, watching: [title, field]) {
+            if duo { press(button("previous-match", "Previous match")) } else { app.typeKey("\n", modifierFlags: .shift) }
+        }
         XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ goes to the oldest match")
         step("return", settle: 2, watching: [title, field]) { app.typeText("\n") }
         XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes on to the next match, the newest")
-        step("return-again", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: []) }
+        step("return-again", settle: 2, watching: [title, field]) {
+            if duo { app.typeText("\n") } else { app.typeKey("\n", modifierFlags: []) }
+        }
         XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "the field kept the keyboard after ↩")
         step("close", watching: [title, composer, field]) { press(button("close-find", "Close find")) }
         XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
