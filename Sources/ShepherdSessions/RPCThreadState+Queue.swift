@@ -319,6 +319,7 @@ extension RPCThreadState {
             if delivery == .steer { NativeQueueRules.move(id, toQueuedIndex: waitingHeadIndex, in: &items) }
             commit()
             completion(.accepted(operationID: id))
+            takeQueuedWhileWaiting()
             return
         }
         NativeQueueRules.steer([id], in: &items)
@@ -689,6 +690,12 @@ extension RPCThreadState {
         guard let first = queued.first, !first.promptText.hasPrefix("/") else { completion(); return }
         deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
+    }
+
+    /// A thread waiting on background work has finished its reply, so what is queued is its next input.
+    func takeQueuedWhileWaiting() {
+        guard backgroundWork != nil else { return }
+        deliverAtBoundary(expiresAt: Date().timeIntervalSince1970 * 1000 + 10_000) {}
     }
 
     /// Hands the first `count` queued items to pi as one prompt.

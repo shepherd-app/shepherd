@@ -1017,6 +1017,9 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case harnessRequest(kind: String, id: String, fields: JSONValue)
     /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
     case boundaryHeld
+    /// A harness's reply is over but the run goes on until the background work it names ends (`ClaudeAdapter`); nil
+    /// when that wait is over.
+    case backgroundWait(on: String?)
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1024,7 +1027,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case type, messages, willRetry, message, toolResults, assistantMessageEvent
         case toolCallId, parentToolCallId, toolName, args, partialResult, result, isError, steering, followUp
         case extensionPath, event, error, reason, aborted, errorMessage
-        case attempt, maxAttempts, delayMs, success, entry, name
+        case attempt, maxAttempts, delayMs, success, entry, name, on
     }
 
     /// A nested call's parent id. A value that is not a non-empty string is no parent: a malformed
@@ -1146,6 +1149,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
                                    fields: (try? JSONValue(from: decoder)) ?? .object([:]))
         case "boundary_held":
             self = .boundaryHeld
+        case "background_wait":
+            self = .backgroundWait(on: try? c.decodeIfPresent(String.self, forKey: .on))
         default:
             self = .unknown(type: type)
         }

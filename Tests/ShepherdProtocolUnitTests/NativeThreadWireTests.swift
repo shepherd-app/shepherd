@@ -383,6 +383,14 @@ struct NativeThreadWireTests {
         #expect(try Wire.object(snapshot)["hookStatus"] as? String == "Checking the path")
     }
 
+    /// A wait on background work rides on the snapshot; an older host sends none.
+    @Test func aSnapshotsBackgroundWorkRoundTripsAndAnOlderHostSendsNone() throws {
+        var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
+        #expect(snapshot.backgroundWork == nil)
+        snapshot.backgroundWork = "Render the page"
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
+    }
+
     /// A turn held for an update says so on the snapshot; an older host sends nothing, which reads as not held.
     @Test func aSnapshotsParkForTheUpdateRoundTripsAndAnOlderHostSendsNone() throws {
         var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)

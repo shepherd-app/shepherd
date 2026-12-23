@@ -2598,6 +2598,19 @@ struct NativeThreadStoreTests {
         #expect(!store.showsThinking, "an idle thread")
     }
 
+    /// A reply over with work still in the background doesn't look done: the thread ends in the live line, which names it.
+    @Test func aThreadWaitingOnBackgroundWorkEndsInTheLiveLine() async {
+        let messages = [F.user(id: "u"), F.assistant("I'll check when it finishes.", id: "a")]
+        var waiting = F.snapshot(running: true, messages: messages)
+        waiting.backgroundWork = "Render the page"
+        let (store, host, task) = await started(waiting)
+        defer { task.cancel() }
+        #expect(store.showsThinking && store.liveWait.title == "Waiting for background work: Render the page")
+        host.snapshot = F.snapshot(revision: 2, running: true, messages: messages)
+        await store.refresh()
+        #expect(!store.showsThinking, "the reply last shown is a turn still being written")
+    }
+
     /// The Files tab's working file: the path of the edit in flight, and none once it lands.
     @Test func editingPathFollowsTheEditInFlight() async throws {
         let prompt = F.user(id: "u")

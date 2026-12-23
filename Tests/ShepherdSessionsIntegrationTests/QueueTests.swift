@@ -30,6 +30,28 @@ struct QueueTests {
         return reply
     }
 
+    /// A harness waiting on background work has finished replying: what the person sends, before or during the wait,
+    /// goes to it now, and its silence is no stall.
+    @Test(arguments: [false, true])
+    func aThreadWaitingOnBackgroundWorkTakesWhatIsSent(queuedFirst: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.threadStallBound = .seconds(1)
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("stall", from: try await pi.ready())
+        let running = try await pi.snapshot("the run") { $0.running }
+        if queuedFirst {
+            _ = try await pi.send("and this", from: running)
+            #expect(prompts(pi) == ["stall"])
+        }
+        try await pi.thread { $0.handle(.backgroundWait(on: "Render")) }
+        if !queuedFirst { _ = try await pi.send("and this", from: running) }
+        try await eventually("the message to go") { prompts(pi).contains("and this") }
+        let since = ContinuousClock.now
+        try await eventually("the stall bound to pass twice") { since.duration(to: .now) > .seconds(2.5) }
+        #expect(pi.stdin("abort").isEmpty)
+    }
+
     @Test(arguments: [NativeQueueMode.oneAtATime, .all])
     func normalQueueDeliversAtTheNextBoundaryAndKeepsHostEdits(mode: NativeQueueMode) async throws {
         let remote = try RemoteHost()

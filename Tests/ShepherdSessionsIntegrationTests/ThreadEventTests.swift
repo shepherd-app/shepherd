@@ -102,6 +102,18 @@ struct ThreadEventTests {
         #expect(!snapshot.provisional.contains { $0.status == "running" || $0.status == "streaming" })
     }
 
+    /// A reply over with work still in the background is not a finished thread: it runs, and says what it waits for.
+    @Test func aThreadWaitingOnBackgroundWorkSaysSoAndRuns() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"agent_start"}"#)
+        let waiting = try await t.feedThenSnapshot(#"{"type":"background_wait","on":"Render the page"}"#)
+        #expect(waiting.running && waiting.backgroundWork == "Render the page")
+        let after = try await t.feedThenSnapshot(#"{"type":"background_wait"}"#)
+        #expect(after.running && after.backgroundWork == nil)
+    }
+
     /// Claude Code's adapter records a call it never heard back from before the turn ends.
     @Test func aCallRecordedAsStoppedEndsAtOnce() async throws {
         let t = try Thread()

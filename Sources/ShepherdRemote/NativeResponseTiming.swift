@@ -156,8 +156,12 @@ public struct NativeLiveWait: Equatable, Sendable {
     /// The host holds the turn before its next request until Shepherd restarts into an update
     /// (`NativeThreadSnapshot.parkedForUpdate`): no request is on its way.
     public var parkedForUpdate: Bool
+    /// The background work the turn waits for (`NativeThreadSnapshot.backgroundWork`).
+    public var backgroundWork: String?
 
-    public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil, parkedForUpdate: Bool = false) {
+    public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil, parkedForUpdate: Bool = false,
+                backgroundWork: String? = nil) {
+        self.backgroundWork = backgroundWork
         self.phase = phase
         self.since = since
         self.hookStatus = hookStatus
@@ -165,14 +169,16 @@ public struct NativeLiveWait: Equatable, Sendable {
     }
 
     /// The live line for the request in flight, as the host reported it.
-    public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false) {
+    public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false,
+                backgroundWork: String? = nil) {
         self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: request?.sentAt, hookStatus: hookStatus,
-                  parkedForUpdate: parkedForUpdate)
+                  parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork)
     }
 
     public var title: String {
         if parkedForUpdate { return "Waiting to update Shepherd" }
         if let hookStatus { return hookStatus.hasSuffix("…") ? hookStatus : hookStatus + "…" }
+        if let backgroundWork { return "Waiting for background work: " + backgroundWork }
         switch phase {
         case .waiting: return "Waiting for response"
         case .started: return "Response started"
@@ -183,6 +189,7 @@ public struct NativeLiveWait: Equatable, Sendable {
     public var help: String {
         if parkedForUpdate { return "Shepherd is restarting to install an update. This turn waits before its next model request and continues on its own." }
         if hookStatus != nil { return "A hook is running. The agent goes on when it finishes." }
+        if backgroundWork != nil { return "The reply is over. The agent goes on when this work ends. Stop ends it." }
         switch phase {
         case .waiting: return since == nil ? "No model event observed yet. The model may already be processing input or thinking." : "Request sent. No model event observed yet. The model may already be processing input or thinking."
         case .started: return "The model’s response has begun. Nothing to show from it yet."

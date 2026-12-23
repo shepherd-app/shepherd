@@ -1418,10 +1418,12 @@ public final class NativeThreadStore {
             let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model, modelName: modelName) }
             if details != contextDetails { contextDetails = details }
         }
-        let thinking = showsThinking(running: running, dialogs: dialogs)
+        let background = running && dialogs.isEmpty ? value?.backgroundWork : nil
+        // A reply that waits on background work ends in the live line, though its last row is prose.
+        let thinking = background != nil || showsThinking(running: running, dialogs: dialogs)
         if thinking != showsThinking { showsThinking = thinking }
         let wait = NativeLiveWait(thinking ? value?.liveRequest : nil, hookStatus: thinking ? value?.hookStatus : nil,
-                                  parkedForUpdate: thinking && value?.parkedForUpdate == true)
+                                  parkedForUpdate: thinking && value?.parkedForUpdate == true, backgroundWork: background)
         if wait != liveWait { liveWait = wait }
         let userTurns = projection.userCount
         if userTurns != userTurnCount { userTurnCount = userTurns }

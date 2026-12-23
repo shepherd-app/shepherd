@@ -127,7 +127,7 @@ struct ClaudeAdapterTests {
         let adapter: ClaudeAdapter
         let frames = Locked<[Data]>([])
 
-        init(_ root: URL, timeout: TimeInterval = 30, script: String) throws {
+        init(_ root: URL, timeout: TimeInterval = 30, followUp: TimeInterval = 30, steerWait: TimeInterval = 15, script: String) throws {
             self.root = root
             let cli = root.appendingPathComponent("fixture-cli")
             let body = "#!/bin/sh\nset -eu\nrecord() { IFS= read -r line; printf '%s\\n' \"$line\" >> received; }\n" + script
@@ -136,7 +136,7 @@ struct ClaudeAdapterTests {
             adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
                                          "--executable", cli.path, "--workspace", root.path, "--instructions", cli.path,
                                          "--tools", "default", "--mcp-config", root.appendingPathComponent("mcp.json").path],
-                                        relay: relay, gateTimeout: timeout)
+                                        relay: relay, gateTimeout: timeout, backgroundFollowUp: followUp, steerWait: steerWait)
         }
 
         func read(_ name: String) throws -> [Frame] {
@@ -197,6 +197,192 @@ struct ClaudeAdapterTests {
         #expect(try f.events("tool_execution_start").map { $0["toolCallId"] as? String } == ["agent"])
         #expect(try f.events("message_update").isEmpty)
         #expect(try !String(contentsOf: f.root.appendingPathComponent("messages.jsonl"), encoding: .utf8).contains("inside"))
+    }
+
+    @Test func aCallThatNeverReportedBackIsRecordedAsStopped() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"render","name":"Bash","input":{}}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        let result = try #require(try f.read("messages.jsonl").first { $0["role"] as? String == "toolResult" })
+        #expect(result["toolCallId"] as? String == "render")
+        #expect(result["stopReason"] as? String == "aborted")
+    }
+
+    /// The reply ends while a background command runs: the turn goes on, takes what the person sends, and ends with the
+    /// turn Claude Code takes about the command.
+    @Test func theTurnGoesOnUntilBackgroundWorkEnds() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render"},{"task_id":"w","task_type":"local_bash","description":"upkeep","ambient":true}]}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":1}'
+        record
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"and this"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Noted."}]}}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":2}'
+        record
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"poke"}]}}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"w","task_type":"local_bash","description":"upkeep","ambient":true}]}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Rendered."}]}}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":3}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        #expect(try await f.event("background_wait")["on"] as? String == "Render")
+        #expect(try f.events("agent_end").isEmpty)
+        try f.adapter.receive(["type": "prompt", "message": "and this", "streamingBehavior": "followUp"])
+        #expect(try await f.event("background_wait", index: 2)["on"] as? String == "Render")
+        #expect(try f.events("agent_end").isEmpty, "a turn about the person's message leaves the work running")
+        // The stand-in waits for one more line before the command ends.
+        try f.adapter.receive(["type": "prompt", "message": "poke", "streamingBehavior": "steer"])
+        try await f.event("agent_settled")
+        #expect(try f.events("agent_end").count == 1)
+        let texts = try f.read("messages.jsonl").compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String }
+        #expect(texts == ["go", "and this", "Noted.", "poke", "Rendered."])
+        try f.adapter.receive(["type": "get_session_stats", "id": "stats"])
+        let stats = try #require(try f.events("response").last?["data"] as? Frame)
+        #expect(stats["cost"] as? Double == 3, "each result reports the process's running total")
+    }
+
+    @Test func stopEndsABackgroundWaitAtOnceAndSaysWhatItStopped() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render the page"}]}'
+        echo '{"type":"result","is_error":false}'
+        exec sleep 60
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("background_wait")
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        let note = try #require(try f.read("messages.jsonl").first { $0["customType"] as? String == "claude-background" })
+        #expect((note["content"] as? [Frame])?.first?["text"] as? String == "Stopped with Claude Code, unfinished: Render the page")
+    }
+
+    /// Claude Code leaving while the thread waits on it: the thread says what was left, not that the reply failed.
+    @Test func claudeCodeExitingDuringABackgroundWaitNamesTheWork() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render the page"}]}'
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.contains { $0["customType"] as? String == "claude-background" })
+        #expect(!rows.contains { $0["errorMessage"] != nil })
+    }
+
+    @Test func aWaitWithNoFollowingTurnStillEnds() async throws {
+        let f = try GateFixture(scratch.make(), followUp: 0.2, script: #"""
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render"}]}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        if read -r extra; then exit 3; fi
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        #expect(try f.read("messages.jsonl").compactMap { $0["errorMessage"] }.isEmpty)
+    }
+
+    /// Claude Code reads background work's outcome in a turn of its own, whether the work ended before or after the
+    /// first `result`: its hooks are answered, it is recorded, and only then does stdin close.
+    @Test(arguments: [false, true])
+    func aTurnClaudeCodeStartsItselfIsAnswered(endsBeforeTheResult: Bool) async throws {
+        let ended = #"echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'"#
+        let result = #"echo '{"type":"result","is_error":false}'"#
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render"}]}'
+
+        """# + (endsBeforeTheResult ? [ended, result] : [result, ended]).joined(separator: "\n") + "\n" + #"""
+        echo '{"type":"system","subtype":"init"}'
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"look","name":"Read","input":{}}]}}'
+        echo '{"type":"control_request","request_id":"hook","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"look","tool_input":{}}}}'
+        record
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"look","content":"ok"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Rendered."}]}}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.answer(f.event("tool_gate_request"), [:])
+        try await f.event("agent_settled")
+        let received = try f.read("received")
+        #expect((received[2]["response"] as? Frame)?["request_id"] as? String == "hook")
+        #expect(received[3]["request_id"] as? String == "shepherd-context")
+        #expect(try f.events("agent_end").count == 1)
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.contains { $0["toolCallId"] as? String == "look" })
+        #expect((rows.last?["content"] as? [Frame])?.first?["text"] as? String == "Rendered.")
+    }
+
+    /// A message written as the turn ends runs as Claude Code's next turn, with stdin still open.
+    @Test func aMessageThatArrivesAsTheTurnEndsRunsOnce() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        record
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"late"}]}}'
+        echo '{"type":"control_request","request_id":"hook","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"look","tool_input":{}}}}'
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Got it."}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try f.adapter.receive(["type": "prompt", "message": "late", "streamingBehavior": "steer"])
+        try await f.answer(f.event("tool_gate_request"), [:])
+        try await f.event("agent_settled")
+        let received = try f.read("received")
+        #expect((received[3]["response"] as? Frame)?["request_id"] as? String == "hook")
+        #expect(received.count == 5)
+        let texts = try f.read("messages.jsonl").compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String }
+        #expect(texts == ["go", "late", "Got it."])
+    }
+
+    /// A CLI that never takes the message is ended, not left to read it with stdin closed, and the next one gets it.
+    @Test func aMessageClaudeNeverTakesIsSentAgainOnce() async throws {
+        let f = try GateFixture(scratch.make(), steerWait: 0.2, script: #"""
+        if [ -f once ]; then
+          record
+          echo '{"type":"result","is_error":false}'
+          record
+          echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+          exit 0
+        fi
+        touch once
+        record
+        record
+        echo '{"type":"result","is_error":false}'
+        exec sleep 60
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try f.adapter.receive(["type": "prompt", "message": "late", "streamingBehavior": "steer"])
+        try await f.event("agent_settled")
+        let received = try f.read("received")
+        #expect(received.count == 4)
+        #expect(received[2]["priority"] == nil && received[3]["request_id"] as? String == "shepherd-context")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String } == ["go", "late"])
+        #expect(!rows.contains { $0["errorMessage"] != nil })
     }
 
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {

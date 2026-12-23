@@ -799,6 +799,9 @@ final class RPCThreadState {
     var handOffBegan = false
     /// pi's children extension holds a helper's result it hasn't given the thread yet (`setAgentChildren`).
     var childResultPending = false
+    /// The background work the engine waits for, its reply over (`RPCEvent.backgroundWait`): the run goes on, silent,
+    /// and what is queued goes to it now.
+    var backgroundWork: String?
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -1019,6 +1022,9 @@ final class RPCThreadState {
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
         case .boundaryHeld:
             onBoundaryHeld?()
+        case .backgroundWait(let work):
+            backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
+            takeQueuedWhileWaiting()
         case .agentStart:
             turnSequence += 1
             dropSuggestion()
@@ -1034,6 +1040,7 @@ final class RPCThreadState {
             // A retry's second start is the same turn; the engine tells them apart.
             onTurnEvent?(.started)
             running = true
+            backgroundWork = nil
             runFailed = false
             runError = nil
             turnDiskFailure = nil
@@ -1068,6 +1075,7 @@ final class RPCThreadState {
             // A stalled run pi ended without a failed reply still failed.
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
+            backgroundWork = nil
             endUnfinishedWork()
             runningTools.removeAll()
             commandsEnded()
@@ -1251,6 +1259,7 @@ final class RPCThreadState {
             onToolFinished?(name)
         case .queueUpdate(let steering, let followUp):
             piQueueChanged(steering: steering, followUp: followUp)
+            takeQueuedWhileWaiting()
         case .extensionUIRequest(let request):
             handleUIRequest(request)
         // An adapter's harness took its question back: the call that asked was stopped or settled without an answer.
@@ -3001,6 +3010,7 @@ final class RPCThreadState {
     /// pi switched sessions (new_session / switch): nothing from the previous
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
+        backgroundWork = nil
         cancelRecovery()
         stagingOpenings = []
         awaitingSaveRetry = false
@@ -3772,6 +3782,7 @@ final class RPCThreadState {
 
     /// The most characters of a hook's status the live line carries.
     static let hookStatusLimit = 200
+    static let backgroundWorkLimit = 200
 
     /// nil clears. Over-limit items are dropped with a log line, never fatal.
     /// `UPPER_SNAKE:` marker prefixes and bare JSON objects/arrays are machine widgets.
@@ -3865,6 +3876,7 @@ final class RPCThreadState {
         hasher.combine(retry)
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
+        hasher.combine(backgroundWork)
         hasher.combine(parkedForUpdate)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
@@ -3942,6 +3954,7 @@ final class RPCThreadState {
             initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : publishedRecovery
         )
         base.hookStatus = running ? hookStatus : nil
+        base.backgroundWork = running ? backgroundWork : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
@@ -4452,6 +4465,7 @@ extension RPCThreadState {
         var fileCalls: Set<String>?
         var runningTools: Set<String>?
         var runningCommands: Set<String>?
+        var backgroundWork: String?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4558,6 +4572,7 @@ extension RPCThreadState {
         out.fileCalls = fileCalls
         out.runningTools = runningTools
         out.runningCommands = runningCommands
+        out.backgroundWork = backgroundWork
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4629,6 +4644,7 @@ extension RPCThreadState {
         recoveryAtLaunch = nil
         projectInputMark = saved.projectInputMark
         running = saved.running ?? false
+        backgroundWork = saved.backgroundWork
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun
