@@ -25,10 +25,14 @@ extension MobileNavigator {
     func finishQueuedReview(_ current: AgentRef, hosts: MobileHosts) -> Bool {
         guard queuedReview == current, selectedThread == current else { return false }
         if layout == .phone {
-            guard self[path: tab].last == .review(.changes(current, file: nil)) else { return false }
+            // A Duo shut from the laptop pose keeps the thread arranged, its Changes above the composer.
+            let last = self[path: tab].last
+            guard last == .review(.changes(current, file: nil)) || (last == .thread(current) && showsArrangedChanges(current)) else {
+                return false
+            }
         } else if isArranged(current) {
-            // No pane in the laptop arrangement: its Changes are pushed over the thread.
-            guard padPath.last?.sidePaneTab == .changes else { return false }
+            // No pane in the laptop arrangement: its Changes are above the composer, or pushed over the thread.
+            guard padPath.last?.sidePaneTab == .changes || (padPath.isEmpty && showsArrangedChanges(current)) else { return false }
         } else {
             guard sidePane.isOpen, sidePane.tab == .changes else { return false }
         }
@@ -39,6 +43,14 @@ extension MobileNavigator {
         }
         openQueuedReview(next.agentRef, replacing: current)
         return true
+    }
+
+    /// The review above the fold was sent or committed: on to the next in the queue, else back to the transcript. The host
+    /// answers later, so only a window still showing that thread's Changes moves.
+    func finishArrangedReview(_ ref: AgentRef, hosts: MobileHosts) {
+        if !finishQueuedReview(ref, hosts: hosts), selectedThread == ref, showsArrangedChanges(ref) {
+            sidePane.arrangedTab = .transcript
+        }
     }
 
     private func openQueuedReview(_ ref: AgentRef, replacing current: AgentRef? = nil) {

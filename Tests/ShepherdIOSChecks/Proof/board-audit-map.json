@@ -98,6 +98,8 @@
     "DuoClosedThread": ["duo-closed", "thread", "lane:thread"],
     "DuoClosedThreadMenu": ["duo-closed", "thread-menu", "lane:thread"],
     "DuoLaptop": ["duo-laptop", "duo-laptop thread", "lane:thread"],
+    "DuoLaptopChanges": ["duo-laptop", "duo-laptop-changes", "lane:pane"],
+    "DuoLaptopChangesDiff": ["duo-laptop", "duo-laptop-diff", "lane:pane"],
 
     "DuoOpenAutomations": ["duo-open", "automation-detail automations-list", "lane:settings"],
     "DuoOpenDesigns": ["duo-open", "designs", "lane:settings"],

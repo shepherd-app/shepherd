@@ -261,6 +261,8 @@ struct DuoTopEdge: ViewModifier {
 struct DuoColumnHead<Head: View>: ViewModifier {
     let shown: Bool
     var leading = false
+    /// Another bar is over the column (`ThreadArrangement`'s Changes), so the head sits under it, not at the top edge.
+    var underBar = false
     @ViewBuilder let head: Head
 
     func body(content: Content) -> some View {
@@ -276,7 +278,7 @@ struct DuoColumnHead<Head: View>: ViewModifier {
                         .background(Color.sh.bgWindow)
                 }
             }
-            .ignoresSafeArea(.container, edges: shown && leading ? .top : [])
+            .ignoresSafeArea(.container, edges: shown && leading && !underBar ? .top : [])
     }
 }
 

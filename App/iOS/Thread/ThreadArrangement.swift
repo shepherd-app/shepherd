@@ -2,7 +2,7 @@ import SwiftUI
 import ShepherdUI
 
 /// The thread in iPhone Duo's laptop pose (DuoLaptop, DuoLaptopOpen): an overlay `ArrangementView` with the composer primary and the
-/// transcript (or the terminal) secondary. Half open, the system puts the transcript above the fold and the composer below it; flat or
+/// transcript (or Changes, or the terminal) secondary. Half open, the system puts the transcript above the fold and the composer below it; flat or
 /// closed, the composer floats over the transcript's foot as a card. Half open with the keyboard up it floats there too: iOS gives the
 /// keyboard the whole lower half, fold included, so only the upper half is left (DuoLaptop draws a shorter keyboard, the composer
 /// between it and the fold). The pose is Apple's to lay out: this only says which view is which.
