@@ -19,9 +19,19 @@ extension MuseBridge {
             try host(["type": "session_stats_changed"])
         case "session/tokenUsage":
             if let cumulative = params["cumulative"] as? MuseFrame { usage(cumulative) }
-        case "approval/requested", "approval/updated", "userInput/requested": try present(params)
-        case "approval/resolved", "userInput/settled":
-            if let id = (params["approvalId"] ?? params["userInputId"]) as? String { dialogs.removeValue(forKey: id) }
+        case "approval/requested", "userInput/requested": try present(params)
+        case "approval/updated":
+            // While Muse Code's reviewer looks, nobody is asked yet; it asks with `approval/requested` if it hands this on.
+            let review = ((params["change"] as? MuseFrame)?["kind"] as? String)?.hasPrefix("review") == true
+            if !review || dialogs[params["approvalId"] as? String ?? ""] != nil { try present(params) }
+        case "approval/resolved":
+            if let id = params["approvalId"] as? String {
+                try settled(id, timedOut: params["decision"] as? String == "timedOut" ? "The approval" : nil)
+            }
+        case "userInput/settled":
+            if let id = params["userInputId"] as? String {
+                try settled(id, timedOut: params["outcome"] as? String == "timedOut" ? "The question" : nil)
+            }
         case "turn/unqueued":
             if let id = params["turnId"] as? String { queued.removeAll { $0.turn == id } }
         case "turn/started":
@@ -64,7 +74,7 @@ extension MuseBridge {
             }
             turn = nil
             items.removeAll()
-            dialogs.removeAll()
+            for key in Array(dialogs.keys) { try settled(key, timedOut: nil) }
             guard gates.settle, started else { return try endRun(ending) }
             // A queued message Muse Code runs next carries the same run on.
             if terminal == "completed", !queued.isEmpty { return }

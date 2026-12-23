@@ -103,9 +103,10 @@ final class MuseBridge {
     private static let passed = "shepherdPassedInput"
     private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
 
-    var deadline: Date? { gates.deadline }
+    var deadline: Date? { [gates.deadline, engageDeadline].compactMap { $0 }.min() }
 
     func tick(now: Date = Date()) throws {
+        try engageDue(now: now)
         for resume in gates.takeExpired(now: now) { try resume(["timedOut": true]) }
     }
 

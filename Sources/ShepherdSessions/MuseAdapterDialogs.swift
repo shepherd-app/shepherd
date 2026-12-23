@@ -69,6 +69,41 @@ extension MuseBridge {
             frame["placeholder"] = KestrelAsk.freeAnswer
         }
         try host(frame)
+        try engage(key)
+    }
+
+    /// Muse Code gives a question up after 5 minutes, or the 1 to 4 minutes a question the model asked for, and each sign that
+    /// someone is at it starts the wait again (`userInput/engaged`). While the card is up it waits, as Pi's does; nothing
+    /// is answered.
+    private func engage(_ key: String, now: Date = Date()) throws {
+        dialogs[key]?["engageAt"] = now.addingTimeInterval(Self.engageInterval)
+        var params: MuseFrame = ["userInputId": key]
+        params["sessionId"] = history.nativeID
+        try server(["jsonrpc": "2.0", "method": "userInput/engaged", "params": params])
+    }
+
+    static let engageInterval: TimeInterval = 30
+
+    /// The questions on a card now.
+    private var shownQuestions: [(key: String, value: MuseFrame)] {
+        dialogs.filter { $0.value["dialog"] != nil && $0.value["engageAt"] != nil }
+    }
+
+    var engageDeadline: Date? { shownQuestions.compactMap { $0.value["engageAt"] as? Date }.min() }
+
+    func engageDue(now: Date) throws {
+        for (key, question) in shownQuestions where (question["engageAt"] as? Date ?? now) <= now {
+            try engage(key, now: now)
+        }
+    }
+
+    /// Muse Code is done with it: its card goes, and the thread says so if nobody had answered in time.
+    func settled(_ key: String, timedOut: String?) throws {
+        guard let id = dialogs.removeValue(forKey: key)?["dialog"] as? String else { return }
+        try host(["type": "extension_ui_withdraw", "id": id])
+        guard let timedOut else { return }
+        try finish(["role": "custom", "customType": "shepherd.muse.timeout", "context": false, "display": true,
+                    "content": "\(timedOut) timed out before it was answered.", "timestamp": Date().timeIntervalSince1970 * 1000])
     }
 
     func answer(_ frame: MuseFrame) throws {
