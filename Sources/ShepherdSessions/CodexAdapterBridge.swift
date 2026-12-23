@@ -123,6 +123,10 @@ final class CodexBridge {
     var started = false
     private var held: [CodexFrame] = []
     var stops: [CodexFrame] = []
+    /// The latest `turn/start` still waiting for its answer.
+    private var startingID: String?
+    /// Turns that finished ahead of their start and the answer naming them, so nothing has closed them.
+    var unopened: [String: CodexFrame] = [:]
     private var ended: Set<String> = []
     /// In the order they were sent.
     private var submissions: [Submission] = []
@@ -448,6 +452,7 @@ final class CodexBridge {
         returned.removeAll()
         said.removeAll()
         ended.removeAll()
+        unopened.removeAll()
         stats = [:]
         spent = 0
         ready = true
@@ -791,8 +796,11 @@ final class CodexBridge {
         params["effort"] = effort
         submissions.append(Submission(id: id, frame: submission(frame, message: message), taken: taken, steers: false))
         starting = true
+        startingID = id
         try request("turn/start", params, limit: Self.openLimit) { bridge, result, error in
-            bridge.starting = false
+            // A turn that ended ahead of this answer may have sent the run back already: what is open now is that one's.
+            let overtaken = bridge.startingID != id
+            if !overtaken { bridge.starting = false }
             guard error == nil, let turn = (result["turn"] as? CodexFrame)?["id"] as? String else {
                 bridge.putBack(id)
                 try bridge.respond(frame, error: error?.problem.message ?? CodexProblem.other.message)
@@ -804,14 +812,17 @@ final class CodexBridge {
                 }
                 return try bridge.drain()
             }
-            bridge.opened(turn)
+            if !overtaken { bridge.opened(turn) }
             try bridge.conversation.update { $0.written = true }
             try bridge.respond(frame)
+            let unopened = bridge.unopened.removeValue(forKey: turn)
+            if overtaken { return }
             // It may have finished before this answer.
             if bridge.ended.contains(turn) {
                 if let opening = try bridge.unread(by: turn) { try bridge.sayUser(opening) }
                 try bridge.answerStops()
-                if frame[Self.carried] != nil { try bridge.endRun(stop: nil, error: nil) }
+                // `turnCompleted` ended the run, or asked whether it may, unless the turn never opened here.
+                if frame[Self.carried] != nil, let unopened { return try bridge.settle(unopened, turn: turn) }
                 return try bridge.drain()
             }
             bridge.turn = turn

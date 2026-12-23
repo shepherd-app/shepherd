@@ -1002,6 +1002,26 @@ struct CodexAdapterTests {
         #expect(fixture.requests("turn/start").count == 1 && ends(fixture) == [1, 1, 1])
     }
 
+    @Test(arguments: [true, false])
+    func aContinuationThatFailsAheadOfItsAnswerFailsTheRun(_ startedFirst: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        if startedFirst {
+            try bridge.receiveServer(["method": "turn/started", "params": ["threadId": "native", "turn": ["id": "t2"]] as CodexFrame])
+        }
+        try fixture.complete(bridge, turn: "t2", status: "failed")
+        try fixture.begin(bridge, turn: "t2")
+        #expect(fixture.events("settle_gate_request").map { $0["outcome"] as? String } == ["completed", "error"])
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [CodexFrame]()])
+        #expect(ends(fixture) == [1, 1, 1])
+        #expect(fixture.messages.last?["stopReason"] as? String == "error")
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

@@ -77,7 +77,10 @@ extension CodexBridge {
     private func turnCompleted(_ completed: CodexFrame) throws {
         guard let id = completed["id"] as? String else { return }
         markEnded(id)
-        guard id == turn else { return }
+        guard id == turn else {
+            if starting { unopened[id] = completed }
+            return
+        }
         if starting { opened(id) }
         let status = completed["status"] as? String
         var problem: CodexProblem?
@@ -101,6 +104,21 @@ extension CodexBridge {
         if problem == .signedOut { throw CodexFailure(.signedOut) }
         if asks { return try askSettle(stop: stop, error: problem?.message, stopped: stopped) }
         try drain()
+    }
+
+    /// A turn sent to carry the run on, over before it opened here: the run ends as that turn did.
+    func settle(_ completed: CodexFrame, turn id: String) throws {
+        let status = completed["status"] as? String
+        let stop = status == "completed" ? nil : status == "interrupted" ? "aborted" : "error"
+        let problem = status == "failed"
+            ? CodexProblem.of(info: (completed["error"] as? CodexFrame)?["codexErrorInfo"]) ?? CodexProblem.other : nil
+        let stopped = id == stoppedTurn || !stops.isEmpty
+        try answerStops()
+        if problem == .signedOut {
+            try endRun(stop: stop, error: problem?.message)
+            throw CodexFailure(.signedOut)
+        }
+        try askSettle(stop: stop, error: problem?.message, stopped: stopped)
     }
 
     /// The process or the adapter is going: whatever runs ends as failed.
