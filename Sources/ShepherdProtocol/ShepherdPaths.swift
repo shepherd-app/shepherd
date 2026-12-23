@@ -55,13 +55,6 @@ public enum ShepherdPaths {
         supportDirectory(environment: environment).appendingPathComponent("captures", isDirectory: true)
     }
 
-    /// Fleet's own files (identity, peers; mode 0600 inside a 0700 folder). Never synced: they say who this Mac is.
-    public static func fleetDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> URL {
-        supportDirectory(environment: environment).appendingPathComponent("fleet", isDirectory: true)
-    }
-
     /// Shepherd's root instructions for pi (Settings ▸ Instructions): `AGENTS.md`,
     /// `APPEND_SYSTEM.md` and their history. The instructions extension reads them from here, so
     /// pi's own `~/.pi/agent` is never written.
@@ -98,15 +91,6 @@ public enum ShepherdPaths {
         #else
         URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         #endif
-    }
-
-    /// What Shepherd keeps beside the skills (Settings ▸ Skills): the skills that are off, the
-    /// ones just removed (for Undo), each installed skill's source, and a cache of the
-    /// repositories they came from.
-    public static func skillsStateDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> URL {
-        supportDirectory(environment: environment).appendingPathComponent("skills", isDirectory: true)
     }
 }
 

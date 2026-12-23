@@ -145,18 +145,4 @@ extension ShepherdViewModel {
         let project = design(id).flatMap(designWorkingFolder)
         return tokens.merged(with: await DesignProjectTokens.read(project))
     }
-
-    // MARK: Import
-
-    /// File ▸ Import Claude Design Project…: the picker for a ZIP or a folder, then the import
-    /// (`importDesignProject`).
-    func chooseDesignFolder() {
-        chooseDesignProject()
-    }
-
-    /// Reads a Claude Design folder or ZIP into a new standalone design, and opens it. The source
-    /// is only read.
-    func importDesignFolder(_ url: URL) {
-        importDesignProject(url)
-    }
 }

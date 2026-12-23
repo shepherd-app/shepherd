@@ -119,22 +119,6 @@ public enum InstructionsText {
         Set(diff(from: saved, to: draft).filter { $0.kind == .added }.map { $0.number - 1 })
     }
 
-    /// How many lines differ between two versions ("differs · 2 lines"): a changed line counts
-    /// once, however it changed.
-    public static func differingLineCount(_ a: String, _ b: String) -> Int {
-        var count = 0, removed = 0, added = 0
-        for line in diff(from: a, to: b) {
-            switch line.kind {
-            case .removed: removed += 1
-            case .added: added += 1
-            case .context:
-                count += max(removed, added)
-                removed = 0; added = 0
-            }
-        }
-        return count + max(removed, added)
-    }
-
     /// What a save changed, for the host's history: "Added “Never force-push.”", "Removed 2
     /// lines", "Edited 3 lines".
     public static func summary(from old: String, to new: String) -> String {

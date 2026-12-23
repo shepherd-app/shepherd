@@ -8,14 +8,7 @@ import ShepherdProtocol
 public enum InstructionsExtension {
     public static func installedPath() throws -> String {
         let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: directory.appendingPathComponent("shepherd-lines.mjs"))
-        let url = directory.appendingPathComponent("shepherd-instructions.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-instructions.ts", at: directory.appendingPathComponent("shepherd-instructions.ts")).path
     }
-    public static var extensionSource: String { EmbeddedExtensions.source("shepherd-instructions.ts") }
 }

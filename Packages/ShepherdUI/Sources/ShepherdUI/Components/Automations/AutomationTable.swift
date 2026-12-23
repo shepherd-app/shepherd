@@ -1,8 +1,7 @@
 import SwiftUI
 
-// The Mac's Automations page (NavAutomations): a table row with its switch, what it starts,
-// its host and how its last run went, and a run in the detail pane's history. Plain values in;
-// what a switch or a row does is the caller's.
+// The Mac's Automations page (NavAutomations): the table's column labels and measures, how a last
+// run reads, and a run in the detail pane's history. Plain values in.
 
 /// How an automation's last run reads in a table or history row.
 public struct SHRunOutcome: Equatable, Sendable {
@@ -96,129 +95,9 @@ public enum SHAutomationTableMetrics {
     public static let headHeight: CGFloat = 30
     /// The switch (`.tgl`): 26×16, in a 36pt column.
     public static let switchColumn: CGFloat = 36
-    /// The Host column.
-    public static let hostColumn: CGFloat = 76
     /// A trigger's glyph, and its gap to the words.
     public static let triggerGlyph: CGFloat = 14
     public static let triggerGap: CGFloat = 7
-    /// The columns: switch, name 1.3fr, trigger 1.5fr, host 76, last run 1.1fr.
-    public static let columns: [SHTableColumns.Column] = [.fixed(switchColumn), .flex(1.3), .flex(1.5), .fixed(hostColumn), .flex(1.1)]
-}
-
-/// One automation in the page's table: its switch and name, what starts it, its host, and its
-/// last run, on the table's columns. The row selects on a click (its detail shows beside the
-/// table); the switch turns it on or off without selecting it.
-public struct SHAutomationTableRow: View, Equatable {
-    let name: String
-    let isOn: Bool
-    let switchEnabled: Bool
-    let starts: String
-    let startsGlyph: String
-    /// A line under the name: how a trigger stands ("Paused · gh isn't signed in", "2 waiting"),
-    /// colored by `noteState` (nil is `textTertiary`).
-    let note: String?
-    let noteState: AgentState?
-    /// Runs finished or asking that nobody opened yet.
-    let unread: Int
-    let host: String
-    let outcome: SHRunOutcome?
-    let selected: Bool
-    let toggle: ((Bool) -> Void)?
-    /// Whether it has a switch, for `==` (closures are the main actor's).
-    private let togglable: Bool
-    let select: () -> Void
-
-    public init(_ name: String, isOn: Bool, switchEnabled: Bool = true, starts: String = "thread",
-                startsGlyph: String = "text.bubble", note: String? = nil, noteState: AgentState? = nil, unread: Int = 0,
-                host: String, outcome: SHRunOutcome?, selected: Bool,
-                toggle: ((Bool) -> Void)?, select: @escaping () -> Void) {
-        self.name = name
-        self.isOn = isOn
-        self.switchEnabled = switchEnabled
-        self.starts = starts
-        self.startsGlyph = startsGlyph
-        self.note = note
-        self.noteState = noteState
-        self.unread = unread
-        self.host = host
-        self.outcome = outcome
-        self.selected = selected
-        self.toggle = toggle
-        togglable = toggle != nil
-        self.select = select
-    }
-
-    public nonisolated static func == (a: SHAutomationTableRow, b: SHAutomationTableRow) -> Bool {
-        a.name == b.name && a.isOn == b.isOn && a.switchEnabled == b.switchEnabled && a.starts == b.starts
-            && a.startsGlyph == b.startsGlyph && a.note == b.note && a.noteState == b.noteState && a.unread == b.unread
-            && a.host == b.host && a.outcome == b.outcome && a.selected == b.selected && a.togglable == b.togglable
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        let M = SHAutomationTableMetrics.self
-        // The row is a button under the cells, so a click anywhere selects and the switch
-        // (above it) flips without selecting.
-        ZStack {
-            Button(action: select) { Color.clear.contentShape(Rectangle()) }
-                .buttonStyle(.shRow(selected: selected, radius: M.rowRadius))
-                .accessibilityLabel(accessibilityText)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            SHTableColumns(M.columns, spacing: M.columnGap) {
-                SHAutomationSwitch(name, isOn: isOn, toggle: switchEnabled ? toggle : nil)
-                    .environment(\.shControlScale, .tweak)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    HStack(spacing: SH.Space.s) {
-                        Text(name)
-                            .font(.sh(.ui, weight: .medium))
-                            .foregroundStyle(isOn ? sh.textPrimary : sh.textTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if unread > 0 { SHCountBadge(unread) }
-                    }
-                    if let note {
-                        Text(note)
-                            .font(.sh(.caption))
-                            .foregroundStyle(noteState?.textColor ?? sh.textTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-                HStack(spacing: M.triggerGap) {
-                    Image(systemName: startsGlyph)
-                        .font(.shSans(M.triggerGlyph))
-                        .frame(width: M.triggerGlyph)
-                        .accessibilityHidden(true)
-                    Text(starts).font(.sh(.ui, weight: .regular)).lineLimit(1).truncationMode(.tail)
-                }
-                .foregroundStyle(sh.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-                Text(host)
-                    .font(.sh(.ui, weight: .regular))
-                    .foregroundStyle(sh.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .allowsHitTesting(false)
-                Group {
-                    if let outcome { SHRunOutcomeLabel(outcome) } else { Color.clear.frame(height: 1) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-            }
-            .padding(.horizontal, M.rowInset)
-        }
-        .frame(minHeight: M.rowHeight)
-    }
-
-    private var accessibilityText: String {
-        [name, isOn ? "on" : "off", unread > 0 ? "\(unread) unread" : nil, note, starts, "on \(host)", outcome?.text]
-            .compactMap { $0 }.joined(separator: ", ")
-    }
 }
 
 /// One run in the Automations detail's history (the boards' 28pt rows): its outcome's dot, when

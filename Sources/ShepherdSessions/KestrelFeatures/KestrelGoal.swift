@@ -78,6 +78,8 @@ final class KestrelGoal {
     }
 
     private var active: Bool { goal?.state == .working }
+    /// What the thread is working toward, while Goal is on and a goal runs.
+    var workingObjective: String? { enabled && active ? goal?.text : nil }
     private var resting: Bool { active && goal?.restingUntil != nil }
     private static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
     private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -266,11 +268,9 @@ final class KestrelGoal {
                 return .some("Expected a goal action object.")
             }
             value = object
-        } else if text == "/goal" || text.hasPrefix("/goal ") {
+        } else if let command = GoalExtension.command(text) {
             guard enabled else { return .some("Goals are disabled. Enable Settings > Experiments > Goals to use them.") }
-            let words = String(text.dropFirst("/goal".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let word = words == "off" ? "clear" : words
-            value = word.isEmpty ? ["action": "ready"] : ["status", "pause", "resume", "clear"].contains(word) ? ["action": word] : ["action": "set", "text": words]
+            value = command
         } else {
             return nil
         }
@@ -349,6 +349,9 @@ final class KestrelGoal {
         case "set":
             start(text!)
             save()
+            // This command bypasses input_gate. Wake and resume also kick off a
+            // turn, but only setting a new goal supplies an opening objective.
+            features.namer?.opening(text!, isGoal: true)
             features.post([KestrelRow(customType: "shepherd.goal.set", content: "Goal set\n" + text!,
                                       details: .object(["goalID": .string(goal!.id), "text": .string(text!)]))])
             if active { kickoff() }
@@ -388,6 +391,47 @@ final class KestrelGoal {
         }
         if goal?.state == .working || goal?.state == .checking { transition(.paused, reason: Self.restartReason) }
         else { publish() }
+    }
+
+    /// The goal as an update hands it to the next build (`HostHandoff`): still running, unlike one a restart pauses.
+    struct Handoff: Codable {
+        var goal: NativeGoal?
+        var enabled: Bool
+        var yielding: Bool
+        /// Uptime, which an update doesn't restart.
+        var clock: TimeInterval?
+        var pendingKickoff: Bool
+        var workOwner: String?
+        var assistantTokens: Int
+        var idleRuns: Int
+        var toolCalls: Int
+        var boundaryVisited: Bool
+        var questions: Set<String>
+        var instructions: String?
+        var toolsShown: Bool?
+    }
+
+    var handoff: Handoff {
+        Handoff(goal: goal, enabled: enabled, yielding: yielding, clock: clock, pendingKickoff: pendingKickoff, workOwner: workOwner,
+                assistantTokens: assistantTokens, idleRuns: idleRuns, toolCalls: toolCalls, boundaryVisited: boundaryVisited,
+                questions: questions, instructions: instructions, toolsShown: toolsShown)
+    }
+
+    func adopt(_ saved: Handoff) {
+        goal = saved.goal
+        enabled = saved.enabled
+        yielding = saved.yielding
+        clock = saved.clock
+        pendingKickoff = saved.pendingKickoff
+        workOwner = saved.workOwner
+        assistantTokens = saved.assistantTokens
+        idleRuns = saved.idleRuns
+        toolCalls = saved.toolCalls
+        boundaryVisited = saved.boundaryVisited
+        questions = saved.questions
+        instructions = saved.instructions
+        toolsShown = saved.toolsShown
+        scheduleRest()
     }
 
     func shutdown() {

@@ -143,7 +143,7 @@ private struct PullRequestOverview: View {
         VStack(alignment: .leading, spacing: SH.Space.l) {
             PullRequestHeader(store: store, detail: detail)
             if !store.bodyProse.isEmpty { Prose(prose: store.bodyProse, maxWidth: AppLayout.forgeContentWidth) }
-            ForgeActivity(store: store, events: detail.events, viewer: detail.viewer, kind: .pullRequest, lineComments: true, pane: true)
+            ForgeActivity(store: store, events: detail.events, viewer: detail.viewer, kind: .pullRequest, pane: true)
             PullRequestCommentCard(store: store, viewer: detail.viewer)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

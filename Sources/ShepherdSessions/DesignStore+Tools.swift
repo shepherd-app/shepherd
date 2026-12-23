@@ -9,6 +9,14 @@ import ShepherdProtocol
 // write must not be parted, and writes through the same path every board write takes.
 
 extension DesignStore {
+    /// A checkpoint name a write asks for, cleaned.
+    private static func cleanCheckpointName(_ raw: String) throws -> String {
+        guard let clean = DesignCheckpointName.clean(raw) else {
+            throw DesignStoreError.invalidCheckpoint("a checkpoint name is 1 to \(DesignCheckpointName.maxLength) characters of letters, digits, spaces and _ - . , ' ( ) # + :")
+        }
+        return clean
+    }
+
     // MARK: A reported write
 
     /// A board's text as its file holds it now; nil when it has none.
@@ -83,13 +91,7 @@ extension DesignStore {
         guard request.snapExisting || !request.edits.isEmpty || request.boards.contains(where: { !($0.edits ?? []).isEmpty }) else {
             throw DesignStoreError.invalidEdit("boards_edit needs edits: {find, replace}, shared or per board")
         }
-        var checkpointName: String?
-        if let raw = request.checkpoint {
-            guard let clean = DesignCheckpointName.clean(raw) else {
-                throw DesignStoreError.invalidCheckpoint("a checkpoint name is 1 to \(DesignCheckpointName.maxLength) characters of letters, digits, spaces and _ - . , ' ( ) # + :")
-            }
-            checkpointName = clean
-        }
+        let checkpointName = try request.checkpoint.map(Self.cleanCheckpointName)
         let mode = request.tokens ?? .warn
         let files = try self.files(of: id, &design)
         let tokens = tokenSet(id, index: design.index)
@@ -201,13 +203,7 @@ extension DesignStore {
         let board: DesignPath
         do { board = try DesignPath.validate(request.path) } catch { throw DesignStoreError.invalidPath(request.path, error) }
         guard files[board] != nil, let boardText = currentText(id, board) else { throw DesignStoreError.noSuchBoard(board) }
-        var checkpointName: String?
-        if let raw = request.checkpoint {
-            guard let clean = DesignCheckpointName.clean(raw) else {
-                throw DesignStoreError.invalidCheckpoint("a checkpoint name is 1 to \(DesignCheckpointName.maxLength) characters of letters, digits, spaces and _ - . , ' ( ) # + :")
-            }
-            checkpointName = clean
-        }
+        let checkpointName = try request.checkpoint.map(Self.cleanCheckpointName)
         let piece: DesignPath
         switch Result(catching: { () throws(DesignExtraction.Failure) in try DesignExtraction.piecePath(request.piece, beside: board) }) {
         case .success(let path): piece = path
@@ -253,9 +249,7 @@ extension DesignStore {
             do { merged = try design.index.merging(.object(["boards": .object([piece.rawValue: .object(entry)])])) } catch {
                 throw DesignStoreError.invalidIndex([String(describing: error)])
             }
-            let known = Set(design.index.problems())
-            let problems = merged.problems().filter { !known.contains($0) }
-            guard problems.isEmpty else { throw DesignStoreError.invalidIndex(problems) }
+            try Self.checkNoNewProblems(design.index, merged)
             index = merged
         }
 

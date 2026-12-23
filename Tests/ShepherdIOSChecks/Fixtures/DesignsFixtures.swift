@@ -97,8 +97,9 @@ extension FixtureCatalog {
             FixtureScreen(name: "designs-undo", hosts: quiet, routes: [.designs(.list)], prepare: { app in
                 await DesignsFixtures.listed(app)
                 let designs = MobileDesigns.of(app.hosts)
-                designs.deleted = (DesignsFixtures.ref(DesignsFixtures.events), "Events explorer", UUID())
-                designs.report("Couldn't duplicate Settings redesign: The fixture host changes nothing.")
+                designs.deletions = [.init(ref: DesignsFixtures.ref(DesignsFixtures.events), name: "Events explorer")]
+                designs.deleteFailures = [.init(ref: checkout, name: "Checkout funnel dashboard",
+                                                reason: "The host didn’t answer. Your design is still here.")]
                 await DesignsFixtures.drawn(images: 3)
             }),
             // Tweak on the phone: the Steps list picked, the iPad's controls in the sheet over the board.

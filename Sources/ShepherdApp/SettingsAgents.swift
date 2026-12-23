@@ -24,7 +24,7 @@ struct AgentModelGroups: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
             SettingsGroup(title: "Defaults for new threads") {
-                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
+                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel.map { ModelNames.shared.name(of: $0) ?? $0 } : nil) {
                     HarnessModelField(title: "Default model", selection: $settings.defaultModel,
                                       resetTitle: "Use the agent’s default", onChoose: settings.preferNewThreadModel)
                 }
@@ -42,8 +42,11 @@ struct AgentModelGroups: View {
                 }
             }
             SettingsGroup(title: "Small jobs") {
-                SettingsRow(title: "Titles and commit messages") {
+                SettingsRow(title: "Short text", subtitle: "Titles, commit messages and suggested prompts") {
                     HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", explicitHarness: true)
+                }
+                SettingsRow(title: "Suggested prompts", subtitle: "Shows a next prompt in the empty composer when a turn ends") {
+                    SettingsSwitch(label: "Suggested prompts", isOn: $settings.promptSuggestions)
                 }
                 SettingsRow(title: "Describe images for", subtitle: "Used when a thread’s model can’t see images") {
                     HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, explicitHarness: true)

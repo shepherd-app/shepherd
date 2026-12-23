@@ -88,8 +88,10 @@ public struct OrchestratorWork: Equatable, Sendable {
         public var tone: OrchestratorTone { OrchestratorTone(phase) }
         /// Under the title: "Checking delayed deliveries · Kai", "Working · Kai" before the engineer says more.
         public var line: String { [detail.isEmpty ? phaseWord.capitalized : detail, engineer].joined(separator: " · ") }
-        /// Over the assignment's own record: "Kai · working · claude-opus-5".
-        public var heading: String { [engineer, phaseWord, model].compactMap { $0 }.joined(separator: " · ") }
+        /// Over the assignment's own record: "Kai · working · Claude Opus 5". `names` gives the model its name; its id stands in for one unknown.
+        public func heading(names: ModelNameLookup) -> String {
+            [engineer, phaseWord, model.map { names.name(of: $0) ?? $0 }].compactMap { $0 }.joined(separator: " · ")
+        }
         /// What a screen reader says: the state in words, which the dot shows in color.
         public var spoken: String { "\(title), \(engineer), \(phaseWord)" }
         /// Stopping and unconfirmed work needs the person's eye: nothing proved it stopped.
@@ -124,7 +126,8 @@ public struct OrchestratorWork: Equatable, Sendable {
     public static let noMatches = "No work matches."
     public static let empty = "Engineers the Orchestrator brings in show here, grouped by what they're working on."
 
-    public init(_ result: OrchestratorResult?, query: String = "") {
+    /// A search finds a model by its id and by its name in `names`.
+    public init(_ result: OrchestratorResult?, query: String = "", names: ModelNameLookup = .none) {
         guard let result else {
             groups = []; total = 0; working = 0; needsAttention = 0
             return
@@ -138,7 +141,8 @@ public struct OrchestratorWork: Equatable, Sendable {
             guard !needle.isEmpty else { return true }
             let engineer = engineers[item.assignment.engineerID]
             let initiative = item.assignment.initiativeID.flatMap { initiatives[$0]?.title }
-            return [item.row.title, item.row.engineer, engineer?.expertise, item.row.detail, initiative, item.row.phaseWord, item.row.model]
+            return [item.row.title, item.row.engineer, engineer?.expertise, item.row.detail, initiative, item.row.phaseWord, item.row.model,
+                    item.row.model.flatMap(names.name(of:))]
                 .contains { $0?.lowercased().contains(needle) == true }
         }
         func ordered(_ items: [Item]) -> [Row] {

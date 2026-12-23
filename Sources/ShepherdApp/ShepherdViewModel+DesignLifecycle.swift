@@ -278,7 +278,14 @@ extension ShepherdViewModel {
     /// host holds it. A failure brings it back where it was and says why, with Try again.
     func deleteDesign(_ target: DesignTarget, name: String) async {
         if designIsShown(target) { openDestination(.designs) }
-        designToast = nil
+        // A new attempt supersedes just this target's retry, never another design's Undo.
+        designToasts.removeAll { toast in
+            guard case .designFailed(let id, let host) = toast.kind else { return false }
+            switch target {
+            case .local(let local): return host == nil && local == id
+            case .remote(let ref): return host == ref.hostID && id == ref.designID
+            }
+        }
         do {
             let deletion: DesignDeletion
             switch target {
@@ -328,20 +335,29 @@ extension ShepherdViewModel {
 
     /// Shows a toast; one that offers Undo goes when its host lets the design's files go.
     func showDesignToast(_ toast: DesignToast) {
-        designToast = toast
+        if toast.isFailure {
+            designToasts.append(toast)
+        } else {
+            designToasts.insert(toast, at: 0)
+        }
         guard case .deleted(let deletion, let host) = toast.kind else { return }
         // A host's clock isn't this Mac's: its deletion was answered just now, so its window runs
         // from here.
         let seconds = host == nil ? max(0, deletion.undoUntil / 1000 - Date().timeIntervalSince1970) : DesignDeletion.undoWindow
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            if self?.designToast?.id == toast.id { self?.designToast = nil }
+            self?.dismissDesignToast(toast)
         }
+    }
+
+    func dismissDesignToast(_ toast: DesignToast) {
+        designToasts.removeAll { $0.id == toast.id }
     }
 
     /// The toast's button: Undo, or Try again.
     func performDesignToast(_ toast: DesignToast) {
-        designToast = nil
+        guard designToasts.contains(toast) else { return }
+        dismissDesignToast(toast)
         switch toast.kind {
         case .deleted(let deletion, let host):
             Task {
@@ -414,7 +430,7 @@ extension ShepherdViewModel {
     /// Deletes a design system (and stops its build): its page, if shown, goes back to Designs.
     /// A failure keeps it, and the toast names why, with Try again.
     func deleteDesignSystem(_ target: DesignSystemTarget, name: String) async {
-        designToast = nil
+        designToasts.removeAll { $0.kind == .systemFailed(target) }
         let shown: Bool = switch target {
         case .system(let namespace): shownDestination == .designSystem && designSystemShown == namespace
             || designSystems.summary(namespace)?.info.ownerDesignID.map { shownDesign?.id == $0 } == true

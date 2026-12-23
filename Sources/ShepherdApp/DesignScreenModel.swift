@@ -250,33 +250,15 @@ final class DesignScreenModel {
     }
 
     static func notes(_ index: DesignIndex, page: String?) -> [SHCanvasNote] {
-        (index.notes ?? [:]).sorted { $0.key < $1.key }.compactMap { id, note in
-            guard index.page(of: note) == page, let x = note.x, let y = note.y,
-                  let text = note.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-            let kind: SHCanvasNote.Kind
-            switch note.shown {
-            case .title: kind = .title
-            case .sticky: kind = .sticky
-            case .drawing: return nil
-            }
-            return SHCanvasNote(id: id, kind: kind, origin: CGPoint(x: x, y: y), width: note.width.map { CGFloat($0) }, text: text)
+        index.drawnNotes(on: page).map { id, note, origin, text in
+            SHCanvasNote(id: id, kind: note.shown == .title ? .title : .sticky, origin: origin,
+                         width: note.width.map { CGFloat($0) }, text: text)
         }
     }
 
-    /// The boards back to front: canvas.json's `order`, then any it doesn't list by path. A
-    /// board the order lists twice comes where it is first listed.
+    /// The boards back to front, as the canvas draws them.
     static func canvasOrder(_ index: DesignIndex) -> [DesignPath] {
-        var seen = Set<DesignPath>()
-        let listed = index.order.filter { index.boards[$0] != nil && seen.insert($0).inserted }
-        let rest = index.boards.keys.filter { !seen.contains($0) }.sorted()
-        return listed + rest
-    }
-
-    /// Each board's room for its label among the other boards of its page.
-    static func labelRooms(_ index: DesignIndex, page: String? = nil) -> [String: SHLabelRoom] {
-        let shown = index.boards.filter { index.isOnPage($0.key, page) }
-        return SHLabelRoom.rooms(Dictionary(shown.map { ($0.key.rawValue, CGRect(x: $0.value.x, y: $0.value.y, width: $0.value.w, height: $0.value.h)) },
-                                            uniquingKeysWith: { a, _ in a }))
+        DesignReferenceReading.canvasOrder(index)
     }
 
     /// The boards on screen, nearest the middle of the view first.
@@ -326,7 +308,7 @@ final class DesignScreenModel {
             if page != opening { page = opening }
         }
         if previous?.boards != next.index.boards || previous?.pages != next.index.pages {
-            labelRooms = Self.labelRooms(next.index, page: page)
+            labelRooms = SHLabelRoom.rooms(next.index.boardFrames(on: page))
         }
         snapshot = next
         // A move shows where it went until the index has it (or has moved on without it).
@@ -835,7 +817,7 @@ final class DesignScreenModel {
         guard id != page, let index = snapshot?.index, index.pages?.contains(where: { $0.id == id }) == true else { return }
         present(nil)
         page = id
-        labelRooms = Self.labelRooms(index, page: id)
+        labelRooms = SHLabelRoom.rooms(index.boardFrames(on: id))
         let kept = picks.filter { index.isOnPage($0.board, id) }
         if kept != picks { picks = kept }
         hover = nil
@@ -1025,24 +1007,10 @@ final class DesignScreenModel {
 
     static func viewRecord(order: [DesignPath], visible: Set<DesignPath>, picks: [Pick], page: String? = nil,
                            pageName: String? = nil) -> DesignViewRecord {
-        let elements = Array(picks.compactMap(\.element).suffix(DesignViewRecord.maxSelected))
-        let holding = Set(elements.map(\.board))
-        let whole = Set(picks.filter { $0.element == nil }.map(\.board))
-        var selectedBoards = order.filter { holding.contains($0) }
-        for path in order where whole.contains(path) && !holding.contains(path) && selectedBoards.count < DesignViewRecord.maxBoards {
-            selectedBoards.append(path)
-        }
-        selectedBoards = order.filter(Set(selectedBoards).contains)
-        let page = recordPage(page)
-        return DesignViewRecord(
-            mode: .canvas,
-            page: page,
-            pageName: page == nil ? nil : pageName.flatMap(DesignViewRecord.label),
-            visibleBoards: Array(order.filter(visible.contains).prefix(DesignViewRecord.maxBoards)).map(\.viewName),
-            selectedBoards: selectedBoards.map(\.viewName),
-            selected: elements.map(\.id),
-            selection: elements.suffix(DesignViewRecord.maxSelection).map { .init(id: $0.id, kind: $0.kind, label: $0.label) },
-            dirty: false)
+        DesignViewRecord.canvas(
+            order: order, visible: visible,
+            elements: picks.compactMap(\.element).map { .init(id: $0.id, kind: $0.kind, label: $0.label) },
+            whole: Set(picks.filter { $0.element == nil }.map(\.board)), page: page, pageName: pageName)
     }
 
     func setZooming(_ zooming: Bool) {

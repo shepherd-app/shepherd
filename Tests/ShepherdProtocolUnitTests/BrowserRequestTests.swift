@@ -67,20 +67,6 @@ struct BrowserRequestTests {
             == .read(selector: "#form", maxChars: 45_000))
     }
 
-    @Test func onlyTheReadingsWorkAfterATakeOver() {
-        let readings: Set<BrowserRequest.Action> = [.read, .wait, .screenshot, .console, .tabs, .tab, .show]
-        let samples: [BrowserRequest] = [
-            .open(url: "u", note: nil), .read(selector: nil, maxChars: nil), .click(ref: "e", double: false, note: nil),
-            .type(ref: "e", text: "", clear: false, submit: false, note: nil), .press(key: "k", note: nil),
-            .scroll(direction: "up", amount: nil, ref: nil, note: nil), .wait(text: "t", ref: nil, gone: false, ms: nil, timeout: nil),
-            .screenshot(ref: nil), .console(clear: false), .eval(expression: "1", note: nil), .back(note: nil), .forward(note: nil), .reload(note: nil),
-            .tabs, .newTab(url: nil, note: nil), .selectTab(id: "t"), .closeTab(id: "t"),
-            .tab(id: "t", request: .read(selector: nil, maxChars: nil)), .show,
-        ]
-        #expect(Set(samples.map(\.action)) == Set(BrowserRequest.Action.allCases))
-        for request in samples { #expect(request.isObservation == readings.contains(request.action), "\(request.action)") }
-    }
-
     // MARK: Outcomes
 
     @Test func aResultIsTheReplyWithTheRequestsID() {

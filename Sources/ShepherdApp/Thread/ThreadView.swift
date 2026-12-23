@@ -327,7 +327,8 @@ struct ThreadView: View {
                         }
                         .environment(\.compactionExpansion, store.compactions)
                         .environment(\.turnErrorExpansion, store.errors)
-                        // A local agent's images and file links resolve in its folder; a remote agent's files are not here.
+                        // A local agent's images and file links resolve in its folder; a remote agent's files are not here
+                        // (its host sends the images: `SHProsePictures`).
                         .environment(\.shProseFileRoot, workingDirectory.map {
                             URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
                         })
@@ -493,6 +494,7 @@ struct ThreadView: View {
         }
         // The composer's menus float over the thread and fit the room above the card in it.
         .coordinateSpace(.named(Composer.threadSpace))
+        .shThreadPeekOverlay { composerHidden ? 0 : composerInset.height }
         .modifier(ThreadInputDrop(input: input, store: store, localFiles: allowsLocalFiles, imagesSupported: projectSend?.carriesImages))
         // Switching back to an agent is a visibility flip: the pull that catches its thread up
         // runs none of the thread's view-attached motion (the composer gates its own).

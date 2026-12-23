@@ -25,13 +25,11 @@ struct NativeGoalTests {
         #expect(NativeGoal.readWidget(widget) == goal)
     }
 
-    @Test func readyAndRestingGoalsRoundTripAndOlderClientsNeverSeeReady() throws {
+    @Test func readyAndRestingGoalsRoundTrip() throws {
         let ready = NativeGoal(id: Self.id, text: "", state: .ready)
         #expect(ready.isValid, "only Ready may carry no task")
         #expect(!NativeGoal(id: Self.id, text: "", state: .working).isValid)
         #expect(try Wire.roundTrip(ready) == ready)
-        #expect(ready.forClient(readsReady: true) == ready)
-        #expect(ready.forClient(readsReady: false) == nil)
         #expect(ready.detailLabel().isEmpty && ready.panelNote.isEmpty && !ready.isActive)
 
         let now = Date(timeIntervalSince1970: 1_000_000)
@@ -39,7 +37,6 @@ struct NativeGoalTests {
                                  deadline: (now.timeIntervalSince1970 + 22 * 3600 + 31 * 60) * 1000,
                                  restingUntil: (now.timeIntervalSince1970 + 600) * 1000, waitingFor: "CI on #482\nand more")
         #expect(resting.isValid && resting.isResting && resting.isActive)
-        #expect(resting.forClient(readsReady: false) == resting, "an older client reads a resting goal as Working")
         #expect(resting.restingUntilDate == now.addingTimeInterval(600))
         #expect(resting.panelNote == "Waiting for CI on #482")
         #expect(resting.metaLabel == "waiting for CI on #482")

@@ -14,7 +14,7 @@ public struct SHTextFieldStyle: TextFieldStyle {
     }
 
     public func _body(configuration: TextField<Self._Label>) -> some View {
-        SHSelfFocusingField(mono: mono, error: error, search: false) { configuration }
+        SHSelfFocusingField(mono: mono, error: error) { configuration }
     }
 }
 
@@ -23,32 +23,15 @@ extension TextFieldStyle where Self == SHTextFieldStyle {
     public static func sh(mono: Bool = false, error: Bool = false) -> SHTextFieldStyle { SHTextFieldStyle(mono: mono, error: error) }
 }
 
-/// The search field chrome: the field chrome plus a leading magnifying glass.
-public struct SHSearchFieldStyle: TextFieldStyle {
-    public init() {}
-
-    public func _body(configuration: TextField<Self._Label>) -> some View {
-        SHSelfFocusingField(mono: false, error: false, search: true) { configuration }
-    }
-}
-
-extension TextFieldStyle where Self == SHSearchFieldStyle {
-    public static var shSearch: SHSearchFieldStyle { SHSearchFieldStyle() }
-}
-
 private struct SHSelfFocusingField<Field: View>: View {
     let mono: Bool
     let error: Bool
-    let search: Bool
     @ViewBuilder let field: () -> Field
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: SH.Space.s) {
-            if search { SHSearchGlyph() }
-            field().focused($focused)
-        }
-        .shFieldChrome(focused: focused, error: error, mono: mono)
+        field().focused($focused)
+            .shFieldChrome(focused: focused, error: error, mono: mono)
     }
 }
 

@@ -52,8 +52,7 @@ extension RemoteHostClient {
         switch reply {
         case .fleetIdentity(_, let hostID, let name, let build, let enabled):
             return FleetPeerIdentity(hostID: hostID, name: name, build: build, fleetEnabled: enabled)
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -109,8 +108,7 @@ extension RemoteHostClient {
     private static func devices(from reply: RemoteReply) throws -> FleetDevicesResult {
         switch reply {
         case .fleetDevices(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -143,10 +141,10 @@ extension RemoteHostClient {
 
     /// Asks the peer for a sample now.
     public func fleetPressureNow() async throws -> (sample: FleetPressureSample, readiness: FleetReadinessReport?) {
-        switch try await request({ .fleetPressureNow(id: $0) }) {
+        let reply = try await request { .fleetPressureNow(id: $0) }
+        switch reply {
         case .fleetPressureSample(_, let sample, let readiness): return (sample, readiness)
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -158,10 +156,10 @@ extension RemoteHostClient {
     /// Asks the peer to look at itself again now (read only) and answer what it found. It runs a login shell, `git ls-remote` and a
     /// provider's check, each bounded, so it is given longer than an ordinary request.
     public func fleetCheckNow() async throws -> FleetCheckReport {
-        switch try await request(timeout: Self.fleetCheckTimeout, { .fleetCheckNow(id: $0) }) {
+        let reply = try await request(timeout: Self.fleetCheckTimeout) { .fleetCheckNow(id: $0) }
+        switch reply {
         case .fleetCheckReport(_, let report): return report
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -207,8 +205,7 @@ extension RemoteHostClient {
     private static func dispatchRecord(from reply: RemoteReply) throws -> FleetDispatchRecord {
         switch reply {
         case .fleetDispatchAccepted(_, let record), .fleetDispatchState(_, let record): return record
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
@@ -220,24 +217,27 @@ extension RemoteHostClient {
     private static func pairing(from reply: RemoteReply) throws -> FleetPairing {
         switch reply {
         case .fleetPaired(_, let hostID, let name, let hash): return FleetPairing(hostID: hostID, name: name, myTokenHash: hash)
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 
     private static func fleetResult(from reply: RemoteReply) throws -> FleetResult {
         switch reply {
         case .fleetResult(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
+    }
+
+    /// A reply that isn't the one asked for, as the error it stands for.
+    static func fleetFailure(_ reply: RemoteReply) -> RemoteHostClientError {
+        if case .error(_, let code, let message) = reply { return .rejected(code: code, message: message) }
+        return .rejected(code: "protocol", message: "unexpected fleet reply")
     }
 
     private func expectFleetOk(_ reply: RemoteReply) throws {
         switch reply {
         case .ok: return
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected fleet reply")
+        default: throw Self.fleetFailure(reply)
         }
     }
 }

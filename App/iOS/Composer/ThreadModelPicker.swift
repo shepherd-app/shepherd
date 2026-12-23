@@ -81,7 +81,7 @@ struct ThreadModelPicker: View {
             currentSpeed: (lead?.serviceTier ?? store.serviceTier).rawValue,
             enabled: live,
             chooseThinking: { [conversation, store] level in
-                Task {
+                Task.immediate {
                     if let conversation { await conversation.pickThinking(level, store: store) }
                     else { await store.setThinking(level) }
                 }
@@ -89,7 +89,7 @@ struct ThreadModelPicker: View {
             chooseSpeed: { [store] id in
                 guard let tier = ServiceTier(rawValue: id) else { return }
                 if let lead { _ = lead.chooseServiceTier(tier) }
-                else { Task { await store.setServiceTier(tier) } }
+                else { Task.immediate { await store.setServiceTier(tier) } }
             })
     }
 

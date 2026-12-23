@@ -33,6 +33,19 @@ struct PiModelCatalogTests {
         #expect(listing.entries.first?.images == true && listing.entries.last?.images == false)
     }
 
+    @Test func aCatalogNamesModelsAsPiDoesExceptWhereTheNameIsTheID() {
+        let reply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"anthropic","id":"claude-opus-4-6","name":"Claude Opus 4.6","reasoning":true},{"provider":"local","id":"qwen-coder","name":"qwen-coder","reasoning":false},{"provider":"local","id":"plain","reasoning":false}]}}"#
+        let entries = PiModelCatalog.parseEntries(reply)
+        #expect(entries.map(\.name) == ["Claude Opus 4.6", "qwen-coder", nil])
+        let listing = ModelListing(entries: entries, defaultModel: nil)
+        #expect(listing.names == ["anthropic/claude-opus-4-6": "Claude Opus 4.6"],
+                "a custom model pi names by its id carries no name, so the reply stays small")
+        #expect(listing.name(of: "anthropic/claude-opus-4-6") == "Claude Opus 4.6")
+        #expect(listing.name(of: "pi:anthropic/claude-opus-4-6") == "Claude Opus 4.6")
+        #expect(listing.name(of: "local/plain") == nil)
+        #expect(listing.entries.first?.name == "Claude Opus 4.6", "the catalog rows keep the name")
+    }
+
     @Test func rpcStateIdentifiesTheAutomaticDefaultWithoutReadingProviderConfiguration() {
         let state = #"{"type":"response","id":"shepherd-model-state","command":"get_state","success":true,"data":{"model":{"provider":"openai","id":"gpt-5","reasoning":true,"headers":{"Authorization":"fixture-only"}}}}"#
         #expect(PiModelCatalog.parseDefaultModel(state) == "openai/gpt-5")

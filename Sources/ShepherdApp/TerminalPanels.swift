@@ -253,21 +253,8 @@ final class TerminalPanels {
             } else {
                 state = .idle
             }
-            return SHTerminalTab(id: tab.id.rawValue, title: Self.title(row: rows[tab.id], pane: tab.leaf), host: host,
+            return SHTerminalTab(id: tab.id.rawValue, title: TerminalPanel.title(activity: rows[tab.id], pane: tab.leaf, shellTitle: nil), host: host,
                                  activity: state)
         }
-    }
-
-    /// The name Rename tab gave it, else the running command ("make dev"), else the program at
-    /// the prompt ("zsh"), else the folder the terminal started in.
-    static func title(row: RemoteTerminalActivity?, pane: LeafPane?) -> String {
-        if let title = pane?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-        if let command = row?.command, !command.isEmpty { return String(command.prefix(40)) }
-        if let process = row?.process, !process.isEmpty { return process }
-        if let cwd = pane?.cwd, !cwd.isEmpty {
-            let name = (cwd as NSString).lastPathComponent
-            if !name.isEmpty, name != "/" { return name }
-        }
-        return "Terminal"
     }
 }

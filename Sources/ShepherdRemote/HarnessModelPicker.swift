@@ -26,11 +26,14 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var context: String?
         /// It offers a raised service tier (Fast).
         public var fast: Bool
+        /// What its harness calls it (`ModelListing.names`); nil where it names it by id.
+        public var name: String?
 
-        public init(id: String, context: String? = nil, fast: Bool = false) {
+        public init(id: String, context: String? = nil, fast: Bool = false, name: String? = nil) {
             self.id = id
             self.context = context
             self.fast = fast
+            self.name = name
         }
     }
 
@@ -50,11 +53,14 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var id: Tab { tab }
     }
 
-    /// A model's row: its short name (the whole id where another of its section has the same one), the context and the bolt.
+    /// A model's row: the name its harness gives it, else its short id (the whole id where another of its section reads the
+    /// same), the context and the bolt.
     public struct Row: Equatable, Sendable, Identifiable {
         /// As listed: what a pick passes on.
         public var id: String
         public var title: String
+        /// What its harness calls it (`Entry.name`); nil where it says none or another of its section has the same name.
+        public var name: String?
         public var context: String?
         public var fast: Bool
         public var isCurrent: Bool
@@ -73,7 +79,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         var provider: String
         /// The provider as a header names it ("Anthropic"); "openai" and "openai-codex" are both "OpenAI".
         var providerTitle: String
-        /// The id without its harness, lowercased: what a search matches.
+        /// The id without its harness and the model's name, lowercased: what a search matches.
         var key: String
     }
 
@@ -88,7 +94,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
             let (engine, bare) = AgentEngine.parse(entry.id)
             let provider = NativeModelChoices.provider(bare)
             return Model(entry: entry, engine: engine, provider: provider, providerTitle: NativeTurnError.providerName(provider),
-                         key: bare.lowercased())
+                         key: (bare + (entry.name.map { " " + $0 } ?? "")).lowercased())
         }
         var harnesses = on ?? []
         for model in models where !harnesses.contains(where: { $0.id == model.engine }) { harnesses.append(Harness(model.engine)) }
@@ -97,7 +103,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         self.harnesses = harnesses.filter { $0.id == .pi } + harnesses.filter { $0.id != .pi }
     }
 
-    /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`).
+    /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`, `names`).
     public init(listing: ModelListing, on: [Harness]? = nil) {
         self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses)
     }
@@ -105,7 +111,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// The listing's models as rows list them.
     public static func entries(_ listing: ModelListing) -> [Entry] {
         listing.models.map {
-            Entry(id: $0, context: listing.contexts?[$0], fast: (listing.serviceTiers?[$0] ?? []).contains { $0 != ServiceTier.standard.rawValue })
+            Entry(id: $0, context: listing.contexts?[$0], fast: (listing.serviceTiers?[$0] ?? []).contains { $0 != ServiceTier.standard.rawValue },
+                  name: listing.name(of: $0))
         }
     }
 
@@ -129,8 +136,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Whether `engine` has a model to offer.
     public func offersModels(_ engine: AgentEngine) -> Bool { models.contains { $0.engine == engine } }
 
-    /// Each word typed appears in the model's id (without its harness), ignoring case: ids join words with hyphens, people
-    /// type spaces.
+    /// Each word typed appears in the model's id (without its harness) or its name, ignoring case: ids join words with
+    /// hyphens, people type spaces.
     private static func words(_ query: String) -> [String] { query.lowercased().split(separator: " ").map(String.init) }
 
     private static func matches(_ model: Model, _ words: [String]) -> Bool { words.allSatisfy { model.key.contains($0) } }
@@ -207,13 +214,17 @@ public struct HarnessModelPicker: Equatable, Sendable {
         }
         return order.map { key in
             let group = members[key] ?? []
-            var names: [String: Int] = [:]
-            for model in group { names[NativeModelChoices.shortName(model.key), default: 0] += 1 }
+            func title(_ model: Model) -> String {
+                NativeModelChoices.title(AgentEngine.parse(model.entry.id).model, name: model.entry.name)
+            }
+            var counts: [String: Int] = [:]
+            for model in group { counts[title(model).lowercased(), default: 0] += 1 }
             return Section(id: key, title: titles[key] ?? key, rows: group.map { model in
                 let bare = AgentEngine.parse(model.entry.id).model
-                let short = NativeModelChoices.shortName(bare)
-                return Row(id: model.entry.id, title: (names[short.lowercased()] ?? 0) > 1 ? bare : short, context: model.entry.context,
-                           fast: model.entry.fast, isCurrent: model.entry.id == current)
+                let shown = title(model)
+                let shared = (counts[shown.lowercased()] ?? 0) > 1
+                return Row(id: model.entry.id, title: shared ? bare : shown, name: shared ? nil : model.entry.name,
+                           context: model.entry.context, fast: model.entry.fast, isCurrent: model.entry.id == current)
             })
         }
     }
@@ -257,6 +268,7 @@ extension ModelListing {
         listing.thinkingLevels = keyed(thinkingLevels)
         listing.serviceTiers = keyed(serviceTiers)
         listing.contexts = keyed(contexts)
+        listing.names = keyed(names).flatMap { $0.isEmpty ? nil : $0 }
         listing.withoutImages = withoutImages.map { blind in listed.filter(blind.contains).map(bare) }
         return listing
     }

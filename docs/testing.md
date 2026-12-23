@@ -54,8 +54,8 @@ It prints what it left out. `--full` adds every Duo pose, iPad landscape and the
 `--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
 A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
 
-**Sharing the machine.** `scripts/machine_queue.py` allows one heavy build and one simulator at a time across every checkout, gives a build half the
-cores at low priority, and waits up to five minutes when something else has overloaded the Mac. `check.py`, `verify.py` and the simulator scripts take
+**Sharing the machine.** `scripts/machine_queue.py` allows two heavy builds (one on a Mac with fewer than 12 cores) and one simulator at a time across
+every checkout, runs them at low priority on part of the cores, and waits up to two minutes when macOS is short of memory. `check.py`, `verify.py` and the simulator scripts take
 their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`. A run can wait a while for its turn,
 so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
 

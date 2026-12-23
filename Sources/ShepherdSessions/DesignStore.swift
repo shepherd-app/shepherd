@@ -219,23 +219,6 @@ public final class DesignStore: @unchecked Sendable {
         }
     }
 
-    /// How many earlier versions of boards the design keeps, in all (DeleteDesignDialog: "their
-    /// 23 versions").
-    public func versionCount(_ id: DesignID) async throws -> Int {
-        try await run {
-            guard let folder = self.folder(for: id) else { throw DesignStoreError.invalidDesignID(id.rawValue) }
-            let versions = folder.appendingPathComponent("versions", isDirectory: true)
-            let walker = FileManager.default.enumerator(at: versions, includingPropertiesForKeys: [.isRegularFileKey],
-                                                        options: [.skipsHiddenFiles])
-            var count = 0
-            while let url = walker?.nextObject() as? URL {
-                if url.lastPathComponent.hasSuffix(DesignPath.fileExtension),
-                   (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { count += 1 }
-            }
-            return count
-        }
-    }
-
     /// The designs among `ids` whose folder has no canvas.json: startup forgets them. A canvas
     /// that is there but unreadable keeps its design, so nothing is forgotten over a bad edit.
     /// Blocks the caller on the store's queue; call it off the server's.
@@ -414,13 +397,15 @@ public final class DesignStore: @unchecked Sendable {
     }
 
     /// `keepVersion` for content already read (the board as it was before git replaced it).
-    private func keepVersionData(_ id: DesignID, _ path: DesignPath, _ data: Data) throws {
+    @discardableResult
+    private func keepVersionData(_ id: DesignID, _ path: DesignPath, _ data: Data) throws -> Int {
         let folder = try versionsFolder(id, path)
         let existing = try versionsOnQueue(id, path)
         let number = (existing.last?.version.number ?? 0) + 1
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try data.write(to: folder.appendingPathComponent("\(number).dc.html"), options: .atomic)
         for old in existing.dropLast(max(0, DesignBoardVersion.kept - 1)) { try? FileManager.default.removeItem(at: old.url) }
+        return number
     }
 
     /// What the store remembers of a design goes; it reads the folder again on next touch.
@@ -1145,17 +1130,9 @@ public final class DesignStore: @unchecked Sendable {
         do { data = try Data(contentsOf: current) } catch {
             throw DesignStoreError.io("could not keep a version of \(path): \(error.localizedDescription)")
         }
-        let folder = try versionsFolder(id, path)
-        let existing = try versionsOnQueue(id, path)
-        let number = (existing.last?.version.number ?? 0) + 1
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: folder.appendingPathComponent("\(number).dc.html"), options: .atomic)
-        } catch {
+        do { return try keepVersionData(id, path, data) } catch let error as DesignStoreError { throw error } catch {
             throw DesignStoreError.io("could not keep a version of \(path): \(error.localizedDescription)")
         }
-        for old in existing.dropLast(max(0, DesignBoardVersion.kept - 1)) { try? FileManager.default.removeItem(at: old.url) }
-        return number
     }
 
     /// Applies a canvas_update (`DesignIndex.merging`) when the design is still at
@@ -1188,9 +1165,7 @@ public final class DesignStore: @unchecked Sendable {
                 }
                 if FileManager.default.fileExists(atPath: folder.path) { systemFolders.append(folder) }
             }
-            let known = Set(design.index.problems())
-            let problems = merged.problems().filter { !known.contains($0) }
-            guard problems.isEmpty else { throw DesignStoreError.invalidIndex(problems) }
+            try Self.checkNoNewProblems(design.index, merged)
             var files = try self.files(of: id, &design)
             for (path, board) in merged.boards.sorted(by: { $0.key < $1.key })
             where design.index.boards[path] != board && files[path] == nil {
@@ -1277,9 +1252,7 @@ public final class DesignStore: @unchecked Sendable {
                   let next = design.index.duplicating(path, as: copy) else {
                 throw DesignStoreError.invalidIndex(["no free name for a copy of \(path)"])
             }
-            let known = Set(design.index.problems())
-            let problems = next.problems().filter { !known.contains($0) }
-            guard problems.isEmpty else { throw DesignStoreError.invalidIndex(problems) }
+            try Self.checkNoNewProblems(design.index, next)
             let data: Data
             do { data = try Data(contentsOf: self.fileURL(id, path)) } catch {
                 throw DesignStoreError.io("could not read \(path): \(error.localizedDescription)")
@@ -1545,18 +1518,6 @@ public final class DesignStore: @unchecked Sendable {
         _ = try? await run {
             guard let staged = self.stagedImports.removeValue(forKey: token) else { return }
             try? FileManager.default.removeItem(at: staged.staging)
-        }
-    }
-
-    /// Makes design `id` from a Claude Design folder or ZIP at once (no choice to make: a board
-    /// that can't be read refuses it).
-    func importFolder(_ id: DesignID, from source: URL, at now: Double = Date().timeIntervalSince1970 * 1000) async throws -> DesignSnapshot {
-        let preview = try await prepareImport(from: source, at: now)
-        do {
-            return try await finishImport(preview.id, as: id, title: preview.title, skippingUnreadable: false).snapshot
-        } catch {
-            await cancelImport(preview.id)
-            throw error
         }
     }
 
@@ -1850,9 +1811,7 @@ public final class DesignStore: @unchecked Sendable {
                 systems.append(record)
             }
             next.designSystems = systems
-            let known = Set(design.index.problems())
-            let problems = next.problems().filter { !known.contains($0) }
-            guard problems.isEmpty else { throw DesignStoreError.invalidIndex(problems) }
+            try Self.checkNoNewProblems(design.index, next)
             let usage = self.projectUsage(id)
             let existing = self.systemFiles(folder)
             guard usage.files - existing.count + files.count <= Self.maxFiles else { throw DesignStoreError.tooManyFiles }
@@ -2179,38 +2138,13 @@ public final class DesignStore: @unchecked Sendable {
     /// `baseRevision` (nil: any). The element must be one the board's source has now; its words
     /// are read from the source, so a later rewrite finds it by what the store saw.
     func addComment(_ id: DesignID, draft: DesignCommentDraft, baseRevision: UInt64?, at date: Double) async throws -> DesignComment {
-        try await run {
-            var design = try self.load(id)
-            var file = try self.loadComments(id)
-            try Self.compare(baseRevision, file.revision)
-            guard let text = DesignComment.text(draft.text) else {
-                throw DesignStoreError.invalidComment("a comment is 1 to \(DesignComment.maxTextBytes) bytes of text")
-            }
-            guard file.comments.count < DesignComment.maxComments else { throw DesignStoreError.tooManyComments }
-            let files = try self.files(of: id, &design)
-            guard files[draft.board] != nil, design.index.boards[draft.board] != nil else {
-                throw DesignStoreError.noSuchBoard(draft.board)
-            }
-            let data: Data
-            do { data = try Data(contentsOf: try self.fileURL(id, draft.board)) } catch { throw DesignStoreError.noSuchBoard(draft.board) }
-            guard let element = DesignElementID(board: draft.board.viewName, tid: draft.tid, path: draft.path),
-                  let template = DesignTemplate(board: String(decoding: data, as: UTF8.self)),
-                  template.element(for: element) != nil else {
-                throw DesignStoreError.invalidComment("\(draft.board) has no element \(draft.tid):\(draft.path.map(String.init).joined(separator: "/"))")
-            }
-            let comment = DesignComment(number: file.nextNumber, board: draft.board, tid: draft.tid, path: draft.path,
-                                        label: template.labels[draft.tid],
-                                        target: draft.target.flatMap(DesignViewRecord.label),
-                                        rect: draft.rect.flatMap { $0.isValid ? $0 : nil },
-                                        text: text, author: .user, authorName: self.gitAuthorName(id), createdAt: date)
-            file.comments.append(comment)
-            try self.saveComments(&file, id)
-            return comment
-        }
+        var draft = draft
+        draft.proposal = nil
+        return try await addComments(id, drafts: [draft], baseRevision: baseRevision, at: date).comments[0]
     }
 
     /// Keeps several comments as one change, when the comments are still at `baseRevision`:
-    /// each checked as `addComment` checks one, all kept or none. A draft naming a proposal the
+    /// each checked, all kept or none. A draft naming a proposal the
     /// design already keeps a comment for isn't kept again; that comment is answered in its
     /// place. Answers the comments in the drafts' order, and which of them are new. The design
     /// agent's proposals from Pencil markup are kept this way when it makes them.
@@ -2491,6 +2425,13 @@ public final class DesignStore: @unchecked Sendable {
                 do { continuation.resume(returning: try body()) } catch { continuation.resume(throwing: error) }
             }
         }
+    }
+
+    /// Refuses `next` for a problem `known` didn't already have.
+    static func checkNoNewProblems(_ known: DesignIndex, _ next: DesignIndex) throws {
+        let had = Set(known.problems())
+        let problems = next.problems().filter { !had.contains($0) }
+        guard problems.isEmpty else { throw DesignStoreError.invalidIndex(problems) }
     }
 
     static func compare(_ base: UInt64?, _ current: UInt64) throws {

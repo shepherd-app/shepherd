@@ -21,7 +21,6 @@ usage:
                                         --testflight plans a manual TestFlight run (iOS only)
   release.py route                      tags on stdin (newest first) -> "tag asset archive feeds"
   release.py latest <feed>              tags on stdin (newest first) -> the newest tag in <feed>
-  release.py feeds                      "dir channel" per feed generate_appcast builds
   release.py appcast-asset <tag> <asset> <release.json> <policy.json|-> [snapshot.jsonl]
                                        stage/skip a completed release (invalid metadata fails)
   release.py changed-feeds <snapshot.jsonl> <casts> <pages>
@@ -340,11 +339,6 @@ def validate_archive_input(row: dict) -> None:
     datetime.fromisoformat(row["updatedAt"].replace("Z", "+00:00"))
 
 
-def file_digest(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
-
-
 def feed_files(feed: Feed) -> list[str]:
     return [feed.file] + [file for file, source in LEGACY_ALIASES if source == feed.dir]
 
@@ -372,7 +366,7 @@ def changed_feeds(snapshot: str, casts: str, pages: str) -> list[Feed]:
         public_key = plistlib.load(f)["SUPublicEDKey"]
     # Conservatively invalidate on publisher code changes; unrelated package pins and plist
     # settings do not affect generation. Other scripts are not inputs to this publisher.
-    generator = {"rules": [file_digest(__file__), file_digest(".github/workflows/release.yml")],
+    generator = {"rules": [pi_engine.sha256_of(__file__), pi_engine.sha256_of(".github/workflows/release.yml")],
                  "sparkle": pins[0], "public_key": public_key}
     previous = {}
     try:
@@ -392,7 +386,7 @@ def changed_feeds(snapshot: str, casts: str, pages: str) -> list[Feed]:
         before = old_feeds.get(feed.dir, {})
         if not isinstance(before, dict):
             before = {}
-        hashes = {file: file_digest(os.path.join(pages, file))
+        hashes = {file: pi_engine.sha256_of(os.path.join(pages, file))
                   for file in feed_files(feed) if os.path.isfile(os.path.join(pages, file))}
         if (before.get("inputs") != archives or before.get("files") != hashes
                 or len(hashes) != len(feed_files(feed))):
@@ -420,19 +414,11 @@ def _snapshot_row(snapshot: str, tag: str) -> dict:
     return matching[0]
 
 
-def _file_sha256(path: str) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _matches_asset(path: str, row: dict) -> str:
     """The file's SHA-256, once its size (and its digest, when GitHub reports one) match the asset."""
     if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) != row["size"]:
         raise ValueError(f"{row['tag']}: archive does not match the release asset's size")
-    sha256 = _file_sha256(path)
+    sha256 = pi_engine.sha256_of(path)
     if row["digest"] is not None and row["digest"] != "sha256:" + sha256:
         raise ValueError(f"{row['tag']}: archive does not match the release asset's digest")
     return sha256
@@ -610,7 +596,7 @@ def publish(casts: str, pages: str) -> list[str]:
         if feed.dir not in selected:
             for file in feed_files(feed):
                 existing = os.path.join(pages, file)
-                if file_digest(existing) != state["feeds"][feed.dir]["files"].get(file):
+                if pi_engine.sha256_of(existing) != state["feeds"][feed.dir]["files"].get(file):
                     raise ValueError("preserved feed changed during publication")
                 with open(existing, encoding="utf-8") as f:
                     if arm64_problems(f.read()):
@@ -627,7 +613,7 @@ def publish(casts: str, pages: str) -> list[str]:
     if state is not None:
         for feed in FEEDS:
             state["feeds"][feed.dir]["files"] = {
-                file: file_digest(os.path.join(pages, file)) for file in feed_files(feed)}
+                file: pi_engine.sha256_of(os.path.join(pages, file)) for file in feed_files(feed)}
         _write(os.path.join(pages, APPCAST_STATE), json.dumps(state, sort_keys=True) + "\n")
         written.append(APPCAST_STATE)
     return written
@@ -1121,7 +1107,9 @@ def verify_ios_ipa(path: str, build: str) -> None:
                 raise ValueError(f"{label} permits debugging or has malformed get-task-allow")
             if not _ios_grouped(entitlements):
                 raise ValueError(f"{label} lacks the glance app group")
-        for name, (bundle, identifier) in (("widgets", IOS_WIDGETS[:2]), ("files", IOS_FILES[:2])):
+        for name, (bundle, identifier), grouped in (("widgets", IOS_WIDGETS[:2], True),
+                                                    ("files", IOS_FILES[:2], True),
+                                                    ("notification content", IOS_NOTIFICATION_CONTENT[:2], False)):
             extension = apps[0] / bundle
             signed = _ios_plist(_ios_command("codesign", "-d", "--entitlements", ":-", str(extension)))
             profile = _ios_plist(_ios_command("security", "cms", "-D", "-i", str(extension / "embedded.mobileprovision")))
@@ -1130,19 +1118,11 @@ def verify_ios_ipa(path: str, build: str) -> None:
                     raise ValueError(f"{label} entitlements are missing or malformed")
                 if entitlements.get("application-identifier") != f"{team}.{identifier}":
                     raise ValueError(f"{label} has missing or incorrect application-identifier")
-                if not _ios_grouped(entitlements):
-                    raise ValueError(f"{label} lacks the app group")
-        content = apps[0] / IOS_NOTIFICATION_CONTENT[0]
-        signed = _ios_plist(_ios_command("codesign", "-d", "--entitlements", ":-", str(content)))
-        profile = _ios_plist(_ios_command("security", "cms", "-D", "-i", str(content / "embedded.mobileprovision")))
-        for label, entitlements in (("notification content signature", signed),
-                                    ("notification content profile", profile.get("Entitlements"))):
-            if not isinstance(entitlements, dict):
-                raise ValueError(f"{label} entitlements are missing or malformed")
-            if entitlements.get("application-identifier") != f"{team}.{IOS_NOTIFICATION_CONTENT[1]}":
-                raise ValueError(f"{label} has missing or incorrect application-identifier")
-            if _ios_grouped(entitlements) or "aps-environment" in entitlements:
-                raise ValueError(f"{label} grants more than the extension needs")
+                if grouped:
+                    if not _ios_grouped(entitlements):
+                        raise ValueError(f"{label} lacks the app group")
+                elif _ios_grouped(entitlements) or "aps-environment" in entitlements:
+                    raise ValueError(f"{label} grants more than the extension needs")
 
 
 # TestFlight retirement. Every TestFlight run uploads a build and nothing else expires the old ones, so
@@ -1594,9 +1574,6 @@ def main(argv: list[str]) -> int:
         tag = latest(args[0], _tags_from_stdin())
         if tag:
             print(tag)
-    elif command == "feeds" and not args:
-        for feed in FEEDS:
-            print(feed.dir, feed.channel or "-")
     elif command == "fix-urls" and len(args) == 2:
         _rewrite(args[0], lambda xml: fix_urls(xml, args[1]))
     elif command == "deltas" and len(args) == 2:

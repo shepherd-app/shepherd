@@ -147,6 +147,26 @@ struct ComposerPresentationTests {
 
     // MARK: Model and thinking
 
+    @Test func draftHarnessComesFromTheSelectionEvenWhenModelsMatch() {
+        let shared = "anthropic/claude-opus-5-6"
+        #expect(NativeModelChoices.selectedHarness(shared) == .pi)
+        #expect(NativeModelChoices.selectedHarness("kestrel:" + shared) == .kestrel)
+        #expect(NativeModelChoices.selectedHarness("muse:" + shared) == .muse)
+        #expect(NativeModelChoices.selectedHarness(nil) == nil)
+        #expect(NativeModelChoices.selectedHarness("") == nil)
+    }
+
+    @Test(arguments: [
+        ("claude-opus-5-6", "Opus 5.6"),
+        ("claude-opus-5-6-fast", "Opus 5.6-fast"),
+        ("claude-sonnet-4-20250514", "claude-sonnet-4-20250514"),
+        ("vendor/claude-opus-5-6", "vendor/claude-opus-5-6"),
+        ("gpt-6-mini", "gpt-6-mini"),
+    ])
+    func composerModelNamePreservesVariants(name: String, expected: String) {
+        #expect(NativeModelChoices.composerName(name) == expected)
+    }
+
     @Test func modelsGroupByProviderInTheHostsOrder() {
         let sections = NativeModelChoices.sections(["anthropic/claude-opus", "openai/gpt-5", "anthropic/claude-sonnet"],
                                                    current: "anthropic/claude-sonnet")

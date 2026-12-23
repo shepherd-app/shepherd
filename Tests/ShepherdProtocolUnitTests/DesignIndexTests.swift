@@ -136,4 +136,11 @@ struct DesignIndexTests {
         let merged = try index.merging(JSONDecoder().decode(JSONValue.self, from: Data(patch.utf8)))
         #expect(merged.problems().contains(problem), "\(merged.problems())")
     }
+
+    @Test func aCanvasDrawsTheTitlesAndStickiesThatHaveAPlaceAndWords() throws {
+        let index = try DesignIndex.decode(Data(#"{"v":3,"boards":{},"order":[],"notes":{"b":{"x":1,"y":2,"text":" Flows ","kind":"title1"},"a":{"x":0,"y":0,"text":"Keep","kind":"sticky"},"c":{"x":0,"y":0,"text":"  ","kind":"sticky"},"d":{"x":0,"y":0,"text":"Ink","kind":"pen"},"e":{"text":"Lost","kind":"sticky"}}}"#.utf8))
+        let drawn = index.drawnNotes(on: nil)
+        #expect(drawn.map(\.id) == ["a", "b"])
+        #expect(drawn.map(\.text) == ["Keep", "Flows"])
+    }
 }

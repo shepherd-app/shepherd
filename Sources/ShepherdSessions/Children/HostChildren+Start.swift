@@ -386,14 +386,7 @@ extension HostChildren {
             return try configuration.launcher.command(plan)
         }
         let process = ChildProcess(argv: line.argv, environment: line.environment, cwd: run.cwd)
-        process.onFrame = { [weak self] frame in self?.receive(run, frame, expected: closed) }
-        process.onProtocolError = { [weak self] reason in
-            Thread.detachNewThread { self?.stop(run, reason: Self.clip(reason), expected: closed) }
-        }
-        process.onOutput = { [weak self] in
-            self?.lock.withLock { if run.closed === closed && !run.exited { run.lastOutputAt = Self.now() } }
-        }
-        process.onClose = { [weak self] code, signal in self?.finish(run, code: code, signal: signal, expected: closed) }
+        wire(process, run, closed: closed)
         try lock.withLock {
             try cancellation?.check()
             try checkScope(run.projectScope)

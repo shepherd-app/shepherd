@@ -44,9 +44,10 @@ public struct SHThreadImage: View {
     /// holds is laid over that place, so a picture that fills it never decides its size.
     @ViewBuilder private func boxed<Inside: View>(@ViewBuilder _ inside: () -> Inside) -> some View {
         if fitsWidth {
+            // The width is capped outside the shape: capped inside it, a column wider than the box gives the box the column's height.
             Color.clear
-                .frame(minWidth: 0, idealWidth: size.width, maxWidth: size.width)
                 .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+                .frame(minWidth: 0, idealWidth: size.width, maxWidth: size.width)
                 .overlay { ZStack { inside() } }
         } else {
             ZStack { inside() }.frame(width: size.width, height: size.height)
@@ -143,16 +144,6 @@ public struct SHThreadImageLabel: View {
             Text(text)
         }
         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-    }
-}
-
-/// A picture with a caption under it (ThreadImagesReceived): the alt text the agent wrote.
-public struct SHThreadImageCaption: View {
-    let text: String
-    public init(_ text: String) { self.text = text }
-
-    public var body: some View {
-        Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
     }
 }
 

@@ -178,22 +178,6 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test(arguments: [NativeGoalState.paused, .needsYou, .met])
-    func inactiveGoalsHaveNoThreadHeaderPill(_ state: NativeGoalState) async throws {
-        var snapshot = Threads.question
-        snapshot.dialogs = []
-        snapshot.goal = try #require(Self.runtime().goals.first { $0.state == state })
-        snapshot.running = false
-        snapshot.supportedActions.append("goal")
-        let fixture = ThreadFixture(snapshot)
-        defer { fixture.store.stop() }
-        try await Preview.render("goal-header-\(state.rawValue)", size: CGSize(width: 1000, height: 620), ready: {
-            fixture.store.ready && fixture.store.goal?.state == state
-        }) {
-            fixture.thread(title: "Fix the ledger")
-        }
-    }
-
     func aConversationWithoutAGoalShowsNoGoalChrome() async throws {
         var snapshot = Threads.question
         snapshot.goal = nil

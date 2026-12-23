@@ -31,12 +31,6 @@ struct CaptureEvent: Codable, Equatable, Sendable {
     /// Its id in the recording's log (`CaptureEventLog.record`), so a late label finds it.
     var id: Int?
 
-    init(at: TimeInterval, kind: Kind, x: Double? = nil, y: Double? = nil, button: String? = nil, text: String? = nil,
-         app: String? = nil, mark: Int? = nil, window: CaptureRect? = nil) {
-        self.at = at; self.kind = kind; self.x = x; self.y = y; self.button = button; self.text = text
-        self.app = app; self.mark = mark; self.window = window
-    }
-
     /// `Safari “Checkout”`, the app alone, or the title alone.
     var frontName: String {
         let title = text.flatMap { $0.isEmpty ? nil : "“\($0)”" }
@@ -167,12 +161,7 @@ enum CaptureKeyName {
     }
 
     /// The ANSI layout's codes, the inverse of `CarbonKeyCode`'s table.
-    private static let letters: [Int: String] = [
-        0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v", 11: "b", 12: "q", 13: "w",
-        14: "e", 15: "r", 16: "y", 17: "t", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9",
-        26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "o", 32: "u", 33: "[", 34: "i", 35: "p", 37: "l", 38: "j",
-        39: "'", 40: "k", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "n", 46: "m", 47: ".", 50: "`",
-    ]
+    private static let letters: [Int: String] = Dictionary(uniqueKeysWithValues: CarbonKeyCode.table.map { (Int($0.value), String($0.key)) })
 }
 
 private extension String {

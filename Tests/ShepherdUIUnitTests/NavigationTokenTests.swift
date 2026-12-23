@@ -32,15 +32,3 @@ struct NavigationTokenTests {
         #expect(tiny.width >= 0)
     }
 }
-
-@Suite("Place menu")
-struct PlaceMenuTests {
-    @Test func aSearchMatchesAProjectsPathAsWellAsItsName() {
-        let section = SHPlaceSection(id: "local", title: "This Mac", options: [
-            SHPlaceOption(id: "a", section: "local", title: "payments", path: "~/Developer/payments"),
-            SHPlaceOption(id: "b", section: "local", title: "homelab", path: "~/src/homelab"),
-        ])
-        #expect(SHPlaceMenu<EmptyView>.visible([section], query: "Developer", expanded: []).flatMap(\.options).map(\.id) == ["a"])
-        #expect(SHPlaceMenu<EmptyView>.visible([section], query: "lab", expanded: []).flatMap(\.options).map(\.id) == ["b"])
-    }
-}

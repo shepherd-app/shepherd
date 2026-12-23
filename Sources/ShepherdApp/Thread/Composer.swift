@@ -140,6 +140,8 @@ struct Composer: View, Equatable {
     private var queueStack: QueueStackState { queueState ?? ownQueueStack }
     /// The subagent tray's collapse and "Show N more".
     @State private var trayState = SubagentTrayState()
+    /// The thread details card lists the subagents (ThreadDetailsCard), so no tray docks here.
+    @Environment(\.subagentsInDetailsCard) private var subagentsInCard
     /// pi's question the user shrank to its hidden line.
     @State private var questionHiding = NativeQuestionHiding()
     /// The queued message with keyboard focus, if one has it.
@@ -215,6 +217,11 @@ struct Composer: View, Equatable {
     private var modelName: String? {
         modelID ?? projectSend?.model.map { _ in ProjectConversationModel.defaultName }
     }
+    /// What the model's harness calls it: the thread's catalog says, else the names the app's listings gave.
+    private var modelDisplayName: String? {
+        guard let modelID else { return nil }
+        return catalog?.model(modelID)?.name ?? ModelNames.shared.name(of: projectSource == nil ? harness.qualified(modelID) : modelID)
+    }
     /// A Project's model is its owner's setting, settable whether or not its coordinator's pi runs.
     private var modelSettable: Bool {
         if let projectSource, projectSource.home == nil { return false }
@@ -223,13 +230,15 @@ struct Composer: View, Equatable {
     /// A pick. An ordinary thread sets its own model. A Project's conversation saves the Project's setting FIRST (with its reasoning level
     /// clamped to the levels the new model takes, as pi clamps it), and the thread's live model changes only once the owner accepted it,
     /// so the two never disagree; a refusal leaves the chip as it was and shows why.
-    private func pickModel(_ id: String) {
+    /// `thinking` is the level the picker drew: it keeps its actions while what it draws is unchanged, as when a level it already shows is
+    /// saved, so this composer's own copy of the Project's settings can be older than that.
+    private func pickModel(_ id: String, thinking: String?) {
         guard let project = projectSend?.model else {
             Task { await store.setModel(HarnessModelPicker.threadModelChange(for: id, on: harness)) }
             return
         }
         Task {
-            guard let change = await project.savePick(id, on: harness, thinking: shownThinking, catalog: catalog) else {
+            guard let change = await project.savePick(id, on: harness, thinking: thinking, catalog: catalog) else {
                 referenceError = projectSend?.refusal() ?? "The model could not be saved. Try again."
                 return
             }
@@ -244,18 +253,17 @@ struct Composer: View, Equatable {
     /// A level. An ordinary thread sets its own. A Project's conversation saves it as the Project's FIRST, then sets the live thread's; an
     /// owner that cannot save one (an older remote host) leaves the live thread's own setting, as before.
     private func pickThinking(_ level: String) {
-        guard let save = projectSend?.model?.chooseThinking else { Task { await store.setThinking(level) }; return }
-        Task {
-            guard await save(level) else {
+        guard let save = projectSend?.model?.chooseThinking else { Task.immediate { await store.setThinking(level) }; return }
+        Task.immediate {
+            if await !store.setThinking(level, savingFirst: { await save($0) }) {
                 referenceError = projectSend?.refusal() ?? "The reasoning level could not be saved. Try again."
-                return
             }
-            if store.supports("setThinking") { await store.setThinking(level) }
         }
     }
     /// The level the chip names: pi's while it serves, else the Project's saved one (the history's while none is saved).
     private var shownThinking: String? {
-        projectSettingsOnly ? (projectSend?.model?.thinking ?? store.thinking) : store.thinking
+        if let saving = store.savingThinking { return saving }
+        return projectSettingsOnly ? (projectSend?.model?.thinking ?? store.thinking) : store.thinking
     }
     /// The levels offered: pi's for its model while it serves, else those the catalog lists for the Project's model (the standard four
     /// for a model the catalog does not know; none for one without reasoning).
@@ -274,7 +282,7 @@ struct Composer: View, Equatable {
     }
     private var speedSettable: Bool { projectSend?.model?.speed != nil || store.supports("setServiceTier") }
     private func pickSpeed(_ tier: ServiceTier) {
-        guard let speed = projectSend?.model?.speed else { Task { await store.setServiceTier(tier) }; return }
+        guard let speed = projectSend?.model?.speed else { Task.immediate { await store.setServiceTier(tier) }; return }
         if !speed.choose(tier) { referenceError = projectSend?.refusal() ?? "The speed could not be saved. Try again." }
     }
     private var thinkingSettable: Bool { projectSend?.model?.chooseThinking != nil || store.supports("setThinking") }
@@ -357,7 +365,7 @@ struct Composer: View, Equatable {
             + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
-    private var showsTray: Bool { subagents != nil && store.hasTray }
+    private var showsTray: Bool { subagents != nil && store.hasTray && !subagentsInCard }
 
     /// What the tray's rows do.
     private var subagents: SubagentActions? {
@@ -477,7 +485,7 @@ struct Composer: View, Equatable {
             }
             // The subagents and "Up next" grow upward from the card, which never moves.
             if showsTray || (queueStack.isVisible && !joinsQueue) {
-                ComposerDock(store: store, trayState: trayState, actions: subagents,
+                ComposerDock(store: store, trayState: trayState, actions: showsTray ? subagents : nil,
                              showsQueue: queueStack.isVisible && !joinsQueue) {
                     if queueStack.isVisible && !joinsQueue {
                         QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray,
@@ -792,15 +800,16 @@ struct Composer: View, Equatable {
             // The picker compares what it draws, so a composer redraw for something else (the field losing focus to its
             // search, a keystroke) leaves its rows alone.
             if menu == .settings {
+                let level = shownThinking
                 HarnessPicker(state: picker, thinking: thinkingAvailable ? thinkingOptions : [],
-                              currentThinking: shownThinking, speeds: speedOffered ? speedOptions : [],
+                              currentThinking: level, speeds: speedOffered ? speedOptions : [],
                               currentSpeed: shownSpeed.rawValue, modelEnabled: modelSettable,
                               thinkingEnabled: thinkingSettable, speedEnabled: speedSettable, maxHeight: room,
                               choose: { id in
                                   menu = nil
                                   composing = true
                                   RecentModels.record(id, thread: agentName, defaults: modelDefaults)
-                                  pickModel(id)
+                                  pickModel(id, thinking: level)
                               }, chooseThinking: { level in pickThinking(level) },
                               chooseSpeed: { id in
                                   if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
@@ -943,8 +952,23 @@ struct Composer: View, Equatable {
         return commands.isEmpty ? "Follow up" : skills ? "Follow up, / for commands, $ for skills" : "Follow up, or / for commands"
     }
 
+    /// The next prompt the empty field offers: a thread's own composer, with no attachment waiting and nothing being dictated.
+    private var suggestion: String? {
+        guard projectSend == nil, workerStyle == nil, !designChat, active, dictationLive == nil,
+              input.attachments.isEmpty, input.capture == nil else { return nil }
+        return store.composerSuggestion
+    }
+
+    /// Puts the suggestion in the field, to edit or send.
+    private func useSuggestion() {
+        guard let suggestion else { return }
+        store.draft = suggestion
+        composing = true
+    }
+
     private var field: some View {
-        ComposerTextField(text: $store.draft, caret: caret, placeholder: placeholder,
+        let suggestion = suggestion
+        return ComposerTextField(text: $store.draft, caret: caret, placeholder: suggestion ?? placeholder,
                           label: "Message the agent", focus: $composing, attach: attach,
                           lineSpacing: max(0, SHTextStyle.body.lineSpacing - 1))
             .dictating(dictates ? dictationLive?.display : nil)
@@ -976,7 +1000,7 @@ struct Composer: View, Equatable {
                     return .handled
                 }
             }
-            .onComposerKey(.tab) {
+            .onComposerKey(.tab) { press in
                 if let login = loginQuery {
                     let matches = loginMatches
                     guard matches.indices.contains(commandIndex) else { return .handled }
@@ -985,6 +1009,11 @@ struct Composer: View, Equatable {
                 }
                 if mentionShown, commandQuery == nil {
                     if let row = mentions.highlightedRow { chooseMention(row) }
+                    return .handled
+                }
+                if self.suggestion != nil {
+                    guard press.modifiers.isDisjoint(with: [.shift, .control, .option, .command]) else { return .ignored }
+                    useSuggestion()
                     return .handled
                 }
                 let matches = commandMatches
@@ -1058,6 +1087,9 @@ struct Composer: View, Equatable {
                                           current: shownThinking, levels: shownThinkingLevels.map(\.id),
                                           choose: { level in pickThinking(level) }))
             .accessibilityLabel("Message the agent")
+            .overlay(alignment: .leading) {
+                if let suggestion { ComposerSuggestionKey(suggestion: suggestion, use: useSuggestion) }
+            }
     }
 
     // MARK: Controls
@@ -1072,7 +1104,8 @@ struct Composer: View, Equatable {
         let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || projectSend?.stopTeam != nil, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
-            model: modelName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
+            model: modelName, harness: projectSettingsOnly ? NativeModelChoices.selectedHarness(projectSend?.model?.current) ?? harness : harness,
+            modelDisplayName: modelDisplayName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
             modelChangeable: store.supportedActions.contains("setModel") || projectSend?.model != nil,
             modelEnabled: modelSettable, modelsOpen: menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
@@ -1184,7 +1217,9 @@ struct Composer: View, Equatable {
         if let listing {
             entries = HarnessModelPicker.entries(listing.everyHarness)
         } else if let catalog {
-            entries = catalog.models.map { HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast) }
+            entries = catalog.models.map {
+                HarnessModelPicker.Entry(id: harness.qualified($0.id), context: $0.context, fast: $0.fast, name: $0.name)
+            }
         } else {
             return nil
         }
@@ -1199,7 +1234,7 @@ struct Composer: View, Equatable {
             if let index = entries.firstIndex(where: { $0.id == current }) {
                 entries[index].fast = entries[index].fast || speedOffered
             } else if projectSource == nil {
-                entries.insert(HarnessModelPicker.Entry(id: current, fast: speedOffered), at: 0)
+                entries.insert(HarnessModelPicker.Entry(id: current, fast: speedOffered, name: ModelNames.shared.name(of: current)), at: 0)
             }
         }
         // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
@@ -1516,6 +1551,26 @@ struct Composer: View, Equatable {
 
 // MARK: The draft's readers
 
+/// Tab's cap after a suggested prompt (SuggestB): the field draws the words as its placeholder, and these unseen ones place
+/// the cap after them. A click on either is Tab; the rest of the field takes the caret.
+private struct ComposerSuggestionKey: View {
+    let suggestion: String
+    let use: () -> Void
+
+    var body: some View {
+        Button(action: use) {
+            HStack(spacing: SH.Space.m) {
+                Text(suggestion).font(.sh(.body)).lineLimit(1).opacity(0)
+                SHKeycap(keys: ["Tab"])
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Use suggestion")
+        .accessibilityLabel("Use suggestion: \(suggestion)")
+    }
+}
+
 /// The field's slot, the one reader of the draft that keystrokes reach: a prose key reruns this and
 /// the field, never the composer's body (the store derives what the body reads, once per edit). Each
 /// change of the words rebuilds the field, so `updateNSView` also takes words that arrive from
@@ -1565,6 +1620,9 @@ struct ComposerControlsModel: Equatable {
     var canAttach: Bool
     var attachFull: Bool
     var model: String?
+    var harness: AgentEngine? = nil
+    /// What the model's harness calls it, where a listing said (`ModelListing.names`).
+    var modelDisplayName: String?
     /// Another provider offers a model of the same name: the chip keeps the provider.
     var modelQualified = false
     /// The host lets the model change (the chevron); `modelEnabled` is whether it can right now.
@@ -1734,19 +1792,21 @@ struct ComposerControls: View, Equatable {
 
     @ViewBuilder private func modelChip(compact: Bool, shimmers: Bool = false) -> some View {
         if let name = model.model {
-            let summary = ModelSettingsSummary(model: name, thinking: model.thinking, thinkingOffered: model.thinkingShown, speed: model.speed,
+            let label = [model.harness.map { HarnessModelPicker.name(of: $0) }, name].compactMap { $0 }.joined(separator: ", ")
+            let summary = ModelSettingsSummary(model: AgentEngine.parse(name).model, thinking: model.thinking, thinkingOffered: model.thinkingShown, speed: model.speed,
                                                speedOffered: model.speedShown, shortenedName: compact, dropsThinking: compact,
-                                               qualified: model.modelQualified)
+                                               qualified: model.modelQualified, displayName: model.modelDisplayName)
             Button(action: actions.models) {
                 SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast,
-                                     changeable: model.modelChangeable || model.thinkingShown || model.speedShown)
+                                     changeable: model.modelChangeable || model.thinkingShown || model.speedShown,
+                                     harnessID: model.harness?.rawValue)
                     .shShimmer(active: shimmers)
             }
             .buttonStyle(.shComposerChip(active: model.modelsOpen))
             .background { if let dismissal { ComposerMenuRegion(dismissal: dismissal) } }
             .disabled(!model.modelEnabled && !(model.thinkingShown && model.thinkingEnabled) && !(model.speedShown && model.speedEnabled))
-            .help("Model settings: \(name)")
-            .accessibilityLabel("Model settings: \(name)")
+            .help("Model settings: \(label)")
+            .accessibilityLabel("Model settings: \(model.modelDisplayName ?? name)")
             .accessibilityValue(summary.value)
         }
     }

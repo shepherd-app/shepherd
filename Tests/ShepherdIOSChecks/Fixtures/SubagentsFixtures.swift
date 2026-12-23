@@ -47,12 +47,22 @@ enum SubagentFixtures {
     /// Now, in milliseconds: live runs count from a few minutes before launch.
     static var now: Double { Date().timeIntervalSince1970 * 1000 }
 
+    static let branchStatus = RemoteBranchStatus(
+        base: "main", behind: 3, additions: 190, deletions: 58,
+        pull: PullRequestSummary(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/shepherd", number: 418), title: "Restyle native UI",
+                                 author: "mara", updatedAt: Date(timeIntervalSince1970: FixtureData.start / 1000), state: .open,
+                                 checks: .running, reviewDecision: nil, headRef: "agent/native-restyle", baseRef: "main",
+                                 additions: 190, deletions: 58))
+
     /// The default hosts, with two more agents on Studio: one whose turn waits on three live
     /// runs, one whose three runs have finished.
     static func hosts(queued: Bool = false) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()
         guard let index = hosts.firstIndex(where: { $0.id == FixtureData.studio }) else { return hosts }
-        hosts[index].state.agents.insert(FixtureData.agent(restyle, "Restyle native UI", .working), at: 0)
+        // On a worktree branch with a pull request whose checks run: the details card's git rows above its subagents (TDPhoneB).
+        var restyling = FixtureData.agent(restyle, "Restyle native UI", .working)
+        restyling.worktreeBranch = "agent/native-restyle"
+        hosts[index].state.agents.insert(restyling, at: 0)
         hosts[index].state.agents.insert(FixtureData.agent(restyled, "Restyle to spec", .idle), at: 1)
         var live = liveThread()
         if queued {
@@ -64,6 +74,7 @@ enum SubagentFixtures {
         hosts[index].threads[restyle] = live
         hosts[index].threads[restyled] = finishedThread()
         hosts[index].reply = { request in
+            if case .agentQuery(let id, restyle, .branchStatus) = request { return .agentResult(id: id, result: .branchStatus(branchStatus)) }
             guard case .nativeThread(let id, _, .subagentTranscript(_, let runID, _)) = request else { return nil }
             return .nativeThread(id: id, result: .transcript(value: transcript(runID)))
         }

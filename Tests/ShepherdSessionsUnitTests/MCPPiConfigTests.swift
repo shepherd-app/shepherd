@@ -184,6 +184,7 @@ struct MCPPiConfigTests {
         #expect(b["command"] == .string("tool-b"))
         #expect(args(b["args"]) == ["--x"])
         #expect(b["cwd"] == .string("~/work"))
+        #expect(derived.secrets.isEmpty)
     }
 
     // MARK: What pi can't run

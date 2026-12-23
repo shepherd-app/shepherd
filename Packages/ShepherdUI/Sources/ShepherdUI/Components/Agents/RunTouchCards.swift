@@ -7,8 +7,6 @@ import SwiftUI
 
 /// The touch run components' own measures.
 public enum SHRunTouchMetrics {
-    /// The state pill.
-    public static let pillHeight: CGFloat = 22
     /// Glyphs in rows and headers.
     public static let glyph: CGFloat = 16
     /// A row of earlier runs: a name over a line.
@@ -88,46 +86,7 @@ public struct SHRunCardValue: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A run's state pill with its time: "37m" counting while it runs, "Waiting on parent · 2m" while
-/// it waits on its parent's answer, "4m 02s" once finished; a queued or paused run shows its
-/// word, outlined.
-public struct SHRunPill: View {
-    let state: AgentState
-    let label: String?
-    let since: Date?
-    let until: Date?
-
-    /// `label` leads ("Waiting on parent"); the time counts from `since` to `until`, or to now.
-    public init(_ state: AgentState, label: String? = nil, since: Date? = nil, until: Date? = nil) {
-        self.state = state
-        self.label = label
-        self.since = since
-        self.until = until
-    }
-
-    public var body: some View {
-        HStack(spacing: SH.Space.s) {
-            SHStatusDot(state)
-            HStack(spacing: 0) {
-                if let label { Text(label) }
-                if let label, since != nil, !label.isEmpty { Text(" · ") }
-                if let since { SHElapsedText(since: since, until: until, style: until == nil ? .short : .long) }
-            }
-            .font(.sh(.caption, weight: .medium))
-            .foregroundStyle(state.textColor)
-            .lineLimit(1)
-            .monospacedDigit()
-        }
-        .padding(.horizontal, SH.Space.m)
-        .frame(minHeight: SHRunTouchMetrics.pillHeight)
-        .background(state.tint ?? .clear, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-        .shBorder(state.tint == nil ? Color.sh.lineStrong : .clear, radius: SH.Radius.xs)
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// One run as a card (MobileSubagents board): the branch glyph, name, tags and the timed pill;
+/// One run as a card (MobileSubagents board): the name, tags and state;
 /// then per state its step, context bar, tokens and last call; the question it put to its parent;
 /// what it did and its diff; or why it failed, with Re-run. Tapping the card opens the run.
 public struct SHRunCard: View, Equatable {
@@ -218,9 +177,8 @@ public struct SHRunCard: View, Equatable {
     private var summary: some View {
         let sh = Color.sh
         return VStack(alignment: .leading, spacing: SH.Space.m) {
-            // At accessibility sizes the header stacks: the name keeps its line, the tags and
-            // the pill take the next.
-            // The board's head: the name, its tags, then the state in words at the end, with no glyph or pill.
+            // The board's head: the name, its tags, then the state in words at the end, with no glyph
+            // or pill. At accessibility sizes it stacks, each on its own line.
             if dynamicType.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: SH.Space.s) {
                     name

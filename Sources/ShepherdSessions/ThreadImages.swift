@@ -100,14 +100,22 @@ enum ThreadImages {
     static func inspect(mimeType: String, base64: String) -> (meta: Meta, data: Data)? {
         onHeavyWork?(base64.utf8.count)
         guard NativeImage.threadMimeTypes.contains(mimeType), base64.utf8.count <= (NativeImage.maxBytes * 4 / 3) + 8,
-              let data = Data(base64Encoded: base64), data.count <= NativeImage.maxBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let data = Data(base64Encoded: base64),
               // The bytes' own type must be the one the block says: a TIFF (or anything ImageIO reads) labelled png is refused.
-              let detected = CGImageSourceGetType(source) as String?, UTType(detected)?.preferredMIMEType == mimeType,
+              let meta = inspect(data), meta.mimeType == mimeType else { return nil }
+        return (meta, data)
+    }
+
+    /// The same for bytes nothing labels (a file): their type is what their own header says, and must be one the thread offers.
+    static func inspect(_ data: Data) -> Meta? {
+        guard data.count <= NativeImage.maxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let detected = CGImageSourceGetType(source) as String?, let mimeType = UTType(detected)?.preferredMIMEType,
+              NativeImage.threadMimeTypes.contains(mimeType),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
               NativeImage.fitsPixelBound(width: width, height: height) else { return nil }
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return (Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: hash), data)
+        return Meta(mimeType: mimeType, width: width, height: height, byteCount: data.count, hash: hash)
     }
 }

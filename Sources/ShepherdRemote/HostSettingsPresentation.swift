@@ -5,10 +5,11 @@ import ShepherdProtocol
 /// Settings on the iPhone and the iPad: each row's value, and the words for a host's settings,
 /// as the Mac's Settings pages say them.
 public enum HostSettingsPresentation {
-    /// Defaults' value: the model without its provider ("claude-opus"), or "Agent’s default".
-    public static func defaultsValue(_ settings: HostSettings) -> String {
+    /// Defaults' value: the model as its harness names it ("Claude Opus"), else without its provider ("claude-opus"), or
+    /// "Agent’s default".
+    public static func defaultsValue(_ settings: HostSettings, names: ModelNameLookup = .none) -> String {
         guard let model = settings.defaultModel, !model.isEmpty else { return "Agent’s default" }
-        return model.split(separator: "/").last.map(String.init) ?? model
+        return names.name(of: model) ?? model.split(separator: "/").last.map(String.init) ?? model
     }
 
     /// Extensions' value: how many load, Shepherd's that are on and the host's own ("6").

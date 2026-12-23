@@ -208,7 +208,7 @@ extension SessionServer {
     @MainActor
     public func autoStartAutomations() async {
         // Loop steps that were live when the host stopped are over before anything fires again.
-        await enqueueValue { self.recoverLoopCycles() }
+        if HostHandoff.received == nil { await enqueueValue { self.recoverLoopCycles() } }
         await automationTriggers.start()
         automationHosting?.triggersChanged()
         let pending = state.automations.filter { $0.projectID == nil && $0.enabled && !$0.deleteAfterRun && $0.agentID == nil && !$0.isTriggered }

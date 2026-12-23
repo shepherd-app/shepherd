@@ -39,6 +39,12 @@ enum MobileLayout {
     static let padThreadGutter: CGFloat = SH.Space.xxl
     /// The round Show sidebar button in a thread's header beside an open side pane (DuoOpenSidePane's 40pt).
     static let padHeaderButton: CGFloat = 40
+    /// The thread details pill (TDPhoneB, TDDuo): 12pt under the bar, as asked, so it never touches the title.
+    static let detailsPillTop: CGFloat = SH.Space.l
+    /// The card's subagent rows before they scroll.
+    static let detailsSubagentsShown = 4
+    /// A thread this wide docks the whole card at its right (TDPad), the transcript in the rest; narrower, the pill.
+    static let detailsDockWidth: CGFloat = 840
     /// A note's indent from its rule.
     static let noteIndent: CGFloat = SH.Space.m
     /// The iPad sidebar's column beside the thread, in landscape (iPadThread: the card 304 wide, 8 from each edge), and as it slides over the

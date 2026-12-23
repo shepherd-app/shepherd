@@ -524,15 +524,6 @@ final class ProjectHistoryStore {
         // Align UTF-8 pages without re-reading or redacting separate chunks (secrets can span a page boundary).
         for _ in 0..<3 where String(data: page.data, encoding: .utf8) == nil && !page.data.isEmpty { page.data.removeLast() }
         guard String(data: page.data, encoding: .utf8) != nil else { throw LogicalProjectsError("invalid_result_page", "Offset is not a UTF-8 boundary.") }
-        if String(data: page.data, encoding: .utf8) == nil {
-            var boundary: Data?
-            for trim in 1..<min(4, page.data.count) {
-                let prefix = Data(page.data.dropLast(trim))
-                if String(data: prefix, encoding: .utf8) != nil { boundary = prefix; break }
-            }
-            guard let boundary else { throw LogicalProjectsError("invalid_result_offset", "Offset is not an immutable UTF-8 page boundary.") }
-            page.data = boundary
-        }
         let end = offset + Int64(page.data.count)
         page.nextOffset = end < page.totalBytes ? end : nil
         return page

@@ -41,16 +41,6 @@ struct PadDesignPick: Equatable {
         tag = hit.tag
         words = hit.name ?? hit.label
     }
-
-    init(board: DesignPath, id: DesignElementID, rect: CGRect, kind: DesignElementKind, label: String?, tag: String, words: String?) {
-        self.board = board
-        self.id = id
-        self.rect = rect
-        self.kind = kind
-        self.label = label
-        self.tag = tag
-        self.words = words
-    }
 }
 
 // MARK: Rendering

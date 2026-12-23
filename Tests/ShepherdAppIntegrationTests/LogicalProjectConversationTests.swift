@@ -747,17 +747,21 @@ struct LogicalProjectConversationTests {
         defer { r.app.stop() }
         // The view model's own local wiring (`makeLogicalProjectsModel`), except that the owner's reply to an accepted Space is
         // held after the owner committed it, until the scenario lets it through. And the order CI's runner met next: the owner's
-        // revision moves (the coordinator's turn writes) after the page last heard it, so "Not now" first carries a stale one.
+        // revision moves (the coordinator's turn writes) after the page last heard it. A stale Project revision does not refuse
+        // the decision, which is fenced on the proposal's own.
         var heldReply: CheckedContinuation<Void, Never>?
-        var ownerMoved = false
+        var ownerMoved = false, denials = 0
         if holdingFirstReply {
             let vm = r.vm, app = r.app
             vm.madeLogicalProjects = LogicalProjectsModel(
                 send: { _, request in try await app.server.logicalProjects(request) }, pushed: { _ in vm.state.projects },
                 runtime: { ref, revision, request in
-                    if case .decideSpace(_, _, false) = request, !ownerMoved, let owner = app.server.state.projects.first {
+                    if case .decideSpace(_, _, false) = request { denials += 1 }
+                    if case .decideSpace(_, _, false) = request, !ownerMoved {
                         ownerMoved = true
-                        _ = try await app.server.logicalProjects(.edit(projectID: owner.id, expectedRevision: owner.revision, name: owner.name, goal: owner.goal))
+                        try await Self.landing("the owner moves past the page's revision", on: app.server) { owner in
+                            _ = try await app.server.logicalProjects(.edit(projectID: owner.id, expectedRevision: owner.revision, name: owner.name, goal: owner.goal))
+                        }
                     }
                     let project = try await app.coordinator.perform(projectID: ref.id, expectedRevision: revision, request: request)
                     if case .decideSpace(_, _, true) = request { await withCheckedContinuation { heldReply = $0 } }
@@ -821,7 +825,8 @@ struct LogicalProjectConversationTests {
         } catch {
             throw TimedOut(what: "denied on the owner: the page says \(r.vm.logicalProjects.failure.map { "\($0.message) (stale \($0.stale))" } ?? "nothing"); owner at revision \(r.app.server.state.projects.first?.revision ?? 0), the app's copy at \(r.vm.state.projects.first?.revision ?? 0)")
         }
-        #expect(!holdingFirstReply || ownerMoved, "Not now first reached the owner with a revision it had moved past")
+        #expect(!holdingFirstReply || ownerMoved, "Not now reached the owner with a revision it had moved past")
+        #expect(!holdingFirstReply || denials == 1, "the owner took it the first time: \(denials) tries")
         #expect(r.app.server.state.projects.first?.spaceProposals.contains { $0.phase == .denied } == true)
         #expect(r.app.server.state.projects.first?.linkedSpaces.count == linked, "denying links nothing")
         try await eventuallyOnMain("no offer is drawn") { window.layout(); return !window.controls().contains { $0.label == "Add to project" } }

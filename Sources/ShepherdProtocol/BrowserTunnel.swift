@@ -165,21 +165,6 @@ public struct BrowserTunnelReceipt: Equatable, Sendable {
     }
 }
 
-public enum BrowserTunnelChunks {
-    /// `data` in frames of at most `size` bytes, in order.
-    public static func split(_ data: Data, size: Int = BrowserTunnelLimits.chunkBytes) -> [Data] {
-        guard size > 0, !data.isEmpty else { return data.isEmpty ? [] : [data] }
-        var chunks: [Data] = []
-        var offset = data.startIndex
-        while offset < data.endIndex {
-            let end = data.index(offset, offsetBy: size, limitedBy: data.endIndex) ?? data.endIndex
-            chunks.append(data.subdata(in: offset..<end))
-            offset = end
-        }
-        return chunks
-    }
-}
-
 /// Where a page's URL points at its thread's host: the only pages a tunnel serves.
 public enum BrowserTunnelTarget {
     /// The port on the host a `localhost`, `127.0.0.1` or `[::1]` URL names, else nil (any other

@@ -245,6 +245,16 @@ struct SidebarProjectsTests {
 
     /// A host's threads sit in the project of the same name, tagged with the host
     /// like Recents; a project only a host has follows This Mac's, by name.
+    @Test func mergedProjectsKeepEachOwnersIcon() throws {
+        var local = ShepherdState(spaces: [shepherd], agents: [agent("Local", in: shepherd)])
+        var remote = ShepherdState(spaces: [shepherd], agents: [agent("Remote", in: shepherd)])
+        local.sidebarIcons = [shepherd.id.rawValue: Data([1])]
+        remote.sidebarIcons = [shepherd.id.rawValue: Data([2])]
+        let project = try #require(tree(local, hosts: [.init(id: host, name: "Studio", state: remote)]).projects.first)
+        #expect(project.rows.first { $0.title == "Local" }?.context?.icon == Data([1]))
+        #expect(project.rows.first { $0.title == "Remote" }?.context?.icon == Data([2]))
+    }
+
     @Test func aHostsThreadsJoinTheirProjectByNameWithTheHostAsATag() {
         let theirs = Fixture.space("shepherd", path: "/srv/shepherd")
         let daemon = Fixture.space("shepherd-daemon", path: "/srv/daemon")

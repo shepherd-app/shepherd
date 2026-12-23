@@ -58,6 +58,12 @@ struct AgentCreationTests {
     /// stay short and single-line.
     @Test(arguments: [
         ("fix the sidebar", "fix the sidebar"),
+        ("/goal  Fix the\nsidebar", "Fix the sidebar"),
+        ("/goal", "New agent"),
+        ("/goal resume", "New agent"),
+        ("/goal off", "New agent"),
+        ("/goal resume downloads", "resume downloads"),
+        ("/goals overview", "/goals overview"),
         ("  fix   the\nsidebar\t ", "fix the sidebar"),
         (nil, "New agent"),
         ("", "New agent"),

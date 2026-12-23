@@ -117,6 +117,18 @@ struct OrchestratorPresentationTests {
         #expect(OrchestratorWork(result, query: "A").groups.map(\.title) == [OrchestratorWork.unassignedTitle])
     }
 
+    @Test func aModelReadsByItsNameAndIsFoundByItsNameOrID() throws {
+        let work = OrchestratorAssignment(engineerID: rowan.id, title: "Replay test", phase: .running, model: "anthropic/claude-opus-4-6")
+        let result = OrchestratorResult(engineers: [rowan], assignments: [work])
+        let names = ModelNameLookup([ModelListing(models: ["anthropic/claude-opus-4-6"], names: ["anthropic/claude-opus-4-6": "Claude Opus 4.6"])])
+        let row = try #require(OrchestratorWork.row(work.id, in: result))
+        #expect(row.heading(names: names) == "Rowan · working · Claude Opus 4.6")
+        #expect(row.heading(names: .none) == "Rowan · working · anthropic/claude-opus-4-6")
+        for query in ["opus 4.6", "claude-opus-4-6"] {
+            #expect(OrchestratorWork(result, query: query, names: names).groups.flatMap(\.rows).count == 1)
+        }
+    }
+
     @Test func workNamingAnUnlistedInitiativeIsNotLost() {
         let result = OrchestratorResult(engineers: [rowan], assignments: [assignment(rowan, "A", .queued, initiative: InitiativeID())])
         #expect(OrchestratorWork(result).groups.map(\.title) == [OrchestratorWork.unassignedTitle])
@@ -137,7 +149,7 @@ struct OrchestratorPresentationTests {
         let result = OrchestratorResult(engineers: [rowan, mira], assignments: [quiet, told])
         #expect(OrchestratorWork.row(quiet.id, in: result)?.line == "Unconfirmed · Mira")
         #expect(OrchestratorWork.row(told.id, in: result)?.line == "Checking delayed deliveries · Rowan")
-        #expect(OrchestratorWork.row(told.id, in: result)?.heading == "Rowan · working")
+        #expect(OrchestratorWork.row(told.id, in: result)?.heading(names: .none) == "Rowan · working")
         #expect(OrchestratorWork.row(told.id, in: result)?.spoken == "Replay test, Rowan, working")
         // A record read alone takes its engineer from the conversation.
         #expect(OrchestratorWork.row(told.id, in: OrchestratorResult(assignments: [told]), result)?.engineer == "Rowan")

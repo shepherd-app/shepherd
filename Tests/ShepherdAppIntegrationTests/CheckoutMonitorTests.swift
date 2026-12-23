@@ -102,9 +102,7 @@ struct CheckoutMonitorTests {
         let writes = Locked<[AgentID]>([])
         let monitor = CheckoutMonitor(read: { cwd in await reads.read(cwd) }) { ids, _, _ in writes.withValue { $0.append(contentsOf: ids) } }
         let ids = (0..<6).map { _ in AgentID() }
-        monitor.directory = { id in ids.firstIndex(of: id).map { "/agent-\($0)" } }
-
-        monitor.sync(agents: ids)
+        sync(monitor, ids) { id in ids.firstIndex(of: id).map { "/agent-\($0)" } }
         try await eventuallyOnMain("four reads to start") { reads.started.count == CheckoutMonitor.maxConcurrent }
         #expect(Set(reads.started) == Set((0..<4).map { "/agent-\($0)" }), "the rest wait their turn")
         for _ in 0..<5 { monitor.refresh(ids[0], after: .milliseconds(20)) }
@@ -125,10 +123,10 @@ struct CheckoutMonitorTests {
             writes.withValue { $0.append(contentsOf: ids) }
         }
         let ids = (0..<20).map { _ in AgentID() }
-        monitor.directory = { $0 == ids[0] ? "/shared/./repo" : "/shared/repo" }
-        monitor.sync(agents: Array(ids.dropLast()))
+        let directory: (AgentID) -> String? = { $0 == ids[0] ? "/shared/./repo" : "/shared/repo" }
+        sync(monitor, Array(ids.dropLast()), directory)
         try await eventuallyOnMain("one shared read") { reads.started.count == 1 }
-        monitor.sync(agents: ids)
+        sync(monitor, ids, directory)
         reads.open()
         try await eventuallyOnMain("all agents share the result") { writes.current.count == ids.count }
         #expect(reads.started == ["/shared/repo"])
@@ -146,12 +144,11 @@ struct CheckoutMonitorTests {
         let monitor = CheckoutMonitor(read: { await reads.read($0) }) { ids, cwd, _ in writes.withValue { $0.append(contentsOf: ids.map { ($0, cwd) }) } }
         let moved = AgentID(), removed = AgentID(), retained = AgentID()
         var directories = [moved: "/old", removed: "/old", retained: "/old"]
-        monitor.directory = { directories[$0] }
-        monitor.sync(agents: [moved, removed, retained])
+        sync(monitor, [moved, removed, retained]) { directories[$0] }
         try await eventuallyOnMain("old checkout read") { reads.started == ["/old"] }
         directories[moved] = "/new"
         directories[removed] = nil
-        monitor.sync(agents: [moved, retained])
+        sync(monitor, [moved, retained]) { directories[$0] }
         reads.open()
         try await eventuallyOnMain("current checkouts delivered") { writes.current.count == 2 }
         #expect(writes.current.contains { $0.0 == moved && $0.1 == "/new" })
@@ -178,14 +175,13 @@ struct CheckoutMonitorTests {
         }
         let initial = [AgentID(), AgentID()], joined = AgentID()
         directories = Dictionary(uniqueKeysWithValues: initial.map { ($0, "/shared") })
-        monitor.directory = { directories[$0] }
-        monitor.sync(agents: initial)
+        sync(monitor, initial) { directories[$0] }
         try await eventuallyOnMain("first delivery held") { deliveries == 1 }
         let retained = initial[0]
         let removed = initial[1]
         directories[removed] = nil
         directories[joined] = "/shared"
-        monitor.sync(agents: [retained, joined])
+        sync(monitor, [retained, joined]) { directories[$0] }
         release.finish()
         try await eventuallyOnMain("joined agent receives the follow-up") { writes.contains(joined) && writes.count == 3 }
         #expect(!writes.contains(removed))
@@ -209,6 +205,11 @@ struct CheckoutMonitorTests {
         print("hung checkout read: command=\(readDuration), roundTrip=\(submitted.duration(to: .now))")
         #expect(result == nil)
         #expect(readDuration < .seconds(3))
+    }
+
+    private func sync(_ monitor: CheckoutMonitor, _ agents: [AgentID], _ directory: (AgentID) -> String?) {
+        let directories = Dictionary(agents.compactMap { id in directory(id).map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
+        monitor.sync(directories: directories, order: agents)
     }
 }
 

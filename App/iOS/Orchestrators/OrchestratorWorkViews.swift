@@ -14,7 +14,7 @@ struct OrchestratorWorkList: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let work = OrchestratorWork(client.thread, query: query)
+        let work = OrchestratorWork(client.thread, query: query, names: ModelNames.shared.lookup)
         let activity = (client.thread?.activity ?? []).filter { $0.kind == (tab == .files ? .file : .usage) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {

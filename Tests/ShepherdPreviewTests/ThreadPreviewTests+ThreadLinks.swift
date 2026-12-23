@@ -72,12 +72,12 @@ extension ThreadPreviewTests {
     }
 
     private func renderLinks(_ surface: String, snapshot: NativeThreadSnapshot = linkSnapshot, draft: String = "",
-                             peek: String? = nil) async throws {
+                             peek: String? = nil, size: CGSize = linkSize) async throws {
         let fixture = ThreadFixture(snapshot)
         defer { fixture.store.stop() }
         let store = fixture.store
         let links = Self.linkTable()
-        try await Preview.render(surface, size: Self.linkSize, ready: {
+        try await Preview.render(surface, size: size, ready: {
             guard store.ready, !store.rows.isEmpty else { return false }
             if store.draft != draft, !draft.isEmpty { store.draft = draft }
             return true
@@ -85,6 +85,40 @@ extension ThreadPreviewTests {
             fixture.thread(title: "Speed up checkout CI", workingDirectory: "~/Developer/payments-api")
                 .environment(\.shThreadLinks, links)
                 .environment(\.shThreadLinkPeekOpen, peek)
+        }
+    }
+
+    /// The last reply ends with a chip, immediately above its footer and the composer fade.
+    func threadLinkPeekEdge() async throws {
+        var snapshot = Self.linkSnapshot(ask: """
+            Check the orders migration before changing the checkout suite. We have two release candidates this week, and I want to avoid rolling back either one.
+
+            The checkout shards still depend on orders and order_items. Can we ship the new indexes first, then switch to the Postgres 17 branch after the weekend?
+
+            Please confirm who owns the retention decision before we merge.
+            """, reply: false)
+        snapshot.messages.append(.init(entryID: "a1", role: "assistant", blocks: [
+            .init(kind: .text, text: "Before merging, check [retention](shepherd-thread://\(Self.retentionThread)).")
+        ], timestamp: Date().timeIntervalSince1970 * 1000))
+        try await renderLinks("thread-link-peek-edge", snapshot: snapshot, peek: Self.retentionThread,
+                              size: CGSize(width: 540, height: 500))
+    }
+
+    /// A downward peek covers the hovered reply's footer, including its copy and retry controls.
+    func threadLinkPeekFooter() async throws {
+        let reply = NativeThreadMessage(entryID: "footer", role: "assistant", blocks: [
+            .init(kind: .text, text: "[Postgres](shepherd-thread://\(Self.pgThread)) owns the migration.")
+        ], timestamp: Date().timeIntervalSince1970 * 1000)
+        let links = Self.linkTable()
+        try await Preview.render("thread-link-peek-footer", size: CGSize(width: 480, height: 300)) {
+            AgentTurn(presentation: nativeTurnPresentation([reply], live: false), live: false, retry: {},
+                      hover: MessageHover(hovering: true))
+                .padding(AppLayout.gutter)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+                .shThreadPeekOverlay()
+                .environment(\.shThreadLinks, links)
+                .environment(\.shThreadLinkPeekOpen, Self.pgThread)
         }
     }
 

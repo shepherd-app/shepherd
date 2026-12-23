@@ -115,7 +115,7 @@ struct BranchCardPreviewTests {
         for (name, picking) in [("card", nil), ("card-picker", BranchCardOverlay.Picking.branch)] {
             try await Preview.render("branch-\(name)", size: CGSize(width: 420, height: 520), untilGone: picking == nil ? nil : "Reading branches",
                                      showing: picking == nil ? nil : "Fetch from origin") {
-                BranchCardOverlay(store: store, branch: card.branch, active: true, wide: true, picking: picking)
+                BranchCardOverlay(store: store, active: true, wide: true, picking: picking)
                     .frame(width: 420, height: 520, alignment: .topTrailing)
                     .background(Color.sh.bgWindow)
             }

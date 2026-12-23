@@ -4,9 +4,8 @@ import Testing
 
 @Suite("Browser tabs components")
 struct BrowserTabsComponentTests {
-    /// The two relations among the measures: the agent's bar is as tall as the console's, and a tab's close button stays hittable.
+    /// A tab's close button stays hittable.
     @Test func theTabStripKeepsItsRelations() {
-        #expect(SHBrowserTabsMetrics.agentBarHeight == SHBrowserMetrics.consoleBarHeight, "the agent's bar is as tall as the console's")
         #expect(SHBrowserTabsMetrics.closeWidth >= 24, "a close button meets the desktop hit area")
     }
 

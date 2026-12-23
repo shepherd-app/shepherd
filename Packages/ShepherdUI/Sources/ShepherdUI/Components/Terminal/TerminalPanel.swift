@@ -43,8 +43,6 @@ public enum SHTerminalMetrics {
     public static let minimumThreadHeight: CGFloat = 160
     /// How near a third, a half or two-thirds a drag snaps to it.
     public static let snapTolerance: CGFloat = 12
-    /// The divider's drag area along the panel's top edge.
-    public static let dividerHitHeight: CGFloat = 9
     /// The key row (touch only): 34pt keycaps at least 44 wide.
     public static let keyHeight: CGFloat = 34
     public static let keyMinWidth: CGFloat = 44

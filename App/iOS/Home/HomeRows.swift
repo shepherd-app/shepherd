@@ -60,14 +60,6 @@ extension FleetAttention {
         case .automation: "\(thread) · loop"
         }
     }
-
-    /// The origin glyph of an automation's run; a thread has none.
-    var symbol: String? {
-        switch origin {
-        case .thread, .project: nil
-        case .automation: "bolt"
-        }
-    }
 }
 
 extension FleetHostCard {
@@ -105,9 +97,9 @@ struct AttentionCard: View {
         // title and its text, and its list's items (iPadInbox) the thread, the question, where from.
         let overview = self.overview && answers
         let origin = item.originLabel
-        SHAttentionCard(symbol: item.symbol, origin: overview ? item.overviewOrigin : origin, title: overview ? item.question : item.title,
+        SHAttentionCard(origin: overview ? item.overviewOrigin : origin, title: overview ? item.question : item.title,
                         question: overview ? (item.message ?? "") : item.question, message: overview ? nil : answers ? item.message : nil,
-                        since: item.since.map(Date.init(milliseconds:)), host: nil,
+                        since: item.since.map(Date.init(milliseconds:)),
                         selected: selected, style: !answers ? .item : overview ? .overview : .card,
                         link: answers && !overview ? ("Open thread", { navigator.open(projects.route(item)) }) : nil) {
             if answers {

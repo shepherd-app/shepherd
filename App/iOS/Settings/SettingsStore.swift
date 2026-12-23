@@ -104,7 +104,7 @@ final class SettingsStore {
     var settings: HostSettings? { settingsHost.flatMap { hostSettings.settings(of: $0) } }
 
     /// Models' value on the list: the model without its provider ("claude-opus").
-    var defaultsValue: String? { settings.map(HostSettingsPresentation.defaultsValue) }
+    var defaultsValue: String? { settings.map { HostSettingsPresentation.defaultsValue($0, names: ModelNames.shared.lookup) } }
 
     /// Tools' value: how many extensions load ("6").
     var extensionsValue: String? { settings.map(HostSettingsPresentation.extensionsValue) }

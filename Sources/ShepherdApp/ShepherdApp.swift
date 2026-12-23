@@ -279,6 +279,12 @@ extension ShepherdHost {
         server.setHarnesses(settings.harnesses)
         settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)
+        let suggest = { [weak server, weak settings] in
+            guard let settings else { return }
+            server?.setPromptSuggestions(settings.promptSuggestions, model: settings.textGenerationModel)
+        }
+        suggest()
+        settings.onPromptSuggestionsChange = suggest
         settings.onQueueDeliveryChange = { [weak server] in server?.setDefaultQueueMode($0) }
         server.setGoalsEnabled(settings.goalsEnabled)
         settings.onGoalsChange = { [weak server] in server?.setGoalsEnabled($0) }
@@ -360,6 +366,8 @@ private final class Listening: @unchecked Sendable {
 /// (`BackgroundService`).
 public enum ShepherdHost {
     public static let argument = "--host"
+    /// The host of an older build asks whether this one starts, before it becomes it (`HostHandoff.starts`).
+    public static var checkRequested: Bool { CommandLine.arguments.dropFirst() == [HostHandoff.checkArgument] }
     /// With `argument`: the app's own child (`HostSupervisor`), not launchd's service.
     static let supervisedArgument = "--supervised"
     /// What the host serves, kept for the life of the process.

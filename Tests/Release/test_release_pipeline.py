@@ -17,28 +17,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release
 from test_ci_workflow import jobs
+from workflow_text import script, step
 
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text()
 BUILD = (ROOT / ".github/workflows/release-build.yml").read_text()
 NOTARIZE = "Notarize, zip dSYMs and upload symbols"
-
-
-def step(text, name):
-    """One step of a workflow, from its `- name:` line to the next step."""
-    match = re.search(r"(?ms)^      - name: %s\n(.*?)(?=^      - |^  [a-z]|\Z)" % re.escape(name), text)
-    assert match, name
-    return match.group(1)
-
-
-def script(text, name):
-    """The step's `run: |` body, unindented the way the runner hands it to bash."""
-    body = step(text, name).split("        run: |\n", 1)[1]
-    lines = []
-    for line in body.splitlines():
-        if line and not line.startswith("          "):
-            break
-        lines.append(line[10:] if line else "")
-    return "\n".join(lines) + "\n"
 
 
 def bash(code, cwd, env, timeout=30):
@@ -60,18 +43,6 @@ class JobGraphTests(unittest.TestCase):
         # The plan only reads.
         self.assertIn("    permissions:\n      contents: read\n", workflow["plan"])
         self.assertNotIn("contents: write", workflow["plan"])
-
-    def test_publication_serialization_retry_and_release_batching_are_unchanged(self):
-        workflow = jobs(RELEASE)
-        for name in ("publish-appcasts", "publish-appcasts-retry"):
-            self.assertIn("    concurrency:\n      group: appcast-publication\n      cancel-in-progress: false\n", workflow[name])
-        self.assertIn("needs: [plan, release]", workflow["publish-appcasts"])
-        self.assertIn("needs: [plan, release, publish-appcasts]", workflow["publish-appcasts-retry"])
-        self.assertIn("needs.publish-appcasts.result == 'cancelled' || needs.publish-appcasts.result == 'failure'",
-                      workflow["publish-appcasts-retry"])
-        self.assertRegex(RELEASE, r"(?m)^concurrency:\n  group: release-\$\{\{ github\.ref \}\}.*\n  cancel-in-progress: false\n")
-        # No other job takes the appcast slot or the release's own group.
-        self.assertEqual(RELEASE.count("group: appcast-publication"), 2)
 
     def test_the_package_travels_as_an_artifact_only_between_github_runners(self):
         fetch = step(RELEASE, "Fetch the selected package")

@@ -29,7 +29,7 @@ struct SHCrookShape: Shape {
     }
 }
 
-/// The wordmark: the crook and "shepherd", lowercase Geist 600, tracked −3% large and −2% small.
+/// The wordmark: the crook and "shepherd", lowercase system face 600, tracked −3% large and −2% small.
 public struct SHWordmark: View {
     public enum Size: Sendable { case small, large }
     let size: Size

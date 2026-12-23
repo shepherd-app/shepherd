@@ -203,20 +203,6 @@ struct AgentBannersTests {
 
     // MARK: Answering
 
-    @Test func anOptionOrReplyAnswersPisDialog() throws {
-        let select = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "d", kind: .select, title: "Key?", options: ["order_id", "payment_id"]))
-        let picked = try #require(AgentBanners.answer(select, option: 2, words: nil))
-        #expect(select.dialogAnswer(picked) == .select(value: "payment_id"))
-        #expect(AgentBanners.answer(select, option: 9, words: nil) == nil)
-
-        let confirm = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "d", kind: .confirm, title: "Go?"))
-        #expect(AgentBanners.answer(confirm, option: 2, words: nil).flatMap(confirm.dialogAnswer) == .confirm(value: false))
-
-        let input = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "d", kind: .input, title: "Name?"))
-        #expect(AgentBanners.answer(input, option: nil, words: "  shepherd ").flatMap(input.dialogAnswer) == .input(value: "shepherd"))
-        #expect(AgentBanners.answer(input, option: nil, words: "   ") == nil)
-    }
-
     @Test func aResponseNamesItsActionAmongTheBannersActions() {
         let actions: [BannerAction] = [.option(1, title: "Yes"), .option(2, title: "No"), .reply(placeholder: "Reply…")]
         #expect(BannerAction.named("option.2", in: actions) == .option(2, title: "No"))

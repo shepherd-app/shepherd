@@ -95,10 +95,7 @@ struct DesignBoardsScreen: View {
                 Menu("More", systemImage: "ellipsis") { DesignActionItems(ref: ref, prompt: $prompt) }
             }
         }
-        .modifier(DesignActionPrompts(prompt: $prompt, deleted: { dismiss() }))
-        .safeAreaInset(edge: .top) {
-            if designs.problem != nil { DesignActionBanners().padding(.horizontal, MobileDesignLayout.gutter) }
-        }
+        .modifier(DesignActionPrompts(prompt: $prompt, deleted: { if $0 == ref { dismiss() } }))
     }
 }
 

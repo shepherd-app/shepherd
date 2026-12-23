@@ -273,7 +273,7 @@ private struct OrchestratorWorkPane: View {
     }
 
     @ViewBuilder private var list: some View {
-        let work = OrchestratorWork(client.thread, query: model.query)
+        let work = OrchestratorWork(client.thread, query: model.query, names: ModelNames.shared.lookup)
         if work.total == 0 {
             Text(client.thread == nil && client.loading ? "Reading the team…"
                  : OrchestratorWork.empty)
@@ -361,7 +361,7 @@ private struct OrchestratorAssignmentDetail: View {
             .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
             .frame(height: SHLeadMetrics.toolbarHeight)
             if let assignment {
-                Text(assignment.heading)
+                Text(assignment.heading(names: ModelNames.shared.lookup))
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
                     .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                     .padding(.bottom, SH.Space.m)

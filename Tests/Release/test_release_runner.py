@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release
 import release_runner as runner
-from test_ci_workflow import jobs
+from workflow_text import script, step
 
 SHA = "a" * 40
 PLAN = release.plan("refs/heads/nightly", "202610010000")
@@ -21,9 +21,7 @@ PLAN = release.plan("refs/heads/nightly", "202610010000")
 class PackageTests(unittest.TestCase):
     def test_real_package_producer_preserves_signing_eligibility(self):
         workflow = (ROOT / ".github/workflows/release-build.yml").read_text()
-        block = workflow.split("      - name: Record package provenance\n")[1].split("      - name:")[0]
-        shell = "set -euo pipefail\n" + "\n".join(
-            line[10:] for line in block.split("        run: |\n")[1].splitlines())
+        shell = "set -euo pipefail\n" + script(workflow, "Record package provenance")
         for identity, eligible in (("-", False), ("", False), ("Developer ID Application: Fixture", True)):
             with self.subTest(identity=identity), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -64,10 +62,9 @@ class PackageTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     def test_cleanup_restores_exact_keychain_list_and_removes_credentials_even_on_restore_failure(self):
         build = (ROOT / ".github/workflows/release-build.yml").read_text()
-        cleanup = build.split("      - name: Restore keychains and remove signing credentials\n")[1]
-        self.assertIn("if: always()", cleanup)
-        code = cleanup.split("          python3 - <<'PYTHON'\n")[1].split("          PYTHON")[0]
-        code = "\n".join(line[10:] for line in code.splitlines())
+        name = "Restore keychains and remove signing credentials"
+        self.assertIn("if: always()", step(build, name))
+        code = script(build, name).split("python3 - <<'PYTHON'\n")[1].split("\nPYTHON")[0]
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -94,10 +91,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_a_keychain_left_by_a_killed_job_is_dropped_before_the_search_list_is_saved(self):
         build = (ROOT / ".github/workflows/release-build.yml").read_text()
-        step = build.split("      - name: Import Developer ID certificate\n")[1].split("      # Apple silicon only.")[0]
-        script = step.split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in script.splitlines())
-        before_create = script.split('security create-keychain')[0]
+        import_step = script(build, "Import Developer ID certificate")
+        before_create = import_step.split('security create-keychain')[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "log"

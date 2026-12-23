@@ -206,6 +206,17 @@ struct RemoteHostClientTests {
         #expect(RemoteHostClient.missingCapability(.image(expectedSessionID: "s", imageID: "x|0|0123456789abcdef", offset: 0), capabilities: all) == nil)
     }
 
+    /// The files a reply shows are drawn only from a host that lists `native.replyImages.v1`.
+    @Test func replyImagesAreOfferedOnlyByAHostThatServesThem() {
+        let snapshot = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 1, running: false,
+                                            supportedActions: ["send", "images", "replyImages"], dialogsSupported: true, dialogs: [],
+                                            messages: [], provisional: [], clipped: false)
+        let all = Set(RemoteProtocol.capabilities)
+        #expect(RemoteHostClient.incoming(.snapshot(value: snapshot), capabilities: all).actions == ["send", "images", "replyImages"])
+        #expect(RemoteHostClient.incoming(.snapshot(value: snapshot), capabilities: all.subtracting([RemoteProtocol.nativeReplyImagesCapability])).actions
+                == ["send", "images"])
+    }
+
     /// A host without `native.interrupt.v1` never offers Steer now as an interrupt, whatever its
     /// snapshot lists, so the thread steers there (`NativeThreadStore.resolvedDelivery`). Its
     /// other capabilities leave the list alone.

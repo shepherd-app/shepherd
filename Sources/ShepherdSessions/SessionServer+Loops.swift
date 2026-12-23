@@ -4,7 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 
 /// What the cycle runtime keeps between events, in memory on the server queue.
-struct LoopRuntime {
+struct LoopRuntime: Codable {
     /// The events that started a cycle, for its Suggest prompt (gone after a restart).
     var cycleEvents: [UUID: [AutomationEvent]] = [:]
     /// Build threads that settled with no pull request seen yet, and when.
@@ -12,7 +12,7 @@ struct LoopRuntime {
     /// Steps recorded but not started while their loop had its threads-at-once running, oldest first.
     var waitingSteps: [WaitingStep] = []
 
-    struct WaitingStep: Equatable {
+    struct WaitingStep: Equatable, Codable {
         var automationID: AutomationID
         var cycleID: UUID
         var step: LoopStep
