@@ -84,22 +84,27 @@ enum HarnessHistory {
     static func seed(piSession data: Data) -> Data? {
         let branch = piBranch(data).branch
         var messages: [[String: Any]] = []
+        // How many messages came before each entry, to count what a compaction kept (`canBeKept`).
+        var before: [String: Int] = [:], count = 0, seen = 0
         for entry in branch {
             let time = milliseconds(entry.fields["timestamp"])
+            if messages.count > seen {
+                seen = messages.count
+                if canBeKept(messages[seen - 1]) { count += 1 }
+            }
+            if let id = entry.id { before[id] = count }
             switch entry.type {
             case "message":
                 guard var message = entry.fields["message"] as? [String: Any], message["role"] as? String != "system" else { continue }
                 if message["timestamp"] == nil, let time { message["timestamp"] = time }
                 message = readable(message)
-                // A reply stopped before it said anything (pi stopped at a boundary for the move) has nothing to carry.
-                if message["role"] as? String == "assistant", message["stopReason"] as? String == "aborted",
-                   (message["content"] as? [[String: Any]] ?? []).allSatisfy({ ($0["text"] as? String ?? "").isEmpty && $0["type"] as? String != "toolCall" }) {
-                    continue
-                }
+                if saidNothing(message) { continue }
                 messages.append(message)
             case "compaction":
-                messages.append(["role": "compactionSummary", "summary": entry.fields["summary"] as? String ?? "",
-                                 "tokensBefore": entry.fields["tokensBefore"] ?? 0, "timestamp": time ?? 0])
+                var summary: [String: Any] = ["role": "compactionSummary", "summary": entry.fields["summary"] as? String ?? "",
+                                              "tokensBefore": entry.fields["tokensBefore"] ?? 0, "timestamp": time ?? 0]
+                summary["keptMessages"] = (entry.fields["firstKeptEntryId"] as? String).flatMap { before[$0] }.map { count - $0 }
+                messages.append(summary)
             case "branch_summary":
                 messages.append(["role": "branchSummary", "summary": entry.fields["summary"] as? String ?? "", "timestamp": time ?? 0])
             case "custom_message":
@@ -131,11 +136,56 @@ enum HarnessHistory {
         return try? JSONSerialization.data(withJSONObject: ["version": 1, "messages": messages])
     }
 
-    /// What a harness that takes history only as text is given of a seed's new messages: the seed's own context the first
-    /// time, else the messages from their newest compaction on. Never a picture's data.
-    static func promptContext(_ messages: [[String: Any]], seeded: [[String: Any]]?, first: Bool) -> [[String: Any]] {
-        let context = seeded.map { first ? $0 : messages } ?? sinceCompaction(messages)
-        return context.map(withoutImages)
+    /// What a seed gives a harness that takes history only as text and already holds the conversation up to `cutoff`.
+    struct Handover {
+        /// The messages new to its transcript.
+        let messages: [[String: Any]]
+        /// What its model is given: no picture's data.
+        let context: [[String: Any]]
+        /// The context is all the conversation comes to, so it goes to a new session of the harness's own, in place of
+        /// anything still waiting to be given.
+        let whole: Bool
+    }
+
+    /// The new messages, or the whole conversation (the seed's own context, else from the newest compaction on) for a
+    /// harness that has none of it and where the host asked for that (`wholeKey`). Nil when there is nothing to give.
+    static func handover(_ seed: [String: Any], after cutoff: Double?) -> Handover? {
+        let all = seed["messages"] as? [[String: Any]] ?? [], given = seed["context"] as? [[String: Any]]
+        let fresh = all.filter { ($0["timestamp"] as? Double ?? 0) > cutoff ?? -1 }
+        let whole = cutoff == nil || seed[wholeKey] as? Bool == true
+        guard !(whole ? all : fresh).isEmpty else { return nil }
+        let context = whole ? given ?? sinceCompaction(all) : given == nil ? sinceCompaction(fresh) : fresh
+        return Handover(messages: fresh, context: context.map(withoutImages), whole: whole)
+    }
+
+    /// The host's word in a seed that the harness starts over with all of it.
+    static let wholeKey = "whole"
+
+    static func whole(_ seed: Data) -> Data {
+        guard var object = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return seed }
+        object[wholeKey] = true
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? seed
+    }
+
+    /// The most conversation, in bytes of JSON, handed to a model whose window is `window` tokens: about half of it, which
+    /// leaves room for the harness's own prompt, its tools and the turn. A longer one is compacted before it moves.
+    static func handoverLimit(window: Int?) -> Int { min((window ?? 200_000) * 3 / 2, 900_000) }
+
+    /// The size of what `seed` hands to a harness whose transcript is `held`: only what is new to it, and all of it.
+    static func handoverSizes(seed: Data, held: Data?) -> (new: Int, whole: Int) {
+        guard let document = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return (0, 0) }
+        let last = held?.split(separator: 10).last.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        func size(_ handover: Handover?) -> Int {
+            handover.flatMap { try? JSONSerialization.data(withJSONObject: $0.context, options: .withoutEscapingSlashes) }?.count ?? 0
+        }
+        return (size(handover(document, after: last.map { $0["timestamp"] as? Double ?? -1 })), size(handover(document, after: nil)))
+    }
+
+    /// `AgentHarness.pendingHandover`, as an adapter saved it in its binding, `file`, under `key`.
+    static func pending(_ key: String, in file: URL?) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+        guard let file, let data = try? Data(contentsOf: file),
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, false, false) }
+        return ((saved[key] as? String)?.utf8.count ?? 0, saved["refused"] != nil, saved["injecting"] as? Bool == true)
     }
 
     /// A transcript seed names no context: its newest compaction summary, the messages that kept, and what followed.
@@ -145,9 +195,21 @@ enum HarnessHistory {
         let messages = messages.filter { $0["opaque"] as? Bool != true }
         guard let at = messages.lastIndex(where: { $0["role"] as? String == "compactionSummary" }),
               let count = messages[at]["keptMessages"] as? Int else { return messages }
-        let kept = messages[..<at].filter { !["compactionSummary", "branchSummary"].contains($0["role"] as? String ?? "") }
-            .suffix(max(0, count))
+        let kept = messages[..<at].filter(canBeKept).suffix(max(0, count))
         return [messages[at]] + kept + messages[(at + 1)...]
+    }
+
+    /// A reply stopped before it said anything (pi stopped at a boundary for the move) has nothing to carry.
+    private static func saidNothing(_ message: [String: Any]) -> Bool {
+        message["role"] as? String == "assistant" && message["stopReason"] as? String == "aborted"
+            && (message["content"] as? [[String: Any]] ?? []).allSatisfy { ($0["text"] as? String ?? "").isEmpty && $0["type"] as? String != "toolCall" }
+    }
+
+    /// Whether a compaction counts a message among those it kept: its model was given it, and it is no summary.
+    private static func canBeKept(_ message: [String: Any]) -> Bool {
+        let role = message["role"] as? String, details = message["details"] as? [String: Any]
+        return role != "compactionSummary" && role != "branchSummary"
+            && reachesModel(role: role, customType: message["customType"] as? String, kind: details?["kind"] as? String, event: details?["event"] as? String)
     }
 
     /// The history goes to the model as text, where a picture's base64 is only characters.
@@ -161,9 +223,13 @@ enum HarnessHistory {
     /// Whether pi's model is given a message of its context: the hooks' rows only when they carry what the agent should
     /// read, as their extension filters them (`shepherd-hooks.ts`).
     static func reachesModel(_ message: RPCMessage) -> Bool {
-        guard message.role == "custom", message.customType == "shepherd.hook" else { return true }
-        let kind = message.details?["kind"]?.stringValue
-        return kind == "context" || (kind == "sentBack" && message.details?["event"]?.stringValue != "PostToolUse")
+        reachesModel(role: message.role, customType: message.customType, kind: message.details?["kind"]?.stringValue,
+                     event: message.details?["event"]?.stringValue)
+    }
+
+    private static func reachesModel(role: String?, customType: String?, kind: String?, event: String?) -> Bool {
+        guard role == "custom", customType == "shepherd.hook" else { return true }
+        return kind == "context" || (kind == "sentBack" && event != "PostToolUse")
     }
 
     /// Writes `seed` where the harness reads it at its next start: `<directory>/<session>.json`, the person's alone.
@@ -298,10 +364,10 @@ enum HarnessHistory {
         for entry in branch {
             if entry.type == "message", let message = entry.fields["message"] as? [String: Any] {
                 newest = max(newest, message["timestamp"] as? Double ?? milliseconds(entry.fields["timestamp"]) ?? 0)
-                if message["role"] as? String != "system", let id = entry.id { kept.append(id) }
+                if message["role"] as? String != "system", !saidNothing(readable(message)), let id = entry.id { kept.append(id) }
             } else if ["compaction", "branch_summary", "custom_message"].contains(entry.type) {
                 newest = max(newest, milliseconds(entry.fields["timestamp"]) ?? 0)
-                if entry.type == "custom_message", let id = entry.id { kept.append(id) }
+                if entry.type == "custom_message", canBeKept(entry.fields.merging(["role": "custom"]) { $1 }), let id = entry.id { kept.append(id) }
             }
         }
         var parent = branch.last?.id
@@ -338,7 +404,8 @@ enum HarnessHistory {
             case "custom":
                 var fields: [String: Any] = ["content": message["content"] ?? []]
                 for key in ["customType", "display", "details"] { fields[key] = message[key] }
-                kept.append(add("custom_message", at: time, fields))
+                let added = add("custom_message", at: time, fields)
+                if canBeKept(message) { kept.append(added) }
             case "compactionSummary":
                 // What the other harness kept after its summary, as pi's compaction names it: the first entry kept.
                 let count = message["keptMessages"] as? Int ?? 0

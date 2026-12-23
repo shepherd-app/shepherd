@@ -9,7 +9,7 @@ import Foundation
 /// One action in a harness's own credential store. The key is request-only.
 public enum HarnessAccountAction: Codable, Hashable, Sendable {
     case signIn, signOut, saveKey(String)
-    /// Codex's browser sign-in, whose page answers on the host's own loopback: only the app on that Mac sends it.
+    /// Codex's or Antigravity's browser sign-in, whose page answers on the host's own loopback: only the app on that Mac sends it.
     case signInInBrowser
 
     /// Answers `.signIn`, which the client then follows.
@@ -157,6 +157,11 @@ public struct HostSignInProgress: Codable, Hashable, Sendable {
     /// Codex's sign-in pages, on `auth.openai.com` or ChatGPT, checked on both sides as Muse's is.
     public static func codexVerificationURL(_ value: String?) -> URL? {
         verificationURL(value, domains: ["openai.com", "chatgpt.com"])
+    }
+
+    /// Google's sign-in page for Antigravity, checked on both sides as Muse's is.
+    public static func antigravityAuthorizationURL(_ value: String?) -> URL? {
+        verificationURL(value, domains: ["accounts.google.com"])
     }
 
     /// An https address on one of `domains` or under it, on the default port and with no user.

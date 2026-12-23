@@ -55,7 +55,11 @@ final class CodexConversation {
             catch is AdapterTranscript.InvalidSeed { throw CodexFailure("Invalid Codex handoff.") }
             if let addition {
                 // The binding first: a crash between the two adds the messages again but not the text.
-                if binding.seeded != addition.newest {
+                if addition.whole {
+                    // A new Codex thread takes it: the old one may be what is too long.
+                    binding = CodexBinding(pending: addition.quoted, seeded: addition.newest ?? binding.seeded)
+                    try save()
+                } else if binding.seeded != addition.newest {
                     binding.pending = (binding.pending ?? "") + addition.quoted
                     binding.seeded = addition.newest
                     try save()

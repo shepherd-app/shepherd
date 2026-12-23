@@ -47,3 +47,5 @@ antigravity.png — https://antigravity.google/press, "Icon - full color"
 (https://antigravity.google/assets/image/brand/antigravity-icon__full-color.png)
 Google's Antigravity icon, scaled from 540 to 96 pixels and otherwise unchanged. Google and Antigravity are
 trademarks of Google LLC. Shown only to name the harness.
+codex.svg — OpenAI's Blossom, from https://commons.wikimedia.org/wiki/File:OpenAI_logo_2025_(symbol).svg
+OpenAI and its logo are trademarks of OpenAI. Shown only to name Codex, in one color: https://openai.com/brand/
