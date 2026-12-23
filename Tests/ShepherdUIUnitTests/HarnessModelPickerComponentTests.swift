@@ -38,7 +38,7 @@ struct HarnessModelPickerComponentTests {
 
     /// A mark whose file is missing draws a chip in place of the harness's own logo.
     @MainActor @Test func everyNamedHarnessHasItsLogo() {
-        #expect(SHHarnessLogo.names["antigravity"] != nil)
+        #expect(SHHarnessLogo.names["antigravity"] != nil && SHHarnessLogo.names["codex"] != nil)
         #expect(Set(SHHarnessLogo.logos.keys) == Set(SHHarnessLogo.names.keys))
     }
 
