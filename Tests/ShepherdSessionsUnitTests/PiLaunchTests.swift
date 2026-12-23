@@ -135,7 +135,7 @@ struct PiLaunchTests {
         let events = choices.compactMap(\.stringValue)
         #expect(events.contains("SessionStart"))
         #expect(events.contains("PreToolUse") == (harness == "kestrel"))
-        #expect(events.contains("Stop") == (harness == "kestrel"))
+        #expect(events.contains("Stop"))
     }
 
     @Test(arguments: [("muse", "Muse Code"), ("antigravity", "Antigravity")])
@@ -167,9 +167,10 @@ struct PiLaunchTests {
         let namer = try #require(features.namer)
         namer.generateExternal = { _, _, finish in asked += 1; finish(nil) }
         #expect(!features.intercept(.prompt(message: "Fix a badge"), answer: { _ in }), "the prompt still goes to Muse Code")
-        #expect(asked == 0, "a prompt Muse Code hasn't accepted names nothing")
+        #expect(asked == 0, "a prompt no hook has passed names nothing")
+        features.handle(kind: "input_gate", id: "first", fields: .object(["text": .string("Fix a badge")]))
         features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Fix a badge"), .image(mimeType: "image/png", data: "iVBORw==")])))
-        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Then the tests")])))
+        features.handle(kind: "input_gate", id: "second", fields: .object(["text": .string("Then the tests")]))
         #expect(asked == 1)
     }
 
