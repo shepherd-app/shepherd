@@ -619,4 +619,113 @@ struct AntigravityAdapterTests {
             _ = try small.append(Data(#"{"long":"value"}"#.utf8))
         }
     }
+
+    // MARK: - The host's gates (hooks and goals)
+
+    private func gated() throws -> (Fixture, AntigravityBridge) {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+        fixture.host.removeAll()
+        return (fixture, bridge)
+    }
+
+    private func decide(_ fixture: Fixture, _ bridge: AntigravityBridge, _ kind: String, _ fields: AntigravityFrame,
+                        which: AntigravityFrame? = nil) throws {
+        let request = try #require(which ?? fixture.events(kind + "_request").last)
+        try bridge.receiveHost(fields.merging(["type": kind + "_response", "id": try #require(request["id"] as? String)]) { $1 })
+    }
+
+    private static func row(_ text: String, context: Bool = true) -> AntigravityFrame {
+        ["customType": "shepherd.hook", "content": text, "display": true, "context": context]
+    }
+
+    private func ends(_ fixture: Fixture) -> [Int] {
+        ["agent_start", "agent_end", "agent_settled"].map { fixture.events($0).count }
+    }
+
+    /// The person's message, past the input gate and with agy.
+    private func run(_ fixture: Fixture, _ bridge: AntigravityBridge) throws {
+        try fixture.prompt(bridge, "go")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+    }
+
+    private func end(_ fixture: Fixture, _ bridge: AntigravityBridge, _ reason: String = "end_turn") throws {
+        try fixture.reply(bridge, "session/prompt", ["stopReason": reason])
+    }
+
+    @Test func aBlockedMessageNeverReachesAgy() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.prompt(bridge, "no")
+        #expect(fixture.events("input_gate_request").first?["text"] as? String == "no")
+        #expect(fixture.requests("session/prompt").isEmpty)
+        try decide(fixture, bridge, "input_gate", ["action": "handled", "messages": [Self.row("Blocked", context: false)]])
+        #expect(fixture.requests("session/prompt").isEmpty)
+        #expect(fixture.events("response").last?["success"] as? Bool == true)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aRunSentBackGoesOnInAnotherPromptAsOneRun() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "completed")
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Run the tests")]])
+        #expect(fixture.prompts.count == 2 && fixture.prompts.last?.last == "Run the tests")
+        try end(fixture, bridge)
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    /// agy never says it compacted, so what a goal reads goes with every turn, and only the thread's own section does.
+    @Test func theThreadsOwnSectionGoesWithEveryTurn() throws {
+        let (fixture, bridge) = try gated()
+        for section in ["thread", "project"] {
+            try bridge.receiveHost(["type": "set_instructions", "id": section, "section": section, "text": "the \(section) words"])
+        }
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        let sent = fixture.prompts.map { $0.joined(separator: "\n") }
+        #expect(sent.map { $0.contains("the thread words") } == [true, true])
+        #expect(sent.map { $0.contains("the project words") } == [true, false])
+    }
+
+    @Test(arguments: [("refusal", "error"), ("cancelled", "aborted")])
+    func aRunThatDidNotCompleteSaysSoAndNeverGoesOn(_ reason: String, _ outcome: String) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge, reason)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == outcome)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.count == 1)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func stopEndsARunAGateHolds() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        let first = try #require(fixture.events("settle_gate_request").first)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.events("settle_gate_request").last?["outcome"] as? String == "aborted")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Late")]], which: first)
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aGateNobodyAnswersDecidesNothing() throws {
+        let (fixture, bridge) = try gated()
+        bridge.gates = AdapterGates(timeout: 0)
+        for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+        try fixture.prompt(bridge, "go")
+        try bridge.tick()
+        #expect(fixture.prompts.count == 1)
+        try end(fixture, bridge)
+        try bridge.tick()
+        #expect(ends(fixture) == [1, 1, 1])
+    }
 }

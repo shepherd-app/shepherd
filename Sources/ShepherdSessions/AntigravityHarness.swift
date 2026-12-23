@@ -18,8 +18,6 @@ struct AntigravityHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).acp.json"))
     }
-    var keepsGoals: Bool { false }
-
     /// Antigravity's home, beside pi's.
     static func home(beside piHome: URL) -> URL {
         piHome.deletingLastPathComponent().appendingPathComponent("antigravity", isDirectory: true)
@@ -102,9 +100,6 @@ struct AntigravityHarness: AgentHarness {
         var env = Self.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath, fullAccess: fullAccess)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
-        // A goal runs on a gate the adapter doesn't have, so its threads get no goal controller.
-        env[GoalExtension.environmentKey] = nil
-        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath

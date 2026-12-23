@@ -32,7 +32,7 @@ public enum HarnessSupport {
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
         case ("muse", .hooks), ("codex", .hooks),
-             ("antigravity", .hooks), ("antigravity", .goals): true
+             ("antigravity", .hooks): true
         default: false
         }
     }
@@ -51,13 +51,12 @@ public enum HarnessSupport {
 
     private static let compaction: Set<HookEvent> = [.preCompact, .postCompact]
     private static let tools: Set<HookEvent> = [.preToolUse, .permissionRequest, .postToolUse]
-    private static let turns: Set<HookEvent> = [.userPromptSubmit, .stop, .subagentStart, .subagentStop]
 
     /// What `harness` can't run. A harness this build doesn't know runs everything.
     private static func skipped(harness id: String) -> Set<HookEvent> {
         switch id {
         case "muse", "codex": tools
-        case "antigravity": tools.union(turns).union(compaction)
+        case "antigravity": tools.union(compaction)
         case "claude": compaction
         default: []
         }
@@ -78,8 +77,7 @@ public enum HarnessSupport {
         switch harness.id {
         case "muse", "codex": "On \(harness.name), hooks before and after tools don’t run, so they block nothing there."
         case "antigravity":
-            "On \(harness.name), only thread start, thread end and notification hooks run. "
-                + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
+            "On \(harness.name), hooks before and after tools and on compaction don’t run, so they block nothing there."
         case "claude": "On \(harness.name), compaction hooks don’t run."
         default: nil
         }

@@ -146,6 +146,11 @@ final class AntigravityBridge {
     var stopDeadline: ContinuousClock.Instant?
     var lastReason = "end_turn"
     var turnError: String?
+    var gates = AdapterGates()
+    /// The input gate that holds a message.
+    private var gatedInput: String?
+    /// The run's end waits on the settle gate.
+    private var settling: (gate: String, stop: String, error: String?)?
 
     var chunk: (kind: String, messageID: String?, text: String)?
     var chunkDeadline: ContinuousClock.Instant?
@@ -165,6 +170,9 @@ final class AntigravityBridge {
     private var registered = false
     /// The launch's own instructions, sent with the others and again only when they change.
     private static let launchSection = "!launch"
+    /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
+    private static let carried = "shepherdCarriedOn"
+    private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
 
     init(configuration: AntigravityConfiguration, host: @escaping Sink, server: @escaping Sink,
          now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }, stopTimeout: Duration = .seconds(10)) throws {
@@ -229,6 +237,8 @@ final class AntigravityBridge {
     }
 
     func respond(_ command: AntigravityFrame, _ data: AntigravityFrame = [:], error: String? = nil) throws {
+        // The adapter's own turn answers no request.
+        guard command[Self.carried] == nil else { return }
         var reply: AntigravityFrame = ["type": "response", "success": error == nil, "data": data]
         reply["id"] = command["id"]
         reply["command"] = command["type"]
@@ -403,6 +413,10 @@ final class AntigravityBridge {
         }
         // agy can ask while the conversation opens, and may not open it until it is answered.
         if frame["type"] as? String == "extension_ui_response" { return try answer(frame) }
+        if let type = frame["type"] as? String, type == "input_gate_response" || type == "settle_gate_response" {
+            try gates.take(answer: frame)?(frame)
+            return
+        }
         guard ready else {
             if ["abort", "abort_retry"].contains(frame["type"] as? String) { try cancelDialogs() }
             waiting.append(frame)
@@ -410,6 +424,9 @@ final class AntigravityBridge {
         }
         switch frame["type"] as? String {
         case "prompt": try prompt(frame)
+        case "set_input_gate", "set_settle_gate":
+            _ = gates.enable(frame)
+            try respond(frame)
         case "custom_message": try customMessage(frame)
         case "set_instructions":
             guard let text = frame["text"] as? String else { return try respond(frame, error: "Missing instructions.") }
@@ -447,7 +464,7 @@ final class AntigravityBridge {
                 try bridge.respond(frame, error: error.map { Self.failureMessage($0, "change the reasoning level") })
             }
         case "new_session":
-            guard !running, held.isEmpty else { return try respond(frame, error: "Stop the current turn first.") }
+            guard !running, held.isEmpty, gatedInput == nil else { return try respond(frame, error: "Stop the current turn first.") }
             let destination = try AntigravityHistory(home: configuration.home, session: UUID().uuidString.lowercased(),
                                                      cwd: configuration.cwd, seed: nil)
             try open(destination, replacing: frame)
@@ -476,6 +493,13 @@ final class AntigravityBridge {
         held.removeAll { $0["type"] as? String == "custom_message" }
         try relay.cancelAll(answerPeer: true)
         guard running else { return try respond(frame) }
+        // Stopped while the run waited to end: it ends as stopped, and a late answer to the first gate counts for nothing.
+        if let waiting = settling {
+            _ = gates.take(waiting.gate)
+            settling = nil
+            try respond(frame)
+            return try askSettle(stop: "aborted", error: nil)
+        }
         aborts.append(frame)
         guard stopDeadline == nil else { return }
         stopDeadline = now().advanced(by: stopTimeout)
@@ -494,7 +518,7 @@ final class AntigravityBridge {
         // A row for the thread alone is not the model's, now or with the next prompt.
         if frame["context"] as? Bool == false { return try respond(frame) }
         nextReport += 1
-        reports.append((nextReport, "[Shepherd report, not a user instruction or authorization]\n" + content))
+        reports.append((nextReport, Self.reportHeader + content))
         let delivery = frame["deliverAs"] as? String ?? "steer"
         guard delivery != "context", frame["triggerTurn"] as? Bool == true || (running && delivery == "steer") else {
             return try respond(frame)
@@ -518,28 +542,89 @@ final class AntigravityBridge {
             do { _ = try skills(in: frame["message"] as? String ?? "") }
             catch { return try respond(frame, error: (error as? AntigravityFailure)?.message) }
         }
-        if running, stopDeadline != nil || frame["streamingBehavior"] as? String != "steer" {
+        let steering = frame["streamingBehavior"] as? String == "steer"
+        // A run waiting on a gate takes nothing; a running one takes a steer alone.
+        if gatedInput != nil || settling != nil || running && (stopDeadline != nil || !steering) {
             held.append(frame)
             return try respond(frame)
         }
-        try send(frame, answered: false)
+        try submit(frame, answered: false)
+    }
+
+    /// Holds the person's own message for the input gate before agy is sent it. A steer into a running turn isn't held.
+    private func submit(_ frame: AntigravityFrame, answered: Bool) throws {
+        guard frame["type"] as? String == "prompt", gates.input, !running else { return try send(frame, answered: answered) }
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": false]) {
+            [unowned self] answer in
+            gatedInput = nil
+            // The message still runs, as the person sent it, and the thread says its hooks added nothing.
+            let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
+                : answer["messages"] as? [AntigravityFrame] ?? []
+            if answer["action"] as? String == "handled" {
+                try host(["type": "agent_start"])
+                try say(rows)
+                try host(["type": "agent_end"])
+                if !answered { try respond(frame) }
+                while !running, gatedInput == nil, !held.isEmpty { try submit(held.removeFirst(), answered: true) }
+                if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
+                return
+            }
+            try say(rows)
+            keepForModel(rows)
+            try send(frame, answered: answered)
+            // What arrived behind the gate: steers into the turn now running, the rest after it.
+            try flushSteers()
+        }
+        gatedInput = id
+        try host(request)
+    }
+
+    private func flushSteers() throws {
+        let steers = held.filter { $0["streamingBehavior"] as? String == "steer" }
+        held.removeAll { $0["streamingBehavior"] as? String == "steer" }
+        for frame in steers { try send(frame, answered: true) }
+    }
+
+    /// The host's rows, in the thread.
+    private func say(_ rows: [AntigravityFrame]) throws {
+        for row in rows {
+            var message = row
+            message["role"] = "custom"
+            message["timestamp"] = timestamp()
+            try finish(message)
+        }
+    }
+
+    private static func contextText(_ rows: [AntigravityFrame]) -> [String] {
+        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
+    }
+
+    /// Rows the model reads with whatever it is sent next.
+    private func keepForModel(_ rows: [AntigravityFrame]) {
+        for text in Self.contextText(rows) {
+            nextReport += 1
+            reports.append((nextReport, Self.reportHeader + text))
+        }
     }
 
     /// Writes one prompt. A held one was `answered` when it was taken.
     private func send(_ frame: AntigravityFrame, answered: Bool) throws {
         let custom = frame["type"] as? String == "custom_message"
+        let continuation = frame[Self.carried] != nil
         let carried = inFlight.reduce(into: Set<Int>()) { $0.formUnion($1.reports) }
         let dueReports = reports.filter { !carried.contains($0.id) }
         // Another prompt already took the report this one was to deliver.
-        if custom, dueReports.isEmpty {
+        if custom, !continuation, dueReports.isEmpty {
             if !answered { try respond(frame) }
             return
         }
         let handoff = inFlight.contains(where: \.handoff) ? nil : history.handoff
+        // agy never says when it compacts, so the thread's own section, which holds a goal, goes with every turn.
         let due = instructions.filter { section, text in
-            !text.isEmpty && sentInstructions[section] != text && !inFlight.contains { $0.sections[section] == text }
+            !text.isEmpty && (sentInstructions[section] != text || section == KestrelFeatures.instructionsSection && (!running || continuation))
+                && !inFlight.contains { $0.sections[section] == text }
         }
-        let message = custom ? "" : frame["message"] as? String ?? ""
+        let message = custom && !continuation ? "" : frame["message"] as? String ?? ""
         var texts = [String]()
         if let handoff { texts.append(handoff) }
         texts += due.sorted { $0.key < $1.key }.map { "[Shepherd instructions for this thread]\n" + $0.value }
@@ -604,6 +689,12 @@ final class AntigravityBridge {
 
     private func finishTurn(failing: String? = nil) throws {
         guard running else { return }
+        // Given up while the run waited to end: it ends now.
+        if let waiting = settling {
+            _ = gates.take(waiting.gate)
+            settling = nil
+            return try endRun(stop: failing == nil ? waiting.stop : "error", error: failing ?? waiting.error, failing: failing)
+        }
         try flush()
         try closeTools()
         try cancelDialogs()
@@ -617,6 +708,41 @@ final class AntigravityBridge {
         default: break
         }
         if error != nil { stop = "error" }
+        inFlight.removeAll()
+        stopDeadline = nil
+        turnError = nil
+        tools.removeAll()
+        guard gates.settle, failing == nil else { return try endRun(stop: stop, error: error, failing: failing) }
+        // The run stays open until the gate answers; a Stop it was waiting on is done.
+        let stopped = aborts
+        aborts.removeAll()
+        for frame in stopped { try respond(frame) }
+        try askSettle(stop: stop, error: error)
+    }
+
+    /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn.
+    private func askSettle(stop: String, error: String?) throws {
+        let outcome = stop == "aborted" || stop == "error" ? stop : "completed"
+        let (id, request) = gates.ask("settle_gate", ["outcome": outcome]) { [unowned self] answer in
+            settling = nil
+            let timedOut = answer["timedOut"] as? Bool == true
+            let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [AntigravityFrame] ?? []
+            try say(rows)
+            let back = Self.contextText(rows).joined(separator: "\n")
+            if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
+                lastReason = "end_turn"
+                try send(["type": "custom_message", "message": back, Self.carried: true], answered: true)
+                return try flushSteers()
+            }
+            keepForModel(rows)
+            try endRun(stop: stop, error: error, failing: nil)
+        }
+        settling = (id, stop, error)
+        try host(request)
+    }
+
+    /// The host's end of the run, which can span several of agy's turns.
+    private func endRun(stop: String, error: String?, failing: String?) throws {
         var ending: AntigravityFrame = ["type": "agent_end"]
         if stop != "stop" {
             var message = assistant([], stop: stop)
@@ -625,10 +751,6 @@ final class AntigravityBridge {
             ending["messages"] = [message]
         }
         running = false
-        inFlight.removeAll()
-        stopDeadline = nil
-        turnError = nil
-        tools.removeAll()
         try host(["type": "turn_end"])
         try host(ending)
         let stopped = aborts
@@ -644,9 +766,9 @@ final class AntigravityBridge {
         if settles { try host(["type": "agent_settled"]) }
         for frame in stopped { try respond(frame) }
         guard failing == nil, !settles else { return }
-        while !running, !held.isEmpty { try send(held.removeFirst(), answered: true) }
+        while !running, gatedInput == nil, !held.isEmpty { try submit(held.removeFirst(), answered: true) }
         // A held report another prompt had already carried starts no turn.
-        if !running { try host(["type": "agent_settled"]) }
+        if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
     }
 
     // MARK: - Time and endings
@@ -654,6 +776,7 @@ final class AntigravityBridge {
     var deadline: ContinuousClock.Instant? { [stopDeadline, chunkDeadline].compactMap { $0 }.min() }
 
     func tick() throws {
+        for resume in gates.takeExpired(now: Date()) { try resume(["timedOut": true]) }
         if let chunkDeadline, now() >= chunkDeadline { try flush() }
         if let stopDeadline, now() >= stopDeadline { throw try fail("Antigravity didn't stop. Retry to reopen the thread.") }
     }

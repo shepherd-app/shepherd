@@ -79,19 +79,19 @@ struct HarnessSupportTests {
     @Test func antigravityLacksWhatMuseDoesAndCompactionHooks() {
         let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
         let antigravity = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: true)
-        #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks, .goals])
+        #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks])
         #expect(HarnessSupport.note(.hooks, among: [antigravity]) == "Partly on Antigravity")
         #expect(HarnessSupport.note(.hooks, among: [muse, antigravity]) == "Partly on Muse Code or Antigravity")
-        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == "Not on Antigravity yet")
+        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == nil)
         let gaps = [muse, antigravity].compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Muse Code", "On Antigravity"])
         #expect(HarnessSupport.hooksGap(among: [muse, antigravity]) == gaps.joined(separator: " "))
         // Antigravity compacts on its own, and the page says so.
-        let said = "On Antigravity, only thread start, thread end and notification hooks run. "
-            + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
-        #expect(HarnessSupport.gapSentence(harness: antigravity) == said + " Goals aren’t on Antigravity yet.")
+        let said = "On Antigravity, hooks before and after tools and on compaction don’t run, so they block nothing there."
+        #expect(HarnessSupport.gapSentence(harness: antigravity) == said)
         for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: antigravity.id) == [.sessionStart, .sessionEnd, .notification].contains(event))
+            #expect(HarnessSupport.runs(event, harness: antigravity.id)
+                == ![.preToolUse, .permissionRequest, .postToolUse, .preCompact, .postCompact].contains(event))
         }
     }
 
