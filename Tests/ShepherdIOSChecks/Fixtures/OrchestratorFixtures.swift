@@ -214,7 +214,12 @@ enum OrchestratorFixtures {
             TriggerFlowCheck.element("Work") != nil || TriggerFlowCheck.element(title, prefix: true) != nil
         }
         if TriggerFlowCheck.element(title, prefix: true) == nil {
+            // The main thread's own time, which a busy machine doesn't stretch: a push that sends SwiftUI around the covered screens
+            // spends seconds here.
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             await press(anyOf: ["Work"], "Work opens the list") { TriggerFlowCheck.element(title, prefix: true) != nil }
+            let spent = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
+            TriggerFlowCheck.check(spent < 1_500, "Work opens without a layout loop (\(spent) ms of main-thread time)")
         }
         await FixtureCheck.wait("the Work list rows are drawn", seconds: 8) { TriggerFlowCheck.element(title, prefix: true) != nil }
     }

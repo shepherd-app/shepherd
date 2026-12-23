@@ -37,7 +37,7 @@ struct PadShell: View {
             let shown = (measured ? navigator.padColumns : navigator.desiredPadColumns(overlays: overlays)) != .detailOnly
             let beside = shown && !overlays
             // The sidebar beside a screen it opened (iPadAutomations, iPadFleet, iPadHooks): no Back; the sidebar is the way out.
-            let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padPath.count <= 1
+            let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padOrchestratorHost == nil && navigator.padPath.count <= 1
             Group {
                 if let arranged = navigator.sidePane.arranged, arranged == navigator.padSelection {
                     PadArrangedThread(ref: arranged)
