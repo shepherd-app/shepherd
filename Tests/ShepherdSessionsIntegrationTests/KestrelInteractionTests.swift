@@ -53,6 +53,10 @@ struct KestrelInteractionTests {
         _ = try await thread.send("ok make it pass", from: on)
         let met = try await thread.settled("the goal met") { $0.goal?.state == .met }
         #expect(met.goal?.text == "ok make it pass")
+        try await eventually("the ready goal's worked title") {
+            let agent = kestrel.host.server.state.agents.first { $0.id == thread.agent.id }
+            return agent?.nameIsFinal == true && agent?.name == "Worked fixture title"
+        }
         #expect(met.goal?.summary == "all done")
         #expect((met.goal?.tokensUsed ?? 0) > 0, "the run's tokens count toward the goal")
         // The continuation is the model's, never a row the person reads.
@@ -65,6 +69,38 @@ struct KestrelInteractionTests {
         let again = try await restarted.respawn(thread.agent)
         let back = try await again.snapshot("the goal back") { $0.goal != nil }
         #expect(back.goal?.id == met.goal?.id && back.goal?.state == .met && back.goal?.summary == "all done")
+    }
+
+    /// Exercise the peer socket as agent_spawn does, not just a call to the namer.
+    /// The fixture only returns this title for an exact objective in the task field.
+    @MainActor @Test func aSpawnedGoalIsTitledFromItsObjective() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        server.setGoalsEnabled(true)
+        server.serveThreads(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "kestrel:fixture/fixture", thinking: .off, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false, threadsStartThreads: true)
+        }, launch: {
+            var launch = AgentLaunchSettings()
+            launch.goals = true
+            return launch
+        }, shell: { fatalError("A goal needs no terminal") }))
+        let lead = try await kestrel.startThread()
+        let caller = try ExtensionClient(path: kestrel.host.socketPath)
+        try caller.send(.helloAgent(agentID: lead.agent.id))
+        try caller.send(.spawnAgent(id: 1, agentID: lead.agent.id, cwd: kestrel.project.path,
+                                    prompt: "/goal Verify sidebar totals", model: nil, thinking: nil))
+        guard case .agents(1, let peers, _) = try await caller.reply(), let child = peers.first else {
+            Issue.record("agent_spawn failed"); return
+        }
+        #expect(!child.name.hasPrefix("/goal"))
+        let thread = try kestrel.thread(child.id)
+        _ = try await thread.settled("the spawned goal") { @Sendable snapshot in snapshot.goal?.state == .met }
+        try await eventuallyOnMain("the final objective title") {
+            let agent = server.state.agents.first { $0.id == child.id }
+            return agent?.nameIsFinal == true && agent?.name == "Verify sidebar totals on CI"
+        }
     }
 
     /// Settings ▸ Hooks on a Kestrel thread: a PreToolUse hook denies Kestrel's own shell, a PostToolUse hook sends feedback

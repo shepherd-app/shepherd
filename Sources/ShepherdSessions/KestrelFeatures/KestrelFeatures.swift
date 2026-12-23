@@ -345,7 +345,9 @@ final class KestrelFeatures {
             let carryOn: ([KestrelRow]) -> Void = { [weak self] rows in
                 guard let self else { return }
                 self.goal?.userMessage(text, streaming: streaming)
-                self.namer?.opening(text)
+                // A follow-up ("continue") that carries a goal on after a relaunch is no objective: the goal is.
+                if let objective = self.goal?.workingObjective { self.namer?.opening(objective, isGoal: true) }
+                else { self.namer?.opening(text) }
                 // If the queued prompt really runs, include held results with it instead of waking again later.
                 let batch = streaming ? [] : self.children?.continuationNotices(forNewInput: true) ?? []
                 let input = self.withNotices(batch, before: rows)

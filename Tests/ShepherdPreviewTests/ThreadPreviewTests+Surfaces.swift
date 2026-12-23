@@ -79,6 +79,8 @@ extension ThreadPreviewTests {
         case refusedAndLabelledSubagentStarts
         case threadLinkChips
         case threadLinkPeek
+        case threadLinkPeekEdge
+        case threadLinkPeekFooter
         case threadLinkPeekAsking
         case threadLinkMention
         case threadLinkBubble
@@ -213,6 +215,8 @@ extension ThreadPreviewTests {
         case .refusedAndLabelledSubagentStarts: try await refusedAndLabelledSubagentStarts()
         case .threadLinkChips: try await threadLinkChips()
         case .threadLinkPeek: try await threadLinkPeek()
+        case .threadLinkPeekEdge: try await threadLinkPeekEdge()
+        case .threadLinkPeekFooter: try await threadLinkPeekFooter()
         case .threadLinkPeekAsking: try await threadLinkPeekAsking()
         case .threadLinkMention: try await threadLinkMention()
         case .threadLinkBubble: try await threadLinkBubble()

@@ -20,7 +20,7 @@ function fixture({ entries = [], env = {} } = {}) {
   const saved = Object.fromEntries(Object.keys(options).map((k) => [k, process.env[k]]));
   Object.assign(process.env, options);
   try {
-    install({ on: (name, fn) => handlers.set(name, fn), events: { on: (name, fn) => handlers.set(name, fn) },
+    install({ on: (name, fn) => handlers.set(name, fn), events: { on: (name, fn) => handlers.set(name, fn), emit: (name, data) => handlers.get(name)?.(data) },
       registerCommand: (name, value) => commands.set(name, value.handler), registerTool: (tool) => tools.set(tool.name, tool),
       getActiveTools: () => active, setActiveTools: (names) => { active = names; },
       appendEntry: (customType, data) => stored.push({ id: `entry${++index}`, type: "custom", customType, data: structuredClone(data) }),

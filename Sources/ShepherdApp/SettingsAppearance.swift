@@ -59,6 +59,11 @@ struct AppearanceSettings: View {
                 }
             }
             .shAnimation(.disclosure, value: sidebar.sidebarStyle)
+            SettingsGroup(title: "Thread") {
+                SettingsRow(title: "Edited files", subtitle: "Show the files a reply edited, with Review, at the end of it") {
+                    SettingsSwitch(label: "Edited files", isOn: $settings.showsEditedFiles)
+                }
+            }
             TerminalSettings(vm: vm)
         }
     }

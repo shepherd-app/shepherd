@@ -20,18 +20,22 @@ public struct SHHarnessRailItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A model's row: its name in mono, a bolt when it offers Fast, its context size, a check on the current one.
+/// A model's row: its name (or id) in mono, a bolt when it offers Fast, its context size, a check on the current one.
 public struct SHHarnessModelRow: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
     public var note: String?
     public var fast: Bool
     public var isCurrent: Bool
-    /// What VoiceOver names it: the model's whole id ("anthropic/claude-opus-5"), as its tooltip shows it.
+    /// Its tooltip: the model's whole id ("anthropic/claude-opus-5").
     public var name: String
+    /// What VoiceOver names it: what its harness calls it where it says, else `name`.
+    public var spoken: String
 
-    public init(id: String, title: String, note: String? = nil, fast: Bool = false, isCurrent: Bool = false, name: String? = nil) {
+    public init(id: String, title: String, note: String? = nil, fast: Bool = false, isCurrent: Bool = false, name: String? = nil,
+                spoken: String? = nil) {
         self.name = name ?? id
+        self.spoken = spoken ?? name ?? id
         self.id = id
         self.title = title
         self.note = note
@@ -718,7 +722,7 @@ struct SHHarnessListRow: View, Equatable {
                 }
                 .shEnabledOpacity(enabled)
                 .help(row.name)
-                .accessibilityLabel(row.name + (item.source.map { ", \($0)" } ?? "") + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
+                .accessibilityLabel(row.spoken + (item.source.map { ", \($0)" } ?? "") + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
             case .signIn(let title):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {

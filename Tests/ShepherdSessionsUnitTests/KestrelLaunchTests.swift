@@ -96,6 +96,15 @@ struct KestrelLaunchTests {
         #expect(listing.offeredServiceTiers("openai-codex/gpt-6") == [.standard, .fast], "pi's own stay as they were")
     }
 
+    /// Each harness names its own models: New thread reads Kestrel's names under its qualified ids, beside pi's.
+    @Test func newThreadNamesAHarnesssModelsUnderItsOwnId() {
+        var listing = ModelListing(models: ["openai-codex/gpt-6"], defaultModel: nil, names: ["openai-codex/gpt-6": "GPT-6"])
+        listing.add(ModelListing(models: ["openai/gpt-6", "anthropic/claude-sonnet-5"], defaultModel: nil,
+                                 names: ["openai/gpt-6": "GPT-6 (ChatGPT)"]), of: .kestrel)
+        #expect(listing.names == ["openai-codex/gpt-6": "GPT-6", "kestrel:openai/gpt-6": "GPT-6 (ChatGPT)"])
+        #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
+    }
+
     /// Fast goes to ChatGPT and OpenAI's API, which take it; Kestrel refuses the flag for any other provider, and
     /// Standard is its default, so neither sends one.
     @Test(arguments: [("openai-codex/gpt-6", ServiceTier.fast, true), ("openai/gpt-6", .fast, true),

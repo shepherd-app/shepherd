@@ -21,9 +21,13 @@ public final class PiModelCatalog: @unchecked Sendable {
         public var thinkingLevels: [String]?
         /// Whether the model's catalog input kinds include images; nil when pi did not say.
         public var images: Bool?
+        /// What pi's catalog or models.json calls it ("Claude Opus 4.6"); pi gives the id where neither says.
+        public var name: String?
 
-        public init(id: String, context: String? = nil, contextWindow: Int? = nil, reasoning: Bool = true, api: String? = nil, thinkingLevels: [String]? = nil, images: Bool? = nil) {
+        public init(id: String, context: String? = nil, contextWindow: Int? = nil, reasoning: Bool = true, api: String? = nil, thinkingLevels: [String]? = nil, images: Bool? = nil,
+                    name: String? = nil) {
             self.id = id
+            self.name = name
             self.context = context
             self.contextWindow = contextWindow
             self.reasoning = reasoning
@@ -205,6 +209,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     private struct Model: Decodable {
         var provider: String
         var id: String
+        var name: String?
         var contextWindow: Int?
         var reasoning: Bool
         var api: String?
@@ -246,7 +251,7 @@ public final class PiModelCatalog: @unchecked Sendable {
                 }
                 return Entry(id: id, context: context, contextWindow: model.contextWindow, reasoning: model.reasoning, api: model.api,
                              thinkingLevels: ThinkingLevel.supported(reasoning: model.reasoning, levelMap: model.thinkingLevelMap).map(\.rawValue),
-                             images: model.input.map { $0.contains("image") })
+                             images: model.input.map { $0.contains("image") }, name: model.name)
             }
         }
         // Keep accepting the older table format from alternate/debug engines.
@@ -290,6 +295,7 @@ extension ModelListing {
                   withoutImages: entries.contains { $0.images != nil } ? entries.filter { $0.images == false }.map(\.id) : nil)
         let contexts = entries.compactMap { entry in entry.context.map { (entry.id, $0) } }
         self.contexts = contexts.isEmpty ? nil : Dictionary(contexts, uniquingKeysWith: { first, _ in first })
+        names = ModelListing.names(entries.map { ($0.id, $0.name) })
     }
 
     /// The listing as catalog rows, for a picker and the thinking chip. A model the listing does
@@ -299,7 +305,7 @@ extension ModelListing {
         let blind = withoutImages.map(Set.init)
         return models.map { id in
             PiModelCatalog.Entry(id: id, context: contexts?[id], reasoning: !plain.contains(id),
-                                 images: blind.map { !$0.contains(id) })
+                                 images: blind.map { !$0.contains(id) }, name: names?[id])
         }
     }
 }

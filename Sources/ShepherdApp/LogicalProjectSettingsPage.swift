@@ -225,11 +225,13 @@ struct ProjectModelField: View {
     private static let useDefault = "Default"
 
     var body: some View {
-        SHPopupMenu(current ?? Self.useDefault, mono: current != nil, maxWidth: AppLayout.settingsFieldWidth) {
+        // Each model as its harness names it, where a listing said; else its id.
+        let names = ModelNames.shared.lookup
+        SHPopupMenu(current.map { names.name(of: $0) ?? $0 } ?? Self.useDefault, mono: current != nil, maxWidth: AppLayout.settingsFieldWidth) {
             Button(Self.useDefault) { choose(nil) }
             Divider()
             ForEach(options, id: \.self) { id in
-                Button(id) { choose(id) }
+                Button(names.name(of: id) ?? id) { choose(id) }
             }
         }
         .disabled(disabled)
