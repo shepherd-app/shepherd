@@ -587,8 +587,7 @@ final class ShepherdViewModel {
     var harnessAccountsRevision = 0
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?
-    /// The Orchestrators the local host serves (`orchestrators`), and what that host last said about them this launch.
-    @ObservationIgnored var madeOrchestrators: OrchestratorsModel?
+    /// What the local host last said about Orchestrators this launch.
     @ObservationIgnored var orchestratorsRemembered: LocalHostOrchestrators?
     /// The Experiments switch's pending change and refusal (`setOrchestratorsEnabled`).
     let orchestratorsSwitch = OrchestratorsSwitch()
@@ -1013,7 +1012,6 @@ final class ShepherdViewModel {
         self.configureFleetThreadActions()
         self.fleetPage.autoDispatch = { [weak self] in self?.settings.autoDispatch(pairedMacs: $0) ?? ($0 > 0) }
         self.fleetPage.batteryCountsHalf = { [weak self] in self?.settings.fleetBatteryCountsHalf ?? true }
-        self.fleetPage.threadCap = { [weak self] in self?.settings.fleetThreadCap ?? HostSettings.fleetThreadCapDefault }
         self.fleet.onSnapshot = { [weak self] in
             self?.fleetPage.update($0)
             self?.fleetConnections.snapshotChanged($0)

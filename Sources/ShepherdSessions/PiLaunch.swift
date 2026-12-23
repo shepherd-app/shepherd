@@ -37,8 +37,8 @@ public enum PiLaunch {
     /// Throws when the session folder resolves outside the home.
     public static func agent(home: PiHome, cwd: String, sessionID: String, model: String?, thinking: String?,
                              extensions: [String], untrustedProject: Bool = false, coordinator: Bool = false,
-                             readOnly: Bool = false, privateAssignment: Bool = false) throws -> Line {
-        let sessionDirectory = (privateAssignment ? home.orchestratorSession(sessionID) : home.sessionDirectory(forCwd: cwd)).path
+                             readOnly: Bool = false) throws -> Line {
+        let sessionDirectory = home.sessionDirectory(forCwd: cwd).path
         guard home.contains(sessionDirectory) else { throw OutsideHome(path: sessionDirectory) }
         var script = "cd -- \(quoted(cwd)) && exec \(quoted(home.launcher.path)) --mode rpc --session-dir \(quoted(sessionDirectory))"
             + " --session-id \(quoted(sessionID))"

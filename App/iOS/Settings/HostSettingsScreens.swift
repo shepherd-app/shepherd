@@ -123,8 +123,6 @@ struct HostSettingRow: View {
             if let bundled = settings.bundledExtensions.first(where: { $0.id == row.bundled }) {
                 toggle(bundled.on) { .bundledExtension(id: bundled.id, on: $0) }
             }
-        case .subagentLimit:
-            choice(settings.subagentDefaults.concurrency, HostSettings.SubagentDefaults.concurrencyRange.map { ($0, String($0)) }) { subagents(\.concurrency, $0) }
         case .subagentModel:
             model(settings.subagentDefaults.model, forHelpers: true) { subagents(\.model, $0) }
         case .subagentThinking:

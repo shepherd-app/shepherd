@@ -510,7 +510,7 @@ public enum ShepherdHost {
                     ThreadHosting.Defaults(model: settings.defaultModel(piHome: server.pi.home), thinking: settings.defaultThinking,
                                            serviceTier: settings.defaultServiceTier, worktreeBaseMode: settings.worktreeBaseMode,
                                            worktreeFetchBeforeCreate: settings.worktreeFetchBeforeCreate, subThreadPlace: settings.subThreadPlace,
-                                           threadsStartThreads: settings.threadsStartThreads, threadCap: settings.fleetThreadCap)
+                                           threadsStartThreads: settings.threadsStartThreads)
                 }, launch: { settings.agentLaunch }, mcp: mcp, shell: shell)
             }
         }

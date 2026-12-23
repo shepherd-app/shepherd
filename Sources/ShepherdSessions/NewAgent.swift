@@ -56,6 +56,8 @@ public struct NewAgentConfig {
     public var dispatchedFrom: DispatchedFrom?
     /// A thread another thread on this Mac started (`Agent.startedBy`).
     public var startedBy: StartedBy?
+    /// The thread is an Orchestrator (`Agent.orchestrator`).
+    public var orchestrator = false
     /// A thread another Mac moved here keeps what it was (`FleetMove.swift`).
     public var movedFrom: MovedFrom?
     /// A thread's side chat (`Agent.sideChatOf`): launched with read-only tools.
@@ -143,6 +145,7 @@ public struct NewAgentConfig {
         agent.automationOrigin = automationOrigin
         agent.dispatchedFrom = dispatchedFrom
         agent.startedBy = startedBy
+        if orchestrator { agent.orchestrator = OrchestratorLead() }
         agent.movedFrom = movedFrom
         agent.sideChatOf = sideChatOf
         agent.pushMuted = pushMuted

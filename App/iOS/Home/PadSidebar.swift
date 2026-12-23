@@ -109,6 +109,13 @@ struct SidebarItem: View, Equatable {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
 
+    /// New Orchestrator: the New thread form for the first connected Mac that has them on.
+    private var newOrchestrator: (title: String, action: () -> Void)? {
+        hosts.hosts.first { $0.connectedClient != nil && $0.supports(RemoteProtocol.orchestratorsCapability) }.map { host in
+            ("New Orchestrator", { navigator.present(.newThread(.orchestrator(host: host.id))) })
+        }
+    }
+
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
         a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor
             && (!a.item.isDoneHeader || a.done == b.done)
@@ -124,7 +131,8 @@ struct SidebarItem: View, Equatable {
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,
                                        chip: section == .projects && projects.serving
-                                           ? ("New project", { navigator.present(.projects(.create(host: nil))) }) : nil,
+                                           ? ("New project", { navigator.present(.projects(.create(host: nil))) })
+                                           : section == .orchestrators ? newOrchestrator : nil,
                                        textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil)
             case .project(let project):
                 Button { navigator.open(.projects(.project(project.ref))) } label: {

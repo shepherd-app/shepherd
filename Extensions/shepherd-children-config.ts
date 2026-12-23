@@ -33,14 +33,12 @@ export function unavailableTools(profile) {
   return profile.tools.filter((name) => !piBuiltinTools.includes(name) && name !== "shepherd_parent_message" && !designTools.includes(name));
 }
 export function childDefaults(env = process.env) {
-  const concurrency = Number(env.SHEPHERD_CHILD_CONCURRENCY ?? 4);
   const thinking = env.SHEPHERD_CHILD_THINKING || undefined;
   const context = env.SHEPHERD_CHILD_CONTEXT || "fresh";
   const scope = "shepherd";
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) throw Error("Child concurrency must be 1..16");
   if (thinking && !thinkingLevels.includes(thinking)) throw Error("Invalid child thinking default");
   if (!["fresh", "fork"].includes(context)) throw Error("Invalid child context default");
-  return { concurrency, thinking, context, scope, model: env.SHEPHERD_CHILD_MODEL || undefined };
+  return { thinking, context, scope, model: env.SHEPHERD_CHILD_MODEL || undefined };
 }
 const list = (value, field) => {
   if (value === undefined || value === null || value === false) return [];

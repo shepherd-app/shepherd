@@ -66,7 +66,7 @@ final class HostChildren: @unchecked Sendable {
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
     }
 
-    static let maxRuns = 64
+    static let keptRuns = 64
     static let maxText = 16 * 1024
     static let stallBound: TimeInterval = 600
     static let answerWait: TimeInterval = 20

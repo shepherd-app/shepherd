@@ -969,7 +969,7 @@ struct FleetDispatchTests {
         guard case .fleetDispatches(_, let rows, _) = listing else { throw WireError("not a dispatch list") }
         #expect(rows.first?.title == done.title)
         let snapshot = try await a.local.fleetRead().snapshot
-        #expect(FleetDispatchPresentation.cards(snapshot.dispatches, in: FleetCardContext(snapshot: snapshot, cap: 3)).first?.title == done.title)
+        #expect(FleetDispatchPresentation.cards(snapshot.dispatches, in: FleetCardContext(snapshot: snapshot)).first?.title == done.title)
 
         let session = await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: thread.id)?.session.id }
         let sessionID = try #require(session)
@@ -1623,7 +1623,7 @@ struct FleetDispatchTests {
         _ = try parent.info(try await parent.dispatch(key: "on", host: "Mac mini"))
     }
 
-    @Test func aThreadThreeDeepCannotSendWorkButStillSeesTheFleet() async throws {
+    @Test func aThreadSendsWorkHoweverDeepItIs() async throws {
         let (a, b, origin) = try await Self.pair()
         defer { a.stop(); b.stop() }
         // A thread sent from A by a thread two below the one the person started: three deep on B, whatever B's own settings say.
@@ -1635,88 +1635,54 @@ struct FleetDispatchTests {
         _ = try await viaA.fleetDispatchCreate(FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: Self.repoKey, commitSHA: origin.sha,
                                                                   from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentID: AgentID(),
                                                                                             agentTitle: "Ship", depth: 2)))
-        try await Self.wait("a dispatched thread") { !b.dispatched.isEmpty }
-        let sent = try #require(b.dispatched.first)
+        // Its worktree exists once it runs: it sends work from there.
+        let sent = try await b.runningThread()
         #expect(sent.threadDepth == 3)
         let dispatched = Parent(agent: sent, extension: try ExtensionClient(path: b.host.socketPath), mac: b)
         try dispatched.hello()
-        guard case .error(_, FleetDispatchCode.tooDeep, _) = try await dispatched.dispatch(key: "chain") else { Issue.record("a thread three deep sent work on"); return }
-        if case .error(_, let code, _) = try await dispatched.call({ .fleetListHosts(id: $0, agentID: sent.id) }) {
-            Issue.record("a thread three deep can't list the fleet: \(code)")
-        }
-        // A sender three deep is refused by the Mac it sends to as well.
-        await #expect(throws: (any Error).self) {
-            try await viaA.fleetDispatchCreate(FleetDispatchCreate(dispatchID: UUID(), task: "y", title: "y", repoKey: Self.repoKey, commitSHA: origin.sha,
-                                                                   from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentID: AgentID(),
-                                                                                             agentTitle: "Ship", depth: 3)))
-        }
+        _ = try dispatched.info(try await dispatched.dispatch(key: "chain"))
 
         // The rest of the table (a project worker, a coordinator, a design's agent, an automation run) is `FleetDispatchScopeTests`.
-        #expect(a.sent().isEmpty && b.dispatched.count == 1)
+        #expect(b.sent().count == 1, "a thread three deep sent work on")
     }
 
-    @Test func theFourthConcurrentDispatchIsHeldUntilOneEnds() async throws {
-        let (a, b, _) = try await Self.pair()
-        defer { a.stop(); b.stop() }
-        let parent = try await a.parent()
-        try parent.hello()
-        var infos: [FleetDispatchInfo] = []
-        for call in 1...3 { infos.append(try parent.info(try await parent.dispatch("Task \(call).", key: "call-\(call)", host: "Mac mini"))) }
-        let fourth = try parent.info(try await parent.dispatch("Task 4.", key: "call-4", host: "Mac mini"))
-        #expect(fourth.state == "heldLimit", "the per-thread cap is 3")
-        try await Self.wait("B to run three") { b.dispatched.count == 3 }
-        #expect(b.dispatched.count == 3, "the fourth was not sent")
-
-        // One ends: the held one goes.
-        let ended = try await parent.cancel(infos[0])
-        #expect(ended.state == "cancelled")
-        try await Self.wait("the held dispatch to be placed and sent") { b.dispatched.count == 4 }
-        let released = try await parent.status(fourth)
-        #expect(released.state != "heldLimit")
-    }
-
-    @Test func theCapIsTheSyncedSettingAndCountsPerThread() async throws {
+    /// The setting is 1 on both Macs: only an older build holds to it.
+    @Test func howeverManyAThreadSendsAllOfThemRunAtOnce() async throws {
         let (a, b, _) = try await Self.pair(cap: 1)
         defer { a.stop(); b.stop() }
-        let one = try await a.parent("One"), two = try await a.parent("Two")
-        try one.hello(); try two.hello()
-        #expect(try one.info(try await one.dispatch(key: "a", host: "Mac mini")).state != "heldLimit")
-        #expect(try one.info(try await one.dispatch("Second.", key: "b", host: "Mac mini")).state == "heldLimit")
-        #expect(try two.info(try await two.dispatch("Another thread's.", key: "c", host: "Mac mini")).state != "heldLimit", "the cap is per thread")
-    }
-
-    @Test func aTargetWithEightRunningDispatchesAnswersWaitingRoomAndKeepsNothing() async throws {
-        let (a, b, _) = try await Self.pair()
-        defer { a.stop(); b.stop() }
-        let aID = try await a.hostID()
-        // B already runs as many as it admits.
-        b.server.queue.sync {
-            for number in 0..<FleetDispatchProtocol.admissionLimit {
-                var record = FleetDispatchRecord(parentHostID: aID, parentHostName: "MacBook Pro", state: .running, title: "Held \(number)", task: "", repoKey: Self.repoKey, createdAt: 1)
-                record.remoteAgentID = AgentID()
-                b.server.fleet?.dispatch.inbound[record.id] = FleetDispatch.Inbound(record: record)
-            }
-        }
         let parent = try await a.parent()
         try parent.hello()
-        let info = try parent.info(try await parent.dispatch(key: "ninth", host: "Mac mini"))
-        #expect(info.state == "waitingRoom", "the sender waits and decides again")
-        #expect(info.host == "Mac mini")
-        #expect(a.sent().first?.targetHostID == (try await b.hostID()))
-        let waiting = try await parent.status(info)
-        #expect(waiting.state == "waitingRoom" && waiting.host == "Mac mini")
-        #expect(waiting.hostRunningDispatches == FleetDispatchProtocol.admissionLimit)
-        #expect(b.taken().count == FleetDispatchProtocol.admissionLimit && b.dispatched.isEmpty)
-
-        // A place frees up: the sender sends it to the named Mac, and the same id starts exactly once.
-        b.server.queue.sync {
-            if let id = b.server.fleet?.dispatch.inbound.keys.first { b.server.fleet?.dispatch.inbound[id]?.record.state = .done }
+        for call in 1...12 {
+            #expect(try parent.info(try await parent.dispatch("Task \(call).", key: "call-\(call)", host: "Mac mini")).state != "heldLimit")
         }
-        a.server.queue.sync { a.server.fleet?.dispatch.evaluate() }
-        let dispatchID = try #require(UUID(uuidString: info.dispatchID))
-        try await eventuallyOnMain("the same dispatch to run on B") { b.dispatched.first?.dispatchedFrom?.dispatchID == dispatchID }
-        #expect(a.dispatched.isEmpty && b.dispatched.count == 1)
-        #expect(a.sent().first?.hostRunningDispatches == nil)
+        try await Self.wait("B to run all twelve") { b.dispatched.count == 12 }
+    }
+
+    /// A dispatch an older build left held is sent once this one looks at it.
+    @Test func aDispatchHeldByAnOlderBuildIsSent() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try parent.info(try await parent.dispatch(key: "first", host: "Mac mini"))
+        try await Self.wait("the first to run") { b.dispatched.count == 1 }
+        // As an older build saved one past its limit: accepted, and placed nowhere yet.
+        var held = try #require(a.sent().first)
+        let first = held.id
+        held.id = UUID()
+        held.state = .heldLimit
+        held.targetHostID = nil
+        held.targetHostName = nil
+        held.remoteAgentID = nil
+        held.branch = nil
+        let older = held
+        a.server.queue.sync {
+            // Where its checkout is comes with it; one without is asked about instead (`heldRestart`).
+            a.server.fleet?.dispatch.pins[older.id] = a.server.fleet?.dispatch.pins[first]
+            a.server.fleet?.dispatch.outbound[older.id] = older
+            a.server.fleet?.dispatch.evaluate()
+        }
+        try await Self.wait("the held dispatch to run") { b.dispatched.contains { $0.dispatchedFrom?.dispatchID == older.id } }
     }
 
     // MARK: Stop and delete

@@ -16,6 +16,7 @@ struct NewThreadDestination: View {
     var body: some View {
         switch route {
         case .compose(let host): NewThreadScreen(preferredHost: host)
+        case .orchestrator(let host): NewThreadScreen(preferredHost: host, orchestrator: true)
         }
     }
 }

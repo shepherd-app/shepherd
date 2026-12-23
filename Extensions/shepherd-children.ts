@@ -18,7 +18,7 @@ import { registerCliBash, expandCliPrompt, cliRelayAllowed, withoutCliDispatch }
 import { StringEnum, validateToolArguments } from "@earendil-works/pi-ai";
 
 const EVENT = "shepherd:children:v1";
-const MAX_RUNS = 64;
+const KEPT_RUNS = 64; // What a thread keeps, never how many helpers it runs.
 const MAX_TEXT = 16 * 1024;
 const MAX_FRAME = 8 * 1024 * 1024;
 // The most recently started call still in flight owns the card and stall guard.
@@ -1753,8 +1753,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     return run;
   }
   const droppedNote = (id) => `Child ${id} finished and was dropped from this thread to make room for newer helpers. Its full conversation is in ${dropped.get(id)}.`;
-  function capacity() { if ([...runs.values()].filter((r) => r.state === "running" || r.state === "queued").length >= defaults.concurrency) throw Object.assign(new Error(`${defaults.concurrency === 4 ? "Four" : defaults.concurrency} helpers are already running. Wait for one to finish or cancel one (shepherd_child_cancel), then try again.`), { code: "capacity" }); }
-  // At the limit, the oldest finished helper whose result the parent has taken makes room: never one that is live,
+  // Past what is kept, the oldest finished helper whose result the parent has taken makes room: never one that is live,
   // asking, or still has an unread notice. Its session file and status.json stay; only the thread's list forgets it.
   const finished = (run) => ["complete", "failed", "stopped"].includes(run.state) && (!run.proc || run.exited) && !run.needsReply && !pendingNotices.has(run.id);
   const oldest = (items) => items.sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt))[0];
@@ -1766,11 +1765,12 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     pi.appendEntry("shepherd-child-dropped", { owner, id: run.id, sessionFile: run.sessionFile });
     publish();
   }
-  const retained = (make = false) => {
-    if (runs.size < MAX_RUNS) return;
-    const victim = oldest([...runs.values()].filter(finished));
-    if (!victim) throw new Error(`This thread already keeps ${MAX_RUNS} helpers and every one is still running or waiting on you. Cancel a running helper (shepherd_child_cancel) or wait for one to finish, then try again.`);
-    if (make) dropRun(victim);
+  const makeRoom = () => {
+    while (runs.size >= KEPT_RUNS) {
+      const victim = oldest([...runs.values()].filter(finished));
+      if (!victim) return;
+      dropRun(victim);
+    }
   };
   async function send(run, message, mode = "steer") {
     checkScope(run.projectScope);
@@ -1943,7 +1943,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     trimOldest(dropped, 512);
     for (const entry of ctx.sessionManager.getEntries()) {
-      if (entry.type !== "custom" || entry.customType !== "shepherd-child" || entry.data?.owner !== owner || runs.size >= MAX_RUNS || dropped.has(entry.data?.id)) continue;
+      if (entry.type !== "custom" || entry.customType !== "shepherd-child" || entry.data?.owner !== owner || dropped.has(entry.data?.id)) continue;
       const data = entry.data;
       if (!/^native-[\w-]+$/.test(data.id) || typeof data.role !== "string") continue;
       const dir = path.join(root, data.id);
@@ -2056,8 +2056,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       params = checked(startSchema, params);
       if (!active) throw new Error("No active parent session");
       if (!supported) throw new Error("Shepherd native children require Pi 0.85.1 or newer");
-      signal?.throwIfAborted(); capacity();
-      retained();
+      signal?.throwIfAborted();
       const asked = path.resolve(ctx.cwd, params.cwd ?? ".");
       let cwd;
       try { cwd = fs.realpathSync(asked); } catch { throw new Error(`cwd ${asked} doesn't exist. Pass cwd as an existing directory, or omit it to use this thread's.`); }
@@ -2065,8 +2064,6 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const startingOwner = owner;
       signal?.throwIfAborted();
       if (!active || owner !== startingOwner) throw Error("Parent session ended or dispatch cancelled");
-      capacity();
-      retained();
       const targetContext = childTargetContext(ctx, cwd);
       const catalog = discoverChildAgents(targetContext, defaults.scope);
       const find = (wanted) => {
@@ -2114,8 +2111,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const skills = await childSkills(profile, targetContext);
       signal?.throwIfAborted();
       if (!active || owner !== startingOwner) throw Error("Parent session ended or dispatch cancelled");
-      capacity();
-      retained(true);
+      makeRoom();
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
       const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
@@ -2286,7 +2282,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.settled && run.proc) await run.closed;
     validateAnswer?.();
     if (run.proc || ["running", "queued"].includes(run.state)) throw new Error("Child already active");
-    capacity(); signal?.throwIfAborted();
+    signal?.throwIfAborted();
     if (!fs.existsSync(run.sessionFile)) throw new Error("Child transcript is missing");
     if (run.engine === "muse") {
       if (!fs.existsSync(path.join(run.dir, "sessions/session.msp.json"))) throw Error("The Muse Code helper's session binding is missing. Start a new helper.");
@@ -2362,12 +2358,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const projectScope = projectWorker ? await authorizeScope() : undefined;
       checkScope(projectScope); signal?.throwIfAborted();
       if (!p.workflowScript) throw Error("workflowScript is required");
-      if ([...workflows.values()].filter((w) => w.state === "running").length >= 4) throw Error("Workflow limit reached: four active, 32 retained per parent");
-      // 32 retained: the oldest finished workflow whose result was taken makes room.
+      // 32 kept: the oldest finished workflow whose result was taken makes room. Running and unread ones always stay.
       if (workflows.size >= 32) {
         const done = [...workflows.values()].find((w) => w.state !== "running" && w.cleaned && !pendingNotices.has(w.id)); // Map order is start order
-        if (!done) throw Error("Workflow limit reached: 32 retained per parent and every one is still running or unread. Cancel a running workflow or read a finished one with shepherd_workflow {action: \"status\"}, then try again.");
-        workflows.delete(done.id);
+        if (done) workflows.delete(done.id);
       }
       const w = { id: `workflow-${randomUUID()}`, owner, projectScope, state: "running", async: p.async !== false, keys: new Map(), claims: new Set(), starts: new Set(), controller: new AbortController() };
       workflows.set(w.id, w);
@@ -2377,22 +2371,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         checked(Type.Object({ key: keySchema, params: startSchema }, { additionalProperties: false }), { key, params });
         guard();
         if (w.claims.has(key)) throw Error(`Duplicate workflow key: ${key}`);
-        if (w.claims.size >= 64) throw Error("64 workflow children reached");
         w.claims.add(key);
         let receipt;
-        // start() awaits project preparation before it holds a slot, so a sibling admitted meanwhile can take
-        // the slot this item waited for: that refusal (and only that one) sends the item back to waiting.
-        while (!receipt) {
-          while ([...runs.values()].filter((r) => ["running", "queued"].includes(r.state)).length >= defaults.concurrency) {
-            await admission.wait(w.controller.signal); guard();
-          }
-          guard();
-          const promise = start({ ...params }, w.controller.signal, ctx, w.id, toolCallID, w.claims.size);
-          w.starts.add(promise);
-          try { receipt = await promise; }
-          catch (error) { if (error.code !== "capacity") throw error; }
-          finally { w.starts.delete(promise); }
-        }
+        const promise = start({ ...params }, w.controller.signal, ctx, w.id, toolCallID, w.claims.size);
+        w.starts.add(promise);
+        try { receipt = await promise; } finally { w.starts.delete(promise); }
         const run = get(receipt.id); w.keys.set(key, run); admission.notify();
         const note = receipt.note;
         guard();
@@ -2412,7 +2395,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
         if (method === "all") {
           const itemSchema = Type.Object({ key: keySchema, ...startSchema.properties }, { additionalProperties: false, required: ["key", "task"] });
-          checked(Type.Object({ items: Type.Array(itemSchema, { minItems: 1, maxItems: 16 }) }, { additionalProperties: false }), args);
+          checked(Type.Object({ items: Type.Array(itemSchema, { minItems: 1 }) }, { additionalProperties: false }), args);
           return Promise.all(args.items.map(({ key, ...params }) => runChild(key, params).catch((error) => ({ key, ok: false, state: "failed", error: clip(error.message) }))));
         }
         if (!["steer", "status", "cancel"].includes(method)) throw Error("Unsupported workflow operation");
@@ -2480,7 +2463,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     },
     doctor: (ctx) => [`Pi >= 0.85.1 · ${supported ? "supported" : "unsupported"}`,
       `child bridge · ${bridge && fs.existsSync(bridge) ? "available" : "missing"}`,
-      `scope · ${defaults.scope} · context · ${defaults.context} · concurrency · ${defaults.concurrency}`,
+      `scope · ${defaults.scope} · context · ${defaults.context}`,
       `${runs.size} retained children · ${[...runs.values()].filter((r) => ["running", "queued"].includes(r.state)).length} active · ${workflows.size} workflows`,
       `delivery · ${pendingNotices.size} unread · ${sendFailures} send failures · ${checkpointFailures} checkpoint failures`,
       "no provider probes · no configuration changes · children stop with this parent"],

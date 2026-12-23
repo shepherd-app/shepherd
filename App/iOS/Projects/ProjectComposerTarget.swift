@@ -6,8 +6,8 @@ import ShepherdRemote
 /// `ProjectComposerSend` does for its `Composer`. The field, "/" commands, "$" skills, attachments, dictation and questions are the
 /// thread's; only where the store lives, the placeholder and, for the conversation, its send and model differ.
 struct ProjectComposerTarget {
-    /// The thread's store and composer state on this device, kept by the owner of the conversation (`MobileProjects`,
-    /// `MobileOrchestrators`), not `ThreadStores`.
+    /// The thread's store and composer state on this device, kept by the owner of the conversation (`MobileProjects`),
+    /// not `ThreadStores`.
     let store: NativeThreadStore
     let composer: ComposerState
     var placeholder: String

@@ -69,8 +69,6 @@ final class FleetPageModel {
     @ObservationIgnored var autoDispatch: (Int) -> Bool = { $0 > 0 }
     /// Settings ▸ Fleet ▸ On battery.
     @ObservationIgnored var batteryCountsHalf: () -> Bool = { true }
-    /// Settings ▸ Fleet ▸ At most per thread.
-    @ObservationIgnored var threadCap: () -> Int = { HostSettings.fleetThreadCapDefault }
     /// What a person set aside for a Mac (`AppSettings.fleetCheckIgnored(on:)`), and writes it (`setFleetCheckIgnored`).
     @ObservationIgnored var checkIgnored: (UUID) -> Set<String> = { _ in [] }
     @ObservationIgnored var setCheckIgnored: (Set<String>, UUID) -> Void = { _, _ in }
@@ -91,7 +89,7 @@ final class FleetPageModel {
     func recompute() {
         let next = FleetPagePresentation.make(snapshot: snapshot, weight: weight, snapshotAge: max(0, now().timeIntervalSince(snapshotAt)),
                                               batteryCountsHalf: batteryCountsHalf(), autoDispatch: autoDispatch(snapshot.peers.count),
-                                              threadCap: threadCap(), checkIgnored: checkIgnored,
+                                              checkIgnored: checkIgnored,
                                               checkFixing: snapshot.hostID.map { [$0: localFixing] } ?? [:])
         if next != page {
             page = next

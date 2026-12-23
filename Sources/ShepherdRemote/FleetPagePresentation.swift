@@ -190,7 +190,7 @@ public enum FleetPagePresentation {
     /// sample's age, so a Mac that stops pushing goes stale on screen without a new snapshot.
     /// `batteryCountsHalf` is the fleet setting that halves a Mac on battery.
     public static func make(snapshot: FleetSnapshot, weight: (UUID) -> FleetSendWeight, snapshotAge: TimeInterval = 0,
-                            batteryCountsHalf: Bool = true, autoDispatch: Bool = true, threadCap: Int = HostSettings.fleetThreadCapDefault,
+                            batteryCountsHalf: Bool = true, autoDispatch: Bool = true,
                             viewer: FleetViewer = .mac, checkIgnored: (UUID) -> Set<String> = { _ in [] },
                             checkFixing: [UUID: [String: FleetCheckFixing]] = [:],
                             locale: Locale = .current, calendar: Calendar = .current, now: Date = Date()) -> FleetPage {
@@ -294,7 +294,7 @@ public enum FleetPagePresentation {
                              nextGoesTo: winner.flatMap { id in cards.first { $0.id == id }?.name }, nextGoesToID: winner,
                              asleepCount: asleep.count)
         page.autoDispatch = autoDispatch
-        let context = FleetCardContext(snapshot: snapshot, cap: threadCap, locale: locale, calendar: calendar, snapshotAge: snapshotAge)
+        let context = FleetCardContext(snapshot: snapshot, locale: locale, calendar: calendar, snapshotAge: snapshotAge)
         page.dispatchCards = FleetDispatchPresentation.cards(Array(snapshot.dispatches.prefix(fleetDispatchLogLimit)), in: context)
         let dayAgo = (now.timeIntervalSince1970 - 86_400) * 1000
         let waiting: Set<FleetDispatchState> = [.waitingRoom, .waitingWake, .heldLimit, .heldRestart, .preparing]

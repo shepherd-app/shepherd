@@ -93,6 +93,8 @@ public struct SidebarListRow: Identifiable, Equatable {
     /// A pinned thread stays in Pinned, including while it waits on the user.
     public var pinned = false
     public var section: SidebarActivitySection = .recents
+    /// An Orchestrator's row (`Agent.orchestrator`).
+    public var orchestrator = false
     /// App-owned completion generation, unchanged by sends or repeated snapshots.
     public var completion: Int?
     /// A remote thread whose host is not connected: its last known state, dimmed, and its menu
@@ -306,6 +308,8 @@ public struct SidebarLists: Equatable {
     /// Idle and seen threads, most recently active first (`Agent.lastActiveAt`).
     public var recents: [SidebarListRow] = []
     public var designs: [SidebarListRow] = []
+    /// Orchestrators, oldest first, so the list holds still while they work.
+    public var orchestrators: [SidebarListRow] = []
     /// The run threads folded under an active automation (`foldedUnder`), in `automationRows` order and most recently
     /// active first under each; one waiting on you is in Needs you instead.
     public var automations: [SidebarListRow] = []
@@ -324,6 +328,12 @@ public struct SidebarLists: Equatable {
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
 
+    /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
+    public var dispatchedByOrchestrators: Set<SidebarRowID> {
+        let leads = Set(orchestrators.filter(\.orchestrator).map(\.id))
+        return Set(orchestrators.filter { $0.sentRoot.map(leads.contains) ?? false }.map(\.id))
+    }
+
     /// Needs you, Designs, Automations and thread groups have no digit; folded groups and the threads under a closed sender have no
     /// visible hint or target. The badges and ⌘1–9 both read this.
     public var shortcutRows: [SidebarListRow] { shortcutRows(collapsed: []) }
@@ -336,12 +346,12 @@ public struct SidebarLists: Equatable {
     public func presented(selected: SidebarRowID?, shortcuts: Bool,
                    collapsed: Set<SidebarActivitySection> = [], openFolds: Set<String> = []) -> SidebarLists {
         var lists = self
-        for path in [\SidebarLists.pinned, \.needsYou, \.working, \.done, \.recents] {
+        for path in [\SidebarLists.pinned, \.orchestrators, \.needsYou, \.working, \.done, \.recents] {
             lists[keyPath: path] = lists[keyPath: path].foldingSent(open: openFolds)
         }
         let digits = shortcuts ? Dictionary(uniqueKeysWithValues: lists.shortcutRows(collapsed: collapsed, openFolds: openFolds).prefix(9).enumerated()
             .map { ($0.element.id, "⌘\($0.offset + 1)") }) : [:]
-        for path in [\SidebarLists.pinned, \.needsYou, \.working, \.done, \.recents, \.designs, \.automations] {
+        for path in [\SidebarLists.pinned, \.orchestrators, \.needsYou, \.working, \.done, \.recents, \.designs, \.automations] {
             for index in lists[keyPath: path].indices {
                 let id = lists[keyPath: path][index].id
                 lists[keyPath: path][index].selected = id == selected
@@ -645,6 +655,7 @@ public enum SidebarDerivation {
             row.threadSpace = .init(host: PageHost.localID, id: agent.spaceID, repoKey: localRepos[agent.spaceID])
             row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                 icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
+            if let lead = agent.orchestrator { mark(&row, lead) }
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -707,6 +718,7 @@ public enum SidebarDerivation {
                 row.threadSpace = .init(host: host.id, id: agent.spaceID, repoKey: hostRepos[agent.spaceID])
                 row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                     icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
+                if let lead = agent.orchestrator { mark(&row, lead) }
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
@@ -794,6 +806,10 @@ public enum SidebarDerivation {
                 pinnedRows[pin] = entry.row
                 continue
             }
+            if entry.row.orchestrator, entry.row.section != .needsYou {
+                lists.orchestrators.append(entry.row)
+                continue
+            }
             switch entry.row.section {
             case .needsYou: lists.needsYou.append(entry.row)
             case .working: lists.working.append(entry.row)
@@ -803,7 +819,7 @@ public enum SidebarDerivation {
             case .designs: lists.designs.append(entry.row)
             case .automations: lists.automations.append(entry.row)
             // A thread row is never a Project; Projects are listed from `state.projects`.
-            case .recents, .pinned, .projects, .groups: lists.recents.append(entry.row)
+            case .recents, .pinned, .projects, .orchestrators, .groups: lists.recents.append(entry.row)
             }
         }
         lists.pinned = pins.threads.compactMap { pinnedRows[$0] }
@@ -864,9 +880,9 @@ public enum SidebarDerivation {
         lists.supervisionQueues = supervisionQueues(source, lists: lists, seen: seen)
         // A sent thread under the thread that sent it, in whichever group that is (FleetSubthreads). `activity` and the digits read the rows
         // as derived, so they never see a thread twice.
-        var grouped = [lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents]
+        var grouped = [lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents, lists.orchestrators]
         SidebarSent.arrange(&grouped, by: sent)
-        (lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents) = (grouped[0], grouped[1], grouped[2], grouped[3], grouped[4])
+        (lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents, lists.orchestrators) = (grouped[0], grouped[1], grouped[2], grouped[3], grouped[4], grouped[5])
         return lists
     }
 

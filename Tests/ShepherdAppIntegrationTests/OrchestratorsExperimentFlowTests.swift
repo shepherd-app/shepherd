@@ -10,7 +10,7 @@ import Testing
 
 /// Settings ▸ Experiments ▸ Orchestrators, pressed through accessibility on a real scratch host that has the switch. The row stands
 /// where Projects was, the switch is the host's (its capability list, changed over its settings request), and an old Projects
-/// preference of this Mac never brings Projects back. Off removes the sidebar section and the open page; on reopens nothing.
+/// preference of this Mac never brings Projects back. Off takes New Orchestrator away; the threads that are Orchestrators stay.
 @Suite("Orchestrators experiment", .mainActorExclusive)
 @MainActor
 struct OrchestratorsExperimentFlowTests {
@@ -20,7 +20,7 @@ struct OrchestratorsExperimentFlowTests {
 
         var body: some View {
             HStack(alignment: .top) {
-                OrchestratorSidebarSection(vm: vm).frame(width: 230)
+                SidebarView(vm: vm).frame(width: 230)
                 ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: vm.settings,
                                     showsProjects: vm.legacyProjectsServed, orchestrators: vm.orchestratorsExperimentRow,
                                     openInstructions: {})
@@ -83,37 +83,19 @@ struct OrchestratorsExperimentFlowTests {
         #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "the Orchestrators switch is \(control)")
 
         try capture("on")
-        // Refusing an active turn must leave the same team available to stop.
+        // New Orchestrator is the New thread page in its Orchestrator form; the ordinary way there is an ordinary thread again.
         try window.press("New Orchestrator")
-        let lead = try #require(vm.orchestrators?.client)
-        lead.draft = "stall"
-        await lead.send()
-        try window.press("Orchestrators", role: #require(switchNode(window, "Orchestrators")?.role))
-        let refusal = "Stop active Orchestrator work before turning this off."
-        try await eventuallyOnMain("the switch request to finish") {
-            vm.orchestratorsSwitch.problem != nil || !vm.orchestratorsAvailable
-        }
-        try #require(vm.orchestratorsSwitch.problem == refusal)
-        try await eventuallyOnMain("the host's Stop instruction", timeout: .seconds(5)) {
-            window.elements().contains { [$0.value, $0.label, $0.help].compactMap { $0 }.contains(refusal) }
-        }
-        #expect(vm.orchestratorsExperimentRow?.isOn == true && vm.orchestratorsExperimentRow?.canChange == true)
-        try capture("refused")
-        lead.draft = "Stop"
-        await lead.send()
-        try await eventuallyAsync("the lead to stop") { await app.server.hostUpdateIsIdle() }
-        #expect(lead.thread?.leads.first?.stopped == true)
+        #expect(vm.destination == .newThread && vm.newThread.orchestrator)
+        vm.openNewThread()
+        #expect(!vm.newThread.orchestrator)
 
-        // A conversation open, then off: the host stops serving, the sidebar and the page go, and nothing is a Projects page.
-        #expect(vm.destination == .project && vm.shownDestination == .project)
         try window.press("Orchestrators", role: #require(switchNode(window, "Orchestrators")?.role))
         try await eventuallyOnMain("Orchestrators to turn off") { !vm.orchestratorsAvailable }
         try await eventuallyOnMain("the sidebar section to go") {
             window.layout()
             return !window.controls().contains { $0.label == "New Orchestrator" }
         }
-        #expect(vm.destination == nil && vm.shownDestination != .project, "the open page closed")
-        #expect(vm.orchestrators == nil && !vm.projectsEnabled && switchNode(window, "Projects") == nil,
+        #expect(!vm.projectsEnabled && switchNode(window, "Projects") == nil,
                 "off never falls back to Projects, even with the old preference on")
         #expect(app.settings.projectsEnabled, "the old preference is left as it was")
         try await eventuallyOnMain("switch is ready again") { vm.orchestratorsExperimentRow?.canChange == true }
@@ -122,16 +104,13 @@ struct OrchestratorsExperimentFlowTests {
         #expect(!row.isOn && row.canChange, "the row reads off and can be turned on again")
         #expect(vm.orchestratorsSwitch.problem == nil && vm.orchestratorsSwitch.target == nil)
 
-        // On again: the section returns, and nothing reopens itself.
+        // On again: the section returns.
         try window.press("Orchestrators", role: #require(switchNode(window, "Orchestrators")?.role))
         try await eventuallyOnMain("Orchestrators to turn back on") { vm.orchestratorsAvailable }
         try await eventuallyOnMain("the sidebar section to return") {
             window.layout()
             return window.controls().contains { $0.label == "New Orchestrator" }
         }
-        #expect(vm.destination == nil && vm.shownDestination != .project, "turning it on reopened a page")
-        await vm.orchestrators?.client.refresh()
-        #expect(vm.orchestrators?.client.leads.first?.stopped == true)
         #expect(await app.server.hostUpdateIsIdle())
         #expect(!vm.projectsEnabled && switchNode(window, "Projects") == nil)
     }

@@ -16,14 +16,11 @@ public struct ThreadHosting {
         public var subThreadPlace: SpawnPlace
         /// Settings ▸ Agents ▸ Threads can start threads: off, agent_spawn is refused in a turn a person didn't start.
         public var threadsStartThreads: Bool
-        /// Settings ▸ Fleet ▸ At most per thread: threads one thread started that run at once.
-        public var threadCap: Int
 
         public init(model: String?, thinking: ThinkingLevel, serviceTier: ServiceTier,
                     worktreeBaseMode: WorktreeBaseMode, worktreeFetchBeforeCreate: Bool, subThreadPlace: SpawnPlace = .checkout,
-                    threadsStartThreads: Bool = false, threadCap: Int = HostSettings.fleetThreadCapDefault) {
+                    threadsStartThreads: Bool = false) {
             self.threadsStartThreads = threadsStartThreads
-            self.threadCap = threadCap
             self.model = model
             self.thinking = thinking
             self.serviceTier = serviceTier
@@ -310,6 +307,7 @@ extension SessionServer {
         }
         config.dispatchedFrom = request.dispatchedFrom
         config.startedBy = request.startedBy
+        config.orchestrator = request.orchestrator
         if let origin = request.automationOrigin {
             config.automationOrigin = origin
             config.isAutomation = true
