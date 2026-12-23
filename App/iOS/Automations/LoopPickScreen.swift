@@ -72,7 +72,7 @@ struct LoopPickScreen: View {
             guard old != nil else { return }
             chosen = nil
             ownWords = false
-            notice = LoopPickModel.movedOn
+            notice = pick == nil ? nil : LoopPickModel.movedOn
         }
     }
 
