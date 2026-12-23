@@ -48,6 +48,80 @@ struct LoopPresentationTests {
         #expect(cells[3].word == "Not needed")
     }
 
+    /// Two suggestions solved, a third still open: what explore every suggestion leaves the host waiting on.
+    static var pickingAcross: LoopCycle {
+        var cycle = picking
+        cycle.suggestions = [LoopSuggestion(id: "s1", title: "Cache tax rates", impact: "Called on every cart update.", state: .solved),
+                             LoopSuggestion(id: "s2", title: "Batch inventory checks", state: .solved),
+                             LoopSuggestion(id: "s3", title: "Move pricing to the edge", state: .open)]
+        cycle.options = [LoopOption(id: "s2-a", suggestionID: "s2", letter: "A", title: "One query", recommended: true),
+                         LoopOption(id: "s1-b", suggestionID: "s1", letter: "B", title: "In-memory cache", recommended: true),
+                         LoopOption(id: "s1-a", suggestionID: "s1", letter: "A", title: "Precompute")]
+        return cycle
+    }
+
+    @Test func aPickListsEveryOptionTheHostWaitsOnBySuggestion() throws {
+        let pick = try #require(LoopPickModel.make(loop: "Checkout latency", cycle: Self.pickingAcross))
+        #expect(pick.groups.map(\.title) == ["Cache tax rates", "Batch inventory checks"], "in the cycle's order, not the order solved")
+        #expect(pick.options.map(\.id) == ["s1-a", "s1-b", "s2-a"])
+        #expect(pick.preselected == "s1-b")
+        #expect(pick.title == "Pick what to build")
+        #expect(pick.subtitle == "Checkout latency · cycle 7 · 2 suggestions solved.")
+        #expect(pick.buildTitle(chosen: "s2-a", ownWords: false) == "Build A" && pick.buildTitle(chosen: nil, ownWords: false) == "Build")
+        #expect(pick.buildTitle(chosen: "s2-a", ownWords: true) == "Build this")
+    }
+
+    @Test func aPickLeavesOutADismissedSuggestionsOptions() throws {
+        var cycle = Self.pickingAcross
+        cycle.suggestions[1].state = .dismissed
+        let pick = try #require(LoopPickModel.make(loop: "Checkout latency", cycle: cycle))
+        #expect(pick.options.map(\.id) == ["s1-a", "s1-b"], "the host refuses the others")
+        #expect(pick.title == "Pick how to cache tax rates")
+        #expect(pick.subtitle == "Checkout latency · cycle 7 · suggestion 1 of 3. Called on every cart update.")
+        cycle.phase = .building
+        #expect(LoopPickModel.make(loop: "Checkout latency", cycle: cycle) == nil)
+    }
+
+    @Test func aSuggestionOffersWhatTheHostTakesFromIt() {
+        var cycle = Self.pickingAcross
+        cycle.suggestions[1].state = .dismissed
+        cycle.suggestions[1].dismissReason = "Out of scope"
+        let lines = LoopSuggestionLine.make(cycle, canEdit: true)
+        #expect(lines.map(\.status) == ["2 options", "Dismissed", "Explore"])
+        #expect(lines.map(\.note) == ["Pick one", "\u{201C}Out of scope\u{201D}", "Not solved yet"])
+        #expect(lines.map(\.action) == [.pick, nil, .explore])
+        #expect(lines.map(\.canDismiss) == [false, false, true])
+        #expect(LoopSuggestionLine.make(cycle, canEdit: false).allSatisfy { $0.action == nil && !$0.canDismiss })
+    }
+
+    @Test func anEndedCycleSaysWhatItBuiltAndLearned() {
+        var cycle = Self.picking
+        cycle.phase = .done
+        cycle.pick = LoopPick(optionID: "b", by: .person, at: Self.start)
+        cycle.pullRequestURL = "https://github.com/acme/shop/pull/311"
+        cycle.prState = .merged
+        cycle.reflection = LoopReflection(outcome: .helped, lesson: "Per-region lookups dominate p95.", goalMet: false, before: 456, after: 418)
+        let line = LoopCycleSummary.make(cycle, unit: "ms")
+        #expect(line.title == "PR #311 merged: in-memory cache")
+        #expect(line.detail == "Reflect: \u{2212}38 ms. Per-region lookups dominate p95.")
+    }
+
+    @Test func aGoalLineSaysNothingItHasNotRead() {
+        #expect(LoopGoalLine.make(Self.latency, record: nil, now: Self.now).last == nil)
+        let record = LoopRecord(cycles: [Self.picking], readings: [LoopReading(at: 1, value: 412)])
+        let line = LoopGoalLine.make(Self.latency, record: record, now: Self.now)
+        #expect(line.goalNow == "p95 checkout latency under 300 ms · now 412 ms")
+        #expect(line.last == "Pick waits on you, 45m" && line.lastTone == .attention)
+    }
+
+    @Test func aLessonNamesItsCycleAndReadsAsItsDetail() {
+        let entry = LoopJournalEntry(at: Self.start, kind: .lesson, cycle: 6, text: "Cache them.", detail: "helped")
+        let line = LoopEntryLine.make(entry, now: Self.now)
+        #expect(line.title == "Lesson · cycle 6" && line.detail == "Cache them.")
+        #expect(LoopEntryLine.make(LoopJournalEntry(at: Self.start, kind: .prMerged, cycle: 6, text: "PR #311 merged"), now: Self.now).title
+            == "Cycle 6 · PR #311 merged")
+    }
+
     @Test func metricsReadWithTheirUnit() {
         #expect(LoopWords.metric(412, unit: "ms") == "412 ms")
         #expect(LoopWords.metric(97, unit: "%") == "97%")

@@ -624,7 +624,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .tools: ["Add server": ["remote", "local", "url", "command", "stdio", "http", "sse", "mcp", "servers", "connectors"],
                       "Import…": ["claude desktop", "cursor", "vs code", "paste json", "mcpServers"],
                       "Also use a repo’s .mcp.json": ["project", "repository", ".mcp.json"],
-                      "Terminals and agent tools": ["panes", "notifications", "automations"],
+                      "Terminals and agent tools": ["panes", "notifications", "loops", "automations"],
                       "Diff review": ["review_diff"], "Browser": ["screenshots"],
                       "Design references": ["design_get"]]
         case .piSlashCommands: ["Off": ["slash", "/ menu", "command", "composer", "hide", "hidden", "turn off", "turned off", "switch", "disabled"],
@@ -652,7 +652,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                          "Share diagnostics": ["telemetry", "privacy", "errors", "crash", "performance", "memory"]]
         case .experiments: ["Projects": ["coordinate", "project work", "new project"],
                             "Orchestrators": ["team", "engineers", "manage", "lead", "delegate", "orchestrator"],
-                            "Suggested instructions": ["lessons", "learned"], "Learn from": ["threads", "automations"],
+                            "Suggested instructions": ["lessons", "learned"], "Learn from": ["threads", "loops", "automations"],
                             "Design tool": ["designs", "boards", "mockups"],
                             "Computer use": ["apps", "click", "type", "control", "desktop", "permissions"],
                             "Allowed apps": ["accessibility", "screen recording", "permissions"],

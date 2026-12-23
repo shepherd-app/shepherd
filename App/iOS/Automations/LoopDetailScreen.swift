@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// A Goal loop's detail (LoopPhone pushed from the list; LoopsPad's right column): its name and what
 /// it waits on, its value now over the chart, the newest cycle's five steps, and the journal. The
@@ -16,6 +17,9 @@ struct LoopDetailContent: View {
     @Environment(MobileNavigator.self) private var navigator
     /// The iPad's inline pick: the option chosen before Build.
     @State private var chosenOption: String?
+    /// The suggestion being dismissed, while its reason is asked for.
+    @State private var dismissing: LoopSuggestionLine?
+    @State private var reason = ""
     @State private var confirmingDelete = false
 
     var body: some View {
@@ -35,7 +39,7 @@ struct LoopDetailContent: View {
         let cycle = record?.latest
         return VStack(spacing: 0) {
             if pad {
-                PadColumnBar(title: row.name, subtitle: line.last, subtitleColor: subtitleColor(line.lastTone), inset: MobileLayout.settingsPadPageInset) {
+                PadColumnBar(title: row.name, subtitle: line.last ?? "", subtitleColor: subtitleColor(line.lastTone), inset: MobileLayout.settingsPadPageInset) {
                     menu(row, spec: spec, cycle: cycle, store: store).buttonStyle(.glass).tint(Color.sh.textPrimary)
                 }
             } else if verticalBars {
@@ -49,17 +53,18 @@ struct LoopDetailContent: View {
                         }
                     }
                     if let problem = record?.problem {
-                        SHBanner(.failed, title: "Part of this loop couldn’t be read", message: problem, stacked: true) { EmptyView() }
+                        SHBanner(.failed, title: "Part of this loop can't be read", message: problem, stacked: true) { EmptyView() }
                     }
                     if let metric = spec.metric { metricBlock(metric, spec: spec, record: record) } else { goalBlock(spec) }
                     if let cycle {
                         if pad {
-                            padCycle(cycle, store: store)
+                            padCycle(cycle, name: row.name, store: store)
                         } else {
                             phoneCycle(cycle, store: store)
                         }
+                        suggestions(cycle, canEdit: row.abilities.edit, store: store)
                     } else if record != nil {
-                        SettingsFootnote("No cycles yet. Run now starts one; so do its triggers.")
+                        SettingsFootnote(LoopWords.noCycles)
                     } else {
                         Text("Reading the loop…").shText(.caption).shShimmer(active: true)
                     }
@@ -86,14 +91,32 @@ struct LoopDetailContent: View {
             }
         }
         .task(id: key) { await store.loadLoop(key) }
-        .onChange(of: cycle?.id) { chosenOption = nil }
+        .onChange(of: cycle?.id) {
+            chosenOption = nil
+            dismissing = nil
+            reason = ""
+        }
+        .alert("Dismiss “\(dismissing?.title ?? "")”?", isPresented: Binding(get: { dismissing != nil }, set: { if !$0 { dismissing = nil } })) {
+            TextField("Optional: why, so the loop doesn't suggest it again", text: $reason)
+            Button("Dismiss") {
+                if let suggestion = dismissing, let cycle {
+                    let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.sendLoopControl(key, .dismiss(cycleID: cycle.id, revision: cycle.revision, suggestionID: suggestion.id,
+                                                        reason: why.isEmpty ? nil : why))
+                }
+                reason = ""
+            }
+            Button("Cancel", role: .cancel) { reason = "" }
+        }
     }
 
     /// "Checkout latency" over "Pick waits on you, 1h" (LoopPhone's title).
     private func title(_ row: AutomationListRow, line: LoopGoalLine) -> some View {
         VStack(spacing: 0) {
             Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-            Text(line.last).font(.sh(.caption)).foregroundStyle(subtitleColor(line.lastTone)).lineLimit(1)
+            if let last = line.last {
+                Text(last).font(.sh(.caption)).foregroundStyle(subtitleColor(line.lastTone)).lineLimit(1)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -183,29 +206,18 @@ struct LoopDetailContent: View {
 
     /// LoopsPad: "Cycle 7 · started 09:00" over the strip, then the waiting Pick's options inline.
     @ViewBuilder
-    private func padCycle(_ cycle: LoopCycle, store: AutomationsStore) -> some View {
+    private func padCycle(_ cycle: LoopCycle, name: String, store: AutomationsStore) -> some View {
         let cells = LoopWords.steps(cycle)
         VStack(alignment: .leading, spacing: SH.Space.l) {
             Text("Cycle \(cycle.number) · \(Self.startedClock(cycle).lowercased())")
                 .font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
-            LoopCycleSteps(cells.map { cell in
-                LoopStripStep(cell.title, word: cell.step == .pick && cell.state == .current ? "Asks you" : cell.word,
-                              state: Self.stripState(cell.state), attention: cell.attention, action: nil)
-            }) { _ in }
+            LoopCycleSteps(cells.map { LoopStripStep($0, linked: false) }) { _ in }
             .accessibilityElement(children: .contain)
         }
-        if cycle.phase == .picking, let pick = LoopPickModel.make(cycle) {
+        if let pick = LoopPickModel.make(loop: name, cycle: cycle) {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                SettingsCaption("Pick how to \(pick.title.prefix(1).lowercased() + pick.title.dropFirst())")
-                SHListCard {
-                    ForEach(pick.options) { option in
-                        LoopOptionRow(letter: option.letter, title: option.title, summary: "", facts: option.facts,
-                                      recommended: option.recommended, selected: (chosenOption ?? pick.preselected) == option.id) {
-                            chosenOption = option.id
-                        }
-                        .padding(.horizontal, MobileLayout.settingsRowInset)
-                    }
-                }
+                SettingsCaption(pick.title)
+                LoopPickOptions(pick: pick, selected: chosenOption ?? pick.preselected, summaries: false) { chosenOption = $0 }
             }
         } else {
             let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
@@ -217,12 +229,30 @@ struct LoopDetailContent: View {
         }
     }
 
-    static func stripState(_ state: LoopStepCell.State) -> LoopStripStep.State {
-        switch state {
-        case .done: .done
-        case .current: .current
-        case .later: .later
-        case .failed: .failed
+    /// The cycle's suggestions (LoopCycle), each with Explore or its options; a long press also dismisses one not solved yet.
+    @ViewBuilder
+    private func suggestions(_ cycle: LoopCycle, canEdit: Bool, store: AutomationsStore) -> some View {
+        let lines = LoopSuggestionLine.make(cycle, canEdit: canEdit)
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                SettingsCaption("Suggestions", tone: .loud, count: lines.count)
+                SHListCard {
+                    ForEach(lines) { line in
+                        LoopSuggestionRow(line, act: line.action.map { action in { act(action, on: line, cycle: cycle, store: store) } },
+                                          dismiss: line.canDismiss ? { dismissing = line } : nil)
+                            .padding(.horizontal, MobileLayout.settingsRowInset)
+                    }
+                }
+                .disabled(store.busy.contains(key))
+                if lines.contains(where: \.canDismiss) { SettingsFootnote("Long-press a suggestion to dismiss it.") }
+            }
+        }
+    }
+
+    private func act(_ action: LoopSuggestionLine.Action, on line: LoopSuggestionLine, cycle: LoopCycle, store: AutomationsStore) {
+        switch action {
+        case .pick: navigator.present(.automations(.pick(host: key.host, automation: key.automation)))
+        case .explore: store.sendLoopControl(key, .explore(cycleID: cycle.id, revision: cycle.revision, suggestionID: line.id))
         }
     }
 
@@ -246,7 +276,7 @@ struct LoopDetailContent: View {
 
     /// The last cycle that ended and what it learned, else the newest entries; All opens every entry.
     private func journalBlock(_ record: LoopRecord?, unit: String) -> some View {
-        let ended = LoopCycleLine.make(record?.cycles ?? [], unit: unit)
+        let ended = record?.cycles.last { $0.phase.isEnded }.map { LoopCycleSummary.make($0, unit: unit) }
         let entries = ended == nil ? (record?.journal ?? []).prefix(MobileLayout.loopDetailEntries).map { LoopEntryLine.make($0) } : []
         return VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Journal", tone: .loud) {
@@ -256,11 +286,11 @@ struct LoopDetailContent: View {
             }
             if let ended {
                 SHListCard {
-                    Button { openJournal() } label: { SettingsRow(ended.title, subtitle: ended.detail) }
+                    Button { openJournal() } label: { SettingsRow("Cycle \(ended.id) · \(ended.title)", subtitle: ended.detail) }
                         .buttonStyle(.shRow(radius: 0))
                 }
             } else if entries.isEmpty {
-                SettingsFootnote("Nothing yet. Cycles, picks, readings and lessons land here.")
+                SettingsFootnote(LoopWords.noEntries)
             } else {
                 SHListCard {
                     ForEach(entries) { entry in
@@ -284,7 +314,7 @@ struct LoopDetailContent: View {
     private func actions(_ row: AutomationListRow, cycle: LoopCycle?, store: AutomationsStore) -> some View {
         let busy = store.busy.contains(key)
         let picking = cycle?.phase == .picking
-        let pick = cycle.flatMap(LoopPickModel.make)
+        let pick = LoopPickModel.make(loop: row.name, cycle: cycle)
         let chosen = (pick?.options.first { $0.id == (chosenOption ?? pick?.preselected) })
         return AutomationActionBar {
             Button("Edit") { navigator.present(.automations(.edit(host: key.host, automation: key.automation))) }

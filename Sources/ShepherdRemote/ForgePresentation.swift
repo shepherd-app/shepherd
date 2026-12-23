@@ -199,7 +199,7 @@ public enum ForgePresentation {
         case .openedByAgents: "Opened by agents"
         case .assigned: "Assigned to me"
         case .mentioned: "Mentioned"
-        case .fromAutomations: "From automations"
+        case .fromAutomations: "From loops"
         case .closed: kind == .pullRequest ? "Closed pull requests" : "Closed issues"
         case .results: "Results"
         }
@@ -229,7 +229,7 @@ public enum ForgePresentation {
     public static func emptyDetail(_ kind: ForgeKind, repoName: String) -> String {
         kind == .pullRequest
             ? "No pull requests you wrote, need to review, or that an agent opened in \(repoName)."
-            : "No issues assigned to you, mentioning you, or from automations in \(repoName)."
+            : "No issues assigned to you, mentioning you, or from loops in \(repoName)."
     }
 
     // MARK: Rows

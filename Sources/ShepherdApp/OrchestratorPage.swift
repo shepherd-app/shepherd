@@ -61,8 +61,7 @@ struct OrchestratorPage: View {
     }
 
     private var leadName: String {
-        client.leads.first { $0.id == client.selected }.map { $0.name.isEmpty ? OrchestratorLeadRow.blankName : $0.name }
-            ?? OrchestratorLeadRow.blankName
+        OrchestratorLeadRow.name(client.leads.first { $0.id == client.selected })
     }
 }
 
@@ -76,7 +75,7 @@ private struct OrchestratorConversation: View {
     var body: some View {
         VStack(spacing: 0) {
             if let error = client.error {
-                SHBanner(.failed, title: "Couldn't reach the Orchestrator", message: error, stacked: true) {
+                SHBanner(.failed, title: OrchestratorWords.unreachable, message: error, stacked: true) {
                     Button("Try again") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary, size: .s))
                 }
                 .padding(.horizontal, SHLeadMetrics.columnSidePadding)
@@ -130,7 +129,7 @@ private struct OrchestratorNativeThread: View {
     static func wiring(client: OrchestratorClient, lead: OrchestratorID, bookmark: ThreadBookmark? = nil) -> ProjectComposerSend {
         // A host without the composer takes words only: no images, and no model or reasoning chip that would not reach it.
         var send = ProjectComposerSend(
-            placeholder: "Message the Orchestrator", carriesImages: client.supportsComposer && client.acceptsImages,
+            placeholder: OrchestratorWords.placeholder, carriesImages: client.supportsComposer && client.acceptsImages,
             inboxOnly: true,
             send: { text, images in
                 guard await client.send(to: lead, text: text, images: images) else { return false }
@@ -140,7 +139,7 @@ private struct OrchestratorNativeThread: View {
             refusal: { client.error },
             emptyState: {
                 AnyView(SHEmptyState(Text(OrchestratorLeadRow.blankName),
-                                     message: "Say what you want done. The lead answers, or brings in engineers and reports back here.") {})
+                                     message: OrchestratorWords.blankMessage) {})
             }, columnWidth: AppLayout.threadMaxWidth)
         if client.supportsComposer {
             if client.canStop {
@@ -185,64 +184,6 @@ struct OrchestratorThreadStyle {
     }
 }
 
-/// Only typed team notes override a native turn's default note. Prose, bubbles and streaming code stay native.
-struct OrchestratorEntryView: View {
-    let entry: OrchestratorEntry
-    let work: OrchestratorResult?
-    let open: (AssignmentID) -> Void
-
-    private var engineer: String? {
-        guard let work, let id = entry.assignmentID,
-              let assignment = work.assignments.first(where: { $0.id == id }) else { return nil }
-        return work.engineers.first { $0.id == assignment.engineerID }?.name
-    }
-
-    var body: some View {
-        switch entry.kind {
-        case .failure:
-            linked(symbol: "exclamationmark.triangle", label: engineer.map { "\($0) failed" } ?? "Failed", emphasis: true)
-        case .evidence, .file:
-            card(symbol: entry.kind == .file ? SHGlyph.document.symbolName : "checkmark.seal")
-        default:
-            linked(symbol: entry.kind == .usage ? "chart.bar" : "person", label: engineer, emphasis: false)
-        }
-    }
-
-    private func linked(symbol: String, label: String?, emphasis: Bool) -> some View {
-        let line = HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
-            Image(systemName: symbol).font(.system(size: SHLeadMetrics.toolbarGlyph - 2)).accessibilityHidden(true)
-            Text([label, entry.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.sh(.caption)).lineLimit(3).multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(emphasis ? Color.sh.lantern : Color.sh.textSecondary)
-        return opening(line)
-    }
-
-    private func card(symbol: String) -> some View {
-        opening(
-            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                Label(engineer.map { "Evidence from \($0)" } ?? "Evidence", systemImage: symbol)
-                    .font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
-                Text(entry.text).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary).lineLimit(6)
-                    .multilineTextAlignment(.leading)
-            }
-            .padding(SH.Space.l)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .shCard(radius: SH.Radius.l, line: Color.sh.lineStrong))
-    }
-
-    @ViewBuilder private func opening(_ content: some View) -> some View {
-        if OrchestratorTranscript.opensWork(entry), let id = entry.assignmentID {
-            Button { open(id) } label: { content.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens this work")
-        } else {
-            content
-        }
-    }
-}
-
 // MARK: Work pane
 
 /// The Work pane: the team's assignments grouped by initiative, or one assignment's own history. The one inspector for the page.
@@ -263,7 +204,7 @@ private struct OrchestratorWorkPane: View {
                 } else {
                     OrchestratorScheduleHeader(client: client)
                         .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
-                    SHSearchField("Find work or an engineer", text: $model.query)
+                    SHSearchField(OrchestratorWork.searchPrompt, text: $model.query)
                         .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                         .padding(.vertical, SH.Space.m)
                     list
@@ -305,10 +246,10 @@ private struct OrchestratorWorkPane: View {
         let entries = client.thread?.activity?.filter { $0.kind == kind } ?? []
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: SH.Space.l) {
-                Text(kind == .file ? "Recent edits and writes" : "Recent model calls · tokens")
+                Text(kind == .file ? OrchestratorWords.filesTitle : OrchestratorWords.usageTitle)
                     .font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
                 if entries.isEmpty {
-                    Text(kind == .file ? "No file edits recorded." : "No token counts reported.")
+                    Text(kind == .file ? OrchestratorWords.noFiles : OrchestratorWords.noUsage)
                         .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
                 }
                 ForEach(entries) { entry in
@@ -332,16 +273,16 @@ private struct OrchestratorWorkPane: View {
     }
 
     @ViewBuilder private var list: some View {
-        let work = OrchestratorWork(client.thread, query: model.query)
+        let work = OrchestratorWork(client.thread, query: model.query, names: ModelNames.shared.lookup)
         if work.total == 0 {
             Text(client.thread == nil && client.loading ? "Reading the team…"
-                 : "Engineers the Orchestrator brings in show here, grouped by what they're working on.")
+                 : OrchestratorWork.empty)
                 .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else if work.isEmpty {
-            Text("No work matches.").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+            Text(OrchestratorWork.noMatches).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
                 .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -356,7 +297,7 @@ private struct OrchestratorWorkPane: View {
                                     OrchestratorScheduledRow(client: client, id: row.id, open: { model.inspect(row.id) }) { open in
                                         Button(action: open) { OrchestratorWorkRow(row: row) }
                                             .buttonStyle(.plain)
-                                            .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
+                                            .accessibilityLabel(row.spoken)
                                     }
                                 }
                             }
@@ -392,38 +333,6 @@ private struct OrchestratorWorkPane: View {
     }
 }
 
-private struct OrchestratorWorkRow: View {
-    let row: OrchestratorWork.Row
-
-    private var tint: Color {
-        switch row.phase {
-        case .verified: Color.sh.done
-        case .running, .reported: Color.sh.running
-        case .stopped: Color.sh.textTertiary
-        default: Color.sh.lantern
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: SH.Space.m) {
-            VStack(alignment: .leading, spacing: SH.Space.s) {
-                Text(row.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(2)
-                HStack(spacing: SH.Space.s) {
-                    Circle().fill(tint).frame(width: SHLeadMetrics.toolbarDot, height: SHLeadMetrics.toolbarDot)
-                    Text([row.detail.isEmpty ? row.phaseWord.capitalized : row.detail, row.engineer].joined(separator: " · "))
-                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
-                }
-            }
-            Spacer(minLength: 0)
-            Text(row.updatedAt, style: .relative).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
-            Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-        }
-        .padding(.vertical, SH.Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-}
-
 /// One assignment's history, newest at the bottom, with its evidence in full. Read-only: nothing here writes to the engineer.
 private struct OrchestratorAssignmentDetail: View {
     @Bindable var model: OrchestratorsModel
@@ -431,14 +340,8 @@ private struct OrchestratorAssignmentDetail: View {
 
     private var client: OrchestratorClient { model.client }
 
-    private var assignment: OrchestratorAssignment? {
-        client.inspection?.assignments.first { $0.id == id } ?? client.thread?.assignments.first { $0.id == id }
-    }
-
-    private var engineer: String? {
-        guard let assignment else { return nil }
-        return client.inspection?.engineers.first { $0.id == assignment.engineerID }?.name
-            ?? client.thread?.engineers.first { $0.id == assignment.engineerID }?.name
+    private var assignment: OrchestratorWork.Row? {
+        OrchestratorWork.row(id, in: client.inspection, client.thread)
     }
 
     var body: some View {
@@ -458,8 +361,7 @@ private struct OrchestratorAssignmentDetail: View {
             .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
             .frame(height: SHLeadMetrics.toolbarHeight)
             if let assignment {
-                Text([engineer, OrchestratorWork.word(assignment.phase), assignment.model.map { ModelNames.shared.name(of: $0) ?? $0 }]
-                        .compactMap { $0 }.joined(separator: " · "))
+                Text(assignment.heading(names: ModelNames.shared.lookup))
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
                     .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                     .padding(.bottom, SH.Space.m)

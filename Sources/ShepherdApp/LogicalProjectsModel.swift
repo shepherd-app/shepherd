@@ -11,7 +11,7 @@ import ShepherdRemote
 
 /// The four in-workspace Project settings pages (ProjectLead-Settings*), in the boards' order.
 enum LogicalProjectSettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", spaces = "Spaces", memory = "Memory", automations = "Automations"
+    case general = "General", spaces = "Spaces", memory = "Memory", automations = "Loops"
     var id: Self { self }
 }
 

@@ -5,18 +5,6 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSidebar
 
-extension OrchestratorTone {
-    var state: AgentState {
-        switch self {
-        case .working: .running
-        case .waiting: .queued
-        case .done: .done
-        case .failed: .failed
-        case .stopped, .idle: .idle
-        }
-    }
-}
-
 /// The team's work, grouped by status: who has what, and where it stands. Choosing a row opens that assignment's record.
 struct OrchestratorWorkList: View {
     let client: OrchestratorClient
@@ -26,7 +14,7 @@ struct OrchestratorWorkList: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let groups = OrchestratorPresentation.sections(OrchestratorPresentation.groups(client.thread, query: query, names: ModelNames.shared.lookup))
+        let work = OrchestratorWork(client.thread, query: query, names: ModelNames.shared.lookup)
         let activity = (client.thread?.activity ?? []).filter { $0.kind == (tab == .files ? .file : .usage) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
@@ -36,49 +24,30 @@ struct OrchestratorWorkList: View {
                 .pickerStyle(.segmented)
                 if tab == .work && client.thread?.assignments.isEmpty == false {
                     OrchestratorScheduleHeader(client: client)
-                    SHTouchSearchField("Search work or engineers", text: $query, focus: $searching)
+                    SHTouchSearchField(OrchestratorWork.searchPrompt, text: $query, focus: $searching)
                 }
                 if tab != .work {
-                    if activity.isEmpty {
-                        Text(tab == .files ? "No file edits recorded yet." : "No model usage recorded yet.")
-                            .font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
-                    }
-                    ForEach(activity.reversed()) { entry in
-                        let row = OrchestratorPresentation.assignment(entry.assignmentID, in: client.thread)
-                        let line = OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text,
-                                                    engineer: row?.engineer, assignment: entry.assignmentID)
-                        OrchestratorLineView(line: line, selected: false) { client.inspect($0) }
-                    }
-                } else if groups.isEmpty && !query.isEmpty {
-                    SHEmptyState(Text("No matching work"), message: "Try a different name or task.") {}
-                        .frame(maxWidth: .infinity)
-                } else if groups.isEmpty {
-                    SHEmptyState(Text("No work yet"), message: "When the lead brings in engineers, their work shows here.") {}
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, SH.Space.xxl)
-                }
-                ForEach(tab == .work ? OrchestratorPresentation.Section.allCases : []) { section in
-                    if let rows = groups[section] {
-                        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                            SettingsCaption(section.rawValue, count: rows.count)
-                            SHListCard {
-                                ForEach(client.orderedWork(rows)) { row in
-                                    OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in
-                                        Button(action: open) {
-                                            SettingsRow(row.title, subtitle: row.line, subtitleMono: false, leading: .state(row.tone.state),
-                                                        selected: client.inspecting == row.id, wrapsText: true)
-                                        }
-                                        .buttonStyle(.shRow(radius: 0))
-                                        .accessibilityLabel("\(row.title), \(row.line)")
-                                    }
-                                }
-                            }
+                    VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                        SettingsCaption(tab == .files ? OrchestratorWords.filesTitle : OrchestratorWords.usageTitle)
+                        if activity.isEmpty {
+                            Text(tab == .files ? OrchestratorWords.noFiles : OrchestratorWords.noUsage)
+                                .font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
+                        } else {
+                            SHListCard { ForEach(activity) { entry in activityRow(entry) } }
                         }
                     }
+                } else if work.total == 0 {
+                    SHEmptyState(Text("No work yet"), message: OrchestratorWork.empty) {}
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, SH.Space.xxl)
+                } else if work.isEmpty {
+                    Text(OrchestratorWork.noMatches).font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
+                } else {
+                    ForEach(work.statusGroups) { group in section(group) }
                 }
                 if let error = client.error {
                     SHBanner(.failed, title: "Couldn't read the work", message: error, stacked: true) {
-                        Button("Retry") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
+                        Button("Try again") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
                     }
                 }
             }
@@ -86,6 +55,40 @@ struct OrchestratorWorkList: View {
             .padding(.vertical, SH.Space.l)
         }
         .background(Color.sh.bgWindow)
+    }
+
+    private func section(_ group: OrchestratorWork.Group) -> some View {
+        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            SettingsCaption(group.title, count: group.rows.count)
+            SHListCard {
+                ForEach(client.orderedWork(group.rows)) { row in
+                    OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in workRow(row, open: open) }
+                }
+            }
+        }
+    }
+
+    private func workRow(_ row: OrchestratorWork.Row, open: @escaping () -> Void) -> some View {
+        let selected = client.inspecting == row.id
+        return Button(action: open) {
+            OrchestratorWorkRow(row: row, wraps: true)
+                .padding(.horizontal, MobileLayout.settingsRowInset)
+                .background(selected ? Color.sh.bgSelected : .clear)
+        }
+        .buttonStyle(.shRow(radius: 0))
+        .accessibilityLabel(row.spoken)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// A file written or a model call, over the work it was for; the lead's own opens nothing.
+    @ViewBuilder private func activityRow(_ entry: OrchestratorEntry) -> some View {
+        let assignment = client.thread?.assignments.first { $0.id == entry.assignmentID }
+        let row = SettingsRow(entry.text, subtitle: assignment?.title ?? "Orchestrator", chevron: assignment != nil, wrapsText: true)
+        if let assignment {
+            Button { client.inspect(assignment.id) } label: { row }.buttonStyle(.shRow(radius: 0))
+        } else {
+            row
+        }
     }
 }
 
@@ -100,7 +103,7 @@ struct OrchestratorEvidence: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let error = client.error {
                         SHBanner(.failed, title: "Couldn't read the record", message: error, stacked: true) {
-                            Button("Retry") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
+                            Button("Try again") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
                         }
                         .padding(MobileLayout.gutter)
                     }
@@ -112,14 +115,14 @@ struct OrchestratorEvidence: View {
 
 /// Scrolls with the evidence so that even a long assignment leaves room to read the conversation.
 struct OrchestratorEvidenceHeader: View {
-    let row: OrchestratorWorkRow?
+    let row: OrchestratorWork.Row?
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xs) {
             if let row {
                 HStack(spacing: SH.Space.s) {
-                    SHStatusDot(row.tone.state)
-                    Text(row.line).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
+                    OrchestratorToneDot(row.tone)
+                    Text(row.heading(names: ModelNames.shared.lookup)).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
                 }
                 Text(row.title).font(.sh(.title, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
                     .accessibilityAddTraits(.isHeader)
@@ -210,7 +213,7 @@ struct OrchestratorEvidenceScreen: View {
         if let client = store.session(host)?.client {
             OrchestratorEvidence(host: host, client: client)
                 .modifier(OrchestratorRefresh(host: host))
-                .navigationTitle(OrchestratorPresentation.assignment(client.inspecting, in: client.thread)?.title ?? "Record")
+                .navigationTitle(OrchestratorWork.row(client.inspecting, in: client.inspection, client.thread)?.title ?? "Record")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
         }

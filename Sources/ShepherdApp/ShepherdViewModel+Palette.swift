@@ -50,7 +50,7 @@ extension ShepherdViewModel {
                                      title: "New Orchestrator", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
             for lead in orchestrators.client.leads {
                 items.append(PaletteItem(id: "orchestrator.\(lead.id.rawValue)", kind: .action("orchestrator.\(lead.id.rawValue)"),
-                                         section: .projects, title: lead.name.isEmpty ? OrchestratorLeadRow.blankName : lead.name,
+                                         section: .projects, title: OrchestratorLeadRow.name(lead),
                                          subtitle: lead.stopped ? "stopped" : nil, icon: "square.stack.3d.up"))
             }
         }

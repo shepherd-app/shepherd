@@ -41,7 +41,7 @@ struct SidebarAutomationsControlTests {
         defer { window.close() }
         ListPerf.settle(window)
         let labels = window.controls().compactMap(\.label)
-        let rowLabel = "nightly-deps, automation, running, 1 run"
+        let rowLabel = "nightly-deps, loop, running, 1 run"
         #expect(labels.contains(rowLabel), "the automation's row is drawn: \(labels)")
         #expect(!labels.contains { $0.hasPrefix("nightly-deps run") }, "its run starts folded")
 

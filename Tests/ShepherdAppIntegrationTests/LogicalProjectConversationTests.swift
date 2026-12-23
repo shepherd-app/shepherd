@@ -641,7 +641,7 @@ struct LogicalProjectConversationTests {
         let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: r.vm))
         defer { window.close() }
         try await eventuallyOnMain("the pane lists both") { window.layout(); return window.element("Search threads") != nil }
-        for name in ["Files", "Automations", "New thread", "Search threads", "Expand", "Close"] {
+        for name in ["Files", "Loops", "New thread", "Search threads", "Expand", "Close"] {
             let control = try #require(window.controls().first { $0.label == name }, "\(name) is drawn; have \(window.controls().compactMap(\.label).filter { $0.count < 24 })")
             #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "\(name) is \(control.frame.size)")
         }

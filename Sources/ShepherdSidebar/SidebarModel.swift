@@ -978,7 +978,7 @@ public enum SidebarDerivation {
         let paused = automation.isTriggered && (allPaused || status?.allPaused == true || status?.state == .paused)
         let reason = paused || status?.state == .retrying ? status?.reason : nil
         let place = tally.hostName.map { " on \($0)" } ?? ""
-        var label = ["\(automation.name)\(place)", "automation", word]
+        var label = ["\(automation.name)\(place)", "loop", word]
         if unread > 0 { label.append("\(unread) unread") }
         if tally.runs > 0 { label.append(tally.runs == 1 ? "1 run" : "\(tally.runs) runs") }
         var row = SidebarAutomation(
@@ -1057,7 +1057,7 @@ public enum SidebarDerivation {
 
     private static func label(_ agent: Agent, word: String, automation: Bool, host: String?) -> String {
         var parts = [agent.name]
-        if automation { parts.append("automation") }
+        if automation { parts.append("loop") }
         if agent.worktreeBranch != nil { parts.append("worktree") }
         parts.append(word)
         if let host { parts.append("on \(host)") }

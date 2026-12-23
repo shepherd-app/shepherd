@@ -191,7 +191,7 @@ struct SidebarRecentsTests {
         #expect(row.accessory == .age(since: Date(timeIntervalSince1970: 0.001)))
         #expect(row.automation == automation.id)
         #expect(row.automationLive == false)
-        #expect(row.accessibilityLabel == "Nightly, automation, done")
+        #expect(row.accessibilityLabel == "Nightly, loop, done")
     }
 
     @Test func theSelectedRowAndTheFirstNineRecentsWearTheirMarks() {

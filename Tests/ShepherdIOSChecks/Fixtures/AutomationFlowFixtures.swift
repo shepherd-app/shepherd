@@ -298,7 +298,7 @@ final class TriggerFlowHost: @unchecked Sendable {
         SidebarAutomationsCheck.enableAccessibility()
         try? await Task.sleep(for: .seconds(1))
         // The sidebar's own row is the Mac's automation row: its label names the host, the word, the unread and the runs.
-        let header = SidebarAutomationsCheck.all.first { $0.accessibilityLabel?.hasPrefix("pr-loop on build-01, automation") == true }
+        let header = SidebarAutomationsCheck.all.first { $0.accessibilityLabel?.hasPrefix("pr-loop on build-01, loop") == true }
         check(header?.accessibilityLabel?.contains("2 runs") == true && header?.accessibilityLabel?.contains("1 unread") == true
               && header?.accessibilityLabel?.contains("1 running") == true,
               "the row reads its runs, unread and what runs (the Mac's word: running first, then paused) (\(String(describing: header?.accessibilityLabel)))")

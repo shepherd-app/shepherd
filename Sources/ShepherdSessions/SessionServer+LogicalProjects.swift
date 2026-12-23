@@ -292,7 +292,7 @@ extension SessionServer {
                         }
                     }
                     if case .automation(_, _, let id, .link) = request, self.automationStarts.contains(id) {
-                        throw LogicalProjectsError("conflict", "Stop the automation before linking it to a Project.")
+                        throw LogicalProjectsError("conflict", "Stop the loop before linking it to a Project.")
                     }
                     try self.store.commitLogicalProjects(snapshot, version: version, staged: file)
                     self.stateDidCommit(before: before)

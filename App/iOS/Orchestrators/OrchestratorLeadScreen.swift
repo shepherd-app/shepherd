@@ -27,7 +27,7 @@ struct OrchestratorLeadScreen: View {
 
     private func content(inlineTitle: Bool) -> some View {
         let session = store.session(host)
-        let title = OrchestratorPresentation.name(session.flatMap(Self.selectedLead))
+        let title = OrchestratorLeadRow.name(session.flatMap(Self.selectedLead))
         let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly
             && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
         return Group {
@@ -127,8 +127,8 @@ private struct OrchestratorConversation: View {
             VStack(spacing: 0) {
                 VStack(spacing: SH.Space.s) {
                     if let error = client.error {
-                        SHBanner(.failed, title: "Couldn't reach the lead", message: error, stacked: true) {
-                            Button("Retry") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
+                        SHBanner(.failed, title: OrchestratorWords.unreachable, message: error, stacked: true) {
+                            Button("Try again") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
                         }
                     } else if !connected {
                         Text("Offline · showing the last known conversation")
@@ -142,58 +142,6 @@ private struct OrchestratorConversation: View {
                 OrchestratorComposerHost(host: host, client: client)
             }
             .background(Color.sh.bgWindow)
-        }
-    }
-}
-
-/// Work events replace the corresponding native notes in place. All prose is drawn by the thread itself.
-struct OrchestratorLineView: View {
-    let line: OrchestratorLine
-    let selected: Bool
-    /// nil where the line cannot open anything (inside the record itself).
-    var open: ((AssignmentID) -> Void)?
-
-    var body: some View {
-        switch line.kind {
-        case .person, .lead, .instruction, .engineer:
-            EmptyView()
-        case .progress:
-            card(symbol: "ellipsis.circle", title: line.engineer.map { "\($0) · Progress" } ?? "Progress", state: .running)
-        case .evidence:
-            card(symbol: "checkmark.seal", title: line.engineer.map { "\($0) · Evidence" } ?? "Evidence", state: .done)
-        case .file:
-            card(symbol: "doc", title: line.engineer.map { "\($0) · File" } ?? "File", state: .idle)
-        case .usage:
-            card(symbol: "chart.bar", title: line.engineer.map { "\($0) · Usage" } ?? "Usage", state: .idle)
-        case .failure:
-            card(symbol: "exclamationmark.triangle", title: line.engineer.map { "\($0) · Failed" } ?? "Failed", state: .failed)
-        }
-    }
-
-    @ViewBuilder private func card(symbol: String, title: String, state: AgentState) -> some View {
-        let content = HStack(alignment: .top, spacing: SH.Space.m) {
-            Image(systemName: symbol)
-                .foregroundStyle(state.color)
-                .frame(width: SH.Space.xl)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(title).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textTertiary)
-                Text(line.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary)
-                    .multilineTextAlignment(.leading)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if open != nil, line.opensEvidence { SettingsChevron() }
-        }
-        .padding(SH.Space.m)
-        .background(selected ? Color.sh.bgSelected : Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        if let open, let assignment = line.assignment, line.opensEvidence {
-            Button { open(assignment) } label: { content }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(title). \(line.text)")
-                .accessibilityHint("Opens the record")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-        } else {
-            content.accessibilityElement(children: .combine)
         }
     }
 }

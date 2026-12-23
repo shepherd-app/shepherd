@@ -49,7 +49,7 @@ enum ProjectFolderTransfer {
               !state.automations.contains(where: { contains(source, canonical($0.cwd)) }),
               !state.designs.contains(where: { $0.sourceSpaceID.map(affected.contains) == true }),
               !liveDirectories.contains(where: { contains(source, canonical($0)) }) else {
-            throw ProjectFileError("project_in_use", "Remove this folder's threads, terminals, automations, and design references before moving or copying it. Use another project's thread for this operation.")
+            throw ProjectFileError("project_in_use", "Remove this folder's threads, terminals, loops, and design references before moving or copying it. Use another project's thread for this operation.")
         }
         guard !state.spaces.contains(where: { !affected.contains($0.id) && contains(destination, canonical($0.path)) }) else {
             throw ProjectFileError("destination_registered", "The destination contains an existing registered project.")
