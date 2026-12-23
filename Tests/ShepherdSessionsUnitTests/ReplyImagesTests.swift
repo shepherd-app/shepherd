@@ -85,8 +85,8 @@ struct ReplyImagesTests {
             try put("text.png", Data("not a picture".utf8))
             try put("vector.svg", Data("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".utf8))
             try put("empty.png", Data())
-            try put("large.png", try Self.png(bytes: NativeImage.maxBytes + 1))
-            try put("wide.png", try Self.png(side: 4200))
+            try put("large.png", try Self.png(bytes: ReplyImages.maxFileBytes + 1))
+            try put("wide.png", try Self.png(side: 7200))
             try files.createSymbolicLink(atPath: work + "/link.png", withDestinationPath: work + "/real.png")
             try files.createDirectory(atPath: folder.path + "/kept", withIntermediateDirectories: true)
             try Self.png().write(to: folder.appendingPathComponent("kept/shot.png"))
@@ -102,6 +102,24 @@ struct ReplyImagesTests {
     }
 
     /// The person may keep the folder behind a link: that one is followed, by relative and by absolute paths.
+    /// A Retina screenshot is often over the wire's limits: the host offers a smaller copy, the same one to the snapshot and the request.
+    @Test func aPictureOverTheLimitsIsServedSmaller() throws {
+        try Self.scratch { folder in
+            let work = folder.appendingPathComponent("work").path
+            let file = URL(fileURLWithPath: work + "/shot.png")
+            try Self.png(side: 4200).write(to: file)
+            let image = try #require(Self.named("![Shot](shot.png)", in: work).first)
+            #expect(NativeImage.fitsPixelBound(width: image.width, height: image.height) && image.width == image.height && image.width >= 1000)
+            #expect(image.byteCount <= NativeImage.maxBytes)
+            let served = try #require(ReplyImages.load("shot.png", directory: work))
+            #expect(ThreadImages.parse(image.imageID)?.hash == served.meta.hash && served.data.count == image.byteCount)
+
+            try Self.png(side: 8, bytes: NativeImage.maxBytes + 1).write(to: file)
+            let changed = try #require(ReplyImages.load("shot.png", directory: work))
+            #expect(changed.meta.width == 8 && changed.data.count <= NativeImage.maxBytes, "a changed file is read again")
+        }
+    }
+
     @Test func aWorkingDirectoryBehindALinkStillServes() throws {
         try Self.scratch { folder in
             try Self.png().write(to: folder.appendingPathComponent("work/shot.png"))
