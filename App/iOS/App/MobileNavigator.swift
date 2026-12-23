@@ -413,9 +413,13 @@ final class MobileNavigator {
             padSelection = nil
             if let selection = carry.selection { padSelection = selection }
             padPath = carry.path
-            if let orchestrator = NavigationCarry.takeOrchestrator(path: carry.path) {
-                padOrchestratorHost = orchestrator.host
+            let orchestrator = NavigationCarry.takeOrchestrator(path: carry.path)
+            // As with the thread: what the phone left stays left.
+            padOrchestratorHost = orchestrator?.host
+            if let orchestrator {
                 padPath = orchestrator.path
+                // It moved: a copy kept here would bring back a record closed on the wide layout.
+                projectsPath.removeAll(where: \.isOrchestrator)
             }
             takePaneScreens()
             self.layout = layout

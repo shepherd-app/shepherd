@@ -360,6 +360,27 @@ enum OrchestratorFixtures {
                 }
                 TriggerFlowCheck.check(TriggerFlowCheck.element(test.title, prefix: true) == nil, "no Work is left behind")
             }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 760 : nil),
+            // iPad: a record opened in a narrow window and closed in a wide one is gone when it is narrow again.
+            FixtureScreen(name: "orchestrator-record-resized", hosts: [shortHost], tab: .projects, prepare: { app in
+                guard UIDevice.current.userInterfaceIdiom == .pad, let client = app.orchestrators.session(FixtureData.studio)?.client else { return }
+                let navigator = app.navigator
+                @MainActor func resize(_ width: CGFloat, _ layout: MobileNavigator.Layout) async {
+                    FixtureWindows.shared.frameWidth = width
+                    await FixtureCheck.wait("the \(Int(width)) pt layout", seconds: 12) { navigator.layout == layout && transitionsSettled() }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                await openLead(app, lead, last: closing.id)
+                client.inspect(replay.id)
+                await FixtureCheck.wait("the record is pushed", seconds: 8) { navigator.projectsPath.last == .projects(.orchestratorRecord(host: FixtureData.studio)) }
+                await resize(1000, .pad)
+                TriggerFlowCheck.check(navigator.padOrchestratorHost == FixtureData.studio && client.inspecting == replay.id, "the chat and its record came along")
+                client.inspect(nil)
+                navigator.openOverview()
+                await resize(500, .phone)
+                navigator.tab = .projects
+                try? await Task.sleep(for: .seconds(1))
+                TriggerFlowCheck.check(!navigator.projectsPath.contains(where: \.isOrchestrator), "nothing of it is left on the stack: \(navigator.projectsPath)")
+            }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 500 : nil),
             FixtureScreen(name: "orchestrator-older-evidence", hosts: [pagedHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
                 guard let client = app.orchestrators.session(FixtureData.studio)?.client else {
