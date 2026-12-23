@@ -108,8 +108,7 @@ struct LogicalProjectOverview: View {
             SHHairline()
             contextRow(symbol: SHGlyph.document.symbolName, title: "Instructions, memory", detail: "In project settings", tab: .memory)
         }
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
+        .shCard(radius: SH.Radius.l, line: Color.sh.lineStrong)
     }
 
     private func contextRow(symbol: String, title: String, detail: String, tab: LogicalProjectSettingsTab) -> some View {
@@ -160,8 +159,7 @@ struct LogicalProjectOverview: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
+        .shCard(radius: SH.Radius.l, line: Color.sh.lineStrong)
     }
 }
 
