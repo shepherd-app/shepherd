@@ -104,7 +104,7 @@ final class ThreadFlows: FlowCase {
             step("menu-\(menu.name)-open", settle: 1.5, watching: watched) { tap(menu) }
             step("menu-\(menu.name)-close", settle: 1.5, watching: watched) {
                 if menu.name == model.name {
-                    tap(.label("cancel", "Cancel"))
+                    tap(.label("done", "Done"))
                 } else {
                     // Tap the transcript, not the status bar, which leaves the menu open.
                     app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.3)).tap()
