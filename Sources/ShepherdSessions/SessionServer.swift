@@ -932,6 +932,13 @@ public final class SessionServer: @unchecked Sendable {
                     && (agent.seenCompletedAt == seen || agent.completionSeen != true)
             }
         }
+        pushes.pickWaits = { [weak self] id in
+            let asking = (try? self?.loopStore.cycles(id).last)?.id
+            return { [weak self] in
+                guard let last = try? self?.loopStore.cycles(id).last else { return false }
+                return last.id == asking && last.phase == .picking
+            }
+        }
         pushes.canDeliverToDevice = { [weak self] id in self?.fleet?.isDeviceActive(id) == true }
         pushes.isDeviceRevoked = { [weak self] id in self?.fleet?.isDeviceRevoked(id) == true }
         return pushes

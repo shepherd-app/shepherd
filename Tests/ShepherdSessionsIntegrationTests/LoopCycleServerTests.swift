@@ -328,7 +328,11 @@ struct LoopCycleServerTests {
         await #expect(throws: (any Error).self, "an outdated revision is refused") {
             try await client.automation(automation.id, request: .pick(cycleID: picking.id, revision: picking.revision - 1, optionID: "s1-b", text: nil))
         }
+        // A held push for the pick is dropped once it is picked.
+        let waits = await h.server.enqueueValue { @Sendable in Locked(h.server.pushNotifications.pickWaits(automation.id)) }
+        #expect(await h.server.enqueueValue { @Sendable in waits.current() })
         try await client.automation(automation.id, request: .pick(cycleID: picking.id, revision: picking.revision, optionID: "s1-b", text: nil))
+        #expect(await h.server.enqueueValue { @Sendable in !waits.current() })
         try await eventuallyOnMain("the Build thread") { step(.build, of: automation, on: h) != nil }
         let build = try #require(step(.build, of: automation, on: h))
         let path = try #require(build.worktreePath)
