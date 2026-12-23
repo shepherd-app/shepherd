@@ -1668,6 +1668,7 @@ struct FleetDispatchTests {
         try await Self.wait("the first to run") { b.dispatched.count == 1 }
         // As an older build saved one past its limit: accepted, and placed nowhere yet.
         var held = try #require(a.sent().first)
+        let first = held.id
         held.id = UUID()
         held.state = .heldLimit
         held.targetHostID = nil
@@ -1676,6 +1677,8 @@ struct FleetDispatchTests {
         held.branch = nil
         let older = held
         a.server.queue.sync {
+            // Where its checkout is comes with it; one without is asked about instead (`heldRestart`).
+            a.server.fleet?.dispatch.pins[older.id] = a.server.fleet?.dispatch.pins[first]
             a.server.fleet?.dispatch.outbound[older.id] = older
             a.server.fleet?.dispatch.evaluate()
         }
