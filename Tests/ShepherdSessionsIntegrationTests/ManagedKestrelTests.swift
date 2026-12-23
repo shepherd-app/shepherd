@@ -75,6 +75,7 @@ struct ManagedKestrelTests {
 
     @Test func onlyKestrelReadersGetAdditionalKeys() {
         let args = ["--provider", "deepseek", "--model", "fixture"]
+        #expect(KestrelBridge.keyProviders(arguments: ["--provider", "opencode-go"], visionModel: nil) == ["opencode-go"])
         #expect(KestrelBridge.keyProviders(arguments: args, visionModel: "pi:openai/reader") == ["deepseek"])
         #expect(KestrelBridge.keyProviders(arguments: args, visionModel: "kestrel:openai/reader") == ["deepseek", "openai-api"])
         #expect(KestrelBridge.keyProviders(arguments: args + ["--base-url", "https://example.org"],
