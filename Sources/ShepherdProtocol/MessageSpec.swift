@@ -119,6 +119,7 @@ public struct MessageSpec: Hashable, Sendable {
         .instructions: MessageSpec(.authenticated),
         .suggestions: MessageSpec(.authenticated),
         .dictation: MessageSpec(.authenticated, requires: .offered(.dictationVocabulary, "Update Shepherd on the host to share dictation's vocabulary.")),
+        .usage: MessageSpec(.authenticated, requires: .offered(.usageDashboard, "Update Shepherd on the host to see its usage.")),
         .hostSettings: MessageSpec(.authenticated, requires: .offered(.hostSettings, "The host does not take this request.")),
         .hostInventory: MessageSpec(.authenticated),
         .hostUpdate: MessageSpec(.authenticated),

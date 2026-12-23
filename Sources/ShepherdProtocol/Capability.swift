@@ -170,6 +170,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     /// Offered while Thread groups is on: clients list the groups and offer Add to Group (`RemoteAgentAction.setGroup`).
     public static let threadGroups = Capability("threadGroups.v1")
     public static let upload = Capability("session.upload.v1")
+    public static let usageDashboard = Capability("usage.dashboard.v1")
     public static let worktreeActions = Capability("agent.worktree.v1")
     public static let worktreeMove = Capability("agent.worktree.move.v1")
     public static let worktreeRecord = Capability("agent.worktree.record.v1")

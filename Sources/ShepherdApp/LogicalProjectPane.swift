@@ -106,7 +106,7 @@ struct LogicalProjectPane: View {
         case .threads: "bubble.left"
         case .files: SHGlyph.document.symbolName
         case .automations: "clock"
-        case .usage: "chart.bar"
+        case .usage: SHGlyph.usage.symbolName
         }
     }
 

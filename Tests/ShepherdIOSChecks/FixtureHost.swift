@@ -358,6 +358,10 @@ final class FixtureHost: @unchecked Sendable {
             // Reading the host's vocabulary changes nothing; replacing it writes.
             if command == .fetch { return nil }
             return denied(id, "dictation.setWords")
+        case .usage(let id, let command):
+            // Reading the host's usage changes nothing; setting a price writes.
+            if case .dashboard = command { return nil }
+            return denied(id, "usage.setPrice")
         case .hostSettings(let id, let command):
             // Reading the host's settings changes nothing; a change writes them.
             if command == .fetch { return nil }
