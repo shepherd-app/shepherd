@@ -701,7 +701,9 @@ struct SHHarnessRailButton: View {
 public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
-    static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse", "claude": "claude", "antigravity": "antigravity"]
+    static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse", "claude": "claude", "codex": "codex", "antigravity": "antigravity"]
+    /// OpenAI's mark comes in one color: the text's, so it reads on light and dark.
+    private static let monochrome: Set<String> = ["codex"]
     #if os(macOS)
     /// The marks kept as PNG on the Mac too. Antigravity's own SVG is blurred color under a mask, which AppKit may not draw.
     private static let bitmaps: Set<String> = ["claude", "antigravity"]
@@ -715,12 +717,14 @@ public struct SHHarnessLogo: View {
     }
     #endif
 
+    private var mode: Image.TemplateRenderingMode { Self.monochrome.contains(id) ? .template : .original }
+
     public var body: some View {
         if let logo = Self.logos[id] {
             #if os(macOS)
-            Image(nsImage: logo).renderingMode(.original).resizable().scaledToFit()
+            Image(nsImage: logo).renderingMode(mode).resizable().scaledToFit().foregroundStyle(Color.sh.textPrimary)
             #else
-            Image(uiImage: logo).renderingMode(.original).resizable().scaledToFit()
+            Image(uiImage: logo).renderingMode(mode).resizable().scaledToFit().foregroundStyle(Color.sh.textPrimary)
             #endif
         } else {
             Image(systemName: "cpu")
