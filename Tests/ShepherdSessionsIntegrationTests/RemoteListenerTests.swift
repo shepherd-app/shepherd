@@ -27,6 +27,8 @@ struct RemoteListenerTests {
             RemoteProtocol.projectResultCapability,
             // Thread groups start off, as an experiment.
             RemoteProtocol.threadGroupsCapability,
+            // Orchestrators, and their switch, are for a host set up with them (`configureOrchestrators`).
+            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorsExperimentCapability,
         ])
         let offered = RemoteProtocol.capabilities.filter { !unavailable.contains($0) }
         guard case .helloOk(7, RemoteProtocol.version, let capabilities, _, let hostID) = try await client.next() else { Issue.record("expected helloOk"); return }
