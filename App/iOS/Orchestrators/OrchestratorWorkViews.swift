@@ -204,7 +204,11 @@ struct OrchestratorEvidenceScreen: View {
 
     var body: some View {
         if let client = store.session(host)?.client {
-            OrchestratorEvidence(host: host, client: client)
+            // Drawn even with no record, so that a page whose record was closed elsewhere can take itself off the stack.
+            ZStack {
+                Color.sh.bgWindow
+                OrchestratorEvidence(host: host, client: client)
+            }
                 .modifier(OrchestratorRefresh(host: host))
                 .modifier(OrchestratorDrillIn(host: host, client: client))
                 .navigationTitle(OrchestratorWork.row(client.inspecting, in: client.inspection, client.thread)?.title ?? "Record")

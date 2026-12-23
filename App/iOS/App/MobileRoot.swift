@@ -54,6 +54,9 @@ struct MobileRoot: View {
             // The laptop arrangement belongs to its thread: another one, or none, ends it.
             if let arranged = navigator.sidePane.arranged, arranged != thread { navigator.sidePane.arranged = nil }
         }
+        // A Mac that turned Orchestrators off, or was forgotten, takes its chat, Work and record off the stack, whichever is in front:
+        // here, since a screen covered by them hears of nothing until it shows again.
+        .onChange(of: Set(app.orchestrators.sessions.keys), initial: true) { _, serving in navigator.closeOrchestrators(except: serving) }
         .onAppear {
             self.navigator.closedOrchestratorRecord = { [orchestrators = app.orchestrators] host in
                 orchestrators.session(host)?.client.inspect(nil)
