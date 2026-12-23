@@ -1259,6 +1259,8 @@ public final class SessionServer: @unchecked Sendable {
     private var keptStarts: [SessionID: KeptStart] = [:]
     /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
     var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// The most conversation a move hands over as text, by the model's window.
+    var handoverLimit: @Sendable (Int?) -> Int = { HarnessHistory.handoverLimit(window: $0) }
     /// Server queue: the newest look due at a move an idle thread's helpers hold (`recheckHeldMove`).
     var heldMoveChecks: [AgentID: UUID] = [:]
     /// Server queue: a hand-off's answer by its operation, so the same request asked again answers the same.
@@ -9422,6 +9424,11 @@ public final class SessionServer: @unchecked Sendable {
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
+            // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
+            if let sessionID, let agent = self.agentID(forSession: sessionID), self.harnessSwitches[agent]?.startsToCompact == true {
+                self.sessions[sessionID]?.thread?.heldForHandOff = true
+                self.sessions[sessionID]?.thread?.handOffBegan = true
+            }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
