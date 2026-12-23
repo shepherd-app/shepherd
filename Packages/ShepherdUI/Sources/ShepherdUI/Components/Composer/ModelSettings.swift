@@ -6,15 +6,9 @@ public struct SHComposerHarnessMark: View {
   public init(id: String) { self.id = id }
 
   public var body: some View {
-    Group {
-      if id == "pi" {
-        Text(verbatim: "π").font(.sh(.ui, weight: .medium))
-      } else {
-        SHHarnessLogo(id: id)
-      }
-    }
-    .frame(width: SH.Space.xl, height: SH.Space.xl)
-    .accessibilityHidden(true)
+    SHHarnessLogo(id: id)
+      .frame(width: SH.Space.xl, height: SH.Space.xl)
+      .accessibilityHidden(true)
   }
 }
 

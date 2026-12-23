@@ -1,6 +1,14 @@
 import Foundation
 
 extension MuseBridge {
+    /// Tools go by the names every harness gives them, so the thread shows each as itself: Muse Code's own question tool by
+    /// ask_user's, and Shepherd's without their server's.
+    static func toolName(_ item: MuseFrame) -> String? {
+        guard let name = item["tool"] as? String else { return nil }
+        let server = "mcp__shepherd__"
+        return name == "request_user_input" ? KestrelAsk.tool.name : name.hasPrefix(server) ? String(name.dropFirst(server.count)) : name
+    }
+
     /// The same question arrives as a notification and a server request. Issue a distinct
     /// dialog id for each stage, so an old answer can never authorize a new requirement.
     func present(_ params: MuseFrame) throws {
@@ -45,17 +53,20 @@ extension MuseBridge {
         }
         var question = question
         let current = questions[answers.count], id = UUID().uuidString
-        let options = (current["options"] as? [MuseFrame] ?? []).compactMap { $0["label"] as? String }
+        let (options, labels) = KestrelAsk.offered(current["options"] as? [MuseFrame] ?? [])
         let multiple = (current["selection"] as? MuseFrame)?["mode"] as? String == "multiple"
         question["dialog"] = id
         question["answers"] = answers
         dialogs[key] = question
-        var frame: MuseFrame = ["type": "extension_ui_request", "id": id, "method": "select", "options": options,
+        var frame: MuseFrame = ["type": "extension_ui_request", "id": id, "method": "input",
                                  "title": current["question"] as? String ?? "Muse Code"]
         if multiple || options.isEmpty {
-            frame["method"] = "input"
-            frame["message"] = options.joined(separator: "\n")
+            frame["message"] = labels.joined(separator: "\n")
             frame["placeholder"] = "Enter an answer"
+        } else {
+            // As ask_user offers its own: options over a field for the person's words, so both draw the same.
+            frame["options"] = options
+            frame["placeholder"] = KestrelAsk.freeAnswer
         }
         try host(frame)
     }
@@ -72,7 +83,9 @@ extension MuseBridge {
                   let questions = question["questions"] as? [MuseFrame], answers.count < questions.count {
             let current = questions[answers.count]
             let multiple = (current["selection"] as? MuseFrame)?["mode"] as? String == "multiple"
-            var answer: MuseFrame = [multiple ? "freeText" : "selectedLabel": value]
+            let (options, labels) = KestrelAsk.offered(current["options"] as? [MuseFrame] ?? [])
+            let label = multiple ? nil : options.firstIndex(of: value).map { labels[$0] }
+            var answer: MuseFrame = label.map { ["selectedLabel": $0] } ?? ["freeText": value]
             answer["questionId"] = current["id"]
             answers.append(answer)
             try nextQuestion(key, question: question, answers: answers)

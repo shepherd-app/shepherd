@@ -10,7 +10,6 @@ public enum MuseAdapter {
             let configuration = try MuseConfiguration(environment: environment)
             defer { if let config = configuration.skillConfig { try? FileManager.default.removeItem(at: config) } }
             process.executableURL = URL(fileURLWithPath: configuration.binary)
-            process.arguments = configuration.arguments
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
@@ -18,6 +17,7 @@ public enum MuseAdapter {
             let bridge = try MuseBridge(configuration: configuration,
                                         host: { try write($0, to: .standardOutput) },
                                         server: { try write($0, to: input.fileHandleForWriting) })
+            process.arguments = bridge.configuration.arguments
             try process.run()
             defer {
                 try? input.fileHandleForWriting.close()
@@ -106,21 +106,50 @@ struct MuseFailure: Error {
 
 struct MuseConfiguration {
     let binary: String
-    let arguments: [String]
     let home: URL
     let historyHome: URL
-    let hostTools: Bool
+    let readOnly: Bool
+    /// Whether Shepherd's tools and the thread's MCP servers are given: a thread's, until `withholdTools`.
+    private(set) var hostTools: Bool
+    private let shepherdSubagents: Bool
     let fullAccess: Bool
     let session: String
     let model: String
     let thinking: String?
     let seed: URL?
-    let config: MuseFrame
+    private(set) var config: MuseFrame
     let cwd: String
     let subscription: Bool
     let verifySubscription: Bool
     let skillRoots: [URL]
     let skillConfig: URL?
+
+    /// Set by `ChildLauncher` alone.
+    static let helperAccessKey = "SHEPHERD_MUSE_CHILD_FULL_ACCESS"
+
+    var arguments: [String] {
+        var arguments = ["serve"]
+        if readOnly { arguments += ["--disable-shell", "--disable-write"] }
+        // Muse starts no MCP server, a session's own included, in a folder it isn't told to trust, and reports nothing.
+        if hostTools { arguments.append("--trust-workspace") }
+        // Its own subagents run where Shepherd can't show or stop them, so a thread with Shepherd's uses those. A helper starts none.
+        if shepherdSubagents && (hostTools || isHelper) {
+            arguments += ["-c", #"run.subagent_delegation_mode="off""#, "-c", #"run.workflow_trigger_mode="off""#]
+        }
+        return arguments
+    }
+
+    private let isHelper: Bool
+
+    mutating func withholdTools(_ why: String) {
+        hostTools = false
+        config["mcpServers"] = nil
+        instruct("You have no Shepherd tools in this thread. If the person asks for something that needs them, tell them why: " + why)
+    }
+
+    mutating func instruct(_ text: String) {
+        config["developerPrompt"] = [config["developerPrompt"] as? String, text].compactMap { $0 }.joined(separator: "\n\n")
+    }
 
     init(environment: [String: String], cwd: String = FileManager.default.currentDirectoryPath) throws {
         guard let binary = environment["SHEPHERD_MUSE_BINARY"], binary.hasPrefix("/"),
@@ -131,13 +160,15 @@ struct MuseConfiguration {
             throw MuseFailure("Incomplete Muse Code launch configuration.")
         }
         self.binary = binary
-        let readOnly = environment["SHEPHERD_MUSE_READ_ONLY"] == "1"
-        fullAccess = environment["SHEPHERD_MUSE_FULL_ACCESS"] == "1" && !readOnly
-            && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
-        arguments = readOnly ? ["serve", "--disable-shell", "--disable-write"] : ["serve"]
+        readOnly = environment["SHEPHERD_MUSE_READ_ONLY"] == "1"
+        isHelper = environment["SHEPHERD_MUSE_CHILD_DIR"] != nil
+        // A helper never takes its parent's own grant, only the one its launcher made for it.
+        let grant = isHelper ? Self.helperAccessKey : "SHEPHERD_MUSE_FULL_ACCESS"
+        fullAccess = environment[grant] == "1" && !readOnly
         self.home = URL(fileURLWithPath: home, isDirectory: true)
         historyHome = environment["SHEPHERD_MUSE_CHILD_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? self.home
-        hostTools = !readOnly && environment[KestrelLaunch.hostToolsKey] == "1" && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
+        hostTools = !readOnly && environment[KestrelLaunch.hostToolsKey] == "1" && !isHelper
+        shepherdSubagents = isHelper || !HostChildren.tools(environment: environment).isEmpty
         self.session = session
         self.model = model
         self.cwd = cwd
@@ -149,7 +180,7 @@ struct MuseConfiguration {
         if let path = environment["SHEPHERD_MUSE_INSTRUCTIONS"] {
             config["developerPrompt"] = try String(contentsOfFile: path, encoding: .utf8)
         }
-        if !readOnly, environment["SHEPHERD_MUSE_CHILD_DIR"] == nil, let json = environment["SHEPHERD_MUSE_MCP"] {
+        if !readOnly, !isHelper, let json = environment["SHEPHERD_MUSE_MCP"] {
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8))
             var servers = [String: MuseFrame]()
             if let named = value as? [String: MuseFrame] {

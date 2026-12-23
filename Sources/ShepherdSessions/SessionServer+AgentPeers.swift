@@ -26,6 +26,11 @@ public struct AgentPeerHosting {
 /// Peer threads: agents listing, messaging, spawning and deleting other top-level agents.
 /// Messages use the target's live panes extension.
 extension SessionServer {
+    /// Whether a thread `agent` starts asks before acting: work nobody watches can't start a thread freer than itself.
+    static func asksFirst(_ agent: Agent, in state: ShepherdState) -> Bool {
+        !MuseHarness.fullAccess(for: agent) || unattendedAgentIDs(in: state).contains(agent.id)
+    }
+
     /// Serves peer requests from here on (`onAgentPeerRequest`). Once per server.
     @MainActor
     public func serveAgentPeers(_ hosting: AgentPeerHosting) {
@@ -155,7 +160,8 @@ extension SessionServer {
             var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model ?? defaults.model,
                                                    thinking: thinking ?? defaults.thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
-            request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1)
+            request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
+                                          asksFirst: Self.asksFirst(sender, in: state))
             if place == .checkout, branch != nil {
                 respond(.failed(code: "invalid", message: "branch is for place worktree; a checkout works on the branch it has"))
                 return

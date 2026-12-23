@@ -7,6 +7,9 @@ final class MuseHistory {
     private let binding: URL
     private(set) var nativeID: String?
     private(set) var handoff: String?
+    /// Whether the native session sits in Shepherd's folder (`MuseTools.privateFolder`), which can't change once it has started.
+    /// One an older build started sits in the thread's.
+    var isPrivate = false
 
     var session: String { transcript.session }
     var file: URL { transcript.file }
@@ -21,6 +24,7 @@ final class MuseHistory {
             }
             nativeID = id
             handoff = saved["handoff"] as? String
+            isPrivate = saved["privateFolder"] as? Bool == true
         }
         if let seed {
             do {
@@ -38,8 +42,9 @@ final class MuseHistory {
 
     func bind(_ id: String) throws {
         nativeID = id
-        var saved = ["sessionId": id]
+        var saved: MuseFrame = ["sessionId": id]
         saved["handoff"] = handoff
+        if isPrivate { saved["privateFolder"] = true }
         try AdapterTranscript.save(JSONSerialization.data(withJSONObject: saved), at: binding)
         if handoff != nil || !transcript.exists { try transcript.save() }
     }

@@ -122,6 +122,7 @@ struct OrchestratorDeskTests {
         #expect(s.thread(1)?.status == .working, "both run together")
         let (one, two) = (try #require(s.thread(1)), try #require(s.thread(2)))
         #expect(one.startedBy?.agentID == s.lead && two.startedBy?.agentID == s.lead, "they nest under the Orchestrator")
+        #expect(one.startedBy?.asksFirst == false, "and ask no more than it does")
         #expect(one.worktreePath != nil && two.worktreePath != nil && one.worktreePath != two.worktreePath)
         #expect(one.worktreePath != s.repo.path, "nothing works in the shared checkout")
 

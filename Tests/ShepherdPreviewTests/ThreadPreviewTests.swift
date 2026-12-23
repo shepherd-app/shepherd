@@ -889,6 +889,9 @@ struct ThreadPreviewTests {
                                      options: ["Ordinary threads that persist (Recommended)", "Ephemeral like today",
                                                "Persist, but keep them in a separate Automations inbox, not the project sidebar"],
                                      placeholder: "Say anything")
+        // Two short answers from another harness's own question tool: the same card, never side by side.
+        let short = NativeThreadDialog(id: "short", kind: .input, title: "May I reset the half-finished pull?",
+                                       options: ["Reset and pull again (Recommended)", "Leave it for now"], placeholder: "Say anything")
         let size = CGSize(width: 1400, height: 1340)
         try await Preview.render("question-states", size: size) {
             HStack(alignment: .top, spacing: 32) {
@@ -902,6 +905,7 @@ struct ThreadPreviewTests {
                 .frame(width: 613) // the QuestionDockRadio board's card
                 VStack(alignment: .leading, spacing: 28) {
                     Self.dock(NativeQuestionPrompt(dialog: timed), count: 2, picks: NativeQuestionPicks(picked: 2))
+                    Self.dock(NativeQuestionPrompt(dialog: short))
                     // Details open, scrolling past their height.
                     SHQuestionDetails(details, open: true)
                         .padding(SHQuestionDockMetrics.padding)

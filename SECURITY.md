@@ -52,13 +52,21 @@ described here, or a way around the protection it states.
   may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
   On a managed Mac, Codex may give such a thread less access than Shepherd asked for. Shepherd then shows
   a notice in the thread, and still allows whatever Codex asks for without asking you.
-- Restricted threads (automations, loop steps, threads started by another thread or Mac, Project and
-  design threads) use Codex's workspace sandbox with network off, and ask you before going past it.
+- Restricted threads (automations, loop steps, threads sent from another Mac, Project threads, and any
+  thread one of these starts) use Codex's workspace sandbox with network off, and ask you before going past it.
   Side chats are read-only. Helpers are read-only or limited to the workspace, are never given full
   access, and never ask: what would need approval is refused. None of these is given your SSH agent.
 - The project's own `.codex` configuration, hooks and rules are not loaded by Codex
   (the folder is marked untrusted). Shepherd's own hooks still follow the settings above.
 - Questions meant for you are still shown.
+
+### Muse Code threads
+
+- Ordinary threads run with full access, and restricted ones ask you first, as for Codex above. A helper
+  that can edit has the full access of the Muse Code thread that started it.
+- Muse Code starts no MCP server, Shepherd's own tools included, in a folder it isn't told to trust. The one
+  Shepherd tells it to trust is an empty folder of Shepherd's, `<support>/muse/workspace`, never your
+  repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself. Each message names the repo to work in.
 
 ### The local extension socket
 

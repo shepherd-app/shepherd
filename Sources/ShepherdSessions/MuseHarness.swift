@@ -187,10 +187,12 @@ struct MuseHarness: AgentHarness {
         return listing
     }
 
-    static func fullAccess(for agent: Agent, environment: [String: String]) -> Bool {
+    /// Every thread on this Mac that a person can watch, one another thread started and a design's included. Work that
+    /// runs unattended or comes from another Mac asks first, and so does a thread it starts, or one whose starter isn't known.
+    static func fullAccess(for agent: Agent, environment: [String: String] = [:]) -> Bool {
         agent.sideChatOf == nil && agent.coordinatorFor == nil && agent.projectWorkerFor == nil
-            && agent.executionFor == nil && agent.automationOrigin == nil && agent.startedBy == nil
-            && agent.dispatchedFrom == nil && agent.designID == nil
+            && agent.executionFor == nil && agent.automationOrigin == nil && agent.dispatchedFrom == nil
+            && (agent.startedBy == nil || agent.startedBy?.asksFirst == false)
             && environment["SHEPHERD_AUTOMATION"] == nil && environment["SHEPHERD_LOOP_STEP"] == nil
     }
 

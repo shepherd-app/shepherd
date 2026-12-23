@@ -4,6 +4,25 @@ import ShepherdCore
 /// MSP v1 config.mcpServers is a map, not a list. Only the adapter sees this JSON;
 /// it goes to `muse serve` over stdin, not in argv, a settings file, or the shell's environment.
 enum MuseTools {
+    /// The folder Muse sessions with Shepherd's tools sit in. Muse starts no MCP server, a session's own included, unless its
+    /// folder is trusted, and in a trusted repo it also starts the repo's servers and hooks, which nothing can turn off. So
+    /// Shepherd's own empty folder is what's trusted, and each turn names the thread's (`workspaceRoots`).
+    static func privateFolder(in home: URL) throws -> URL {
+        let folder = home.appendingPathComponent("workspace", isDirectory: true), git = folder.appendingPathComponent(".git", isDirectory: true)
+        // As a repository of its own, it takes nothing from one the support folder may be in.
+        for part in ["objects", "refs"] {
+            try FileManager.default.createDirectory(at: git.appendingPathComponent(part), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        let head = git.appendingPathComponent("HEAD")
+        if !FileManager.default.fileExists(atPath: head.path) { try Data("ref: refs/heads/main\n".utf8).write(to: head) }
+        let others = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { ![".git", ".DS_Store"].contains($0) }
+        guard others.isEmpty else {
+            throw MuseFailure("Shepherd’s tools are off in Muse Code, because its folder should be empty and isn’t: \(folder.path)")
+        }
+        return folder
+    }
+
     /// `key` is the model provider's variable that no server may inherit; nil for a harness that passes none.
     static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY") throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
