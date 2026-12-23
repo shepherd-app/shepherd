@@ -676,7 +676,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         if gates.tool { register("PreToolUse") }
         if gates.results { register("PostToolUse") }
-        if gates.settle { register("Stop") }
+        if gates.settle {
+            register("Stop")
+            // For the host's hooks, which every thread with a settle gate has.
+            register("PreCompact")
+            register("PostCompact")
+        }
         return hooks
     }
 
@@ -709,6 +714,12 @@ final class ClaudeAdapter: @unchecked Sendable {
             writes.async { try? writer.write(contentsOf: data + Data([10])) }
         }
         guard let hook = request["input"] as? Frame, let name = hook["hook_event_name"] as? String else { return answer() }
+        if name == "PreCompact" || name == "PostCompact" {
+            // Told to the host for its hooks alone: they can't stop a compaction, so nothing waits.
+            relay.emit(["type": "compaction_hook_request", "id": id, "phase": name == "PreCompact" ? "start" : "end",
+                        "trigger": hook["trigger"] as? String ?? "auto"])
+            return answer()
+        }
         if name == "Stop", gates.settle {
             ask("settle_gate", ["outcome": "completed"]) { [self] result in
                 // Without an answer the turn ends as it would have, and the thread says a goal or hook may not have run.

@@ -385,6 +385,12 @@ final class KestrelFeatures {
 
     /// A request Kestrel waits on the host's answer to (`RPCEvent.harnessRequest`).
     func handle(kind: String, id: String, fields: JSONValue) {
+        if kind == "compaction_hook" {
+            let trigger = fields["trigger"]?.stringValue
+            hooks?.observe(fields["phase"]?.stringValue == "start" ? .compactionStart(reason: trigger)
+                : .compactionEnd(reason: trigger, result: RPCCompactionResult(), aborted: false, willRetry: false, errorMessage: nil))
+            return
+        }
         gates.insert(id)
         switch kind {
         case "tool_gate":

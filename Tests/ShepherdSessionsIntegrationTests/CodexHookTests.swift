@@ -82,4 +82,33 @@ struct CodexHookTests {
         init(_ ended: Locked<Bool>) { self.ended = ended }
         deinit { ended.withValue { $0 = true } }
     }
+
+    /// Claude Code's adapter only tells of a compaction, and the host runs both hooks and then the thread's start.
+    @Test func claudesCompactionRunsItsHooks() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("claude-hooks-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let space = folder.appendingPathComponent("space")
+        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        func command(_ line: String) -> [[String: Any]] { [["hooks": [["type": "command", "command": line]]]] }
+        let hooks: [String: Any] = ["hooks": ["PreCompact": command("touch before"), "PostCompact": command("touch after"),
+                                              "SessionStart": command("cat >> started")]]
+        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+
+        let queue = DispatchQueue(label: "claude-hooks")
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
+            "SHEPHERD_HARNESS_ENGINE": "claude", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
+        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        defer { withExtendedLifetime(features) {} }
+        queue.sync {
+            for phase in ["start", "end"] {
+                features.handle(kind: "compaction_hook", id: phase, fields: .object(["phase": .string(phase), "trigger": .string("auto")]))
+            }
+        }
+        try await eventually("both compaction hooks and the start after it") {
+            let heard = (try? String(contentsOf: space.appendingPathComponent("started"), encoding: .utf8)) ?? ""
+            return heard.contains("compact") && ["before", "after"].allSatisfy {
+                FileManager.default.fileExists(atPath: space.appendingPathComponent($0).path)
+            }
+        }
+    }
 }

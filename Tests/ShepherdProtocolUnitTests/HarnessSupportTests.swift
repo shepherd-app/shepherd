@@ -22,14 +22,10 @@ struct HarnessSupportTests {
         let claude = HostSettings.Harness(id: "claude", name: "Claude Code", note: "", on: true)
         #expect(HarnessSupport.missing(harness: claude.id).isEmpty)
         #expect(HarnessSupport.note(.hooks, among: [claude]) == nil)
-        // Claude Code compacts on its own, and the page says so.
-        let gap = "On Claude Code, compaction hooks don’t run."
-        #expect(HarnessSupport.hooksGap(among: [claude]) == gap)
+        #expect(HarnessSupport.hooksGap(among: [claude]) == nil)
         #expect(HarnessSupport.pageFootnote(harness: claude)
-            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers. " + gap)
-        for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: claude.id) == ![.preCompact, .postCompact].contains(event))
-        }
+            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers.")
+        #expect(HookEvent.allCases.allSatisfy { HarnessSupport.runs($0, harness: claude.id) })
     }
 
     @Test func noNoteWhileEveryHarnessThatIsOnRunsTheFeature() {
