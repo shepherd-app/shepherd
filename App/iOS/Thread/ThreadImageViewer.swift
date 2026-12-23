@@ -3,6 +3,7 @@ import UIKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // An image open full size (GXImageViewer, on touch): the images of one message, shown one at a time over the thread, stepped with the
 // arrows (beside the picture on a wide screen, in the pill on a phone). Each is fetched as it is reached, the one shown and the next, from

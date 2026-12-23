@@ -18,7 +18,7 @@ struct ModelDefaultsSections: View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             let agentDefaults = host.serves(RemoteProtocol.hostSettingsAgentDefaultsCapability)
             SettingsSection("Defaults for new threads") {
-                SettingsCard {
+                SHListCard {
                     SettingsControlRow("Model") {
                         HarnessModelField(title: "Default model", selection: Binding(
                             get: { settings.defaultModel ?? "" },
@@ -39,7 +39,7 @@ struct ModelDefaultsSections: View {
             }
             if host.serves(RemoteProtocol.hostSettingsTextGenerationModelCapability) || host.serves(RemoteProtocol.hostSettingsVisionModelCapability) {
                 SettingsSection("Small jobs") {
-                    SettingsCard {
+                    SHListCard {
                         if host.serves(RemoteProtocol.hostSettingsTextGenerationModelCapability) {
                             SettingsControlRow("Short text", note: "Titles, commit messages and suggested prompts") {
                                 HarnessModelField(title: "Text generation model", selection: Binding(
@@ -111,7 +111,7 @@ struct AgentSettingsSections: View {
             QueueAndThreadSections(store: store, settings: settings, host: host)
             if agentDefaults {
                 SettingsSection("Context") {
-                    SettingsCard {
+                    SHListCard {
                         SettingsControlRow("Compact at", note: "Summarize context at this share of the model’s window. The default leaves 16k tokens free.") {
                             SettingsPicker("Compact at", selection: settings.compactAtPercent, options: [Int?.none] + HostSettings.compactAtChoices.map { Int?($0) },
                                            title: { $0.map { "\($0)%" } ?? "Agent’s default" }) { store.hostSettings.post(.compactAtPercent($0), on: host) }
@@ -165,7 +165,7 @@ private struct MobileWorktreeStorage: View {
             }
             ForEach(storage.groups) { group in
                 SettingsSection(group.id) {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(group.rows) { row in
                             VStack(alignment: .leading, spacing: SH.Space.xs) {
                                 HStack {
@@ -211,14 +211,14 @@ struct WorktreesScreen: View {
         SettingsPageScaffold("Git", store: store) {
             HostSettingsBody(store: store, explanation: nil) { settings, host in
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
-            SettingsCard {
+            SHListCard {
                 Button { navigator.open(.settings(.worktreeStorage)) } label: {
                     SettingsNavRow("Worktree storage", note: "Disk usage and cleanup", value: "Review")
                 }
                 .buttonStyle(.shRow(radius: 0))
             }
             SettingsSection("New worktrees") {
-                SettingsCard {
+                SHListCard {
                     SettingsControlRow("Base branch",
                                        note: "**Remote default** starts clean from origin's default branch. **Current branch** stacks on the checkout's work in progress.") {
                         SettingsPicker("Base branch", selection: settings.worktreeBase, options: HostSettings.WorktreeBase.allCases,
@@ -229,7 +229,7 @@ struct WorktreesScreen: View {
                 }
             }
             SettingsSection("Commits") {
-                SettingsCard {
+                SHListCard {
                     SettingsSwitchRow("Draft commit messages", note: "When off, use the file list.",
                                       isOn: settings.generatePRDescriptions) { post(.generatePRDescriptions($0)) }
                 }
@@ -237,7 +237,7 @@ struct WorktreesScreen: View {
             let closeOnMerge = host.serves(RemoteProtocol.hostSettingsCloseOnMergeCapability)
             if host.serves(RemoteProtocol.hostSettingsV2Capability) || closeOnMerge {
                 SettingsSection("Deleting") {
-                    SettingsCard {
+                    SHListCard {
                         if host.serves(RemoteProtocol.hostSettingsV2Capability) {
                             SettingsControlRow("Worktree", note: "Remove still warns about unsaved work.") {
                                 SettingsPicker("Worktree", selection: settings.worktreeDeleteAction,
@@ -267,7 +267,7 @@ struct ExtensionSections: View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
             SettingsSection("Built in") {
-                SettingsCard {
+                SHListCard {
                     // The Context switches live on Agents where the host serves them there.
                     ForEach(settings.bundledExtensions.filter { !host.serves(RemoteProtocol.hostSettingsAgentDefaultsCapability) || !AgentSettingsSections.contextSwitches.contains($0.id) }) { bundled in
                         SettingsSwitchRow(bundled.name, note: HostSettingsPresentation.note(forBundled: bundled.id), isOn: bundled.on) {
@@ -280,20 +280,20 @@ struct ExtensionSections: View {
             PiExtensionSections(store: store)
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
                 SettingsSection("Configuration") {
-                    SettingsCard {
+                    SHListCard {
                         SettingsSwitchRow("Also use a repo’s .mcp.json", note: "When off, all repos use only the host’s servers.",
                                           isOn: settings.mcpProjectConfig) { post(.mcpProjectConfig($0)) }
                     }
                 }
                 SettingsSection("Slash commands") {
-                    SettingsCard { SlashCommandsLink(commands: settings.slashCommands, hidden: Set(settings.hiddenSlashCommands)) }
+                    SHListCard { SlashCommandsLink(commands: settings.slashCommands, hidden: Set(settings.hiddenSlashCommands)) }
                 }
             }
             SettingsSection("Installed on \(host.name)") {
                 if settings.installedExtensions.isEmpty {
                     SettingsFootnote("No extensions installed on \(host.name).")
                 } else {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(settings.installedExtensions, id: \.self) { source in
                             Text(source)
                                 .font(.sh(.mono))
@@ -326,7 +326,7 @@ private struct SubagentDefaultsSection: View {
 
     var body: some View {
         SettingsSection("Subagents") {
-            SettingsCard {
+            SHListCard {
                 SubagentDefaultRows(defaults: defaults, listing: listing, hostID: hostID, change: change)
                 SubagentProfilesRow(store: store, host: host)
             }
@@ -396,7 +396,7 @@ enum BundledSwitch {
 
     static func note(_ id: String) -> String? {
         switch id {
-        case "panes": "Panes, notifications, automations"
+        case "panes": "Panes, notifications, loops"
         case "codemode": "Batch tool calls in one script"
         case "mcp": "Tool search or codemode"
         case "usage": "Weekly limits beside each plan"
@@ -419,7 +419,7 @@ struct SharedAgentSections: View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             QueueAndThreadSections(store: store, settings: settings, host: host)
             SettingsSection("Subagents") {
-                SettingsCard { SubagentProfilesRow(store: store, host: host) }
+                SHListCard { SubagentProfilesRow(store: store, host: host) }
             }
         }
     }
@@ -433,7 +433,7 @@ private struct QueueAndThreadSections: View {
 
     var body: some View {
         SettingsSection("Queue") {
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("Send queued messages", note: "All at once sends one turn in queue order.") {
                     SettingsPicker("Send queued messages", selection: settings.queueDelivery, options: [.oneAtATime, .all],
                                    title: HostSettingsPresentation.title) { store.hostSettings.post(.queueDelivery($0), on: host) }
@@ -442,7 +442,7 @@ private struct QueueAndThreadSections: View {
         }
         if host.serves(RemoteProtocol.hostSettingsSubThreadsCapability) {
             SettingsSection("Child threads") {
-                SettingsCard {
+                SHListCard {
                     SettingsSwitchRow("Threads can start threads",
                                       note: "When off, threads can start others only when you ask.",
                                       isOn: settings.threadsStartThreads) { store.hostSettings.post(.threadsStartThreads($0), on: host) }
@@ -467,14 +467,14 @@ struct ShepherdToolSections: View {
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
                 SettingsSection("Configuration") {
-                    SettingsCard {
+                    SHListCard {
                         SettingsSwitchRow("Also use a repo’s .mcp.json", note: "When off, all repos use only the host’s servers.",
                                           isOn: settings.mcpProjectConfig) { post(.mcpProjectConfig($0)) }
                     }
                 }
             }
             SettingsSection("Shepherd tools") {
-                SettingsCard {
+                SHListCard {
                     ForEach(BundledSwitch.rows(BundledSwitch.shepherdTools, in: settings).filter { $0.id != "designReferences" || settings.designToolEnabled }) { bundled in
                         SettingsSwitchRow(BundledSwitch.title(bundled), note: BundledSwitch.note(bundled.id), isOn: bundled.on) {
                             post(.bundledExtension(id: bundled.id, on: $0))
@@ -501,11 +501,11 @@ struct PiEngineSections: View {
             let post: (HostSettingChange) -> Void = { store.hostSettings.post($0, on: host) }
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
                 SettingsSection("Slash commands") {
-                    SettingsCard { SlashCommandsLink(commands: settings.slashCommands, hidden: Set(settings.hiddenSlashCommands)) }
+                    SHListCard { SlashCommandsLink(commands: settings.slashCommands, hidden: Set(settings.hiddenSlashCommands)) }
                 }
             }
             SettingsSection("Context and tools") {
-                SettingsCard {
+                SHListCard {
                     if host.serves(RemoteProtocol.hostSettingsAgentDefaultsCapability) {
                         SettingsControlRow("Compact at") {
                             SettingsPicker("Compact at", selection: settings.compactAtPercent, options: [Int?.none] + HostSettings.compactAtChoices.map { Int?($0) },
@@ -521,7 +521,7 @@ struct PiEngineSections: View {
                 SettingsFootnote("Applies on next launch.")
             }
             SettingsSection("Subagents") {
-                SettingsCard {
+                SHListCard {
                     ForEach(BundledSwitch.rows(BundledSwitch.piSubagents, in: settings)) { bundled in
                         SettingsSwitchRow(BundledSwitch.title(bundled), note: BundledSwitch.note(bundled.id), isOn: bundled.on) {
                             post(.bundledExtension(id: bundled.id, on: $0))
@@ -591,7 +591,7 @@ struct SkillsSlashMenuSection: View {
         HostSettingsBody(store: store, explanation: nil) { settings, host in
             if host.serves(RemoteProtocol.hostSettingsV2Capability) {
                 SettingsSection("Options") {
-                    SettingsCard {
+                    SHListCard {
                         SettingsSwitchRow("Skills in the / menu", note: "List every skill as /skill:name in the composer’s slash menu.",
                                           isOn: settings.skillsInSlashMenu) { store.hostSettings.post(.skillsInSlashMenu($0), on: host) }
                     }
@@ -612,14 +612,14 @@ private struct SlashCommandsSection: View {
             if commands.isEmpty {
                 SettingsFootnote("Commands show here once an agent on the host has listed them.")
             } else {
-                SettingsCard {
+                SHListCard {
                     ForEach(commands, id: \.name) { command in
                         SettingsSwitchRow("/" + command.name, note: command.description, isOn: !hidden.contains(command.name)) {
                             toggle(command.name, $0)
                         }
                     }
                 }
-                SettingsFootnote("Off leaves a command out of the / menu; typing it still runs it.")
+                SettingsFootnote("Off removes a command from the / menu and refuses it if typed.")
             }
         }
     }
@@ -705,7 +705,7 @@ struct HostSettingsBody<Content: View>: View {
             }
             if let problem = store.hostSettings.problem {
                 SHBanner(.failed, title: problem) {
-                    Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.settingsPill)
+                    Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.shTouchPill)
                 }
             }
             if let host {
@@ -784,7 +784,7 @@ struct SettingsSwitchRow: View {
     var body: some View {
         SettingsControlRow(title, note: note) {
             Toggle(title, isOn: Binding(get: { isOn }, set: toggle))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
         }
     }

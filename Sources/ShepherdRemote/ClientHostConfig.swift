@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ShepherdProtocol
+import ShepherdCore
 
 /// Each host's MCP servers, subagent profiles and provider sign-ins as a client's Settings shows
 /// and changes them (`hostInventory.v1` to read, `hostConfig.v1` to change). Every answer lands
@@ -9,13 +10,23 @@ import ShepherdProtocol
 @MainActor
 @Observable
 public final class ClientHostConfig {
-    public enum Page: Hashable, Sendable {
-        case mcp, subagents, providers, extensions, kestrel, muse
+    public enum Page: String, Hashable, Sendable {
+        case mcp, subagents, providers, extensions, kestrel, muse, claude
+
+        public static func accounts(for engine: AgentEngine) -> Self {
+            switch engine {
+            case .muse: .muse
+            case .claude: .claude
+            case .kestrel: .kestrel
+            default: .providers
+            }
+        }
 
         public var harness: String? {
             switch self {
             case .kestrel: "kestrel"
             case .muse: "muse"
+            case .claude: "claude"
             default: nil
             }
         }
@@ -27,6 +38,11 @@ public final class ClientHostConfig {
     private var accounts: [Page: [UUID: [HostProviderStatus]]] = [:]
     public var kestrel: [UUID: [HostProviderStatus]] { accounts[.kestrel] ?? [:] }
     public var muse: [UUID: [HostProviderStatus]] { accounts[.muse] ?? [:] }
+    public var claude: [UUID: [HostProviderStatus]] { accounts[.claude] ?? [:] }
+
+    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
+        page == .providers ? providers[host.id] : accounts[page]?[host.id]
+    }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
@@ -54,7 +70,7 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
-        for page in [Page.kestrel, .muse] {
+        for page in [Page.kestrel, .muse, .claude] {
             accounts[page]?[host] = nil
             accountRead[page]?[host] = nil
         }
@@ -88,8 +104,7 @@ public final class ClientHostConfig {
             if accounts[page]?[host.id] == nil { problems[host.id] = nil }
         } else { readID = nil }
         let request: RemoteHostInventoryRequest = switch page {
-        case .kestrel: .harnessAccounts(harness: "kestrel")
-        case .muse: .harnessAccounts(harness: "muse")
+        case .kestrel, .muse, .claude: .harnessAccounts(harness: page.rawValue)
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -146,7 +161,7 @@ public final class ClientHostConfig {
         var accountPage: Page?
         if case .harnessAccount(let harness, _, _) = request {
             guard host.serves(RemoteProtocol.harnessAccountsCapability),
-                  let page = [Page.kestrel, .muse].first(where: { $0.harness == harness }) else { return nil }
+                  let page = [Page.kestrel, .muse, .claude].first(where: { $0.harness == harness }) else { return nil }
             accountPage = page
         }
         let page: Page? = switch request {
@@ -208,7 +223,9 @@ public final class ClientHostConfig {
     /// Asks about the host's sign-in until it ends (or `pollLimit` asks), then reads the page it
     /// changes again. Cancelled with the task that runs it.
     public func follow(signInOn host: SettingsHost, page: Page) async {
-        for _ in 0..<Self.pollLimit {
+        // Leave time to cancel Claude before the host expires the challenge at 330s.
+        let limit = page == .claude ? 180 : Self.pollLimit
+        for _ in 0..<limit {
             guard let progress = progress(on: host, page: page), progress.phase == .starting || progress.phase == .waiting else { break }
             try? await Task.sleep(for: pollInterval)
             guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
@@ -217,11 +234,11 @@ public final class ClientHostConfig {
                 return
             }
         }
-        if page == .muse, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
+        if page == .muse || page == .claude, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
             // The device approval expired before the host reported a result. Release its
             // pending login and let the client dismiss the system authentication sheet.
             await cancelSignIn(on: host)
-            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = "Muse Code sign-in timed out. Try again." }
+            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = page == .claude ? "Claude Code sign-in timed out. Try again." : "Muse Code sign-in timed out. Try again." }
         } else if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 

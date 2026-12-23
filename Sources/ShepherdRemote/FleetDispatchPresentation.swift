@@ -520,6 +520,9 @@ public struct FleetOfflineBanner: Equatable, Sendable {
         self.lastSeen = lastSeen
     }
 
+    /// While a try is under way.
+    public var reconnecting: String { "Reconnecting to \(host)…" }
+
     public func message(now: Date = Date()) -> String {
         let seconds = max(0, now.timeIntervalSince1970 - lastSeen / 1000)
         let age: String

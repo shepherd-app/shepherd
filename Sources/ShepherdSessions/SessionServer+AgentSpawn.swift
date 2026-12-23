@@ -245,7 +245,7 @@ extension SessionServer {
                 if model == nil {
                     let catalog = modelCatalog, offer = harnessOffer
                     model = await Task.detached {
-                        guard offer.runtimes != nil else { return catalog().defaultModel }
+                        guard offer.runtimes != nil || engine == .claude else { return catalog().defaultModel }
                         let listing = offer.models(of: harness)
                         return listing.defaultModel ?? listing.models.first
                     }.value
@@ -292,7 +292,9 @@ extension SessionServer {
                 }
                 if let model { launch.toolEnvironment["SHEPHERD_MODEL"] = model }
                 // What pi's context and vision extensions and its Compact at setting give a thread, in Kestrel's own terms.
-                launch.context = await kestrelContext(model: model, harness: harness, settings: spawn.settings)
+                if engine != .claude {
+                    launch.context = await kestrelContext(model: model, harness: harness, settings: spawn.settings)
+                }
                 // Another harness's conversation: the one a hand-off wrote, else pi's, when this harness has none yet.
                 launch.seedHistory = pendingSeeds.removeValue(forKey: agent.id)
                 if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
@@ -302,7 +304,14 @@ extension SessionServer {
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
                 kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
-                command = try harness.command(for: agent, cwd: cwd, launch: launch)
+                if engine == .claude {
+                    // Keychain and instruction IO must not hold up the main actor.
+                    command = try await Task.detached { [launch] in
+                        try harness.command(for: agent, cwd: cwd, launch: launch)
+                    }.value
+                } else {
+                    command = try harness.command(for: agent, cwd: cwd, launch: launch)
+                }
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
             }
@@ -335,7 +344,10 @@ extension SessionServer {
 
     var harnessEnvironment: [String: String] {
         var env = ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
-        // How a pi thread's children extension starts a helper on Kestrel (`kestrel:` models), when Kestrel is on.
+        // How a Pi thread's children extension starts helpers on enabled harnesses.
+        if harnessOffer.isOn(.claude), let claude = harnesses[.claude] as? ClaudeHarness {
+            env["SHEPHERD_CLAUDE_CHILD"] = claude.childSetup
+        }
         if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
         if harnessOffer.isOn(.muse), let muse = harnesses[.muse] as? MuseHarness {
             env["SHEPHERD_MUSE_CHILD"] = ChildLauncher.museSetup(muse)
@@ -393,7 +405,7 @@ extension SessionServer {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
         let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
         guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
-        if let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
+        if agent.engine == .kestrel, let model, model != agent.model { kestrelModelChanged(agentID: agentID, model: model) }
         try? mutateState { state in
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
             if let model { state.agents[index].model = model }

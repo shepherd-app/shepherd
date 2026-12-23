@@ -72,11 +72,11 @@ struct InstructionsFileSection: View {
                 SHBanner(.failed, title: problem)
             } else if let problem = model.problem {
                 SHBanner(.failed, title: problem) {
-                    Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                    Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                 }
             }
             if model.edited(in: hosts) != nil {
-                SettingsCard {
+                SHListCard {
                     Button { navigator.open(.settings(.instructionsFile(file))) } label: {
                         InstructionsFileRow(file: file, note: InstructionsPresentation.fileNote(file, text: model.text(file, in: hosts), sentence: true),
                                             edited: model.isEdited(file))
@@ -90,7 +90,7 @@ struct InstructionsFileSection: View {
         let saves = model.history(file, in: hosts).dropFirst().prefix(MobileLayout.instructionsHistoryPerFile)
         if sizeClass != .regular, !saves.isEmpty {
             SettingsSection("History") {
-                SettingsCard {
+                SHListCard {
                     ForEach(saves, id: \.id) { entry in
                         InstructionsSaveRow(file: file, entry: entry) { Task { await model.restore(entry, in: hosts) } }
                     }
@@ -213,7 +213,7 @@ private struct InstructionsEditorScreen: View {
                     SHBanner(.failed, title: problem)
                 } else if let problem = model.problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                        Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                     }
                 }
             }
@@ -288,7 +288,7 @@ private struct InstructionsPadPage: View {
                 SHBanner(.failed, title: problem)
             } else if let problem = model.problem {
                 SHBanner(.failed, title: problem) {
-                    Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                    Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                 }
             }
             if let snapshot {
@@ -445,7 +445,7 @@ private struct InstructionsHistoryList: View {
             if current {
                 Text("current").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
             } else {
-                Button("Restore") { restore(entry) }.buttonStyle(.settingsPill)
+                Button("Restore") { restore(entry) }.buttonStyle(.shTouchPill)
             }
         }
         .padding(.vertical, SH.Space.m)

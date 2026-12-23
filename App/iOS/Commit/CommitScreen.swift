@@ -71,7 +71,7 @@ struct CommitScreen: View {
                     Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 }
                 Button(store.actionTitle) { Task { await store.commit() } }
-                    .buttonStyle(.reviewPrimaryPill)
+                    .buttonStyle(.shTouchPrimary)
                     .disabled(!store.canCommit)
                 Button("Ask agent to commit") { askAgent() }
                     .buttonStyle(.shLink(color: Color.sh.textPrimary, font: .shSans(MobileLayout.touchBodyFont, .medium)))
@@ -80,7 +80,7 @@ struct CommitScreen: View {
             case .operation:
                 if store.operation?.finished == true {
                     Button("Done") { close(store) }
-                        .buttonStyle(.reviewPrimaryPill)
+                        .buttonStyle(.shTouchPrimary)
                 } else {
                     Text("The commit continues on the host if you close this.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)

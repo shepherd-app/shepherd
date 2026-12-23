@@ -228,8 +228,10 @@ const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 // SHEPHERD_* variables a helper gets. `inherited` are the user's enabled extensions, `relay` the
 // design tools its bridge proxies to the parent (relaySpecs).
 export function childLaunch({ run, bridge, inherited = [], parentEnv = process.env, relay = [] }) {
+  if (run.engine === "claude") return claudeChildLaunch(run, parentEnv);
   if (run.engine === "muse") return museChildLaunch(run, parentEnv);
   if (run.engine === "kestrel") return kestrelChildLaunch({ run, parentEnv });
+  if (run.engine && run.engine !== "pi") throw Error(`Unknown helper harness: ${run.engine}.`);
   const env = { ...parentEnv };
   // The parent's agent id, socket, design, session and model are its own. Only its process
   // ownership marker crosses into the child, with a fresh scope for this launch attempt.
@@ -272,8 +274,50 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
 }
 
 
+const CLAUDE_PREFIX = "claude:anthropic/";
+const claudeThinking = level => level === "minimal" ? "low" : level;
+function claudeSetup(model, parentEnv) {
+  let setup;
+  try { setup = JSON.parse(parentEnv.SHEPHERD_CLAUDE_CHILD); } catch { /* not enabled */ }
+  if (!setup?.tools || ![setup.command, setup.binary, setup.home].every(value => typeof value === "string" && path.isAbsolute(value))) {
+    throw Error("Install and enable Claude Code before starting a Claude helper.");
+  }
+  // ClaudeAccount.validModel also allows aliases with a bracketed context size.
+  if (!model.startsWith(CLAUDE_PREFIX) || !/^(?!-)[a-zA-Z0-9_.\[\]-]{1,80}$/.test(model.slice(CLAUDE_PREFIX.length))) {
+    throw Error("Choose a Claude Code model as claude:anthropic/id.");
+  }
+  return setup;
+}
+
+// Match ClaudeHarness.helper: use only profile tools allowed by the parent, never Claude's default tool set.
+function claudeChildLaunch(run, parentEnv) {
+  const { command, binary, home, tools } = claudeSetup(run.model, parentEnv);
+  if (run.extensions?.length || run.cliCommand) throw Error("Claude Code helpers cannot load Pi extensions or run Pi subprocesses.");
+  const selected = run.tools.filter(name => name !== "shepherd_parent_message");
+  const missing = selected.filter(name => !Object.hasOwn(tools, name));
+  if (missing.length) throw Error(`Claude Code helper cannot use: ${missing.join(", ")}.`);
+  const native = [...new Set(selected.map(name => tools[name]))].sort().join(",");
+  const env = { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHEPHERD_CHILD: "1", SHEPHERD_HOST_TOOLS: "1" };
+  if (parentEnv.SHEPHERD_OWNED_THREAD && run.attempt) {
+    env.SHEPHERD_OWNED_THREAD = parentEnv.SHEPHERD_OWNED_THREAD;
+    env.SHEPHERD_OWNED_BASH = run.attempt;
+  }
+  if (run.skills?.length) env.SHEPHERD_CLAUDE_SKILLS = JSON.stringify(run.skills.map(file => path.basename(file) === "SKILL.md" ? path.dirname(file) : file));
+  let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
+  if (run.inheritProjectContext !== false) prompt += "\n" + kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR);
+  prompt += `\nWork in ${run.cwd} using absolute paths. Use mcp__shepherd__shepherd_parent_message to ask the parent.`;
+  const instructions = path.join(run.dir, "instructions.md");
+  fs.writeFileSync(instructions, prompt, { mode: 0o600 });
+  const args = ["--claude-rpc", "--executable", binary, "--session", run.sessionFile, "--model", run.model.slice(CLAUDE_PREFIX.length),
+    "--instructions", instructions, "--workspace", run.cwd, "--tools", native, "--helper", selected.join(",")];
+  if (run.seed) args.push("--seed-history", run.seed);
+  if (run.thinking && run.thinking !== "off") args.push("--thinking", claudeThinking(run.thinking));
+  return { command, args, env };
+}
+
 const MUSE_PREFIX = "muse:";
 function childSessionFile(dir, engine) {
+  if (engine === "claude") return path.join(dir, "messages.jsonl");
   return path.join(dir, engine === "muse" ? "sessions/session.harness-transcript" : engine === "kestrel" ? "session.harness-transcript" : "session.jsonl");
 }
 function museSetup(model, parentEnv) {
@@ -1068,7 +1112,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   const fileChanges = (run) => [...(run.files ?? new Map())].slice(0, 32).map(([path, diff]) => ({ path, ...diff }));
   // The child's pi session id from its JSONL header (first line only; cached once read).
   const sessionID = (run) => {
-    if (run.engine === "muse") return "session";
+    if (run.engine === "muse" || run.engine === "claude") return "session";
     if (run.sessionID) return run.sessionID;
     let fd; try {
       fd = fs.openSync(run.sessionFile, "r"); const head = Buffer.alloc(4096); const n = fs.readSync(fd, head, 0, 4096, 0);
@@ -1581,13 +1625,13 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const muse = run.engine === "muse";
       if (muse && state?.sessionFile !== run.sessionFile) throw Error("Muse Code did not open the helper's isolated session.");
       const catalog = muse ? undefined : await command(run, "get_available_models");
-      const harness = muse ? "Muse Code" : run.engine === "kestrel" ? "Kestrel" : "Pi";
-      const expected = muse ? run.model.slice(MUSE_PREFIX.length) : run.engine === "kestrel" ? run.model.slice(KESTREL_PREFIX.length) : run.model;
+      const harness = muse ? "Muse Code" : run.engine === "claude" ? "Claude Code" : run.engine === "kestrel" ? "Kestrel" : "Pi";
+      const expected = run.engine && run.engine !== "pi" ? run.model.slice(run.engine.length + 1) : run.model;
       const missingTools = muse ? [] : run.tools.filter((name) => !run.availableTools?.includes(name));
       if (missingTools.length) throw Error(`Tools unavailable in child ${harness}: ${missingTools.join(", ")}. Supply their explicit local extension providers.`);
       if (!state?.model || `${state.model.provider}/${state.model.id}` !== expected
         || (!muse && !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected))) {
-        if (muse) throw Error(`Muse Code did not open the requested helper model ${expected}.`);
+        if (muse || run.engine === "claude") throw Error(`${harness} did not open the requested helper model ${expected}.`);
         // The parent could resolve it; the helper's own harness can't. Its catalog is what names the providers it has.
         throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
       }
@@ -1856,6 +1900,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   function checked(schema, params) { return validateToolArguments({ name: "shepherd", parameters: schema }, { id: "check", name: "shepherd", arguments: params }); }
   function resolveModel(profile, ctx, explicit) {
     const requestedModel = explicit ?? profile.model ?? defaults.model ?? "inherit";
+    if (requestedModel.startsWith("claude:")) {
+      const named = requestedModel.replace(THINKING_SUFFIX, "");
+      claudeSetup(named, process.env);
+      return { engine: "claude", model: { provider: "anthropic", id: named.slice(CLAUDE_PREFIX.length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
+    }
     if (requestedModel.startsWith(MUSE_PREFIX)) {
       const named = requestedModel.replace(THINKING_SUFFIX, "");
       museSetup(named, process.env);
@@ -1874,6 +1923,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     }
     // As in AgentEngine.parse, both pi:provider/id and legacy provider/id name Pi. Its CLI wants the latter.
     const piModel = requestedModel.replace(/^pi:/, "");
+    if (!requestedModel.startsWith("pi:") && /^[^/:]+:/.test(piModel.replace(THINKING_SUFFIX, ""))) throw Error(`Unknown helper harness: ${piModel.split(":")[0]}.`);
     const resolved = requestedModel === "inherit" ? { model: ctx.model } : resolveCliModel({ cliModel: piModel,
       modelRuntime: { getModels: () => ctx.modelRegistry.getAll(), hasConfiguredAuth: (provider) => ctx.modelRegistry.getAll().some((m) => m.provider === provider && ctx.modelRegistry.hasConfiguredAuth?.(m)) } });
     if (requestedModel === "inherit" && !resolved.model) throw Error("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.");
@@ -1947,13 +1997,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const model = `${engine === "pi" ? "" : engine + ":"}${resolved.model.provider}/${resolved.model.id}`;
       if (engine === "kestrel" && profile.extensions?.length) throw Error(`Agent profile ${role} loads pi extensions (${profile.extensions.join(", ")}), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from ${profile.filePath ?? "its file"}.`);
       if (!bridge) throw new Error("Shepherd child extension path is missing");
+      if (engine === "claude" && profile.extensions?.length) throw Error("Claude Code helpers cannot load Pi extensions. Choose a Pi model or a different profile.");
       const skills = await childSkills(profile, targetContext);
       signal?.throwIfAborted();
       if (!active || owner !== startingOwner) throw Error("Parent session ended or dispatch cancelled");
       makeRoom();
       const id = `native-${randomUUID()}`, dir = path.join(root, id);
       fs.mkdirSync(path.join(dir, "control", "steer-requests"), { recursive: true, mode: 0o700 });
-      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off", task: params.task,
+      const thinking = params.thinking ?? resolved.thinkingLevel ?? profile.thinking ?? defaults.thinking ?? ctx.thinkingLevel ?? "off";
+      const run = { id, dir, owner, projectScope, role, name: label, model, engine, cwd, thinking: engine === "claude" ? claudeThinking(thinking) : thinking, task: params.task,
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,
@@ -1967,14 +2019,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         if (run.context === "fork" && engine !== "pi") {
           // Each adapter starts from the parent's messages in its own handoff format.
           const { messages, omittedInFlight } = forkMessages(ctx.sessionManager);
-          run.seed = path.join(dir, engine === "muse" ? "fork.json" : "fork.jsonl"); run.omittedInFlight = omittedInFlight;
-          fs.writeFileSync(run.seed, engine === "muse" ? JSON.stringify({ messages }) : messages.map((m) => JSON.stringify(m)).join("\n") + (messages.length ? "\n" : ""), { mode: 0o600 });
+          const jsonSeed = engine === "muse" || engine === "claude";
+          run.seed = path.join(dir, jsonSeed ? "fork.json" : "fork.jsonl"); run.omittedInFlight = omittedInFlight;
+          fs.writeFileSync(run.seed, jsonSeed ? JSON.stringify({ messages }) : messages.map((m) => JSON.stringify(m)).join("\n") + (messages.length ? "\n" : ""), { mode: 0o600 });
         } else if (run.context === "fork") Object.assign(run, forkSession(ctx.sessionManager, cwd, run.sessionFile));
         else if (engine === "pi") {
           const sm = SessionManager.inMemory(cwd);
           fs.writeFileSync(run.sessionFile, JSON.stringify(sm.getHeader()) + "\n", { mode: 0o600 });
         }
-        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_PACE_RULE}${engine !== "muse" && run.tools.includes("bash") && !run.cliCommand ? ` ${CHILD_WAIT_RULE}` : ""}\n${engine === "muse" ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : CHILD_ASK_RULE}\n`, { mode: 0o600 });
+        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_PACE_RULE}${engine !== "muse" && engine !== "claude" && run.tools.includes("bash") && !run.cliCommand ? ` ${CHILD_WAIT_RULE}` : ""}\n${engine === "muse" ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : CHILD_ASK_RULE}\n`, { mode: 0o600 });
         const { dir: _dir, output: _output, files: _files, ...descriptor } = run;
         pi.appendEntry("shepherd-child", descriptor);
         run.starting = launch(run, cli?.prompt ?? queueInput?.text ?? params.task, signal, {
@@ -2044,7 +2097,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   pi.registerTool({ name: "shepherd_child_agents", label: "child agents", ...later, description: "List effective agent profiles, sources and unsupported-field diagnostics. Reads only Shepherd's pi/agents folder. Invalid files stay visible as diagnostics and cannot run.",
     parameters: Type.Object({}), async execute(_id, _p, _s, _u, ctx) { return result({ defaults, ...discoverChildAgents(ctx, defaults.scope) }); } });
   pi.registerTool({ name: "shepherd_child_start", label: "start child", parameters: startParameters,
-    description: "Start an owned background Pi helper. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+    description: "Start an owned background helper. Model: provider/id for Pi or harness:provider/id (e.g. claude:anthropic/opus). Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
     async execute(id, p, signal, _update, ctx) { return result(await start(p, signal, ctx, undefined, id)); } });
   // The parent's answer to a child's question, from either tool with the questionID. A child that asked is told to finish
   // its turn, and its process ends when that turn settles, so an answer sent into the turn is lost with it. The answer

@@ -39,16 +39,8 @@ extension AppLayout {
     static let hooksOutputHeight: CGFloat = 200
 
     // Thread rows (HookThreadScene)
-    /// The row's glyph: 13pt in a 13pt column, 8pt before the verb.
-    static let hookGlyphSize: CGFloat = 13
-    static let hookRowHeight: CGFloat = 26
-    /// The box and the link sit under the verb: past the glyph and its gap.
-    static let hookBoxIndent: CGFloat = 13 + SH.Space.m
     /// The proposal card's key column.
     static let hookCardKeyWidth: CGFloat = 96
-    /// The output box under a hook row: mono 12 on 19pt lines.
-    static let hookBoxSize: CGFloat = 12
-    static let hookBoxLine: CGFloat = 19.0 / 12
     /// The proposal card (`hk-card`): radius 12, 14pt in; the title 10 over and under, a fact's row 3, the test 10 under the
     /// facts and 7 in its tile, the foot 6 under that with 10 over and 12 under.
     static let hookCardRadius: CGFloat = 12

@@ -74,7 +74,7 @@ struct LoopPickScreen: View {
             if let lead = pick.lead, !lead.isEmpty {
                 Text(lead).shText(.body).foregroundStyle(Color.sh.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            SettingsCard {
+            SHListCard {
                 ForEach(pick.options) { option in
                     LoopOptionRow(letter: option.letter, title: option.title, summary: option.summary, facts: option.facts,
                                   recommended: option.recommended, selected: !ownWords && selected == option.id) {
@@ -105,7 +105,7 @@ struct LoopPickScreen: View {
             Button(ownWords ? "Build what I wrote" : "Build \(option?.letter ?? "")") {
                 send(cycle, optionID: ownWords ? nil : option?.id, text: ownWords ? words : nil, store: store)
             }
-            .buttonStyle(.settingsPrimary)
+            .buttonStyle(.shTouchPrimary)
             .frame(maxWidth: .infinity)
             .disabled(sending || (ownWords ? words.isEmpty : option == nil))
             Button(ownWords ? "Pick an option instead" : "Answer in my own words") {

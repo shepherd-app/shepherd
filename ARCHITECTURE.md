@@ -55,6 +55,7 @@ Who starts the host:
 | `ShepherdProtocol` | Wire contracts (extension socket, remote, native thread, pi RPC, settings, design formats), NDJSON framing (1 MiB cap; 16 MiB host to app over `host.sock`), `ShepherdPaths`, `ShepherdEdition` | Core |
 | `ShepherdRemote` | TCP client and browser tunnels, `NativeThreadStore` (the thread client for local, remote and iOS views), presentation rules and models the Mac and iOS share, `ActionRegistry`, `ShepherdLog` | Core, Protocol |
 | `ShepherdSidebar` | The sidebar's lists as plain values, shared by Mac and iOS | Core, Protocol, Remote, ShepherdUI (row value types only) |
+| `ShepherdViews` | SwiftUI views the Mac and the iPhone and iPad client both draw from the app's models (a thread's activity line, error, hook, compaction and goal rows). A view belongs here when both draw the same content from the same model; what one platform alone does comes in as an optional action | Protocol, Remote, ShepherdUI |
 | `ShepherdUI` | The design system, in `Packages/ShepherdUI`: tokens, themes, fonts and SwiftUI components. No app state | nothing |
 | `ShepherdSpeech` | On-device speech to text (Apple and Parakeet) and dictation rules, Mac and iOS | Protocol, FluidAudio |
 | `ShepherdPTYSpawn` | The PTY child side in C, so no Swift runs between fork and exec | nothing |

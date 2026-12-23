@@ -22,6 +22,50 @@ const run = (dir, extra = {}) => ({ id: "native-x", dir, sessionFile: path.join(
 
 // ---- A: what a helper is launched with ----
 
+test("a Claude helper gets only its profile's tools and isolated launch paths", () => {
+  const dir = tempDir("claude");
+  try {
+    put(path.join(dir, "prompt.md"), "Inspect only.");
+    const tools = { read: "Read", grep: "Grep", find: "Glob", ls: "Glob", bash: "Bash", write: "Write", edit: "Edit" };
+    const setup = { command: "/fixture/adapter", binary: "/fixture/claude", home: dir, tools };
+    const parentEnv = { SHEPHERD_CLAUDE_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock", ANTHROPIC_API_KEY: "parent-key" };
+    const launch = extra => children.childLaunch({ parentEnv, run: run(dir, { engine: "claude", model: "claude:anthropic/claude-opus-5-6",
+      cwd: dir, sessionFile: path.join(dir, "messages.jsonl"), tools: ["read", "grep", "find", "ls"], inheritProjectContext: false, ...extra }) });
+    const { command, args, env } = launch({ thinking: "minimal", seed: path.join(dir, "fork.json") });
+    assert.equal(command, setup.command);
+    assert.equal(args[0], "--claude-rpc");
+    const value = key => args[args.indexOf(key) + 1];
+    assert.equal(value("--model"), "claude-opus-5-6");
+    assert.equal(value("--thinking"), "low");
+    assert.equal(value("--tools"), "Glob,Grep,Read");
+    assert.equal(value("--helper"), "read,grep,find,ls");
+    assert.equal(value("--seed-history"), path.join(dir, "fork.json"));
+    assert.equal(env.HOME, dir);
+    assert.equal(env.ANTHROPIC_API_KEY, undefined);
+    assert.equal(env.SHEPHERD_SOCKET, undefined);
+    assert.ok(!launch({ thinking: "off" }).args.includes("--thinking"));
+    assert.throws(() => launch({ extensions: ["extra.ts"] }), /cannot load Pi extensions/);
+    assert.throws(() => launch({ model: "claude:fixture/model" }), /claude:anthropic/);
+    assert.throws(() => launch({ engine: "unknown" }), /Unknown helper harness/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a Claude profile needs the enabled harness and unknown helper harnesses never fall back to Pi", async () => {
+  const dir = tempDir("claude-profile");
+  try {
+    const home = scratchHome(dir);
+    put(path.join(home, "agents", "inspect.md"), "---\nname: inspect\ndescription: inspect files\nmodel: claude:anthropic/claude-opus-5-6:max\ntools: [read]\n---\nRead only.\n");
+    await withParent(dir, home, () => withEnv({ SHEPHERD_CLAUDE_CHILD: undefined }, async () => {
+      const h = await harness(dir);
+      try {
+        await assert.rejects(h.call("start", { task: "x", agent: "inspect" }), /Install and enable Claude Code/);
+        await assert.rejects(h.call("start", { task: "x", model: "unknown:fixture/fixture" }), /Unknown helper harness: unknown/);
+        assert.deepEqual(await h.call("result", {}), []);
+      } finally { await h.shutdown(); }
+    }));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a helper loads enabled extensions once and only the SHEPHERD_* it needs", () => {
   const dir = tempDir("launch");
   try {

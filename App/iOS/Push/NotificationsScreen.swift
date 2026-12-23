@@ -24,14 +24,14 @@ struct NotificationsScreen: View {
         let muted = Self.mutedThreads(hosts.hosts)
         SettingsPageScaffold("General") {
                 SettingsSection("Send me") {
-                    SettingsCard {
+                    SHListCard {
                         topic(.questions, "Questions and approvals", note: "Subagent and automation questions, plans, reviews")
                         topic(.failures, "Failures", note: "Failed turns and threads that stopped")
                         topic(.finished, "Finished work", note: "Quietly, and in your Scheduled Summary")
                     }
                 }
                 SettingsSection("Which device") {
-                    SettingsCard {
+                    SHListCard {
                         SettingsSwitchRow("Only when I’m away from my Mac",
                                           note: "Your Mac gets it first. This device only after 2 minutes idle.",
                                           isOn: preferences.awayOnly) { on in
@@ -49,7 +49,7 @@ struct NotificationsScreen: View {
                 }
                 if !muted.isEmpty {
                     SettingsSection("Muted threads") {
-                        SettingsCard {
+                        SHListCard {
                             ForEach(muted) { row in
                                 SettingsControlRow(row.title, note: row.host) {
                                     Button("Unmute") {
@@ -68,7 +68,7 @@ struct NotificationsScreen: View {
                     if hosts.hosts.isEmpty {
                         SettingsFootnote("Add a host in Settings ▸ Fleet to enable push notifications.")
                     } else {
-                        SettingsCard {
+                        SHListCard {
                             ForEach(hosts.hosts) { host in
                                 PushHostRow(host: host)
                             }
@@ -156,7 +156,7 @@ private struct PushHostRow: View {
                             }
                         }
                     ))
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .labelsHidden()
                     .disabled(!supported && !state.enabled)
                 }

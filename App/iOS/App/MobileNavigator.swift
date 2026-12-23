@@ -254,6 +254,16 @@ final class MobileNavigator {
         }
     }
 
+    /// Whether iPad's detail shows the overview: nothing is selected or pushed over it.
+    var showsOverview: Bool { layout == .pad && padSelection == nil && padPath.isEmpty }
+
+    /// Shows iPad's overview in place of the selected thread, which stays mounted behind it (`PadDetailRoot`).
+    func openOverview() {
+        padSelection = nil
+        if !padPath.isEmpty { padPath = [] }
+        if padSidebarOverlays { padColumns = .detailOnly }
+    }
+
     /// Shows `route` from outside the screen on show (a notification, a window's first route):
     /// a thread lands in Home whatever tab was chosen, rather than on top of another tab's stack.
     func reveal(_ route: MobileRoute) {

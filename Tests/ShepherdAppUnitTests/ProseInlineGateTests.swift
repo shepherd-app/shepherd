@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdRemote
 @testable import ShepherdUI
+import ShepherdViews
 @testable import ShepherdApp
 
 /// Inline Markdown of prose is parsed off the main actor, cold or on screen, its parses kept with
@@ -51,7 +52,7 @@ struct ProseInlineGateTests {
     /// Styles what the gate shows the way `Prose` does, returning the main-actor parses it cost.
     private func draw(_ shown: ProseInlineGate.Shown) -> Int {
         let before = SHProseInline.mainParses
-        _ = Prose.proseBlocks(shown.blocks, inline: shown.attributed)
+        _ = ProseBlocks.styled(shown.blocks, inline: shown.attributed)
         return SHProseInline.mainParses - before
     }
 
@@ -71,14 +72,14 @@ struct ProseInlineGateTests {
             let shown = gate.blocks(for: grown) {}
             #expect(shown.blocks == grown)
             #expect(draw(shown) == 0, "parsed off main before it is drawn: styling parses nothing on main")
-            let text = Prose.inlineTexts(grown)[0]
+            let text = ProseBlocks.inlineTexts(grown)[0]
             #expect(shown.attributed(text) == SHProseInline.styled(text), "\(kib) KiB styles as a fresh parse would, untruncated")
         }
         // Small changes draw at once, and links and styling survive the prepared path.
         let small: [NativeMarkdownBlock] = [.paragraph("[x](https://example.com) \(UUID())")]
         let shown = gate.blocks(for: small) {}
         #expect(shown.blocks == small)
-        guard case .paragraph(let styled)? = Prose.proseBlocks(shown.blocks, inline: shown.attributed).first else {
+        guard case .paragraph(let styled)? = ProseBlocks.styled(shown.blocks, inline: shown.attributed).first else {
             Issue.record("not a paragraph"); return
         }
         #expect(styled.runs.contains { $0.link != nil })
@@ -101,7 +102,7 @@ struct ProseInlineGateTests {
         let landed = gate.blocks(for: blocks) {}
         #expect(landed.plain.isEmpty)
         #expect(draw(landed) == 0, "the landed parse styles without parsing on main")
-        guard case .paragraph(let styled)? = Prose.proseBlocks(landed.blocks, inline: landed.attributed).first else {
+        guard case .paragraph(let styled)? = ProseBlocks.styled(landed.blocks, inline: landed.attributed).first else {
             Issue.record("not a paragraph"); return
         }
         #expect(styled.runs.contains { $0.link != nil }, "styled, not left plain")
@@ -185,7 +186,7 @@ struct ProseInlineGateTests {
         #expect(gate.blocks(for: b) { landings.land() }.blocks == a, "B parses while A stays drawn")
         #expect(gate.blocks(for: a) {}.blocks == a, "back to A")
         await landings.until { controlled.release() }
-        #expect(controlled.calls.count == 2 && controlled.calls[1] == [Prose.inlineTexts(b)[1]], "B's parse ran to the end")
+        #expect(controlled.calls.count == 2 && controlled.calls[1] == [ProseBlocks.inlineTexts(b)[1]], "B's parse ran to the end")
         #expect(!gate.isPreparing)
         #expect(gate.shown?.blocks == a, "the landing wakes the view, but what it would draw is still A, not B")
         let shown = gate.blocks(for: a) {}

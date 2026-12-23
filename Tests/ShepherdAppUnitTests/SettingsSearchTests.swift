@@ -46,6 +46,7 @@ struct SettingsSearchTests {
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
         ("tool_search", .pi, ["Load rarely used tools on demand"]),
         ("claude code", .hooks, [".claude/settings.json"]),
+        ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
         ("where they live", .subagents, ["Folder"]),
     ] as [(String, SettingsSection, [String])])

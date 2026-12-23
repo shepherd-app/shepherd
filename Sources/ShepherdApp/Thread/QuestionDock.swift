@@ -4,6 +4,7 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdCore
+import ShepherdViews
 
 // MARK: Dock
 

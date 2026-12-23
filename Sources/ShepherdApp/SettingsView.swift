@@ -226,6 +226,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
         case .kestrel: HarnessAccountSettings(vm: vm, preview: kestrelPreview).id(vm.harnessSettingsHostID)
+        case .claude: HarnessAccountSettings(vm: vm, engine: .claude).id(vm.harnessSettingsHostID)
         case .muse: HarnessAccountSettings(vm: vm, engine: .muse).id(vm.harnessSettingsHostID)
         case .pi where vm.harnessSettingsHostID != nil:
             HarnessAccountSettings(vm: vm, engine: .pi).id(vm.harnessSettingsHostID)
@@ -477,7 +478,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
 enum SettingsSection: String, CaseIterable, Identifiable {
     // The nav's order, then the pages under another.
     case general, appearance, keyboard
-    case pi, kestrel, muse, models, agents, instructions, skills, tools, hooks
+    case pi, kestrel, muse, claude, models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
     case subagents, piSlashCommands
@@ -487,7 +488,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// The nav's groups: a label for each run of pages, or none.
     static let groups: [(title: String?, sections: [SettingsSection])] = [
         (nil, [.general, .appearance, .keyboard]),
-        ("Harnesses", [.pi, .kestrel, .muse]),
+        ("Harnesses", [.pi, .kestrel, .muse, .claude]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.projects, .worktrees, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -513,6 +514,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .pi: return "Pi"
         case .kestrel: return "Kestrel"
         case .muse: return "Muse Code"
+        case .claude: return "Claude Code"
         case .models: return "Models"
         case .agents: return "Agents"
         case .instructions: return "Instructions"
@@ -537,6 +539,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads", "Edited files",
                            "Font", "Size", "Shell"]
         case .kestrel: ["Kestrel", "Subscriptions", "OpenAI", "Google Cloud", "API keys", "Add an API key"]
+        case .claude: ["Claude Code", "Subscriptions", "API keys", "Add an API key"]
         case .muse: ["Muse Code", "Subscription", "Sign in with Meta", "Sign out", "API keys", "Add API key"]
         case .pi: ["Pi", "Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius", "Subscription usage",
                        "API keys", "Add an API key", "Add a provider", "Custom providers", "Extensions", "Commands in the / menu", "APPEND_SYSTEM.md",
@@ -568,6 +571,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Words people search for that aren't row titles ("dark" → Appearance).
     private var keywords: [String: [String]] {
         switch self {
+        case .claude: ["Claude Code": ["engine", "agent", "harness", "Anthropic", "install", "update"],
+                       "Subscriptions": ["login", "sign in", "sign out"]]
         case .muse: ["Muse Code": ["engine", "agent", "harness", "Meta", "install"], "Subscription": ["usage", "limits", "login"]]
         case .kestrel: ["Kestrel": ["engine", "agent", "harness", "swift"], "OpenAI": ["ChatGPT", "login", "sign in", "sign out"],
                         "Google Cloud": ["Gemini", "login", "sign in"], "API keys": ["Anthropic", "Kimi", "DeepSeek"]]

@@ -115,14 +115,13 @@ enum ChangesFollow {
     @discardableResult
     static func turnChanged(_ session: ReviewSession, old: ChangesTurn?, turn: ChangesTurn, actions: ReviewActions) -> Bool {
         session.followedTurn = turn
-        let settled = turn.state != .running && (old?.id != turn.id || old?.state != turn.state)
-        guard settled else { return false }
+        guard turn.settled(since: old) else { return false }
         if let sentAt = session.sentAt, turn.startedAt >= sentAt, !session.scopeChosen {
             session.sentAt = nil
             actions.setScope(.lastTurn)
             return true
         }
-        guard session.scope.comparesWorkingTree || session.scope.kind == .lastTurn else { return false }
+        guard session.scope.followsTurns else { return false }
         actions.refresh()
         return true
     }
@@ -143,7 +142,7 @@ enum ChangesFollow {
     static func workingTreeChanged(_ session: ReviewSession, actions: ReviewActions, reloaded: Bool = false) {
         guard session.workingTreeChanged else { return }
         session.workingTreeChanged = false
-        guard !reloaded, session.engine != nil, session.scope.comparesWorkingTree || session.scope.kind == .lastTurn else { return }
+        guard !reloaded, session.engine != nil, session.scope.followsTurns else { return }
         actions.refresh()
     }
 }

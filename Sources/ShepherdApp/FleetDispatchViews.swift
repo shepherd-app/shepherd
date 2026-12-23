@@ -515,37 +515,3 @@ struct FleetGoesBackBanner: View, Equatable {
         .accessibilityElement(children: .combine)
     }
 }
-
-/// "Mac mini stopped answering 2 minutes ago. Work there keeps running; this view catches up when it reconnects."
-struct FleetOfflineBannerView: View {
-    let banner: FleetOfflineBanner
-    let retry: () -> Void
-
-    var body: some View {
-        let sh = Color.sh
-        // The age moves on by itself.
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: SH.Space.l) {
-                Image(systemName: "wifi.slash")
-                    .font(.sh(.ui, weight: .medium))
-                    .accessibilityHidden(true)
-                Text(banner.message(now: context.date)).font(.sh(.ui, weight: .regular)).frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: retry) {
-                    Text("Retry")
-                        .font(.sh(.caption, weight: .medium))
-                        .padding(.horizontal, SH.Space.l)
-                        .frame(height: AppLayout.fleetCardButtonHeight)
-                        .shBorder(sh.lantern, radius: SH.Radius.s)
-                }
-                .buttonStyle(.plain)
-            }
-            .foregroundStyle(sh.lanternText)
-            .padding(.vertical, SH.Space.m)
-            .padding(.horizontal, SH.Space.xxl)
-            .frame(maxWidth: .infinity)
-            .background(sh.lanternTint)
-            .overlay(alignment: .bottom) { SHHairline() }
-            .accessibilityElement(children: .combine)
-        }
-    }
-}

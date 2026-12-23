@@ -50,7 +50,7 @@ enum SubagentOpening {
     }
 }
 
-/// Keeps the thread's store polling while a subagents screen is up, through the thread's viewers
+/// Keeps the thread's store polling while a subagents or review screen is up, through the thread's viewers
 /// (`ThreadStores.viewers(for:)`) like the thread itself: it joins the loop the thread on
 /// screen runs, and runs it whenever nothing else does (the thread under it on iPhone, which
 /// stops it as it leaves the screen, or another window's).

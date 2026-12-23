@@ -9,6 +9,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdUI
+import ShepherdViews
 
 /// Thread images (ThreadImagesComposer, ThreadImageOpen) drawn from the real producers: the
 /// composer's `ComposerAttachments` through the thread's card, and `ImageViewerState` through

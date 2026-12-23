@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdViews
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -27,6 +28,8 @@ struct ThreadScreen: View {
     /// False while iPad keeps this thread mounted behind the selected one (`PadDetailRoot`).
     @Environment(\.threadDetailActive) private var detailActive
     @State private var visible = false
+    /// The thread's Mac has been away long enough to say so (`HostLink`).
+    @State private var awayShown = false
     /// The thread's height: the composer may take a share of it (`composerMaxHeight`).
     @State private var height: CGFloat = 0
     /// The thread's width: wide enough, the details card docks at its right (`MobileLayout.detailsDockWidth`).
@@ -61,7 +64,13 @@ struct ThreadScreen: View {
         let store = threads.store(for: ref)
         let supported = host?.supports(RemoteProtocol.nativeThreadCapability) == true
         let key = RunKey(ref: ref, session: supported && agent != nil ? host?.session : nil, active: visible && detailActive && scenePhase == .active)
-        let status = ThreadTitle.Status(store: store, agent: agent)
+        // Coming back to the app reconnects every Mac, and most answer at once: the title and the bar call this one away only once a try
+        // has failed or taken a moment, and then hold through every try.
+        let link = agent == nil ? HostLink.up : HostLink(host)
+        // Read on every pass: a view that skipped it while the link was down would try again on the value from before.
+        let held = awayShown
+        let away = link == .down || (link == .trying && held) ? host.map(Self.awayBanner) : nil
+        let status = ThreadTitle.Status(store: store, agent: agent, away: away != nil)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
         let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
@@ -126,6 +135,16 @@ struct ThreadScreen: View {
         }
         .environment(\.subagentsInDetailsCard, agent != nil && !arranged)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        // Over the thread and its details, as on the Mac: a line at the top of the transcript is off screen for a reader at its tail.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let away { HostAwayBar(banner: away, connecting: host?.phase == .connecting) { hosts.retry(ref.host) } }
+        }
+        .task(id: LinkKey(link: link, active: scenePhase == .active)) {
+            // The app in the background drops every connection itself, which says nothing about the Mac.
+            guard scenePhase == .active || link == .up else { return }
+            if link == .trying, !awayShown { try? await Task.sleep(for: .seconds(1)) }
+            if !Task.isCancelled { awayShown = link != .up }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
                 HStack(spacing: SH.Space.m) {
@@ -144,6 +163,7 @@ struct ThreadScreen: View {
         .background(Color.sh.bgWindow)
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
+        .environment(\.turnErrorSignIn, signInAgain(agent))
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
         .modifier(ThreadImagesHost(ref: ref, store: store))
@@ -235,6 +255,13 @@ struct ThreadScreen: View {
         }
     }
 
+    /// An error card's Sign in again: the page with this thread's harness's accounts. Settings changes one Mac's sign-ins, so the
+    /// card offers it only where that Mac is this thread's.
+    private func signInAgain(_ agent: Agent?) -> (() -> Void)? {
+        guard let agent, SettingsStore.of(hosts).settingsHost?.id == ref.host else { return nil }
+        return { navigator.open(.settings(SettingsPage.harness(agent.engine ?? .pi).route(host: ref.host))) }
+    }
+
     /// The bar's buttons ahead of the ••• menu: the side pane's, a waiting question's Stop, and the space's apps. In the bar's trailing group,
     /// or at the end of the thread column's title row beside an open side pane.
     @ViewBuilder private func barButtons(agent: Agent?, store: NativeThreadStore, host: MobileHost?, key: RunKey, arranged: Bool,
@@ -286,20 +313,38 @@ struct ThreadScreen: View {
         return host.phase.isConnected ? supported : !host.answered
     }
 
+    /// How this thread's Mac stands: `up` also while the first answer of this launch is awaited, which says nothing; `down` only once
+    /// a try failed. `trying` covers a connection this app closed (the background), which a try follows.
+    private enum HostLink {
+        case up, trying, down
+
+        @MainActor init(_ host: MobileHost?) {
+            guard let host, !host.phase.isConnected, host.answered else { self = .up; return }
+            if case .failed = host.phase { self = .down } else { self = .trying }
+        }
+    }
+
+    private struct LinkKey: Equatable {
+        let link: HostLink
+        let active: Bool
+    }
+
+    /// The bar over a thread this device has while its Mac is away.
+    private static func awayBanner(_ host: MobileHost) -> FleetOfflineBanner {
+        FleetOfflineBanner(host: host.name, lastSeen: (host.lastSeen ?? .now).timeIntervalSince1970 * 1000)
+    }
+
     /// One short line for the states that matter; the store keeps the full reason.
     private func banner(host: MobileHost?, agent: Agent?, store: NativeThreadStore, supported: Bool) -> String? {
         guard let host else { return "This host was forgotten." }
         // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
         // below (offline, no longer there) comes only if the host answers that way.
-        if agent != nil, !host.answered { return nil }
+        // A known thread of a Mac that is away has the bar over it (`awayBanner`).
+        if agent != nil, !host.phase.isConnected { return nil }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
-        if host.phase == .connecting {
-            return agent == nil ? "Connecting to \(host.name)…" : "Reconnecting to \(host.name) · showing the last known thread"
-        }
-        if !host.phase.isConnected {
-            return agent == nil ? "\(host.name) is offline · connect to load this thread" : "\(host.name) is offline · showing the last known thread"
-        }
+        if host.phase == .connecting { return "Connecting to \(host.name)…" }
+        if !host.phase.isConnected { return "\(host.name) is offline · connect to load this thread" }
         if agent == nil { return "This agent is no longer on \(host.name)." }
         if !supported { return "Update Shepherd on \(host.name) to open threads here." }
         // A stopped pi's problem is the composer's banner (`StartProblemBanner`), with Retry where the host takes it.
@@ -516,7 +561,7 @@ struct ThreadTranscript: View {
                 }
                 #endif
                 let wants = follow { $0.observe(from: old.probe, to: new.probe, gesture: $0.userScrolling, nativeAnchor: nativeTail) }
-                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants,
+                tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants || leftPastEnd(new.probe),
                                 resized: new.resized(from: old), land: lander(proxy))
                 tailGuard.suspect(standAside: { [tailPin] in tailPin.standAside($0) }, status: { [store] in
                     .init(following: presentation.scrollFollower.sticky && !presentation.scrollFollower.userScrolling, hasRows: !store.rows.isEmpty,
@@ -646,6 +691,11 @@ struct ThreadTranscript: View {
         let result = change(&next)
         if next != presentation.scrollFollower { presentation.follow(next) }
         return result
+    }
+
+    /// The follower asks only for a view above its tail; a followed one past the end is off it too.
+    private func leftPastEnd(_ probe: NativeScrollProbe) -> Bool {
+        presentation.scrollFollower.sticky && NativeTailRepin.isPastEnd(probe)
     }
 
     private static func reading(_ geometry: ScrollGeometry) -> TailReading {
@@ -860,8 +910,10 @@ struct ThreadTitle: View {
         var state: AgentState
         var label: String
 
-        @MainActor init(store: NativeThreadStore, agent: Agent?) {
-            if store.loadError != nil { state = .failed; label = "Error" }
+        /// `away`: the thread's Mac isn't connected, so what it was doing is only the last this device heard.
+        @MainActor init(store: NativeThreadStore, agent: Agent?, away: Bool = false) {
+            if away { state = .idle; label = "Offline" }
+            else if store.loadError != nil { state = .failed; label = "Error" }
             else if store.startProblem != nil { state = .failed; label = "Can't start" }
             else if !store.dialogs.isEmpty { state = .attention; label = AgentState.attention.label }
             else if store.running { state = .running; label = AgentState.running.label }
@@ -966,15 +1018,20 @@ extension EnvironmentValues {
 }
 
 /// The header's one side-pane button (DuoOpenThread, DuoOpenSidePane; the Mac's `SHSidePaneButton`): Show side pane opens it on the
-/// tab it last showed; while it is open its glyph is lit in `lantern` and it hides it.
+/// tab it last showed; while it is open it wears the selection's fill and hides it, its glyph
+/// ink as on the Mac: amber means a thread needs you.
 private struct ThreadSidePaneButton: View {
     let isOn: Bool
     let action: () -> Void
 
     var body: some View {
         let label = isOn ? "Hide side pane" : "Show side pane"
-        Button(action: action) { DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph) }
-            .tint(isOn ? Color.sh.lantern : Color.sh.textPrimary)
+        Button(action: action) {
+            DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph)
+                .padding(SH.Space.s)
+                .background(isOn ? Color.sh.bgSelected : .clear, in: Capsule())
+        }
+            .tint(Color.sh.textPrimary)
             .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -986,10 +1043,10 @@ private struct ThreadArrangedPicker: View {
 
     var body: some View {
         Button("Transcript", systemImage: "text.alignleft") { choose(false) }
-            .tint(showsTerminal ? nil : Color.sh.lantern)
+            .tint(showsTerminal ? Color.sh.textTertiary : Color.sh.textPrimary)
             .accessibilityAddTraits(showsTerminal ? [] : .isSelected)
         Button("Terminal", systemImage: "apple.terminal") { choose(true) }
-            .tint(showsTerminal ? Color.sh.lantern : nil)
+            .tint(showsTerminal ? Color.sh.textPrimary : Color.sh.textTertiary)
             .accessibilityAddTraits(showsTerminal ? .isSelected : [])
     }
 }
@@ -1039,7 +1096,7 @@ private struct ThreadOptionsItems: View {
             // Side chat while the thread has one (`/btw`).
             ForEach(PadSidePaneTab.allCases.filter { $0 != .sideChat || SideChats.of(ref, hosts: hosts) != nil }, id: \.self) { tab in
                 Button { navigator.open(.paneScreen(tab, thread: ref)) } label: {
-                    Label(tab.title, systemImage: SidePaneTabs.systemImage(tab))
+                    Label(tab.title, systemImage: tab.systemImage)
                     if let detail = detail(tab) { Text(detail) }
                 }
             }

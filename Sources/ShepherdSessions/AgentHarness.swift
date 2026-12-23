@@ -235,7 +235,7 @@ final class HarnessOffer: @unchecked Sendable {
     private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
-    private let museRuntime: HarnessRuntimeStore
+    private let downloadedRuntime: HarnessRuntimeStore
 
     init(pi: PiSetup) {
         #if SHEPHERD_MANAGED_ENGINES
@@ -243,11 +243,11 @@ final class HarnessOffer: @unchecked Sendable {
         #else
         runtimes = nil
         #endif
-        museRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
+        downloadedRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
     }
 
     func runtimeStore(for engine: AgentEngine) -> HarnessRuntimeStore? {
-        engine == .muse ? museRuntime : runtimes
+        engine == .muse || engine == .claude ? downloadedRuntime : runtimes
     }
 
     /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
@@ -323,7 +323,7 @@ public enum AgentHarnesses {
 
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
     public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
-        var harnesses: [any AgentHarness] = [KestrelHarness()]
+        var harnesses: [any AgentHarness] = [KestrelHarness(), ClaudeHarness()]
         let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
         if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
         return rows(harnesses, switched: switched)
@@ -335,7 +335,9 @@ public enum AgentHarnesses {
         var rows = [pi]
         rows[0].on = offer.isOn(.pi)
         rows += harnesses.sorted { $0.name < $1.name }.map {
-            HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: offer.isOn($0.id))
+            let installed = ($0 as? ClaudeHarness)?.installed
+            return HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: installed != false && offer.isOn($0.id),
+                                        installed: installed)
         }
         return rows
     }

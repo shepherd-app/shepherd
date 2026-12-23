@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 
 // An image open full size (ThreadImageOpen): the images of one
 // message or composer, shown one at a time over the window. The state is values only; the host
