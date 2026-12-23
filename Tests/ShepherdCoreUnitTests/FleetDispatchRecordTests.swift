@@ -71,6 +71,11 @@ struct FleetDispatchRecordTests {
         let started = StartedBy(agentID: AgentID(), agentTitle: "Speed up checkout CI", at: 5, depth: 2)
         agent.startedBy = started
         #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).startedBy == started)
+        let older = try JSONEncoder().encode(started)
+        #expect(!String(decoding: older, as: UTF8.self).contains("asksFirst"))
+        #expect(try JSONDecoder().decode(StartedBy.self, from: older).asksFirst == nil)
+        agent.startedBy?.asksFirst = true
+        #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).startedBy?.asksFirst == true)
     }
 
     /// A thread keeps the engine it started on across a relaunch, one this build does not have included: its

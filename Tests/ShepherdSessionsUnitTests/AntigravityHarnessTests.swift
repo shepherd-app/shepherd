@@ -104,7 +104,7 @@ struct AntigravityHarnessTests {
         #expect(try connections(agent, shell) == shell)
         #expect(try connections(agent, [:]) == [:], "absent stays absent")
         var started = agent
-        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1)
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1, asksFirst: true)
         #expect(try connections(started, shell) == proxies)
     }
 
@@ -140,10 +140,13 @@ struct AntigravityHarnessTests {
             ("a Project worker", { $0.projectWorkerFor = ProjectID() }),
             ("an execution", { $0.executionFor = ProjectExecutionKey(ownerID: UUID(), projectID: ProjectID(), operationID: UUID()) }),
             ("an automation", { $0.automationOrigin = AutomationOrigin(automationID: AutomationID()) }),
-            ("started by a thread", { $0.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1) }),
+            ("started by a restricted thread", { $0.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1, asksFirst: true) }),
             ("sent from another Mac", { $0.dispatchedFrom = DispatchedFrom(hostID: UUID(), hostName: "Studio", agentTitle: "Lead", dispatchID: UUID(), at: 1) }),
-            ("a design agent", { $0.designID = DesignID() }),
         ]
+        var started = agent, design = agent
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1)
+        design.designID = DesignID()
+        for full in [started, design] { #expect(try access(full) == "1") }
         for (kind, change) in restricted {
             var other = agent
             change(&other)

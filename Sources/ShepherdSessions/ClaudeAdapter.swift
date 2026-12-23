@@ -836,10 +836,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         return why + " This turn ran at standard speed."
     }
 
-    /// Scheduling and remote triggers outlive the turn's process and would never fire; worktrees and
-    /// notifications are Shepherd's (its terminal, worktree and notify tools).
+    /// Scheduling and remote triggers outlive the turn's process and would never fire; worktrees,
+    /// notifications and subagents are Shepherd's (its terminal, worktree, notify and child tools).
     static let unavailableTools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
-                                   "PushNotification", "EnterWorktree", "ExitWorktree"]
+                                   "PushNotification", "EnterWorktree", "ExitWorktree",
+                                   "Task", "Agent", "Workflow", "SendMessage", "ListAgents"]
 
     /// Asks the finished turn's CLI for its own context breakdown (the Agent SDK's
     /// `get_context_usage`); the CLI exits once stdin closes. Ten seconds at most.

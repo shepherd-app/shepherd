@@ -133,6 +133,7 @@ struct KestrelMCPTests {
         let servers = fixture.servers(["SHEPHERD_EXT_MCP_PROJECT": "1"])
         let signIn = try #require(servers.signIns["tracker"])
         #expect(signIn.url == "https://tracker.example.com/mcp" && signIn.oauth == nil && signIn.environment.isEmpty)
+        #expect(servers.repo == ["tracker"] && fixture.servers([:]).repo.isEmpty)
     }
 
     @Test func theSpacesOwnFileWinsAndCannotReadShepherdsVariables() throws {

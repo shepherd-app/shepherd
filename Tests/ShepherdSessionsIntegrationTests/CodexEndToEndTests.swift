@@ -376,7 +376,7 @@ struct CodexEndToEndTests {
         expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
 
         var startedByAnother = h.config()
-        startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1)
+        startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1, asksFirst: true)
         var opened = h.opens.count
         let restricted = try await h.start(startedByAnother)
         _ = try await restricted.turn("careful", reply: "Reply to careful", from: try await restricted.ready())

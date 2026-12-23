@@ -125,6 +125,8 @@ struct CodexHarnessTests {
         #expect(try access(agent) == "full", "a resumed thread has the same access")
         for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP"] { #expect(try access(agent, [key: "1"]) == "restricted") }
         agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1)
+        #expect(try access(agent) == "full")
+        agent.startedBy?.asksFirst = true
         #expect(try access(agent) == "restricted")
         agent.startedBy = nil
         agent.coordinatorFor = ProjectID()
@@ -157,7 +159,7 @@ struct CodexHarnessTests {
         #expect(try connections(agent, [:]) == [:], "absent stays absent")
         var sideChat = agent, started = agent
         sideChat.sideChatOf = AgentID()
-        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1)
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1, asksFirst: true)
         for restricted in [sideChat, started] { #expect(try connections(restricted, shell) == proxies) }
     }
 

@@ -155,7 +155,8 @@ extension SessionServer {
             var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model ?? defaults.model,
                                                    thinking: thinking ?? defaults.thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
-            request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1)
+            request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
+                                          asksFirst: MuseHarness.fullAccess(for: sender) ? nil : true)
             if place == .checkout, branch != nil {
                 respond(.failed(code: "invalid", message: "branch is for place worktree; a checkout works on the branch it has"))
                 return

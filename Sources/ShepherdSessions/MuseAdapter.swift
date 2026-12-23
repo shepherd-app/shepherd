@@ -122,6 +122,12 @@ struct MuseConfiguration {
     let skillRoots: [URL]
     let skillConfig: URL?
 
+    /// Set by `ChildLauncher` alone.
+    static let helperAccessKey = "SHEPHERD_MUSE_CHILD_FULL_ACCESS"
+
+    /// Muse's own subagents and workflows run where Shepherd can't show or stop them: its threads use Shepherd's.
+    static let shepherdSubagents = ["-c", #"run.subagent_delegation_mode="off""#, "-c", #"run.workflow_trigger_mode="off""#]
+
     init(environment: [String: String], cwd: String = FileManager.default.currentDirectoryPath) throws {
         guard let binary = environment["SHEPHERD_MUSE_BINARY"], binary.hasPrefix("/"),
               let home = environment["SHEPHERD_MUSE_HOME"], home.hasPrefix("/"),
@@ -132,12 +138,18 @@ struct MuseConfiguration {
         }
         self.binary = binary
         let readOnly = environment["SHEPHERD_MUSE_READ_ONLY"] == "1"
-        fullAccess = environment["SHEPHERD_MUSE_FULL_ACCESS"] == "1" && !readOnly
-            && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
-        arguments = readOnly ? ["serve", "--disable-shell", "--disable-write"] : ["serve"]
+        // A helper never takes its parent's own grant, only the one its launcher made for it.
+        let grant = environment["SHEPHERD_MUSE_CHILD_DIR"] == nil ? "SHEPHERD_MUSE_FULL_ACCESS" : Self.helperAccessKey
+        fullAccess = environment[grant] == "1" && !readOnly
         self.home = URL(fileURLWithPath: home, isDirectory: true)
         historyHome = environment["SHEPHERD_MUSE_CHILD_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? self.home
+        let toolsProblem = environment["SHEPHERD_MUSE_CHILD_DIR"] == nil ? environment[MuseTools.problemKey] : nil
         hostTools = !readOnly && environment[KestrelLaunch.hostToolsKey] == "1" && environment["SHEPHERD_MUSE_CHILD_DIR"] == nil
+            && toolsProblem == nil
+        var arguments = readOnly ? ["serve", "--disable-shell", "--disable-write"] : ["serve"]
+        // Muse starts no MCP server, a session's own included, in a folder it isn't told to trust, and reports nothing.
+        if hostTools { arguments.append("--trust-workspace") }
+        self.arguments = arguments + Self.shepherdSubagents
         self.session = session
         self.model = model
         self.cwd = cwd
@@ -149,7 +161,12 @@ struct MuseConfiguration {
         if let path = environment["SHEPHERD_MUSE_INSTRUCTIONS"] {
             config["developerPrompt"] = try String(contentsOfFile: path, encoding: .utf8)
         }
-        if !readOnly, environment["SHEPHERD_MUSE_CHILD_DIR"] == nil, let json = environment["SHEPHERD_MUSE_MCP"] {
+        if let toolsProblem {
+            config["developerPrompt"] = [config["developerPrompt"] as? String,
+                "You have no Shepherd tools in this thread. If the person asks for something that needs them, tell them why: " + toolsProblem]
+                .compactMap { $0 }.joined(separator: "\n\n")
+        }
+        if !readOnly, toolsProblem == nil, environment["SHEPHERD_MUSE_CHILD_DIR"] == nil, let json = environment["SHEPHERD_MUSE_MCP"] {
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8))
             var servers = [String: MuseFrame]()
             if let named = value as? [String: MuseFrame] {

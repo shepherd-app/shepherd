@@ -197,7 +197,7 @@ struct MuseAdapterTests {
         #expect(child["OTHER_API_KEY"] == nil && !child.keys.contains { $0.hasPrefix("SHEPHERD_") })
         env["SHEPHERD_MUSE_READ_ONLY"] = "1"
         let readOnly = try MuseConfiguration(environment: env)
-        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"])
+        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"] + MuseConfiguration.shepherdSubagents)
         #expect(readOnly.config["mcpServers"] == nil)
     }
 

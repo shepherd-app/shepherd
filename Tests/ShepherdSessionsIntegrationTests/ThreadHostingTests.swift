@@ -201,6 +201,7 @@ struct ThreadHostingTests {
         #expect(created?.spaceID == space.id)
         // It records the thread that started it, one deeper; nothing else about it changes.
         #expect(created?.startedBy?.agentID == lead.id && created?.startedBy?.depth == 1 && created?.worktreeBranch == nil)
+        #expect(created?.startedBy?.asksFirst == nil)
         // The pinned model and reasoning level land on the new thread; its defaults are not used.
         #expect(created?.model == "claude-fable-5-1" && created?.thinkingLevel == .low)
         try await eventuallyOnMain("the spawned pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
