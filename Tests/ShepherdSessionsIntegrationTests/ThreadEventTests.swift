@@ -969,8 +969,10 @@ struct ThreadEventTests {
     }
 
     /// A steer pi reads leaves the queue and joins the run as a steered message: one revision,
-    /// and a snapshot sized to the byte.
-    @Test func aSteerLandingMovesTheRevisionOnceAndSizesItsSnapshot() async throws {
+    /// and a snapshot sized to the byte. One that picks a skill lands as the text its harness wrote for it.
+    @Test(arguments: [("hang", "hang"), ("hang $tidy", "<skill name='tidy'>Sweep first.</skill> hang")])
+    func aSteerLandingMovesTheRevisionOnceAndSizesItsSnapshot(_ steer: (String, String)) async throws {
+        let (sent, read) = steer
         let t = try Thread()
         defer { t.stop() }
         let s = try await t.ready()
@@ -979,15 +981,15 @@ struct ThreadEventTests {
         // The stub never answers "hang": the steer stays with pi, queued and not yet read.
         t.queue.async {
             t.state.handle(.send(expectedSessionID: s.piSessionID, generation: s.generation, operationID: op,
-                                 text: "hang", delivery: .steer, images: nil)) { _ in }
+                                 text: sent, delivery: .steer, images: nil)) { _ in }
         }
         try await eventually("the steer to be handed to pi") {
             await t.request(.snapshot()).snapshotValue?.queue?.items.first?.state == .steering
         }
-        try await t.feed(#"{"type":"queue_update","steering":["hang"],"followUp":[]}"#)
+        try await t.feed(#"{"type":"queue_update","steering":["\#(read)"],"followUp":[]}"#)
         let before = try await t.snapshot()
 
-        try await t.feed(#"{"type":"message_start","message":{"role":"user","content":"hang","timestamp":1733234569000}}"#)
+        try await t.feed(#"{"type":"message_start","message":{"role":"user","content":"\#(read)","timestamp":1733234569000}}"#)
         let landed = try await t.snapshot()
         #expect(landed.revision == before.revision + 1)
         #expect(landed.queue?.items.isEmpty == true)

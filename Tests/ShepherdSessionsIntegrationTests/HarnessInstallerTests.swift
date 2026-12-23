@@ -81,7 +81,7 @@ struct HarnessInstallerTests {
         let google = try AntigravityReleaseServer()
         defer { google.stop() }
         let installer = HarnessInstaller(root: root, catalog: root, key: Data(), antigravity: .init(base: google.base, verify: { program in
-            guard try Data(contentsOf: program).starts(with: Data("#!".utf8)) else { throw AntigravityInstallation.Unsigned() }
+            guard try Data(contentsOf: program).starts(with: Data("#!".utf8)) else { throw HarnessUnsigned() }
         }))
         func publish(_ version: String, entries: [TestTar.Entry]? = nil, sha512: String? = nil) async throws -> AntigravityRelease {
             google.publish(version, entries: entries, sha512: sha512)
@@ -116,7 +116,7 @@ struct HarnessInstallerTests {
         let moved = try await publish("1.6.4")
         google.redirectArchives()
         await #expect(throws: HarnessFailure.download) { try await installer.installAntigravity(moved) }
-        #expect(!google.requests.contains("/moved.tar.gz"))
+        #expect(!google.requests.contains("/moved"))
         #expect(store.active("antigravity")?.lastPathComponent == "1.6.2")
         let left = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("antigravity").path)
         #expect(Set(left) == ["current.json", "versions"], "a failed install leaves nothing behind")
@@ -132,6 +132,99 @@ struct HarnessInstallerTests {
         #expect(store.active("antigravity") == nil && discovery.snapshot == .missing)
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("antigravity/versions").path))
         #expect(FileManager.default.fileExists(atPath: threads.path), "its threads stay")
+    }
+
+    /// OpenAI's npm package from a loopback server, with scripts for programs.
+    @Test func codexInstallsUpdatesRollsBackAndIsRemoved() async throws {
+        let support = try scratch.make(), root = support.appendingPathComponent("harnesses")
+        let store = HarnessRuntimeStore(root: root), files = FileManager.default
+        let threads = support.appendingPathComponent("codex/sessions")
+        try files.createDirectory(at: threads, withIntermediateDirectories: true)
+        let npm = try CodexReleaseServer()
+        defer { npm.stop() }
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), codex: .init(base: npm.base, verify: { program in
+            guard try Data(contentsOf: program).starts(with: Data("#!".utf8)) else { throw HarnessUnsigned() }
+        }))
+        func program(_ tree: URL?) throws -> URL { try #require(tree).appendingPathComponent("bin/codex") }
+        let discovery = CodexDiscovery(runtimes: store, loginPath: { "/usr/bin:/bin" }, verify: { _ in })
+        #expect(discovery.refresh() == .missing)
+
+        npm.publish("0.154.0")
+        try await installer.installCodex(try await installer.codexRelease())
+        #expect(npm.requests == ["/@openai/codex/latest", "/@openai/codex/0.154.0-darwin-arm64", "/@openai/codex/-/codex-0.154.0-darwin-arm64.tgz"])
+        let tree = try #require(store.active("codex")), first = try program(tree)
+        #expect(Set(try files.subpathsOfDirectory(atPath: tree.path)) == ["bin", "bin/codex", "codex-path", "codex-path/rg", "codex-package.json"],
+                "OpenAI's own layout, and nothing else from the package")
+        #expect(files.isExecutableFile(atPath: tree.appendingPathComponent("codex-path/rg").path))
+        #expect(!files.isExecutableFile(atPath: tree.appendingPathComponent("codex-package.json").path))
+        #expect(discovery.snapshot == nil, "installed, not looked at yet")
+        #expect(discovery.refresh() == .ready(version: "0.154.0", binary: first))
+
+        npm.publish("0.155.0")
+        try await installer.installCodex(try await installer.codexRelease())
+        let second = try program(store.active("codex"))
+        #expect(second != first && files.isExecutableFile(atPath: first.path), "a running thread keeps the version it started on")
+        #expect(discovery.snapshot == .ready(version: "0.154.0", binary: first), "an update never makes it unavailable")
+        #expect(discovery.refresh() == .ready(version: "0.155.0", binary: second))
+        try await installer.rollback("codex")
+        #expect(discovery.refresh() == .ready(version: "0.154.0", binary: first))
+        #expect(store.previous("codex")?.lastPathComponent == "0.155.0")
+
+        func refused<Failure: Error & Equatable>(_ failure: Failure, _ why: Comment) async throws {
+            let release = try await installer.codexRelease()
+            await #expect(throws: failure, why) { try await installer.installCodex(release) }
+        }
+        npm.publish("0.156.0", sha512: Data(count: 64))
+        try await refused(CodexDistribution.Failure.verification, "another checksum")
+        npm.publish("0.156.0", entries: [.init(CodexReleaseServer.folder + "bin/codex", Data("not signed".utf8))])
+        try await refused(CodexDistribution.Failure.verification, "unsigned")
+        npm.publish("0.156.0", unpackedSize: 1_000)
+        try await refused(HarnessFailure.archive, "another size")
+        npm.publish("0.156.0", entries: CodexReleaseServer.package("0.156.0") + [.init("package/../../x", Data("x".utf8))])
+        try await refused(HarnessFailure.archive, "a name that climbs out")
+        npm.publish("0.156.0")
+        npm.redirectArchives()
+        try await refused(HarnessFailure.download, "a redirect")
+        #expect(!npm.requests.contains("/moved"))
+        #expect(store.active("codex")?.lastPathComponent == "0.154.0")
+        let left = try files.contentsOfDirectory(atPath: root.appendingPathComponent("codex").path)
+        #expect(Set(left) == ["current.json", "versions"], "a failed install leaves nothing behind")
+
+        // A later Shepherd can need more than the version kept to roll back to.
+        try files.copyItem(at: tree, to: root.appendingPathComponent("codex/versions/0.153.0"))
+        try Data(#"{"active":"0.154.0","previous":"0.153.0"}"#.utf8).write(to: root.appendingPathComponent("codex/current.json"))
+        await #expect(throws: CodexDistribution.Failure.tooOld(version: "0.153.0")) { try await installer.rollback("codex") }
+
+        try await installer.uninstall("codex")
+        #expect(store.active("codex") == nil && discovery.snapshot == .missing)
+        #expect(!files.fileExists(atPath: root.appendingPathComponent("codex/versions").path))
+        #expect(files.fileExists(atPath: threads.path), "its threads and sign-in stay")
+    }
+
+    /// Quitting Shepherd during a download leaves its staging folder, which can hold hundreds of megabytes.
+    @Test func installAndUninstallRemoveWhatAnInterruptedInstallLeft() async throws {
+        let root = try scratch.make().appendingPathComponent("harnesses"), files = FileManager.default
+        let npm = try CodexReleaseServer()
+        defer { npm.stop() }
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), codex: .init(base: npm.base, verify: { _ in }))
+        let codex = root.appendingPathComponent("codex"), other = root.appendingPathComponent("claude/.install-x")
+        func interrupt() throws {
+            let tree = codex.appendingPathComponent(".install-x/runtime/bin")
+            try files.createDirectory(at: tree, withIntermediateDirectories: true)
+            try Data("partial".utf8).write(to: codex.appendingPathComponent(".install-x/release.tar.gz"))
+            try Data("partial".utf8).write(to: tree.appendingPathComponent("codex"))
+        }
+        try files.createDirectory(at: other, withIntermediateDirectories: true)
+
+        try interrupt()
+        npm.publish("0.154.0")
+        try await installer.installCodex(try await installer.codexRelease())
+        #expect(Set(try files.contentsOfDirectory(atPath: codex.path)) == ["current.json", "versions"])
+
+        try interrupt()
+        try await installer.uninstall("codex")
+        #expect(try files.contentsOfDirectory(atPath: codex.path).isEmpty)
+        #expect(files.fileExists(atPath: other.path), "another harness's install has its own lock")
     }
 
     @Test func museCatalogWaitsForInitializationBeforeListingModels() async throws {

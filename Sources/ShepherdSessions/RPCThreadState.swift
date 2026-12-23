@@ -262,12 +262,13 @@ final class RPCThreadState {
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
     var usesMuseContext = false
+    var usesCodexContext = false
     var usesClaudeContext = false
     /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
     var claudeContext: ClaudeContextBreakdown?
     var usesAntigravityContext = false
     /// The harness keeps and compacts its own context: none of pi's compaction settings or estimates apply.
-    var nativeContextPolicy: Bool { usesMuseContext || compactsItself }
+    var nativeContextPolicy: Bool { usesMuseContext || usesCodexContext || compactsItself }
     /// It compacts on its own and takes no request to.
     var compactsItself: Bool { usesClaudeContext || usesAntigravityContext }
     private(set) var contextPressure: String?
@@ -1221,6 +1222,9 @@ final class RPCThreadState {
             piQueueChanged(steering: steering, followUp: followUp)
         case .extensionUIRequest(let request):
             handleUIRequest(request)
+        // An adapter's harness took its question back: the call that asked was stopped or settled without an answer.
+        case .dialogWithdrawn(let id):
+            withdrawDialog(id: id)
         case .extensionError(let path, let event, let error):
             // The engine can report a failed session write separately from the assistant stop
             // reason. Never classify assistant text (or arbitrary tool output) as a host failure.
@@ -2787,7 +2791,7 @@ final class RPCThreadState {
             }
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
-            let reportsPressure = self.usesMuseContext || self.usesAntigravityContext
+            let reportsPressure = self.usesMuseContext || self.usesCodexContext || self.usesAntigravityContext
             self.contextPressure = reportsPressure ? data["contextUsage"]?["pressure"]?.stringValue : nil
             if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
             self.stats = Self.projectStats(data, zeroIsKnown: reportsPressure)

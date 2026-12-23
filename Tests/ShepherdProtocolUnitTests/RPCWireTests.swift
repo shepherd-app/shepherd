@@ -84,6 +84,10 @@ struct RPCWireTests {
         (.holdAtBoundary(enabled: false), nil, #"{"type":"hold_at_boundary","enabled":false}"#),
     ]
 
+    @Test func aWithdrawnQuestionDecodes() throws {
+        #expect(try Self.event(#"{"type":"extension_ui_withdraw","id":"d1"}"#) == .dialogWithdrawn(id: "d1"))
+    }
+
     @Test func aHeldBoundaryDecodes() throws {
         #expect(try Self.event(#"{"type":"boundary_held"}"#) == .boundaryHeld)
     }

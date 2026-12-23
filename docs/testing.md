@@ -115,7 +115,10 @@ or `scripts/regenerate_golden.py c-state`. It runs the golden's test with
 ## Harness tests
 
 `HarnessSwitchTests` covers thread handoff and failed starts; `HarnessPeerTests` covers messaging
-between harnesses. For conversation transfer and mid-run switches with real Pi:
+between harnesses. Codex suites run against `ShepherdTestSupport`'s `stub-codex.py`, a scripted
+`codex app-server` with no account or model; `CodexEndToEndTests` runs a whole thread through the
+real adapter, built as `shepherd-codex-adapter`. `CodexReleaseServer` is OpenAI's npm package on loopback; no test
+asks npm. No test runs a real turn. For conversation transfer and mid-run switches with real Pi:
 
 ```bash
 SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests HarnessSwitchEngineTests

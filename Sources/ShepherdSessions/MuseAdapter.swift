@@ -34,9 +34,7 @@ public enum MuseAdapter {
     }
 
     static func write(_ frame: MuseFrame, to file: FileHandle) throws {
-        var data = try JSONSerialization.data(withJSONObject: frame, options: .withoutEscapingSlashes)
-        data.append(10)
-        try file.write(contentsOf: data)
+        try AdapterLines.write(frame, to: file)
     }
 
     /// Own the translator on one thread, including while a prompt waits for human input.
@@ -48,7 +46,7 @@ public enum MuseAdapter {
         let roots = bridge.configuration.skillRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
         queue.sync { watcher.watch(trees: roots) }
         defer { queue.sync { watcher.stop() } }
-        var buffers = [Data(), Data(), Data()]
+        var buffers = [AdapterLines(), AdapterLines(), AdapterLines()]
         var bytes = [UInt8](repeating: 0, count: 65536)
         while true {
             let channel = bridge.channel
@@ -67,7 +65,7 @@ public enum MuseAdapter {
                 }
                 if i == 2 {
                     guard let channel, channel === bridge.channel else { continue }
-                    if channel.acceptIfListening(parent: parent) { buffers[i] = Data(); continue }
+                    if channel.acceptIfListening(parent: parent) { buffers[i] = AdapterLines(); continue }
                 }
                 let n = read(descriptors[i].fd, &bytes, bytes.count)
                 if n == -1 && errno == EINTR { continue }
@@ -80,25 +78,20 @@ public enum MuseAdapter {
                     if i == 0 { return }
                     throw MuseFailure("Muse Code disconnected. Retry to resume the session.")
                 }
-                let offset = buffers[i].endIndex
-                buffers[i].append(contentsOf: bytes.prefix(n))
-                var start = buffers[i].startIndex, scan = offset
-                while let newline = buffers[i][scan...].firstIndex(of: 10) {
-                    let line = buffers[i][start..<newline]
-                    start = newline + 1
-                    scan = start
-                    guard !line.isEmpty else { continue }
-                    guard let frame = try JSONSerialization.jsonObject(with: line) as? MuseFrame else {
-                        throw MuseFailure("Invalid Muse Code response.")
+                do {
+                    try buffers[i].take(bytes.prefix(n)) { line in
+                        guard let frame = try JSONSerialization.jsonObject(with: line) as? MuseFrame else {
+                            throw MuseFailure("Invalid Muse Code response.")
+                        }
+                        switch i {
+                        case 0: try bridge.receiveHost(frame)
+                        case 1: try bridge.receiveServer(frame)
+                        default: try channel?.receive(frame, relay: bridge.relay)
+                        }
                     }
-                    switch i {
-                    case 0: try bridge.receiveHost(frame)
-                    case 1: try bridge.receiveServer(frame)
-                    default: try channel?.receive(frame, relay: bridge.relay)
-                    }
+                } catch is AdapterLines.TooLong {
+                    throw MuseFailure("Muse Code response too large.")
                 }
-                buffers[i].removeFirst(start - buffers[i].startIndex)
-                guard buffers[i].count <= 64 * 1024 * 1024 else { throw MuseFailure("Muse Code response too large.") }
             }
         }
     }

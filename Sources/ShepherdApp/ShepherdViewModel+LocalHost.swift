@@ -113,8 +113,8 @@ extension ShepherdViewModel {
         case .mcp: mcp.reload()
         case .apps: apps.reload()
         case .harnessAccounts:
-            // The host saw something change, which may be agy: this app's pickers follow its own look.
-            await settings.lookForAntigravity()
+            // The host saw something change, which may be codex or agy: this app's pickers follow its own look.
+            await settings.lookAtHarnesses()
             harnessAccountsRevision &+= 1
         // The list, unless a profile is open in the editor: its draft is the person's.
         case .subagents: if !subagentDefinitions.editing { await subagentDefinitions.refresh() }
@@ -159,10 +159,10 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The models the workspace's pi offers: the host's. With no answer, Antigravity's list failed too: nothing says it is
-    /// signed out.
+    /// The models the workspace's pi offers: the host's. With no answer, Codex's and Antigravity's lists failed too:
+    /// nothing says they are signed out.
     func modelListing() async -> ModelListing {
-        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.antigravity.rawValue])
+        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.codex, .antigravity].map(\.rawValue))
         guard let host = localHost else { return unanswered }
         return (try? await remoteHosts.listModels(hostID: host.id)) ?? unanswered
     }

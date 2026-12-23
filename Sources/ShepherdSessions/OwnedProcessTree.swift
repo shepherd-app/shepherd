@@ -107,6 +107,14 @@ public final class OwnedProcessTree: @unchecked Sendable {
         }
     }
 
+    /// A captured descendant still runs.
+    var hasLiving: Bool { lock.withLock { descendants.values.contains(where: \.isCurrent) } }
+
+    /// For an owner that captures as long as it runs: exited descendants would fill the walk's limit.
+    func forgetExited() {
+        lock.withLock { descendants = descendants.filter { $0.value.isCurrent } }
+    }
+
     public func signalRoot(_ signal: Int32) {
         guard let root, root.isCurrent else { return }
         _ = kill(root.pid, signal)

@@ -166,6 +166,8 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let claude = AgentEngine(rawValue: "claude")
     /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
+    /// OpenAI's Codex, installed directly from OpenAI.
+    public static let codex = AgentEngine(rawValue: "codex")
     /// Google's Antigravity, installed directly from Google.
     public static let antigravity = AgentEngine(rawValue: "antigravity")
 

@@ -8,7 +8,7 @@ import ShepherdTestSupport
 /// A harness that cannot continue a turn held part way, as Muse cannot; the stub serves it. It takes Kestrel's place so
 /// that no installed runtime is needed.
 private struct NoContinuationHarness: AgentHarness {
-    let id = AgentEngine.kestrel
+    var id = AgentEngine.kestrel
     let name = "Kestrel"
     let note = "fixture"
     var continuesInterruptedTurns: Bool { false }
@@ -48,12 +48,16 @@ private struct ClaudeLikeHarness: AgentHarness {
 
 @Suite("A thread moving to a harness that cannot continue a turn", .integrationTimeLimit)
 struct HarnessSwitchWaitTests {
-    @Test func theRunFinishesBeforeTheThreadMoves() async throws {
+    /// As Codex too, which cannot continue a turn either.
+    @Test(arguments: [AgentEngine.kestrel, .codex])
+    func theRunFinishesBeforeTheThreadMoves(engine: AgentEngine) async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        h.server.harnesses = [.kestrel: NoContinuationHarness()]
-        h.server.setHarnesses(["kestrel": true])
+        h.server.harnesses = [engine: NoContinuationHarness(id: engine)]
+        // Codex is offered only with a codex found; the stand-in never runs it.
+        h.server.harnessOffer.codex = CodexDiscovery(found: .ready(version: "0.154.0", binary: URL(fileURLWithPath: "/fixture/codex")))
+        h.server.setHarnesses([engine.rawValue: true])
         let pi = try await PiAgent.launch(on: h)
         // The agent's own pane, as the app makes it: the move starts the new harness only into one.
         var tab = try #require(h.server.state.tabs.first { $0.id == pi.agent.tabID })
@@ -63,7 +67,7 @@ struct HarnessSwitchWaitTests {
         let running = try await pi.snapshot { $0.running }
 
         let result = try await pi.request(.setModel(expectedSessionID: running.piSessionID, generation: running.generation,
-                                                    operationID: UUID(), model: "kestrel:fixture/fixture"))
+                                                    operationID: UUID(), model: "\(engine.rawValue):fixture/fixture"))
         #expect(result.failureCode == nil, "\(result)")
         let server = h.server, agentID = pi.agent.id, sessionID = running.piSessionID
         let held = try await server.enqueue { server.holdForHarnessSwitch(agentID, piSessionID: sessionID, park: (-1, 0)) }
@@ -81,7 +85,7 @@ struct HarnessSwitchWaitTests {
             let snapshot = (try? await pi.request(.snapshot()))?.snapshotValue
             return snapshot?.messages.contains(where: { $0.entryID.hasPrefix("h:") }) == true
         }
-        #expect(server.state.agents.first { $0.id == agentID }?.engine == .kestrel)
+        #expect(server.state.agents.first { $0.id == agentID }?.engine == engine)
         _ = try await pi.snapshot("the queued message on the new harness", timeout: .seconds(60)) { s in
             s.messages.contains { $0.role == "user" && $0.blocks.first?.text == "after the move" }
         }

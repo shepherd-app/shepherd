@@ -49,8 +49,8 @@ struct HarnessInstallState: Equatable {
     }
     private var states: [String: HarnessInstallState] = [:]
     private var releases: [String: HarnessRelease] = [:]
-    private var claude: ClaudeRelease?
-    private var antigravity: AntigravityRelease?
+    /// What each of `makers` offered when last asked. Only Anthropic gives its download's size.
+    private var latest: [String: (version: String, bytes: Int?)] = [:]
     private var checking = false
     private let configured: Bool
     let directMuse: Bool
@@ -63,7 +63,7 @@ struct HarnessInstallState: Equatable {
              DistributedNotificationCenter.default().postNotificationName(.init("Shepherd.harnessInstallationChanged"),
                  object: ShepherdPaths.supportDirectory().path, userInfo: nil, deliverImmediately: true)
          }) {
-        runtimeIDs = claudeOnly ? ["claude"] : bundled ? ["muse", "claude", "antigravity"] : ["pi", "kestrel", "muse", "claude", "antigravity"]
+        runtimeIDs = claudeOnly ? ["claude"] : bundled ? ["muse", "claude", "codex", "antigravity"] : ["pi", "kestrel", "muse", "claude", "codex", "antigravity"]
         self.defaults = defaults
         self.directMuse = directMuse
         orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
@@ -79,8 +79,10 @@ struct HarnessInstallState: Equatable {
 
     func state(_ id: String) -> HarnessInstallState { states[id] ?? .init() }
 
-    /// Downloaded from its maker's latest channel, where an update stays a click.
-    static func updatesByClick(_ id: String) -> Bool { id == "claude" || id == "antigravity" }
+    /// The harnesses downloaded from their maker's latest channel, where an update stays a click.
+    static let makers = ["claude": (name: "Claude Code", maker: "Anthropic"), "codex": (name: "Codex", maker: "OpenAI"),
+                         "antigravity": (name: "Antigravity", maker: "Google")]
+    static func updatesByClick(_ id: String) -> Bool { makers[id] != nil }
 
     private func readInstallation(_ id: String) {
         var next = state(id)
@@ -91,9 +93,9 @@ struct HarnessInstallState: Equatable {
             return candidate
         }
         if Self.updatesByClick(id) {
-            // Filled by `check`. Google's manifest gives no size.
-            next.available = id == "claude" ? claude?.version : antigravity?.version
-            next.bytes = id == "claude" ? claude?.bytes : nil
+            // Filled by `check`.
+            next.available = latest[id]?.version
+            next.bytes = latest[id]?.bytes
             next.automatic = false
         } else {
             next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
@@ -133,20 +135,14 @@ struct HarnessInstallState: Equatable {
         checking = true
         Task {
             defer { checking = false }
-            // Like Muse: no request to Anthropic until Claude Code is installed.
-            if runtimeIDs.contains("claude"), state("claude").version != nil {
+            // Like Muse: no request to a maker until its harness is installed.
+            for id in runtimeIDs where state(id).version != nil {
+                guard let (name, maker) = Self.makers[id] else { continue }
                 do {
-                    claude = try await ClaudeRelease.latest()
-                    readInstallation("claude")
-                    states["claude"]?.error = nil
-                } catch { states["claude"]?.error = "Couldn’t check Anthropic for Claude Code releases. \(error.localizedDescription)" }
-            }
-            if runtimeIDs.contains("antigravity"), state("antigravity").version != nil {
-                do {
-                    antigravity = try await installer.antigravityRelease()
-                    readInstallation("antigravity")
-                    states["antigravity"]?.error = nil
-                } catch { states["antigravity"]?.error = "Couldn’t check Google for Antigravity releases. \(error.localizedDescription)" }
+                    _ = try await askMaker(id)
+                    readInstallation(id)
+                    states[id]?.error = nil
+                } catch { states[id]?.error = "Couldn’t check \(maker) for \(name) releases. \(error.localizedDescription)" }
             }
             if checksMuseUpdates {
                 do {
@@ -216,15 +212,25 @@ struct HarnessInstallState: Equatable {
     }
 
     /// Re-read the channel so a click installs what the maker publishes now.
-    private func installLatest(_ id: String) async throws {
-        if id == "antigravity" {
+    private func installLatest(_ id: String) async throws { try await askMaker(id)() }
+
+    /// Reads the maker's channel into `latest`, and answers with what installs that release.
+    private func askMaker(_ id: String) async throws -> () async throws -> Void {
+        let installer = installer
+        switch id {
+        case "antigravity":
             let release = try await installer.antigravityRelease()
-            antigravity = release
-            return try await installer.installAntigravity(release)
+            latest[id] = (release.version, nil)
+            return { try await installer.installAntigravity(release) }
+        case "codex":
+            let release = try await installer.codexRelease()
+            latest[id] = (release.version, nil)
+            return { try await installer.installCodex(release) }
+        default:
+            let release = try await ClaudeRelease.latest()
+            latest[id] = (release.version, release.bytes)
+            return { try await installer.installClaude(release) }
         }
-        let release = try await ClaudeRelease.latest()
-        claude = release
-        try await installer.installClaude(release)
     }
 
     func rollback(_ id: String) {

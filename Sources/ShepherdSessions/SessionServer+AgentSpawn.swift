@@ -129,6 +129,12 @@ extension SessionServer {
                 throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
             }
         }
+        if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {
+            // codex may have been updated or removed since Shepherd last looked.
+            let discovery = harness.discovery
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
         if agent.engine == .antigravity, let harness = harnesses[.antigravity] as? AntigravityHarness {
             // agy may have been updated or removed since Shepherd last looked.
             let discovery = harness.discovery
@@ -247,7 +253,8 @@ extension SessionServer {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
                 let inherited = await projects.launchDefaults(for: cwd)
-                var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+                // A space's default model is pi's: a Codex thread with none of its own takes Codex's default.
+                var model = spawn.takeModelOverride() ?? agent.model ?? (engine == .codex ? nil : inherited?.model)
                 if model == nil {
                     let catalog = modelCatalog, offer = harnessOffer
                     model = await Task.detached {
@@ -358,6 +365,9 @@ extension SessionServer {
         if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
         if harnessOffer.isOn(.muse), let muse = harnesses[.muse] as? MuseHarness {
             env["SHEPHERD_MUSE_CHILD"] = ChildLauncher.museSetup(muse)
+        }
+        if harnessOffer.isOn(.codex), let codex = harnesses[.codex] as? CodexHarness {
+            env["SHEPHERD_CODEX_CHILD"] = ChildLauncher.codexSetup(codex)
         }
         return env
     }

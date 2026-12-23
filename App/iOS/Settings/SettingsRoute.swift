@@ -40,6 +40,7 @@ struct SettingsDestination: View {
         case .harnesses, .pi: PiScreen()
         case .kestrel: HarnessAccountScreen(engine: .kestrel)
         case .claude: HarnessAccountScreen(engine: .claude)
+        case .codex(let host): HarnessAccountScreen(engine: .codex, hostID: host)
         case .muse(let host): MuseScreen(hostID: host)
         case .antigravity(let host): AntigravityScreen(hostID: host)
         case .experiments: ExperimentsScreen()
@@ -54,7 +55,7 @@ struct SettingsDestination: View {
 /// A page of Settings: pushed from the list on iPhone, shown beside it on iPad (iPadSettingsInstructions). Its words, order and
 /// groups are `SettingsCatalog`'s, as the Mac's are; these are the values a window saves.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, pi, kestrel, muse, claude, antigravity, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, muse, claude, codex, antigravity, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// nil for a page this app has no screen in the list for: the Mac's Keyboard, and the pages under another.
     init?(_ page: SettingsCatalog.Page) { self.init(rawValue: page.rawValue) }
@@ -67,6 +68,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .kestrel: .kestrel
         case .muse: .muse
         case .claude: .claude
+        case .codex: .codex
         case .antigravity: .antigravity
         case .models: .models
         case .agents: .agents
@@ -95,6 +97,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch engine {
         case .muse: .muse
         case .claude: .claude
+        case .codex: .codex
         case .antigravity: .antigravity
         case .kestrel: .kestrel
         default: .pi
@@ -102,7 +105,12 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
     }
 
     func route(host: UUID?) -> SettingsRoute {
-        self == .muse ? .muse(host: host) : self == .antigravity ? .antigravity(host: host) : route
+        switch self {
+        case .muse: .muse(host: host)
+        case .codex: .codex(host: host)
+        case .antigravity: .antigravity(host: host)
+        default: route
+        }
     }
 
     /// Its screen on its own, as the phone pushes it.
@@ -114,6 +122,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .kestrel: .kestrel
         case .claude: .claude
         case .muse: .muse(host: nil)
+        case .codex: .codex(host: nil)
         case .antigravity: .antigravity(host: nil)
         case .models: .models
         case .agents: .agents

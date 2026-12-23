@@ -126,7 +126,7 @@ enum HarnessHistory {
     static func seed(transcript: URL) -> Data? {
         guard let data = try? Data(contentsOf: transcript) else { return nil }
         let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-            .filter { !isNote($0) }.map(readable)
+            .filter { !isNote($0) && !isPrivateSummary($0) }.map(readable)
         guard !messages.isEmpty else { return nil }
         return try? JSONSerialization.data(withJSONObject: ["version": 1, "messages": messages])
     }
@@ -141,6 +141,8 @@ enum HarnessHistory {
     /// A transcript seed names no context: its newest compaction summary, the messages that kept, and what followed.
     /// All of it when the summary does not say how many it kept (one carried from pi's session does not).
     private static func sinceCompaction(_ messages: [[String: Any]]) -> [[String: Any]] {
+        // A summary the harness keeps to itself (`opaque`) stands for nothing anyone else can read.
+        let messages = messages.filter { $0["opaque"] as? Bool != true }
         guard let at = messages.lastIndex(where: { $0["role"] as? String == "compactionSummary" }),
               let count = messages[at]["keptMessages"] as? Int else { return messages }
         let kept = messages[..<at].filter { !["compactionSummary", "branchSummary"].contains($0["role"] as? String ?? "") }
@@ -149,7 +151,7 @@ enum HarnessHistory {
     }
 
     /// The history goes to the model as text, where a picture's base64 is only characters.
-    private static func withoutImages(_ message: [String: Any]) -> [String: Any] {
+    static func withoutImages(_ message: [String: Any]) -> [String: Any] {
         guard let content = message["content"] as? [[String: Any]] else { return message }
         var message = message
         message["content"] = content.map { $0["type"] as? String == "image" ? ["type": "text", "text": "[image]"] : $0 }
@@ -208,6 +210,12 @@ enum HarnessHistory {
 
     static func isNote(_ message: [String: Any]) -> Bool {
         message["role"] as? String == "custom" && message["customType"] as? String == noteType
+    }
+
+    /// A compaction the harness keeps the summary of to itself (Codex): a divider in the thread, and nothing another
+    /// harness could put in the history's place.
+    static func isPrivateSummary(_ message: [String: Any]) -> Bool {
+        message["role"] as? String == "compactionSummary" && message["opaque"] as? Bool == true
     }
 
     // MARK: - The goal
@@ -316,7 +324,7 @@ enum HarnessHistory {
             return id
         }
         // A note another harness's model was given (`noteType`) names that harness's tools, not pi's.
-        for message in messages where !isNote(message) {
+        for message in messages where !isNote(message) && !isPrivateSummary(message) {
             guard let time = message["timestamp"] as? Double, time > newest else { continue }
             switch message["role"] as? String {
             case "user", "assistant", "toolResult", "bashExecution":
@@ -324,7 +332,7 @@ enum HarnessHistory {
                 if message["role"] as? String == "assistant" {
                     // Another harness's reply: pi gives its next model the words and calls, never its reasoning.
                     let api = message["api"] as? String ?? "unknown"
-                    if !["kestrel:", "claude:", "muse:", "antigravity:"].contains(where: api.hasPrefix) { message["api"] = "kestrel:" + api }
+                    if !["kestrel:", "claude:", "muse:", "codex:", "antigravity:"].contains(where: api.hasPrefix) { message["api"] = "kestrel:" + api }
                 }
                 kept.append(add("message", at: time, ["message": message]))
             case "custom":

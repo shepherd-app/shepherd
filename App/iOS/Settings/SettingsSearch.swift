@@ -22,13 +22,14 @@ enum SettingsSearch {
     /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`), and `shown` which described
     /// rows it draws now.
     static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil,
-                     showsPi: Bool? = nil, showsMuse: Bool = false, showsAntigravity: Bool = false,
+                     showsPi: Bool? = nil, showsMuse: Bool = false, showsCodex: Bool = false, showsAntigravity: Bool = false,
                      shown: SettingsCatalog.Shown = .everything) -> [(page: SettingsPage, rows: [String])] {
         let harnessLayout = harnessLayout ?? showsHarnesses
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .muse || showsMuse else { return nil }
+            guard page != .codex || showsCodex else { return nil }
             guard page != .antigravity || showsAntigravity else { return nil }
             guard page != .hooks || showsHooks else { return nil }
             guard page != .pi || (showsPi ?? showsHarnesses), (page != .kestrel && page != .claude) || showsHarnesses else { return nil }

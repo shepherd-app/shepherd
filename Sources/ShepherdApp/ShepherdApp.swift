@@ -110,7 +110,7 @@ public struct ShepherdMacApp: App {
                 vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()
-                Task { if await vm.settings.lookForAntigravity() { vm.harnessAccountsRevision &+= 1 } }
+                Task { if await vm.settings.lookAtHarnesses() { vm.harnessAccountsRevision &+= 1 } }
                 vm.backgroundService = service
                 vm.backgroundServiceStatus = status
                 // Screen capture: watches its shortcut only while the experiment is on.

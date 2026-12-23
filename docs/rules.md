@@ -165,6 +165,16 @@ on another thread. Agent deletion claims the server token first, needs no confir
 worktree checkouts and branches. Shepherd does not nest agents: subagents are display state, never
 persisted, with no sidebar rows; a subagent's question goes to its parent, never to the user.
 
+## Codex is Shepherd's own copy of codex
+
+- Shepherd installs, updates, rolls back and removes `codex` under `<support>/harnesses/codex`, from OpenAI's
+  `@openai/codex` package on npm's registry and only on a click. Never look for or run a copy the person
+  installed, and never run npm, node or the package's scripts. GitHub's releases redirect to another host,
+  so they are not used.
+- Keep the package's folders as they are: codex finds its helpers from its own place.
+- Always set `check_for_update_on_startup=false` (`CodexConfiguration.arguments`): only Shepherd updates its copy.
+- Run it only after OpenAI's signature (team `2DC432GLL2`) and the minimum version pass.
+
 ## Antigravity is Shepherd's own copy of agy
 
 - Shepherd installs, updates, rolls back and removes `agy` under `<support>/harnesses/antigravity`, from

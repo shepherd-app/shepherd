@@ -46,7 +46,7 @@ struct HarnessModelField: View {
     private func openSettings(_ engine: AgentEngine) {
         presented = false
         let page = SettingsPage.harness(engine)
-        if inColumn, (page != .muse && page != .antigravity) || hostID == nil { navigator.settingsSelection.page = page }
+        if inColumn, ![.muse, .codex, .antigravity].contains(page) || hostID == nil { navigator.settingsSelection.page = page }
         else { navigator.open(.settings(page.route(host: hostID))) }
     }
 
@@ -202,7 +202,7 @@ final class MobileHarnessPicker {
             signIn = nil
         } else {
             empty = nil
-            if case .harness(let engine) = tab, engine != .muse, engine != .antigravity, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, ![.muse, .codex, .antigravity].contains(engine), query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }

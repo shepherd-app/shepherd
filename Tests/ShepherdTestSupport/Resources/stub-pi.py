@@ -4,7 +4,7 @@
 
   "ask"    emits a confirm extension_ui_request and waits for the response (also as the last
            paragraph, after an executor's Project context)
-  "hang"   never responds (timeout path)
+  "hang"   never responds (timeout path), nor does "hang $tidy"
   "$b-mode" anywhere a word starts becomes "/skill:b-mode" in the user message, as Shepherd's status extension's input
            handler rewrites a skill named that way (shepherd-status.ts `skillSigils`); the prompt sent stays as written
   "preflight-compact" compacts before answering a prompt, held by preflight-go then
@@ -2179,7 +2179,7 @@ for raw in sys.stdin.buffer:
             continue
         if prompt_gate := os.environ.get("STUB_PI_PROMPT_GATE"):
             wait_for_file(prompt_gate, timeout=60.0)
-        if message == "hang":
+        if message in ("hang", "hang $tidy"):
             continue
         if message == "die":
             sys.stderr.write("stub-pi: dying\n")

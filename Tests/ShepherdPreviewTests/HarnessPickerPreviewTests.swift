@@ -138,6 +138,26 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    /// Codex beside pi: its models, then signed out, with none and the way to sign in, then
+    /// with its list not read. A Codex that is missing or too old
+    /// is not offered at all (`settings-codex-missing`, `settings-codex-old`).
+    @Test(arguments: ["on", "signed-out", "failed"])
+    func codexRail(_ state: String) async throws {
+        let codex = state == "on" ? [("codex:openai/gpt-6", "400K", true), ("codex:openai/gpt-6-mini", "400K", false)] : []
+        let models = HarnessModelPicker(entries: (codex + Self.pi).map { .init(id: $0.0, context: $0.1, fast: $0.2) },
+                                        on: [.init(.pi), .init(id: .codex, name: "Codex")], failed: state == "failed" ? [.codex] : [])
+        let picker = HarnessPickerState(models, recent: [], current: codex.first?.0 ?? Self.pi[0].0)
+        picker.choose(tab: "harness:codex")
+        try await Preview.render("harness-picker-codex-\(state)", size: CGSize(width: 600, height: 470)) {
+            HarnessPicker(state: picker, thinking: Self.levels(["low", "medium", "high", "xhigh"]), currentThinking: "medium",
+                          speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
+                          chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
+                .padding(SH.Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     /// A running pi thread's composer: the same rail as New thread's, opening on the thread's harness, Kestrel's models a pick
     /// away (a thread switches harness with its model).
     func existingThread() async throws {

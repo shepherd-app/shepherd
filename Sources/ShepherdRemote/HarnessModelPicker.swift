@@ -241,6 +241,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
         if engine == .muse { return "Sign in with Meta to use your Muse Code plan, or add an API key." }
+        if engine == .codex { return "Sign in with ChatGPT to use your plan, or add an OpenAI API key." }
         return "Sign in to use \(name) models here."
     }
 

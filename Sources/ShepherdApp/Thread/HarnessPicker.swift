@@ -46,6 +46,7 @@ extension ShepherdViewModel {
         settingsSection = switch engine {
         case .muse: .muse
         case .claude: .claude
+        case .codex: .codex
         case .antigravity: .antigravity
         case .kestrel: .kestrel
         default: .pi
@@ -212,7 +213,7 @@ final class HarnessPickerState {
             signIn = nil
         } else {
             empty = nil
-            if case .harness(let engine) = tab, engine != .muse, engine != .antigravity, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, ![.muse, .codex, .antigravity].contains(engine), query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }

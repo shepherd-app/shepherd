@@ -45,7 +45,7 @@ struct MuseConversationTests {
         let file = MuseSessionFile.transcript(sessionID: session, cwd: cwd, home: home)
         #expect(KestrelSessionFile.transcriptText(file: file) == "user: pick a day\n\nassistant: Friday it is")
         let found = await PaletteContentSearch.search(query: "friday", agents: [(agentID, session, cwd)],
-                                                      sessionsRoot: h.server.pi.sessionsRoot, muse: (home, [agentID]))
+                                                      sessionsRoot: h.server.pi.sessionsRoot, adapters: [(home, [agentID])])
         #expect(found.map(\.agentID) == [agentID])
         #expect(found.first?.snippet.contains("Friday it is") == true)
     }

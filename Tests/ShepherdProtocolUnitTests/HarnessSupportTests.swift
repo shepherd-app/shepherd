@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ShepherdProtocol
 
@@ -56,6 +57,32 @@ struct HarnessSupportTests {
                 == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
             #expect(HarnessSupport.runs(event, harness: "kestrel"))
         }
+    }
+
+    @Test func everyPartialHarnessThatIsOnIsNamed() {
+        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
+        var codex = HostSettings.Harness(id: "codex", name: "Codex", note: "0.154.0", on: true, installed: true)
+        let both = [codex, muse]
+        #expect(HarnessSupport.note(.hooks, among: both) == "Partly on Codex or Muse Code")
+        #expect(HarnessSupport.note(.goals, among: both) == "Not on Codex or Muse Code yet")
+        let gaps = both.compactMap { HarnessSupport.hooksGap(among: [$0]) }
+        #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Codex", "On Muse Code"])
+        #expect(HarnessSupport.hooksGap(among: both) == gaps.joined(separator: " "))
+        #expect(HarnessSupport.gapSentence(harness: codex)?.hasSuffix("Goals aren’t on Codex yet.") == true)
+        // Codex tells the host when it compacts, as Muse Code does.
+        for event in HookEvent.allCases {
+            #expect(HarnessSupport.runs(event, harness: "codex")
+                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
+        }
+        codex.on = false
+        #expect(HarnessSupport.note(.hooks, among: [codex, muse]) == "Partly on Muse Code")
+    }
+
+    @Test func aRowFromAHostWithoutInstalledStillDecodes() throws {
+        let old = Data(#"{"id":"codex","name":"Codex","note":"0.154.0","on":true}"#.utf8)
+        #expect(try JSONDecoder().decode(HostSettings.Harness.self, from: old).installed == nil)
+        let new = HostSettings.Harness(id: "codex", name: "Codex", note: "Not installed", on: false, installed: false)
+        #expect(try JSONDecoder().decode(HostSettings.Harness.self, from: JSONEncoder().encode(new)) == new)
     }
 
     @Test func antigravityLacksWhatMuseDoesAndCompactionHooks() {

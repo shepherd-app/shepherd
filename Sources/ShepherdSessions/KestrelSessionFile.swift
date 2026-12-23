@@ -298,8 +298,8 @@ extension SessionServer {
 
 extension SessionServer {
     /// A copy of `agent`'s whole conversation under a new session id in `cwd`, in its harness's own files: pi's session file, or
-    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse, Claude Code or Antigravity thread's goes into pi's
-    /// session (their `fork`).
+    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse, Codex, Claude Code or Antigravity thread's goes into
+    /// pi's session (`AdapterSession.fork`, `ClaudeHarness.fork`).
     /// For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
@@ -312,11 +312,11 @@ extension SessionServer {
             }.value
         }
         let root = pi.sessionsRoot
-        if agent.engine == .muse, let muse = harnesses[.muse] as? MuseHarness {
+        if let home = adapterHome(of: agent.engine) {
             let forked = try await Task.detached(priority: .userInitiated) {
-                try muse.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                try AdapterSession.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root, home: home)
             }.value
-            // Else pi's session is what the thread has: it moved to Muse, which has not started on it yet.
+            // Else pi's session is what the thread has: it moved here, and its harness has not started on it yet.
             if let forked { return forked }
         }
         if agent.engine == .claude, let claude = harnesses[.claude] as? ClaudeHarness {
@@ -328,16 +328,22 @@ extension SessionServer {
             // Else pi's session, as for Muse.
             if let forked { return forked }
         }
-        if agent.engine == .antigravity, let antigravity = harnesses[.antigravity] as? AntigravityHarness {
-            let forked = try await Task.detached(priority: .userInitiated) {
-                try antigravity.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-            }.value
-            if let forked { return forked }
-        }
         return try await Task.detached(priority: .userInitiated) {
             try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                 .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
         }.value
+    }
+}
+
+extension SessionServer {
+    /// Where an adapter harness keeps its threads' transcripts; nil for pi, Kestrel and a harness this server lacks.
+    func adapterHome(of engine: AgentEngine?) -> URL? {
+        switch engine ?? .pi {
+        case .muse: (harnesses[.muse] as? MuseHarness)?.home
+        case .codex: (harnesses[.codex] as? CodexHarness)?.home
+        case .antigravity: (harnesses[.antigravity] as? AntigravityHarness)?.home
+        default: nil
+        }
     }
 }
 

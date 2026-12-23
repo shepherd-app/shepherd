@@ -17,13 +17,13 @@ struct ManagedOnboardingFlowTests {
         let fresh = manager()
         app.settings.harnessManager = fresh
         #expect(!fresh.checksMuseUpdates)
-        #expect(fresh.canInstall("muse") && fresh.canInstall("antigravity"))
+        #expect(["muse", "codex", "antigravity"].allSatisfy(fresh.canInstall))
         #expect(!fresh.managesPi && !fresh.manages("kestrel"))
-        #expect(app.settings.harnessRows.map(\.id) == ["pi", "antigravity", "claude", "kestrel", "muse"])
-        #expect(app.settings.harnessRows.map(\.on) == [true, false, false, false, false])
+        #expect(app.settings.harnessRows.map(\.id) == ["pi", "antigravity", "claude", "codex", "kestrel", "muse"])
+        #expect(app.settings.harnessRows.map(\.on) == [true, false, false, false, false, false])
         #expect(fresh.preferred(in: ["pi"]) == "pi")
         app.settings.harnesses = ["pi": false, "kestrel": true, "muse": true]
-        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, true, false])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, false, true, false])
 
         let installation = root.appendingPathComponent("muse")
         let helpers = installation.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
@@ -35,7 +35,7 @@ struct ManagedOnboardingFlowTests {
         let installed = manager()
         app.settings.harnessManager = installed
         #expect(installed.checksMuseUpdates)
-        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, true, true])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, false, true, true])
         #expect(installed.preferred(in: ["pi", "muse"]) == "muse")
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd.nightly"))
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd"))
@@ -43,51 +43,58 @@ struct ManagedOnboardingFlowTests {
         #expect(!MuseAccounts.supportsApp("com.bailycase.shepherd.tests"))
     }
 
-    /// Setup's Install, then Settings' Update, Roll back and Uninstall, against Google's layout on loopback.
-    @Test func antigravityIsInstalledFromSetupThenUpdatedRolledBackAndRemoved() async throws {
-        let app = try AppHarness(), google = try AntigravityReleaseServer()
-        defer { app.stop(); google.stop() }
-        google.publish("1.6.2")
+    /// Setup's Install, then Settings' Update, Roll back and Uninstall, against the maker's layout on loopback.
+    @Test(arguments: [("antigravity", "Antigravity", ["1.6.2", "1.6.3", "1.6.4"]), ("codex", "Codex", ["0.154.0", "0.155.0", "0.156.0"])])
+    func aHarnessIsInstalledFromSetupThenUpdatedRolledBackAndRemoved(id: String, name: String, versions: [String]) async throws {
+        let app = try AppHarness(), google = try AntigravityReleaseServer(), npm = try CodexReleaseServer()
+        defer { app.stop(); google.stop(); npm.stop() }
+        func publish(_ version: String, altered: Bool = false) {
+            if id == "codex" { npm.publish(version, sha512: altered ? Data(count: 64) : nil) }
+            else { google.publish(version, sha512: altered ? String(repeating: "0", count: 128) : nil) }
+        }
+        let (first, second, third) = (versions[0], versions[1], versions[2])
+        publish(first)
         let vm = try await app.start()
         let root = app.dir.appendingPathComponent("harnesses")
-        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), antigravity: .init(base: google.base, verify: { _ in }))
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), antigravity: .init(base: google.base, verify: { _ in }),
+                                         codex: .init(base: npm.base, verify: { _ in }))
         let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: app.defaults,
                                      installer: installer) { id, enabled in
             if let enabled { app.settings.harnesses[id] = enabled }
         }
         app.settings.harnessManager = manager
-        func isOn() -> Bool? { app.settings.harnessRows.first { $0.id == "antigravity" }?.on }
+        func isOn() -> Bool? { app.settings.harnessRows.first { $0.id == id }?.on }
         AccessibilityNode.enable()
         vm.onboarding.begin(managedPiInstalled: false)
         let window = OffscreenWindow(size: CGSize(width: 760, height: 720), OnboardingView(vm: vm))
         defer { window.close() }
         try window.press("Get started")
-        try await eventuallyOnMain("install action") { window.element("Install Antigravity") != nil }
-        #expect(google.requests.isEmpty && isOn() == false, "nothing asks Google before the click")
-        try window.press("Install Antigravity")
-        try await eventuallyOnMain("Antigravity installed", timeout: .seconds(30)) {
+        try await eventuallyOnMain("install action") { window.element("Install \(name)") != nil }
+        #expect((google.requests + npm.requests).isEmpty && isOn() == false, "nothing asks its maker before the click")
+        try window.press("Install \(name)")
+        try await eventuallyOnMain("\(name) installed", timeout: .seconds(30)) {
             window.layout()
-            return manager.state("antigravity").version == "1.6.2" && vm.onboarding.signInHarness == "antigravity"
+            return manager.state(id).version == first && vm.onboarding.signInHarness == id
         }
-        #expect(isOn() == true && manager.installOrder == ["antigravity"])
+        #expect(isOn() == true && manager.installOrder == [id])
 
-        google.publish("1.6.3")
+        publish(second)
         manager.refresh()
-        try await eventuallyOnMain("the update offered") { manager.state("antigravity").available == "1.6.3" }
-        #expect(manager.state("antigravity").version == "1.6.2", "an update stays a click")
-        manager.install("antigravity")
-        try await eventuallyOnMain("updated") { manager.state("antigravity").version == "1.6.3" && !manager.state("antigravity").busy }
-        #expect(manager.state("antigravity").previous == "1.6.2")
-        manager.rollback("antigravity")
-        try await eventuallyOnMain("rolled back") { manager.state("antigravity").version == "1.6.2" && !manager.state("antigravity").busy }
+        try await eventuallyOnMain("the update offered") { manager.state(id).available == second }
+        #expect(manager.state(id).version == first, "an update stays a click")
+        manager.install(id)
+        try await eventuallyOnMain("updated") { manager.state(id).version == second && !manager.state(id).busy }
+        #expect(manager.state(id).previous == first)
+        manager.rollback(id)
+        try await eventuallyOnMain("rolled back") { manager.state(id).version == first && !manager.state(id).busy }
 
-        google.publish("1.6.4", sha512: String(repeating: "0", count: 128))
-        manager.install("antigravity")
-        try await eventuallyOnMain("refused") { manager.state("antigravity").error != nil }
-        #expect(manager.state("antigravity").version == "1.6.2" && isOn() == true)
-        manager.uninstall("antigravity")
-        try await eventuallyOnMain("removed") { manager.state("antigravity").version == nil && !manager.state("antigravity").busy }
-        #expect(isOn() == false && manager.canInstall("antigravity") && manager.installOrder.isEmpty)
+        publish(third, altered: true)
+        manager.install(id)
+        try await eventuallyOnMain("refused") { manager.state(id).error != nil }
+        #expect(manager.state(id).version == first && isOn() == true)
+        manager.uninstall(id)
+        try await eventuallyOnMain("removed") { manager.state(id).version == nil && !manager.state(id).busy }
+        #expect(isOn() == false && manager.canInstall(id) && manager.installOrder.isEmpty)
     }
 
     /// Google's sign-in happens in a terminal: the step hears of it from Check again, or when the person comes back to the app.

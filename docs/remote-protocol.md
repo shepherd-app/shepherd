@@ -254,17 +254,21 @@ show it read-only. A file the host can't read is never treated as empty: replies
 - **`hostExtensions.v1`**: add from Git takes `https` or ssh only, never `file://`, a path, `http://`
   or `git://`. Files and folders are added on the Mac only.
 - **`harnesses.v1`**, **`harnessAccounts.v1`**: use the host's model offer, not the client's installs.
-  Pi models are bare, others qualified (`kestrel:…`). A bare `setModel` stays on the current harness.
+  Pi models are bare, others qualified (`kestrel:…`, `codex:openai/…`). A bare `setModel` stays on the current harness.
   Mid-turn, acceptance means a handoff is scheduled, not done. `providers` requests are Pi only.
+  Codex signs in two ways: `signIn` answers a code to enter on OpenAI's page, from any client;
+  `signInInBrowser` answers a page that returns to the host's own loopback, so only the app on that
+  Mac sends it. Host and client open only an `https` page on `openai.com`, `chatgpt.com` or a
+  subdomain of either.
   `antigravity` is the harness id of the host's installed `agy` (`antigravity:google/…` models). Its switch row
-  carries the optional `installed`: false for a missing, old or unsigned one, absent when the host
-  doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version in `detail`,
-  or why no thread can run in `problem`; the only account action it takes is `check` (look again), sent
-  only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
+  carries the optional `installed`, as Claude Code's and Codex's do: false for a missing, old or unsigned one,
+  absent when the host doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version
+  in `detail`, or why no thread can run in `problem`; the only account action it takes is `check` (look again),
+  sent only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
   hide Compact then. Moving an Antigravity thread to another Mac is refused.
   A `models` reply's optional `failedHarnesses` names the harnesses whose list the host couldn't read, for now
-  only `antigravity`: say so and offer to try again, not to sign in. `listModels` with `retryFailed: true` asks
-  those again at once; an older host ignores it and names none.
+  `codex` and `antigravity`: say so and offer to try again, not to sign in. `listModels` with `retryFailed: true`
+  asks those again at once; an older host ignores it and names none.
 - **`instructions.v1`**, **`suggestions.v1`**, **`dictation.vocabulary.v1`**: the host is the one
   owner; clients keep a copy of dictation vocabulary for offline use.
 - **`skills.v1`**, **`hooks.v1`**: hook Save and Delete name the slot and the hash read
@@ -456,7 +460,7 @@ Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `Fle
   never started or shown, and a receiver never starts before the handover. `moveID` makes it
   idempotent. Terminals and browser tabs stay behind. Queued messages don't travel, so a move that
   would leave any is refused (one that waits for the turn lets a running queue go first), as is a
-  Muse Code or Claude Code thread. A message still on its way to pi, such as a new thread's first one, isn't queued:
+  Muse Code, Claude Code, Codex or Antigravity thread. A message still on its way to pi, such as a new thread's first one, isn't queued:
   the move waits until its turn has begun, then stops pi. An in-place host update carries a move that
   only waits and holds off for one that has stopped its turn.
 - **Update** (`fleet.update.v1`; `fleet.update.view.v1` for clients): the asked host relays

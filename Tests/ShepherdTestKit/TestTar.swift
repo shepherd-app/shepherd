@@ -13,14 +13,18 @@ public enum TestTar {
         public var claimedSize: Int?
         /// Where the header says the name's folders are, as long names have it.
         public var prefix: String
+        /// Its permissions, in octal.
+        public var mode: String
 
-        public init(_ name: String, _ data: Data = Data(), type: Character = "0", link: String = "", claimedSize: Int? = nil, prefix: String = "") {
+        public init(_ name: String, _ data: Data = Data(), type: Character = "0", link: String = "", claimedSize: Int? = nil, prefix: String = "",
+                    mode: String = "0000755") {
             self.name = name
             self.data = data
             self.type = type
             self.link = link
             self.claimedSize = claimedSize
             self.prefix = prefix
+            self.mode = mode
         }
     }
 
@@ -51,7 +55,7 @@ public enum TestTar {
             return String(repeating: "0", count: digits - text.count) + text
         }
         put(entry.name, at: 0)
-        put("0000755", at: 100)
+        put(entry.mode, at: 100)
         put(octal(entry.claimedSize ?? entry.data.count, 11), at: 124)
         put("        ", at: 148)
         put(String(entry.type), at: 156)

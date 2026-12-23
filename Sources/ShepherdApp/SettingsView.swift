@@ -35,11 +35,11 @@ struct SettingsView: View {
 
     /// Pages with a hit, or whose name matches; every page when not searching.
     private var matchingSections: [SettingsSection] {
-        let offersMuse = (vm.settingsSection == .muse && vm.harnessSettingsHostID != nil)
-            || vm.settings.harnessRows.contains { $0.id == "muse" }
-        let offersAntigravity = (vm.settingsSection == .antigravity && vm.harnessSettingsHostID != nil)
-            || vm.settings.harnessRows.contains { $0.id == "antigravity" }
-        let pages = SettingsSection.allCases.filter { ($0 != .muse || offersMuse) && ($0 != .antigravity || offersAntigravity) }
+        func offers(_ section: SettingsSection) -> Bool {
+            (vm.settingsSection == section && vm.harnessSettingsHostID != nil)
+                || vm.settings.harnessRows.contains { $0.id == section.rawValue }
+        }
+        let pages = SettingsSection.allCases.filter { ![.muse, .codex, .antigravity].contains($0) || offers($0) }
         guard !query.isEmpty else { return pages }
         let hit = Set(hits.map(\.section))
         return pages.filter { hit.contains($0) || $0.title.localizedCaseInsensitiveContains(query) }
@@ -146,7 +146,7 @@ struct SettingsView: View {
     }
 
     private func navigate(to section: SettingsSection) {
-        if section == .muse || section == .antigravity, vm.settingsSection == section, vm.harnessSettingsHostID != nil { return }
+        if [.muse, .codex, .antigravity].contains(section), vm.settingsSection == section, vm.harnessSettingsHostID != nil { return }
         vm.harnessSettingsHostID = nil
         if vm.settingsSection == .subagents { vm.subagentDefinitions.leave { vm.settingsSection = section } }
         else { vm.settingsSection = section }
@@ -232,6 +232,7 @@ struct SettingsView: View {
         case .kestrel: HarnessAccountSettings(vm: vm, preview: kestrelPreview).id(vm.harnessSettingsHostID)
         case .claude: HarnessAccountSettings(vm: vm, engine: .claude).id(vm.harnessSettingsHostID)
         case .muse: HarnessAccountSettings(vm: vm, engine: .muse).id(vm.harnessSettingsHostID)
+        case .codex: HarnessAccountSettings(vm: vm, engine: .codex).id(vm.harnessSettingsHostID)
         case .antigravity: AntigravitySettings(vm: vm).id(vm.harnessSettingsHostID)
         case .pi where vm.harnessSettingsHostID != nil:
             HarnessAccountSettings(vm: vm, engine: .pi).id(vm.harnessSettingsHostID)
@@ -488,7 +489,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
 /// The Mac's Settings pages. Their words, order and groups are `SettingsCatalog`'s; these are the values a window saves.
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general, appearance, keyboard
-    case pi, kestrel, muse, claude, antigravity, models, agents, instructions, skills, tools, hooks
+    case pi, kestrel, muse, claude, codex, antigravity, models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
     case subagents, piSlashCommands
@@ -502,6 +503,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .kestrel: .kestrel
         case .muse: .muse
         case .claude: .claude
+        case .codex: .codex
         case .antigravity: .antigravity
         case .models: .models
         case .agents: .agents
@@ -532,6 +534,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .kestrel: .kestrel
         case .muse: .muse
         case .claude: .claude
+        case .codex: .codex
         case .antigravity: .antigravity
         case .models: .models
         case .agents: .agents

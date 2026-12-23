@@ -59,8 +59,10 @@ private final class HarnessLocation {
         let previous: String?
     }
 
-    /// A maker's single program, at the root of its version's tree.
-    static let programs = ["claude": "claude", "antigravity": AntigravityInstallation.program]
+    /// A maker's program, in its version's tree.
+    static let programs = ["claude": "claude", "antigravity": AntigravityInstallation.program, "codex": CodexInstallation.program]
+
+    static let stagingPrefix = ".install-"
 
     let id: String
     let directory, versions, pointer: URL
@@ -104,7 +106,8 @@ private final class HarnessLocation {
     func valid(_ tree: URL) -> Bool {
         if let program = Self.programs[id] {
             let binary = tree.appendingPathComponent(program, isDirectory: false)
-            return tree.isHarnessDirectory && binary.isHarnessFile && FileManager.default.isExecutableFile(atPath: binary.path)
+            return tree.isHarnessDirectory && binary.deletingLastPathComponent().isHarnessDirectory && binary.isHarnessFile
+                && FileManager.default.isExecutableFile(atPath: binary.path)
         }
         let helpers = tree.appendingPathComponent("Helpers", isDirectory: true)
         let executable = helpers.appendingPathComponent(id == "pi" ? "node" : id, isDirectory: false)
@@ -117,6 +120,15 @@ private final class HarnessLocation {
             guard folder.isHarnessDirectory else { return false }
         }
         return folder.appendingPathComponent("cli.js", isDirectory: false).isHarnessFile
+    }
+
+    /// What an install left when Shepherd quit or crashed during it. Only the lock's holder may
+    /// call this: a live install keeps its staging folder here.
+    func removeStaging() throws {
+        let files = FileManager.default
+        for name in try files.contentsOfDirectory(atPath: directory.path) where name.hasPrefix(Self.stagingPrefix) {
+            try files.removeItem(at: directory.appendingPathComponent(name))
+        }
     }
 
     func activate(_ tree: URL, version: String) throws {
@@ -141,14 +153,16 @@ public actor HarnessInstaller {
     private let catalog: URL
     private let key: Data
     private let antigravity: AntigravityDistribution
+    private let codex: CodexDistribution
 
     public init(root: URL, catalog: URL, key: Data) {
         self.init(root: root, catalog: catalog, key: key, antigravity: .google)
     }
 
     /// A test names a loopback release server and accepts its unsigned stub.
-    init(root: URL, catalog: URL, key: Data, antigravity: AntigravityDistribution) {
+    init(root: URL, catalog: URL, key: Data, antigravity: AntigravityDistribution = .google, codex: CodexDistribution = .openAI) {
         self.antigravity = antigravity
+        self.codex = codex
         store = HarnessRuntimeStore(root: root)
         self.catalog = catalog
         self.key = key
@@ -171,8 +185,7 @@ public actor HarnessInstaller {
             guard current == release else { throw HarnessFailure.changed }
             let data = try await HarnessCatalog.fetchMuse(url, limit: release.bytes)
             try Task.checkCancellation()
-            let tree = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
-            try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let tree = try makeStaging(in: location)
             defer { try? FileManager.default.removeItem(at: tree) }
             try MuseDistribution.stage(data, release: release, into: tree)
             try Task.checkCancellation()
@@ -209,21 +222,39 @@ public actor HarnessInstaller {
 
     /// Explicit user action only, as `installClaude`.
     public func installAntigravity(_ release: AntigravityRelease) async throws {
-        let location = try store.lock("antigravity")
+        try await install("antigravity", version: release.version,
+                          download: { [antigravity] in try await antigravity.download(release, to: $0) },
+                          unpack: { [antigravity] in try antigravity.unpack($0, release: release, into: $1) })
+    }
+
+    public func codexRelease() async throws -> CodexRelease { try await codex.latest() }
+
+    /// Explicit user action only, as `installClaude`.
+    public func installCodex(_ release: CodexRelease) async throws {
+        try await install("codex", version: release.version,
+                          download: { [codex] in try await codex.download(release, to: $0) },
+                          unpack: { [codex] in try codex.unpack($0, release: release, into: $1) })
+    }
+
+    /// A maker's archive: downloaded, then checked and unpacked into the version's own tree.
+    private func install(_ id: String, version: String, download: @Sendable (URL) async throws -> Void,
+                         unpack: (URL, URL) throws -> Void) async throws {
+        let location = try store.lock(id)
         defer { location.unlock() }
         let staging = try makeStaging(in: location)
         defer { try? FileManager.default.removeItem(at: staging) }
         let archive = staging.appendingPathComponent("release.tar.gz", isDirectory: false)
-        try await antigravity.download(release, to: archive)
+        try await download(archive)
         try Task.checkCancellation()
         let tree = staging.appendingPathComponent("runtime", isDirectory: true)
-        try antigravity.unpack(archive, release: release, into: tree)
+        try unpack(archive, tree)
         try Task.checkCancellation()
-        try location.activate(tree, version: release.version)
+        try location.activate(tree, version: version)
     }
 
     private func makeStaging(in location: HarnessLocation) throws -> URL {
-        let staging = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
+        try? location.removeStaging()
+        let staging = location.directory.appendingPathComponent("\(HarnessLocation.stagingPrefix)\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         return staging
@@ -242,6 +273,10 @@ public actor HarnessInstaller {
         } else if id == "antigravity" {
             guard AntigravityInstallation.isSupported(previous) else { throw AntigravityDistribution.Failure.tooOld(version: previous) }
             try antigravity.verify(location.versions.appendingPathComponent("\(previous)/\(AntigravityInstallation.program)"))
+        } else if id == "codex" {
+            guard CodexInstallation.isSupported(previous) else { throw CodexDistribution.Failure.tooOld(version: previous) }
+            do { try codex.verify(location.versions.appendingPathComponent("\(previous)/\(CodexInstallation.program)")) }
+            catch { throw CodexDistribution.Failure.verification }
         }
         try location.write(.init(active: previous, previous: state.active))
     }
@@ -257,5 +292,6 @@ public actor HarnessInstaller {
             try files.removeItem(at: location.pointer)
         }
         if location.versions.isHarnessDirectory { try files.removeItem(at: location.versions) }
+        try location.removeStaging()
     }
 }

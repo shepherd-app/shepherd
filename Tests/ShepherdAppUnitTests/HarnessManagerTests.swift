@@ -5,9 +5,10 @@ import Testing
 
 @MainActor
 struct HarnessManagerTests {
-    @Test func antigravityIsOfferedWithoutAskingGoogleUntilTheClick() throws {
+    @Test(arguments: [("antigravity", "Google", "agy", "1.6.2", "1.6.3"), ("codex", "OpenAI", "bin/codex", "0.154.0", "0.155.0")])
+    func aMakersHarnessIsOfferedWithoutAskingItUntilTheClick(id: String, maker: String, program: String, old: String, new: String) throws {
         let root = try ScratchDirectories().make().appendingPathComponent("harnesses")
-        let defaults = try #require(UserDefaults(suiteName: "antigravity-manager-\(UUID())"))
+        let defaults = try #require(UserDefaults(suiteName: "\(id)-manager-\(UUID())"))
         func manager() -> HarnessManager {
             HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: defaults) { _, _ in
                 Issue.record("Checking local availability should not enable a harness")
@@ -15,23 +16,23 @@ struct HarnessManagerTests {
         }
         let fresh = manager()
         fresh.refresh()
-        #expect(fresh.manages("antigravity") && fresh.canInstall("antigravity"))
-        #expect(fresh.state("antigravity") == HarnessInstallState(automatic: false))
-        #expect(fresh.state("antigravity").detail(for: "antigravity") == "Download the latest release directly from Google")
+        #expect(fresh.manages(id) && fresh.canInstall(id))
+        #expect(fresh.state(id) == HarnessInstallState(automatic: false))
+        #expect(fresh.state(id).detail(for: id) == "Download the latest release directly from \(maker)")
         #expect(!FileManager.default.fileExists(atPath: root.path))
 
-        for version in ["1.6.2", "1.6.3"] {
-            let tree = root.appendingPathComponent("antigravity/versions/\(version)")
-            try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
-            try Data("fixture".utf8).write(to: tree.appendingPathComponent("agy"))
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tree.appendingPathComponent("agy").path)
+        for version in [old, new] {
+            let binary = root.appendingPathComponent("\(id)/versions/\(version)/\(program)")
+            try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("fixture".utf8).write(to: binary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         }
-        let pointer = root.appendingPathComponent("antigravity/current.json")
-        try Data(#"{"active":"1.6.3","previous":"1.6.2"}"#.utf8).write(to: pointer)
+        let pointer = root.appendingPathComponent("\(id)/current.json")
+        try Data(#"{"active":"\#(new)","previous":"\#(old)"}"#.utf8).write(to: pointer)
         let installed = manager()
-        #expect(installed.state("antigravity") == HarnessInstallState(version: "1.6.3", previous: "1.6.2", automatic: false))
-        installed.setAutomatic(true, for: "antigravity")
-        #expect(!installed.state("antigravity").automatic, "an update stays a click")
+        #expect(installed.state(id) == HarnessInstallState(version: new, previous: old, automatic: false))
+        installed.setAutomatic(true, for: id)
+        #expect(!installed.state(id).automatic, "an update stays a click")
     }
 
     @Test(arguments: [true, false])

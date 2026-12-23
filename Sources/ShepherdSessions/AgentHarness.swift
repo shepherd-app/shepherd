@@ -256,6 +256,31 @@ final class HarnessOffer: @unchecked Sendable {
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
     private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing, failed: Bool)] = [:]
+
+    private var codexFound: CodexDiscovery
+    private var toldOfCodex: (@Sendable () -> Void)?
+    /// What says whether this Mac's codex can run (`SessionServer.harnesses`' Codex).
+    var codex: CodexDiscovery {
+        get { lock.withLock { codexFound } }
+        set {
+            let old = lock.withLock { () -> CodexDiscovery in
+                let old = codexFound
+                codexFound = newValue
+                return old
+            }
+            guard old !== newValue else { return }
+            old.unwatch(self)
+            follow(newValue)
+        }
+    }
+
+    /// Runs once a look finds another codex, its models already invalidated. A thread's start or a model listing can be
+    /// the first to look after an update.
+    var codexChanged: (@Sendable () -> Void)? {
+        get { lock.withLock { toldOfCodex } }
+        set { lock.withLock { toldOfCodex = newValue } }
+    }
+
     private var discovery: AntigravityDiscovery
     /// What says whether this Mac's agy can run (`SessionServer.harnesses`' Antigravity).
     var antigravity: AntigravityDiscovery {
@@ -273,9 +298,22 @@ final class HarnessOffer: @unchecked Sendable {
         #endif
         downloadedRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
         discovery = .of(downloadedRuntime)
+        codexFound = .of(downloadedRuntime)
+        follow(codexFound)
+    }
+
+    deinit { codexFound.unwatch(self) }
+
+    private func follow(_ discovery: CodexDiscovery) {
+        discovery.watch(self) { [weak self] in
+            guard let self else { return }
+            self.invalidate(.codex)
+            self.codexChanged?()
+        }
     }
 
     func runtimeStore(for engine: AgentEngine) -> HarnessRuntimeStore? {
+        if engine == .codex { return codex.runtimes }
         if engine == .antigravity { return antigravity.runtimes }
         return engine == .muse || engine == .claude ? downloadedRuntime : runtimes
     }
@@ -285,6 +323,9 @@ final class HarnessOffer: @unchecked Sendable {
         let store = runtimeStore(for: engine)
         if let store, store.active(engine.rawValue) == nil { return false }
         // Installed isn't enough: it must also be signed and new enough.
+        if engine == .codex {
+            guard case .ready? = codex.snapshot else { return false }
+        }
         if engine == .antigravity {
             guard case .ready? = antigravity.snapshot else { return false }
         }
@@ -389,9 +430,10 @@ public enum AgentHarnesses {
     public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
         let support = ShepherdPaths.supportDirectory()
         var harnesses: [any AgentHarness] = [
-            KestrelHarness(), ClaudeHarness(), AntigravityHarness(home: support.appendingPathComponent("antigravity", isDirectory: true)),
+            KestrelHarness(), ClaudeHarness(), CodexHarness(home: support.appendingPathComponent("codex", isDirectory: true)),
+            AntigravityHarness(home: support.appendingPathComponent("antigravity", isDirectory: true)),
         ]
-        let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
+        let muse = MuseHarness(home: support.appendingPathComponent("muse", isDirectory: true))
         if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
         return rows(harnesses, switched: switched)
     }
@@ -399,11 +441,12 @@ public enum AgentHarnesses {
     public static func rows(_ harnesses: [any AgentHarness], switched: [String: Bool]) -> [HostSettings.Harness] {
         let offer = HarnessOffer(pi: .app)
         _ = offer.set(switched)
+        if let codex = harnesses.lazy.compactMap({ $0 as? CodexHarness }).first { offer.codex = codex.discovery }
         if let antigravity = harnesses.lazy.compactMap({ $0 as? AntigravityHarness }).first { offer.antigravity = antigravity.discovery }
         var rows = [pi]
         rows[0].on = offer.isOn(.pi)
         rows += harnesses.sorted { $0.name < $1.name }.map {
-            let installed = ($0 as? ClaudeHarness)?.installed ?? ($0 as? AntigravityHarness)?.installed
+            let installed = ($0 as? ClaudeHarness)?.installed ?? ($0 as? CodexHarness)?.installed ?? ($0 as? AntigravityHarness)?.installed
             return HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: installed != false && offer.isOn($0.id),
                                         installed: installed)
         }

@@ -202,7 +202,8 @@ final class RPCSession: @unchecked Sendable {
 
         // A harness adapter gets only what its harness put in its environment: never the host's sign-ins, configuration or
         // shell startup files, nor a shell's META_API_KEY, which would switch a subscription thread to metered billing.
-        let adapter = [ClaudeHarness.argument, "--muse-rpc", AntigravityHarness.argument].contains(argv.dropFirst().first ?? "")
+        let adapter = [ClaudeHarness.argument, "--muse-rpc", CodexHarness.argument, AntigravityHarness.argument]
+            .contains(argv.dropFirst().first ?? "")
         var env = adapter ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }

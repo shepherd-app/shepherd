@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdCore
 @testable import ShepherdSessions
 import ShepherdCore
 import ShepherdTestKit
@@ -172,6 +173,21 @@ struct PaletteContentSearchTests {
         #expect(KestrelSessionFile.snippet(for: "docs/plan", transcript: history.file) == "Start from docs/plan today")
     }
 
+    @Test func aConversationMovedToCodexKeepsItsSlashesAndIsSearched() async throws {
+        let home = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let seed = home.appendingPathComponent("seed.json")
+        let message: [String: Any] = ["role": "user", "timestamp": 1.0, "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        try JSONSerialization.data(withJSONObject: ["messages": [message]]).write(to: seed)
+        let conversation = try CodexConversation(home: home, session: "imported", seed: seed)
+        let written = try String(contentsOf: conversation.transcript.file, encoding: .utf8)
+        #expect(!written.contains(#"\/"#))
+        let agent = AgentID()
+        let matches = await PaletteContentSearch.search(query: "docs/plan", agents: [(agent, "imported", "/work")],
+                                                        sessionsRoot: home.appendingPathComponent("pi"), adapters: [(home, [agent])])
+        #expect(matches.map(\.agentID) == [agent] && matches.first?.snippet == "Start from docs/plan today")
+    }
+
     @Test func aConversationMovedToAntigravityKeepsItsSlashesAndIsSearched() async throws {
         let home = try makeScratchDirectory("palette-search")
         defer { try? FileManager.default.removeItem(at: home) }
@@ -184,7 +200,7 @@ struct PaletteContentSearchTests {
         #expect(!written.contains(#"\/"#))
         let agent = AgentID()
         let matches = await PaletteContentSearch.search(query: "docs/plan", agents: [(agent, "imported", "/work")],
-                                                        sessionsRoot: home.appendingPathComponent("pi"), antigravity: (home, [agent]))
+                                                        sessionsRoot: home.appendingPathComponent("pi"), adapters: [(home, [agent])])
         #expect(matches.map(\.agentID) == [agent] && matches.first?.snippet == "Start from docs/plan today")
     }
 
