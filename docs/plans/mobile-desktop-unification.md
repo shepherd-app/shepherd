@@ -1,6 +1,6 @@
 # One UI across Mac and mobile
 
-Discovery, December 2026, at `2cbb4735f`. Status: **mostly landed.** See "Where it stands".
+Discovery, December 2026, at `2cbb4735f`. Status: **landed**, with small follow-ups. See "Where it stands".
 
 > **Scope, from the owner:** unify the platforms. This is not a redesign of the mobile views. Direction A is the target because it suits that best. The Mac is the reference: where two platforms disagree, mobile follows the Mac, and the Mac does not change.
 
@@ -51,7 +51,7 @@ The same facts, words, order and parts on every platform. Each platform keeps it
 
 ## Where it stands
 
-December 22, 2026.
+December 23, 2026.
 
 | Landed on `nightly` | PR |
 | --- | --- |
@@ -59,15 +59,17 @@ December 22, 2026.
 | Questions keep their answer buttons after a loop's push | #1314 |
 | Review on iPhone and iPad follows the Mac's | #1268 |
 | Shared thread views (`ShepherdViews`), one set of touch controls, the away bar, threads first on the phone's Home, iPad's Overview row, shared side pane tabs | #1316 |
+| A hook is approved only in its thread, where its whole command shows | #1319 |
+| Loops and Orchestrators say and offer the same everywhere | #1289 |
+| Orchestrator screens open on iPhone without freezing, as routes on the window's stack | #1320 |
+| One description of the settings pages, their order, search, and the rows of Models, Agents, Tools, Git and Pi (`SettingsCatalog`) | #1322 |
 
 | Left | Notes |
 | --- | --- |
-| Loops and Orchestrators | #1289, open. An independent check found a dismiss reason and a pick carried into the next cycle; both have fixes that need checking. |
-| Orchestrator screens freeze on iPhone when opened | Also on `nightly`. They are pushed with nested `navigationDestination(isPresented:)`. Pushing the chat and Work on `projectsPath` took about 0.3 s in 12 of 12 tries, against over 1 s in 12 of 20. Evidence, Back and Duo are untried. |
-| A hook can be approved from a notification without its command showing | Also on `nightly`. |
-| A question asked while the Mac is in use never reaches the phone | `PushNotifications.send` returns early, and the question already counts as pushed. |
+| A question asked while the Mac is in use never reaches the phone | `PushNotifications.send` returns early, and the question already counts as pushed. Changing it changes when people are notified. |
 | A visible way to the side pane's tabs on the phone | The ••• menu has them all; a button may be enough instead of the drawer. |
-| One description of the rest of Settings | `SettingsCatalog` holds the pages, their order and groups, search, and the rows of Models, Agents, Tools, Git and Pi's own. Hooks, Instructions, Skills, MCP, Experiments, Fleet, Notifications and accounts still write theirs twice. |
+| One description of the rest of Settings | Hooks, Instructions, Skills, MCP, Experiments, Fleet, Notifications and accounts still write theirs twice. |
+| Narrowing an iPad window from about 760 to 500 pt closes an Orchestrator's Work | It returns to the chat. `OrchestratorDrillIn` measures a width before the screen is in its window. |
 | The away bar at the largest text size, and its 9 pt shift on each try | Cosmetic. |
 
 ## How views are shared
