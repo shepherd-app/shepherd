@@ -183,6 +183,8 @@ persisted, with no sidebar rows; a subagent's question goes to its parent, never
   opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
   Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
   elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
+- The account's limits are `agy usage --json`'s answer (`AntigravityUsage`): at most once a minute, behind the last
+  answer, never on main or the server queue, and forgotten on sign-out or another sign-in.
 - Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
 - Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
   stderr or show its error text: either can hold secrets.

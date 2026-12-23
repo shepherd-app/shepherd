@@ -3,7 +3,8 @@
 
 The adapter gives agy a filtered environment, so the stub takes its orders from `scenario.json` beside itself and
 records each launch in `log.jsonl` there: argv, cwd, the environment's keys (never its values) and its stdin lines.
-Scenario keys: `version` (what `--version` prints), `versionStatus`, `versionHangs`, `signedIn`.
+Scenario keys: `version` (what `--version` prints), `versionStatus`, `versionHangs`, `signedIn`, and for `usage --json` `usage`
+(what it prints; without it there is no such command), `usageStatus` and `usageHangs`.
 `login` prints what agy 1.6.3 does and opens no browser: it ends signed in once `signedIn` is true, and with `--no-browser`
 once it reads the code `good-code`; any other code fails.
 `acp` speaks Agent Client Protocol v1; its keys are `probeHangs` ("yes": `session/new` is never answered),
@@ -177,6 +178,14 @@ def main():
             record({"stdin": line.rstrip("\n")})
         print(orders.get("version", "1.6.2"))
         return orders.get("versionStatus", 0)
+    if args == ["usage", "--json"]:
+        if orders.get("usageHangs") == "yes":
+            time.sleep(60)
+        if "usage" not in orders:
+            print("stub-agy: unsupported arguments", file=sys.stderr)
+            return 64
+        print(orders["usage"])
+        return int(orders.get("usageStatus", "0"))
     if args == ["login", "--status"]:
         return 0 if orders.get("signedIn", True) else 1
     if args in (["login"], ["login", "--no-browser"]):

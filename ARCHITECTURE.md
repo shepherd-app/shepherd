@@ -110,7 +110,7 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | Harness choice, launch and switching | `ShepherdSessions/AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see [Harnesses](#harnesses) |
 | Pi engine, launch and home | `ShepherdSessions/PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`; `Extensions/shepherd-pi/`; [docs/pi-engine.md](docs/pi-engine.md) |
 | Kestrel, Muse Code, Claude Code and Codex | `ShepherdSessions/Kestrel*`, `Muse*`, `Claude*`, `Codex*`; `Adapter*` (what Muse Code and Codex share) |
-| Antigravity | `ShepherdSessions/Antigravity*` (release, discovery, adapter, models, sign-in status); `ShepherdApp/SettingsAntigravity.swift`, `AntigravityAccountStore.swift`; `ShepherdRemote/AntigravityPresentation.swift` |
+| Antigravity | `ShepherdSessions/Antigravity*` (release, discovery, adapter, models, sign-in status, limits); `ShepherdApp/SettingsAntigravity.swift`, `AntigravityAccountStore.swift`; `ShepherdRemote/AntigravityPresentation.swift` |
 | Runtime installation, sign-in | `ShepherdApp/HarnessManager.swift`; `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift`, `PiSignIn.swift`; `ShepherdApp/*AccountStore.swift` |
 | Subagents and workflows | `Extensions/shepherd-children*.ts` (Pi parents; the spec); `ShepherdSessions/Children/HostChildren*.swift` (parents on other harnesses, same behavior); `ShepherdRemote/NativeSubagent*.swift` |
 | Agents messaging and starting agents | `Extensions/shepherd-panes.ts` (Pi); `ShepherdSessions/SessionServer+HarnessPeers.swift` (other harnesses), `SessionServer+Agent*.swift`, `AgentMessageFraming.swift` |

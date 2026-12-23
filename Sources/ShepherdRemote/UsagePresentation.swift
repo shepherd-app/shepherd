@@ -138,12 +138,17 @@ public struct UsageLimits: Hashable, Sendable {
         let hour = usage.first { $0.name.localizedCaseInsensitiveContains("hour") || $0.name.localizedCaseInsensitiveContains("minute") }
         let week = usage.first { $0.name.localizedCaseInsensitiveContains("week") }
         let chosen = [hour, week].compactMap { $0 }
-        let windows = (chosen.isEmpty ? Array(usage.prefix(2)) : chosen).map { window in
+        let shown = chosen.isEmpty ? Array(usage.prefix(2)) : chosen
+        // A plan with several groups names each window "group · span". One group's name reads once, where the account does.
+        let parts = shown.map { $0.name.components(separatedBy: " · ") }
+        let group = parts.allSatisfy { $0.count == 2 && $0[0] == parts[0][0] } ? parts.first?.first : nil
+        let windows = shown.map { window in
             let used = max(0, window.usedPercent)
-            return Window(short: short(window.name), name: window.name, fraction: min(1, used / 100),
+            let name = group.map { String(window.name.dropFirst($0.count + 3)) } ?? window.name
+            return Window(short: short(name), name: name, fraction: min(1, used / 100),
                           percent: "\(Int(used.rounded()))%", hot: used > 80)
         }
-        return UsageLimits(account: status.activeAccount ?? status.detail ?? status.name, provider: status.name, windows: windows)
+        return UsageLimits(account: group ?? status.activeAccount ?? status.detail ?? status.name, provider: status.name, windows: windows)
     }
 
     /// "5-hour" → "5h", "30-minute" → "30m"; other names as they are.

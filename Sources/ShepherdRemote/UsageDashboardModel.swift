@@ -106,7 +106,9 @@ public final class UsageDashboardModel {
                         }
                         result = .success(dashboard)
                     } catch { result = .failure(error) }
-                    return (id, result, await Self.accounts(client))
+                    // Asking starts agy there, so only for a Mac with Antigravity threads in the period.
+                    let ran = (try? result.get())?.harnesses.contains { $0.harness == "antigravity" } ?? false
+                    return (id, result, await Self.accounts(client, antigravity: ran))
                 }
             }
             for await (id, result, found) in group {
@@ -139,11 +141,19 @@ public final class UsageDashboardModel {
     }
 
     /// The providers' and harness accounts' limits a host reports, by harness. A host that can't say has none.
-    nonisolated private static func accounts(_ client: any UsageClient) async -> [String: [HostProviderStatus]] {
+    nonisolated private static func accounts(_ client: any UsageClient, antigravity: Bool) async -> [String: [HostProviderStatus]] {
         var found: [String: [HostProviderStatus]] = [:]
         for (harness, request) in [("pi", RemoteHostInventoryRequest.providers), ("kestrel", .harnessAccounts(harness: "kestrel")),
                                    ("muse", .harnessAccounts(harness: "muse"))] {
             if case .providers(let statuses)? = try? await client.hostInventory(request) { found[harness] = statuses }
+        }
+        if antigravity, case .providers(let statuses)? = try? await client.hostInventory(.harnessAccounts(harness: "antigravity")) {
+            // Its row's detail is agy's version, not a plan's name.
+            found["antigravity"] = statuses.map { status in
+                var status = status
+                status.detail = nil
+                return status
+            }
         }
         return found
     }

@@ -126,7 +126,7 @@ SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrat
 
 Antigravity tests never run the real `agy`: `StubAgy` (`Resources/stub-agy.py`, which lists its
 scenarios) puts a scripted one in a scratch folder or a scratch install. It answers `--version`,
-`login`, `login --status` and `acp`. It is unsigned, so a test passes `AntigravityDiscovery` or the adapter a verifier that accepts
+`login`, `login --status`, `usage --json` and `acp`. It is unsigned, so a test passes `AntigravityDiscovery` or the adapter a verifier that accepts
 it. `AntigravityReleaseServer` is Google's release bucket on loopback; no test asks Google. The stub follows
 Google's docs and the ACP schema; passing tests don't prove what a real `agy` sends.
 

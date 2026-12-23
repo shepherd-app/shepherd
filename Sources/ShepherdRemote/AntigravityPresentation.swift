@@ -57,10 +57,10 @@ public struct AntigravityPresentation: Equatable, Sendable {
         return !isMissing
     }
 
-    /// The line under Google; nil while no agy can run.
+    /// The line under Google, its limits once the host has them; nil while no agy can run.
     public var signIn: String? {
         guard let account, account.detail != nil else { return nil }
-        if account.auth == .signedIn { return "Signed in" }
+        if account.auth == .signedIn { return HostInventoryPresentation.subscriptionUsage(account) ?? "Signed in" }
         if account.problem != nil { return onHost(account.problem ?? "") }
         return "Not signed in"
     }
