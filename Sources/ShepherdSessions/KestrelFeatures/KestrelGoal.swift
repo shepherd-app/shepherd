@@ -122,7 +122,10 @@ final class KestrelGoal {
             instructions = reminder
             features.setGoalReminder(reminder)
         }
-        let line: [String]? = enabled ? ["SHEPHERD_GOAL:" + (goal.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) } ?? "null")] : nil
+        var shown = goal
+        // An adapter counts a pass's tokens where its harness reports them, which may be never.
+        shown?.countMayBeMissing = features.adapterAsks ? true : nil
+        let line: [String]? = enabled ? ["SHEPHERD_GOAL:" + (shown.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) } ?? "null")] : nil
         features.ui(RPCExtensionUIRequest(id: "goal-widget", method: "setWidget", widgetKey: "shepherd.goal", widgetLines: line))
     }
 
@@ -188,6 +191,14 @@ final class KestrelGoal {
         goal?.tokensUsed += tokens
         tick()
         if announce { publish() }
+    }
+
+    /// A whole pass's tokens, told as it ends: the goal it worked on has them even when that pass finished it.
+    func spend(_ tokens: Int) {
+        guard enabled, tokens > 0, goal != nil, goal?.id == workOwner else { return }
+        goal?.tokensUsed += tokens
+        save()
+        publish()
     }
 
     private func timeNote() -> String {

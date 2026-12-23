@@ -88,20 +88,28 @@ extension CodexBridge {
         // A compaction that failed before its item still says so.
         if problem != nil, compactionTurn == id { try beginCompaction() }
         if status != "completed" { try endCommands() }
-        try endTurn(stop: status == "completed" ? nil : status == "interrupted" ? "aborted" : "error", error: problem?.message)
+        let stop = status == "completed" ? nil : status == "interrupted" ? "aborted" : "error"
+        let compacted = compactionTurn == id
+        try closeTurn(stop: stop, error: problem?.message)
+        // The gate is asked before the run ends; a signed-out process is going, so nothing can carry on.
+        let asks = gates.settle && started && !compacted && problem != .signedOut
+        if !asks { try endRun(stop: stop, error: problem?.message) }
         try answerStops()
         // Codex keeps its sign-in in the process, so a retry needs a new one.
         if problem == .signedOut { throw CodexFailure(.signedOut) }
+        if asks { return try askSettle(stop: stop, error: problem?.message) }
         try drain()
     }
 
     /// The process or the adapter is going: whatever runs ends as failed.
     func disconnected(_ message: String) throws {
-        try endTurn(stop: "error", error: message)
+        _ = gates.takeAll()
+        try closeTurn(stop: "error", error: message)
+        try endRun(stop: "error", error: message)
     }
 
-    /// `stop` is nil for a turn that completed.
-    private func endTurn(stop: String?, error: String?) throws {
+    /// What Codex's turn leaves open. `stop` is nil for a turn that completed.
+    private func closeTurn(stop: String?, error: String?) throws {
         try closeStream(stop: stop ?? "stop")
         for call in calls {
             if stop == nil, commands[call.id] != nil {
@@ -114,6 +122,16 @@ extension CodexBridge {
         try withdrawQuestions()
         // The host dropped the message that opened the turn when Codex took it, so it is said here when Codex never said it.
         if let turn, let opening = try unread(by: turn) { try sayUser(opening) }
+        turn = nil
+        compactionTurn = nil
+        turnProblem = nil
+        tails.removeAll()
+        itemCalls.removeAll()
+        commands.removeAll()
+    }
+
+    /// The host's end of the run, which can span several of Codex's turns.
+    func endRun(stop: String?, error: String?) throws {
         if started {
             var ending: CodexFrame = ["type": "agent_end"]
             if let stop {
@@ -127,13 +145,7 @@ extension CodexBridge {
             try host(ending)
             try host(["type": "agent_settled"])
         }
-        turn = nil
-        compactionTurn = nil
         started = false
-        turnProblem = nil
-        tails.removeAll()
-        itemCalls.removeAll()
-        commands.removeAll()
     }
 
     // MARK: - Messages
@@ -395,6 +407,7 @@ extension CodexBridge {
             compaction?.measured = true
         }
         if let total = (usage["total"] as? CodexFrame)?["totalTokens"] as? Int { stats["tokens"] = ["total": total] }
+        spent += (usage["last"] as? CodexFrame)?["totalTokens"] as? Int ?? 0
         try host(["type": "session_stats_changed"])
     }
 }

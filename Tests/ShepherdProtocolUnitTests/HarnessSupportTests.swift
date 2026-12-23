@@ -64,15 +64,15 @@ struct HarnessSupportTests {
         var codex = HostSettings.Harness(id: "codex", name: "Codex", note: "0.154.0", on: true, installed: true)
         let both = [codex, muse]
         #expect(HarnessSupport.note(.hooks, among: both) == "Partly on Codex or Muse Code")
-        #expect(HarnessSupport.note(.goals, among: both) == "Not on Codex or Muse Code yet")
+        #expect(HarnessSupport.note(.goals, among: both) == "Not on Muse Code yet")
         let gaps = both.compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Codex", "On Muse Code"])
         #expect(HarnessSupport.hooksGap(among: both) == gaps.joined(separator: " "))
-        #expect(HarnessSupport.gapSentence(harness: codex)?.hasSuffix("Goals aren’t on Codex yet.") == true)
-        // Codex tells the host when it compacts, as Muse Code does.
+        // Codex has goals, and holds a run for every hook but those around a tool.
+        #expect(HarnessSupport.gapSentence(harness: codex) == "On Codex, hooks before and after tools don’t run, so they block nothing there.")
+        #expect(!HarnessSupport.missing(.goals, harness: "codex"))
         for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: "codex")
-                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
+            #expect(HarnessSupport.runs(event, harness: "codex") == ![.preToolUse, .permissionRequest, .postToolUse].contains(event))
         }
         codex.on = false
         #expect(HarnessSupport.note(.hooks, among: [codex, muse]) == "Partly on Muse Code")

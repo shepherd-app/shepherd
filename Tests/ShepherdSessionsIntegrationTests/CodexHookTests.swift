@@ -22,7 +22,7 @@ struct CodexHookTests {
             "SHEPHERD_HARNESS_ENGINE": "codex", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
         ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
         defer { withExtendedLifetime(features) {} }
-        #expect(features.adapterAsks && features.holds.isEmpty && features.harnessName == "Codex")
+        #expect(features.adapterAsks && features.holds == [.input, .settle] && features.harnessName == "Codex")
         func failed(_ message: String) -> RPCEvent {
             .agentEnd(messages: [RPCMessage(role: "assistant", content: [], stopReason: "error", errorMessage: message)], willRetry: false)
         }

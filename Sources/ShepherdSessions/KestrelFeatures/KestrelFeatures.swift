@@ -31,7 +31,8 @@ final class KestrelFeatures {
     enum Gate { case input, settle, tool }
     var holds: Set<Gate> {
         switch AgentEngine(rawValue: harness) {
-        case .muse, .codex, .antigravity: []
+        case .codex: [.input, .settle]
+        case .muse, .antigravity: []
         default: [.input, .settle, .tool]
         }
     }
@@ -256,6 +257,9 @@ final class KestrelFeatures {
 
     /// What the model is not offered now: the deferred tools, and a goal's tools while no goal runs.
     private func publishTools() {
+        // An adapter's harness lists Shepherd's tools once, as it opens, so none is hidden; a goal tool says when
+        // there is no goal.
+        guard !adapterAsks else { return }
         var hidden = Set(deferred.keys)
         if !deferred.isEmpty { hidden.insert(KestrelDeferred.describeTool.name) }
         if goal != nil, !goalToolsShown { hidden.formUnion(KestrelGoal.tools.map(\.name)) }
@@ -405,6 +409,8 @@ final class KestrelFeatures {
         case "settle_gate":
             let outcome = fields["outcome"]?.stringValue ?? "completed"
             // As pi's extensions run in order: the goal first; a hook's Stop only when the goal didn't carry the run on.
+            // An adapter whose messages carry no usage says what the run spent here.
+            if let tokens = fields["tokens"]?.countValue { goal?.spend(tokens) }
             let decision = goal?.beforeSettle(outcome: outcome) ?? KestrelGoal.Settle()
             guard !decision.continues, let hooks else {
                 settle(id, messages: decision.messages, continues: decision.continues)

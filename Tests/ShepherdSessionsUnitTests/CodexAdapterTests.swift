@@ -868,4 +868,138 @@ struct CodexAdapterTests {
         try bridge.receiveServer(["id": "q", "method": "item/commandExecution/requestApproval", "params": CodexFrame()])
         #expect(fixture.server.last?["error"] is CodexFrame)
     }
+
+    // MARK: - The host's gates (hooks and goals)
+
+    private func gated() throws -> (Fixture, CodexBridge) {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+        fixture.host.removeAll()
+        return (fixture, bridge)
+    }
+
+    private func decide(_ fixture: Fixture, _ bridge: CodexBridge, _ kind: String, _ fields: CodexFrame,
+                        which: CodexFrame? = nil) throws {
+        let request = try #require(which ?? fixture.events(kind + "_request").last)
+        try bridge.receiveHost(fields.merging(["type": kind + "_response", "id": try #require(request["id"] as? String)]) { $1 })
+    }
+
+    private static func row(_ text: String, context: Bool = true) -> CodexFrame {
+        ["customType": "shepherd.hook", "content": text, "display": true, "context": context]
+    }
+
+    private func ends(_ fixture: Fixture) -> [Int] {
+        ["agent_start", "agent_end", "agent_settled"].map { fixture.events($0).count }
+    }
+
+    @Test func aBlockedMessageNeverReachesCodex() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "no", id: "p")
+        #expect(fixture.events("input_gate_request").first?["text"] as? String == "no")
+        #expect(fixture.requests("turn/start").isEmpty && !fixture.answered("p"))
+        try decide(fixture, bridge, "input_gate", ["action": "handled", "messages": [Self.row("Blocked", context: false)]])
+        #expect(fixture.requests("turn/start").isEmpty)
+        #expect(fixture.response("p")?["success"] as? Bool == true)
+        #expect(ends(fixture) == [1, 1, 1])
+        #expect(fixture.messages.compactMap { $0["content"] as? String } == ["Blocked"])
+    }
+
+    @Test func aMessageRunsWithWhatItsHooksAdd() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue", "messages": [Self.row("Added")]])
+        let input = try fixture.input()
+        #expect(input.last == "go" && input.contains { $0.hasSuffix("\nAdded") })
+    }
+
+    @Test func aRunSentBackGoesOnInAnotherTurnAsOneRun() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "completed")
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Run the tests")]])
+        #expect(try fixture.requests("turn/start").count == 2 && fixture.input() == ["Run the tests"])
+        try fixture.begin(bridge, turn: "t2")
+        try fixture.complete(bridge, turn: "t2")
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [CodexFrame]()])
+        #expect(ends(fixture) == [1, 1, 1])
+        #expect(fixture.said == ["go"])
+    }
+
+    @Test func aPassSaysWhatItSpent() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        for total in [100, 250] {
+            try bridge.receiveServer(["method": "thread/tokenUsage/updated", "params": ["threadId": "native", "turnId": "t1",
+                "tokenUsage": ["last": ["totalTokens": total], "total": ["totalTokens": 9000]] as CodexFrame] as CodexFrame])
+        }
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.events("settle_gate_request").first?["tokens"] as? Int == 350)
+    }
+
+    @Test(arguments: [("failed", "error"), ("interrupted", "aborted")])
+    func aRunThatDidNotCompleteSaysSoAndNeverGoesOn(_ status: String, _ outcome: String) throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1", status: status)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == outcome)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.requests("turn/start").count == 1)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func stopEndsARunAGateHolds() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        let first = try #require(fixture.events("settle_gate_request").first)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.response("stop")?["success"] as? Bool == true)
+        #expect(fixture.events("settle_gate_request").last?["outcome"] as? String == "aborted")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Late")]], which: first)
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [CodexFrame]()])
+        #expect(fixture.requests("turn/start").count == 1)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aContinuationCodexRefusesEndsAsFailed() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        try fixture.refuse(bridge, "turn/start", "no")
+        #expect(fixture.events("settle_gate_request").last?["outcome"] as? String == "error")
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [CodexFrame]()])
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aGateNobodyAnswersDecidesNothing() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        fixture.time = try #require(bridge.deadline)
+        try bridge.tick()
+        #expect(fixture.requests("turn/start").count == 1)
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        fixture.time = try #require(bridge.deadline)
+        try bridge.tick()
+        #expect(ends(fixture) == [1, 1, 1])
+        let notes = fixture.messages.filter { $0["customType"] as? String == "shepherd.hook.timeout" }
+        #expect(notes.count == 2)
+    }
 }
