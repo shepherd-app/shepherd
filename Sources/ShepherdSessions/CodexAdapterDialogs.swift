@@ -254,24 +254,18 @@ extension CodexBridge {
             guard let current = questions.first(where: { answers[$0["id"] as? String ?? ""] == nil }) else {
                 return try reply(question.request, ["answers": answers])
             }
-            let options = current["options"] as? [CodexFrame] ?? []
-            let labels = options.compactMap { $0["label"] as? String }
+            let options = KestrelAsk.offered(current["options"] as? [CodexFrame] ?? []).shown
             var card: CodexFrame = ["title": current["question"] as? String ?? "Codex"]
-            card["message"] = options.compactMap { option -> String? in
-                guard let label = option["label"] as? String, let detail = option["description"] as? String,
-                      !detail.isEmpty else { return nil }
-                return "\(label): \(detail)"
-            }.joined(separator: "\n")
             card["method"] = "input"
-            if labels.isEmpty {
+            if options.isEmpty {
                 card["placeholder"] = "Enter an answer"
             } else if current["isOther"] as? Bool == true {
-                // Buttons over a field for the person's own words.
-                card["options"] = labels
-                card["placeholder"] = "Or enter your own answer"
+                // As ask_user offers its own: options over a field for the person's words, so both draw the same.
+                card["options"] = options
+                card["placeholder"] = KestrelAsk.freeAnswer
             } else {
                 card["method"] = "select"
-                card["options"] = labels
+                card["options"] = options
             }
             try show(question, card)
         case .form(let server, let message, let fields, let values):
@@ -328,7 +322,8 @@ extension CodexBridge {
         case .input(let asked, var answers):
             guard let value, let current = asked.first(where: { answers[$0["id"] as? String ?? ""] == nil }),
                   let key = current["id"] as? String else { return try reply(question.request, question.cancellation) }
-            answers[key] = ["answers": [value]]
+            let (options, labels) = KestrelAsk.offered(current["options"] as? [CodexFrame] ?? [])
+            answers[key] = ["answers": [options.firstIndex(of: value).map { labels[$0] } ?? value]]
             question.kind = .input(questions: asked, answers: answers)
             try next(question)
         case .form(let server, let message, let fields, var values):

@@ -483,6 +483,32 @@ struct MuseAdapterTests {
         #expect(names == [shown, shown, shown, shown])
     }
 
+    /// A question draws as ask_user's does on every harness: its options with their descriptions, over a field for the
+    /// person's own words, never the side-by-side yes or no.
+    @Test(arguments: [("Reset and pull again (Recommended)\nThrows away the half-finished files.", "selectedLabel", "Reset and pull again (Recommended)"),
+                      ("Leave it for now", "selectedLabel", "Leave it for now"),
+                      ("Ask me tomorrow", "freeText", "Ask me tomorrow")])
+    func aQuestionOffersItsOptionsAndTheirOwnWords(value: String, field: String, answer: String) throws {
+        let fixture = Fixture(), bridge = try fixture.open()
+        let call: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "request_user_input", "callId": "call", "args": "{}"]
+        try bridge.event("item/started", ["item": call])
+        #expect(fixture.host.last?["toolName"] as? String == "ask_user")
+        let options: [MuseFrame] = [["label": "Reset and pull again (Recommended)", "description": "Throws away the half-finished files."],
+                                    ["label": "Leave it for now"]]
+        try bridge.event("userInput/requested", ["userInputId": "ask", "questions": [["id": "q", "question": "May I reset?", "options": options] as MuseFrame]])
+        let frame = try #require(fixture.host.last)
+        #expect(frame["method"] as? String == "input" && frame["message"] == nil)
+        let offered = try #require(frame["options"] as? [String])
+        #expect(offered == ["Reset and pull again (Recommended)\nThrows away the half-finished files.", "Leave it for now"])
+        let dialog = NativeThreadDialog(id: "d", kind: .input, title: "May I reset?", options: offered, placeholder: frame["placeholder"] as? String)
+        let prompt = NativeQuestionPrompt(dialog: dialog)
+        #expect(prompt.kind == .choice && prompt.allowsText && prompt.showsAnswer)
+        #expect(prompt.options.map(\.recommended) == [true, false] && prompt.options.first?.detail == "Throws away the half-finished files.")
+        try bridge.receiveHost(["type": "extension_ui_response", "id": try #require(frame["id"] as? String), "value": value])
+        let reply = try #require((fixture.params("userInput/answer")["answers"] as? [MuseFrame])?.first)
+        #expect(reply[field] as? String == answer && reply.count == 2)
+    }
+
     @Test func failedPromptDoesNotLeakDiagnosticsOrSwitchModels() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
