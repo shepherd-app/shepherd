@@ -31,8 +31,8 @@ final class KestrelFeatures {
     enum Gate { case input, settle, tool }
     var holds: Set<Gate> {
         switch AgentEngine(rawValue: harness) {
-        case .codex: [.input, .settle]
-        case .muse, .antigravity: []
+        case .muse, .codex: [.input, .settle]
+        case .antigravity: []
         default: [.input, .settle, .tool]
         }
     }

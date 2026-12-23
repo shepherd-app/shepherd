@@ -60,8 +60,6 @@ struct MuseHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
     }
-    var keepsGoals: Bool { false }
-
     struct Problem: LocalizedError, CustomStringConvertible {
         let description: String
         var errorDescription: String? { description }
@@ -117,9 +115,6 @@ struct MuseHarness: AgentHarness {
         var env = Self.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
-        // A goal runs on a gate the Muse adapter doesn't have, so its threads get no goal controller.
-        env[GoalExtension.environmentKey] = nil
-        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath

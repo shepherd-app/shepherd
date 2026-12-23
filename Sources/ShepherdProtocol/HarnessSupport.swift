@@ -31,7 +31,7 @@ public enum HarnessSupport {
     /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
-        case ("muse", .hooks), ("muse", .goals), ("codex", .hooks),
+        case ("muse", .hooks), ("codex", .hooks),
              ("antigravity", .hooks), ("antigravity", .goals): true
         default: false
         }
@@ -56,8 +56,7 @@ public enum HarnessSupport {
     /// What `harness` can't run. A harness this build doesn't know runs everything.
     private static func skipped(harness id: String) -> Set<HookEvent> {
         switch id {
-        case "codex": tools
-        case "muse": tools.union(turns)
+        case "muse", "codex": tools
         case "antigravity": tools.union(turns).union(compaction)
         case "claude": compaction
         default: []
@@ -77,10 +76,7 @@ public enum HarnessSupport {
 
     private static func hooksGap(_ harness: HostSettings.Harness) -> String? {
         switch harness.id {
-        case "codex": "On \(harness.name), hooks before and after tools don’t run, so they block nothing there."
-        case "muse":
-            "On \(harness.name), only thread start, thread end, compaction and notification hooks run. "
-                + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        case "muse", "codex": "On \(harness.name), hooks before and after tools don’t run, so they block nothing there."
         case "antigravity":
             "On \(harness.name), only thread start, thread end and notification hooks run. "
                 + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."

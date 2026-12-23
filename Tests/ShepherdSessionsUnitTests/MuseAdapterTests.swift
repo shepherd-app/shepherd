@@ -508,4 +508,115 @@ struct MuseAdapterTests {
         try bridge.receiveServer(["id": 6, "result": ["status": "accepted"]])
         #expect(bridge.model == "new")
     }
+
+    // MARK: - The host's gates (hooks and goals)
+
+    private final class Gated {
+        let fixture = Fixture()
+        let bridge: MuseBridge
+
+        init() throws {
+            bridge = try fixture.open()
+            for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+            fixture.host.removeAll()
+        }
+
+        func events(_ type: String) -> [MuseFrame] { fixture.host.filter { $0["type"] as? String == type } }
+        var ends: [Int] { ["agent_start", "agent_end", "agent_settled"].map { events($0).count } }
+        var starts: [MuseFrame] { fixture.server.filter { $0["method"] as? String == "turn/start" } }
+        var sent: [String] {
+            ((starts.last?["params"] as? MuseFrame)?["input"] as? [MuseFrame] ?? []).compactMap { $0["text"] as? String }
+        }
+
+        func decide(_ kind: String, _ fields: MuseFrame, which: MuseFrame? = nil) throws {
+            let request = try #require(which ?? events(kind + "_request").last)
+            try bridge.receiveHost(fields.merging(["type": kind + "_response", "id": try #require(request["id"] as? String)]) { $1 })
+        }
+
+        func turn(_ method: String, _ id: String, _ terminal: String? = nil, fields: MuseFrame = [:]) throws {
+            var params = fields.merging(["sessionId": "native", "turnId": id]) { $1 }
+            params["terminal"] = terminal
+            try bridge.receiveServer(["method": method, "params": params])
+        }
+
+        /// The person's message, past the input gate and running.
+        func run() throws {
+            try bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
+            try decide("input_gate", ["action": "continue"])
+            try turn("turn/started", "t1")
+        }
+    }
+
+    private static func row(_ text: String, context: Bool = true) -> MuseFrame {
+        ["customType": "shepherd.hook", "content": text, "display": true, "context": context]
+    }
+
+    @Test func aBlockedMessageNeverReachesMuse() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "p", "message": "no"])
+        #expect(gated.events("input_gate_request").first?["text"] as? String == "no")
+        #expect(gated.starts.isEmpty && gated.events("response").isEmpty)
+        try gated.decide("input_gate", ["action": "handled", "messages": [Self.row("Blocked", context: false)]])
+        #expect(gated.starts.isEmpty)
+        #expect(gated.events("response").first?["success"] as? Bool == true)
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func aRunSentBackGoesOnInAnotherTurnAsOneRun() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == "completed")
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("Run the tests")]])
+        #expect(gated.starts.count == 2 && gated.sent.last == "Run the tests")
+        try gated.turn("turn/started", "t2")
+        try gated.turn("turn/completed", "t2", "completed")
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func aPassSaysWhatItSpent() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("session/tokenUsage", "t1", fields: ["cumulative": ["totalTokens": 350]])
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["tokens"] as? Int == 350)
+    }
+
+    @Test(arguments: [("failed", "error"), ("cancelled", "aborted")])
+    func aRunThatDidNotCompleteSaysSoAndNeverGoesOn(_ terminal: String, _ outcome: String) throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", terminal)
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == outcome)
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(gated.starts.count == 1)
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func stopEndsARunAGateHolds() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        let first = try #require(gated.events("settle_gate_request").first)
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(gated.events("settle_gate_request").last?["outcome"] as? String == "aborted")
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("Late")]], which: first)
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
+    }
+
+    @Test func aGateNobodyAnswersDecidesNothing() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
+        try gated.bridge.tick(now: try #require(gated.bridge.deadline))
+        #expect(gated.starts.count == 1)
+        try gated.turn("turn/started", "t1")
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.bridge.tick(now: try #require(gated.bridge.deadline))
+        #expect(gated.ends == [1, 1, 1])
+    }
 }

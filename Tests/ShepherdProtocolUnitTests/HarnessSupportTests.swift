@@ -40,21 +40,19 @@ struct HarnessSupportTests {
         }
     }
 
-    @Test func museSaysWhichHooksDoNotRun() {
-        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
-        #expect(HarnessSupport.missing(.hooks, harness: "muse"))
-        #expect(!HarnessSupport.missing(.subagentProfiles, harness: "muse"))
-        #expect(HarnessSupport.note(.hooks, among: [muse]) == "Partly on Muse Code")
-        let said = "On Muse Code, only thread start, thread end, compaction and notification hooks run. "
-            + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
-        #expect(HarnessSupport.hooksGap(among: [muse]) == said)
-        #expect(HarnessSupport.gapSentence(harness: muse) == said + " Goals aren’t on Muse Code yet.")
-        #expect(HarnessSupport.missing(.goals, harness: "muse"))
-        #expect(!HarnessSupport.missing(.goals, harness: "kestrel"))
+    /// Muse Code and Codex hold a run for every hook but those around a tool.
+    @Test(arguments: [("muse", "Muse Code"), ("codex", "Codex")])
+    func museAndCodexLackOnlyToolHooks(_ id: String, _ name: String) {
+        let harness = HostSettings.Harness(id: id, name: name, note: "", on: true)
+        #expect(HarnessSupport.missing(harness: id) == [.hooks])
+        #expect(HarnessSupport.note(.hooks, among: [harness]) == "Partly on \(name)")
+        #expect(HarnessSupport.note(.goals, among: [harness]) == nil)
+        let said = "On \(name), hooks before and after tools don’t run, so they block nothing there."
+        #expect(HarnessSupport.hooksGap(among: [harness]) == said)
+        #expect(HarnessSupport.gapSentence(harness: harness) == said)
         #expect(HarnessSupport.hooksGap(among: rows(kestrel: true)) == nil)
         for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: "muse")
-                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
+            #expect(HarnessSupport.runs(event, harness: id) == ![.preToolUse, .permissionRequest, .postToolUse].contains(event))
             #expect(HarnessSupport.runs(event, harness: "kestrel"))
         }
     }
@@ -64,16 +62,9 @@ struct HarnessSupportTests {
         var codex = HostSettings.Harness(id: "codex", name: "Codex", note: "0.154.0", on: true, installed: true)
         let both = [codex, muse]
         #expect(HarnessSupport.note(.hooks, among: both) == "Partly on Codex or Muse Code")
-        #expect(HarnessSupport.note(.goals, among: both) == "Not on Muse Code yet")
         let gaps = both.compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Codex", "On Muse Code"])
         #expect(HarnessSupport.hooksGap(among: both) == gaps.joined(separator: " "))
-        // Codex has goals, and holds a run for every hook but those around a tool.
-        #expect(HarnessSupport.gapSentence(harness: codex) == "On Codex, hooks before and after tools don’t run, so they block nothing there.")
-        #expect(!HarnessSupport.missing(.goals, harness: "codex"))
-        for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: "codex") == ![.preToolUse, .permissionRequest, .postToolUse].contains(event))
-        }
         codex.on = false
         #expect(HarnessSupport.note(.hooks, among: [codex, muse]) == "Partly on Muse Code")
     }
@@ -91,7 +82,7 @@ struct HarnessSupportTests {
         #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks, .goals])
         #expect(HarnessSupport.note(.hooks, among: [antigravity]) == "Partly on Antigravity")
         #expect(HarnessSupport.note(.hooks, among: [muse, antigravity]) == "Partly on Muse Code or Antigravity")
-        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == "Not on Muse Code or Antigravity yet")
+        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == "Not on Antigravity yet")
         let gaps = [muse, antigravity].compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Muse Code", "On Antigravity"])
         #expect(HarnessSupport.hooksGap(among: [muse, antigravity]) == gaps.joined(separator: " "))

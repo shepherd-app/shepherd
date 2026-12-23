@@ -12,6 +12,15 @@ final class MuseBridge {
     private var registered = false
     private var initialized = false
     private var reports = [String]()
+    var gates = AdapterGates()
+    /// The input gate that holds a message.
+    private var gatedInput: String?
+    /// Muse Code's turn is over and the run's end waits on the settle gate.
+    var settling: (gate: String, stop: String, ending: MuseFrame)?
+    /// Messages that wait behind a held gate.
+    private var held = [MuseFrame]()
+    /// The session's token total as the host was last told of it.
+    var reported: Int?
     /// The host's instructions by section, and what of them this session's model already holds.
     private var instructions = [String: String]()
     var sentInstructions = [String: String]()
@@ -68,7 +77,19 @@ final class MuseBridge {
         try request(method, params, reply: reply)
     }
 
+    /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
+    private static let carried = "shepherdCarriedOn"
+    private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
+
+    var deadline: Date? { gates.deadline }
+
+    func tick(now: Date = Date()) throws {
+        for resume in gates.takeExpired(now: now) { try resume(["timedOut": true]) }
+    }
+
     func respond(_ command: MuseFrame, _ data: MuseFrame = [:], error: String? = nil) throws {
+        // The adapter's own turn answers no request.
+        guard command[Self.carried] == nil else { return }
         var reply: MuseFrame = ["type": "response", "success": error == nil, "data": data]
         reply["id"] = command["id"]
         reply["command"] = command["type"]
@@ -169,10 +190,15 @@ final class MuseBridge {
             bridge.model = session["modelId"] as? String ?? bridge.model
             bridge.turn = session["activeTurnId"] as? String
             bridge.stats = [:]
+            // A new session has spent nothing; a resumed one says what it has, here or with its next turn.
+            bridge.reported = resume ? nil : 0
             let snapshot = (result["history"] as? MuseFrame)?["snapshot"] as? MuseFrame
             if let state = snapshot?["state"] as? MuseFrame {
                 if let usage = state["contextUsage"] as? MuseFrame { bridge.context(usage) }
-                if let tokens = state["tokenUsage"] as? MuseFrame { bridge.usage(tokens) }
+                if let tokens = state["tokenUsage"] as? MuseFrame {
+                    bridge.usage(tokens)
+                    bridge.reported = tokens["totalTokens"] as? Int
+                }
                 for pending in state["queuedTurns"] as? [MuseFrame] ?? [] {
                     if let turn = pending["turnId"] as? String, let command = pending["commandId"] as? String {
                         bridge.queued.append((turn, command, pending["displayText"] as? String ?? ""))
@@ -254,8 +280,15 @@ final class MuseBridge {
             try relay.answer(frame)
             return try respond(frame)
         }
+        if let type = frame["type"] as? String, type == "input_gate_response" || type == "settle_gate_response" {
+            try gates.take(answer: frame)?(frame)
+            return
+        }
         guard ready else { waiting.append(frame); return }
         switch frame["type"] as? String {
+        case "set_input_gate", "set_settle_gate":
+            _ = gates.enable(frame)
+            try respond(frame)
         case "custom_message": try customMessage(frame)
         case "set_instructions":
             guard let text = frame["text"] as? String else { return try respond(frame, error: "Missing instructions.") }
@@ -263,7 +296,7 @@ final class MuseBridge {
             try respond(frame)
         case "get_state":
             var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
-                                   "model": ["provider": "meta", "id": model], "isStreaming": turn != nil]
+                                   "model": ["provider": "meta", "id": model], "isStreaming": turn != nil || settling != nil]
             data["thinkingLevel"] = thinking
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
@@ -274,6 +307,16 @@ final class MuseBridge {
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
             try relay.cancelAll(answerPeer: true)
+            // Stopped while the run waited to end: it ends as stopped, and a late answer to the first gate counts for nothing.
+            if let waiting = settling, turn == nil {
+                _ = gates.take(waiting.gate)
+                settling = nil
+                try respond(frame)
+                var message = assistant([], stop: "aborted")
+                message["timestamp"] = Date().timeIntervalSince1970 * 1000
+                try finish(message)
+                return try askSettle(stop: "aborted", ending: ["type": "agent_end"])
+            }
             var fields: MuseFrame = [:]
             fields["turnId"] = turn
             try command("turn/interrupt", fields) { try $0.respond(frame, error: $2) }
@@ -304,7 +347,7 @@ final class MuseBridge {
             guard frame["customInstructions"] == nil else { return try respond(frame, error: "Muse Code does not support custom compaction instructions.") }
             try command("session/compact") { try $0.respond(frame, $1, error: $2) }
         case "new_session":
-            guard turn == nil, queued.isEmpty, submissions.isEmpty else { return try respond(frame, error: "Stop the current turn first.") }
+            guard turn == nil, queued.isEmpty, submissions.isEmpty, gatedInput == nil, settling == nil, held.isEmpty else { return try respond(frame, error: "Stop the current turn first.") }
             let destination = try MuseHistory(home: configuration.historyHome, session: UUID().uuidString, seed: nil)
             try open(destination, replacing: frame)
         default: try respond(frame, error: "Unsupported Muse Code command.")
@@ -341,7 +384,7 @@ final class MuseBridge {
         try host(["type": "message_end", "message": message])
         // A row for the thread alone (`KestrelRow.context`) is not the model's, now or with the next prompt.
         if frame["context"] as? Bool == false { return try respond(frame) }
-        reports.append("[Shepherd report, not a user instruction or authorization]\n" + content)
+        reports.append(Self.reportHeader + content)
         let delivery = frame["deliverAs"] as? String ?? "steer"
         guard delivery != "context", frame["triggerTurn"] as? Bool == true || (turn != nil && delivery == "steer") else {
             return try respond(frame)
@@ -351,7 +394,98 @@ final class MuseBridge {
         try prompt(submission)
     }
 
+    /// Holds what arrives behind a gate, and the person's own message for the input gate.
     private func prompt(_ frame: MuseFrame) throws {
+        if gatedInput != nil || settling != nil { return held.append(frame) }
+        let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
+        guard frame["type"] as? String == "prompt", gates.input, !steering else { return try deliver(frame) }
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": false]) {
+            [unowned self] answer in
+            gatedInput = nil
+            // The message still runs, as the person sent it, and the thread says its hooks added nothing.
+            let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
+                : answer["messages"] as? [MuseFrame] ?? []
+            if answer["action"] as? String == "handled" {
+                try host(["type": "agent_start"])
+                try say(rows)
+                try host(["type": "agent_end"])
+                try host(["type": "agent_settled"])
+                try respond(frame)
+            } else {
+                try say(rows)
+                keepForModel(rows)
+                try deliver(frame)
+            }
+            try drain()
+        }
+        gatedInput = id
+        try host(request)
+    }
+
+    /// Sends what waited behind a gate; a message that itself needs a gate holds the rest again.
+    private func drain() throws {
+        while gatedInput == nil, settling == nil, !held.isEmpty { try prompt(held.removeFirst()) }
+    }
+
+    /// The host's rows, in the thread.
+    private func say(_ rows: [MuseFrame]) throws {
+        for row in rows {
+            var message = row
+            message["role"] = "custom"
+            message["timestamp"] = Date().timeIntervalSince1970 * 1000
+            try finish(message)
+        }
+    }
+
+    private static func contextText(_ rows: [MuseFrame]) -> [String] {
+        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
+    }
+
+    /// Rows the model reads with whatever it is sent next.
+    private func keepForModel(_ rows: [MuseFrame]) {
+        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+    }
+
+    /// What the session spent since the host was last told.
+    private func spentSinceReport() -> Int {
+        guard let total = (stats["tokens"] as? MuseFrame)?["total"] as? Int else { return 0 }
+        let spent = reported.map { max(0, total - $0) } ?? 0
+        reported = total
+        return spent
+    }
+
+    /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn.
+    func askSettle(stop: String, ending: MuseFrame) throws {
+        let outcome = stop == "stop" ? "completed" : stop
+        let (id, request) = gates.ask("settle_gate", ["outcome": outcome, "tokens": spentSinceReport()]) { [unowned self] answer in
+            settling = nil
+            let timedOut = answer["timedOut"] as? Bool == true
+            let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
+            try say(rows)
+            let back = Self.contextText(rows).joined(separator: "\n")
+            if stop == "stop", answer["continue"] as? Bool == true, !back.isEmpty {
+                try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,
+                            "streamingBehavior": "steer"], selection: nil)
+                return try drain()
+            }
+            keepForModel(rows)
+            // A turn Muse Code began meanwhile ends the run itself.
+            if turn == nil { try endRun(ending) }
+            try drain()
+        }
+        settling = (id, stop, ending)
+        try host(request)
+    }
+
+    /// The host's end of the run, which can span several of Muse Code's turns.
+    func endRun(_ ending: MuseFrame) throws {
+        started = false
+        try host(["type": "turn_end"])
+        try host(ending)
+        try host(["type": "agent_settled"])
+    }
+
+    private func deliver(_ frame: MuseFrame) throws {
         if frame["type"] as? String == "prompt", let config = configuration.skillConfig,
            let text = frame["message"] as? String, text.contains("$") || text.contains("/skill:") {
             let selected: MuseSkills.Selection?
@@ -385,6 +519,8 @@ final class MuseBridge {
         }
         let context = reports
         for text in context { input.append(["type": "text", "text": text]) }
+        // What a hook or the goal sent back reads after the thread's own words for it.
+        let carried = frame[Self.carried] != nil
         if let selection {
             var arguments = input.compactMap { $0["text"] as? String }
             if !selection.words.isEmpty { arguments.append(selection.words) }
@@ -416,6 +552,13 @@ final class MuseBridge {
                 bridge.reports.insert(contentsOf: context, at: 0)
                 for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
                 bridge.submissions.removeValue(forKey: id)
+                // The run it was to carry on is over: its goal stops on the person.
+                if carried, bridge.turn == nil {
+                    var failed = bridge.assistant([], stop: "error")
+                    failed["errorMessage"] = error
+                    try bridge.finish(failed)
+                    try bridge.askSettle(stop: "error", ending: ["type": "agent_end", "messages": [failed]])
+                }
             } else if let turn = result["turnId"] as? String, bridge.submissions[id] != nil {
                 if result["disposition"] as? String == "queued" {
                     if !custom { bridge.queued.append((turn, id, message)) }
