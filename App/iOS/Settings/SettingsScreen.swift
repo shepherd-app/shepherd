@@ -259,10 +259,10 @@ struct AppearanceScreen: View {
                 }
             }
             SettingsFootnote("System follows this device's appearance. Shepherd on a Mac keeps its own.")
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("Edited files", note: "Show the files a reply edited, with Review, at the end of it.") {
                     Toggle("Edited files", isOn: $appearance.showsEditedFiles)
-                        .toggleStyle(.settingsSwitch)
+                        .toggleStyle(.shTouchSwitch)
                         .labelsHidden()
                 }
             }
