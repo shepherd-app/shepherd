@@ -21,8 +21,10 @@ import ShepherdRemote
 
     /// Fails the next request for a whole file, as a host that dropped out would.
     nonisolated static let failsWhole = Stage()
-    /// Fails the next list, as a host that dropped out would.
+    /// Refuses every list while set, as a host that dropped out would: a phone's tap asks twice, for the review behind and the diff
+    /// screen over it. `refused` counts them.
     nonisolated static let failsList = Stage()
+    nonisolated static let refused = Stage()
     /// The turn whose changed files the thread's card opens, and another whose one file's path only ends the same.
     nonisolated static let turn = UUID()
     nonisolated static let rootTurn = UUID()
@@ -69,7 +71,7 @@ import ShepherdRemote
                 return .error(id: id, code: ChangesError.gitFailed, message: "git stopped")
             }
             if case .agentQuery(let id, _, .changesList) = request, failsList.value > 0 {
-                failsList.value = 0
+                refused.value += 1
                 return .error(id: id, code: ChangesError.gitFailed, message: "git stopped")
             }
             guard let reply = changes[now](request) else { return nil }
@@ -181,19 +183,22 @@ import ShepherdRemote
         // A turn that fails to load shows why, never the diff on hand, and loads when asked for again.
         failsList.value = 1
         ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
-        await FixtureWindows.wait("the failed turn", seconds: 20) { store.loadError != nil && !store.loading }
+        await FixtureWindows.wait("the failed turn", seconds: 20) { refused.value > 0 && store.loadError != nil && !store.loading }
         check(store.loadError?.contains("git stopped") == true && store.entries.isEmpty && !store.loaded && store.comments.count == 1,
               "a turn that failed to load shows its error alone, and keeps the comments")
+        failsList.value = 0
         ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
         await turned(rootTurn)
         check(store.loadError == nil && store.entries.map(\.path) == ["Refund.swift"], "and loads when tapped again")
 
         // The same turn asked for again while the host fails keeps its diff, with the error over it.
+        failsList.value = 1
         for _ in 0..<2 {
-            failsList.value = 1
+            let before = refused.value
             if store.loadError == nil { store.refresh() } else { ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator) }
-            await FixtureWindows.wait("the failed reload", seconds: 20) { failsList.value == 0 && !store.loading && store.loadError != nil }
+            await FixtureWindows.wait("the failed reload", seconds: 20) { refused.value > before && !store.loading && store.loadError != nil }
         }
+        failsList.value = 0
         check(store.loaded && store.entries.map(\.path) == ["Refund.swift"], "a turn on hand stays through reloads that fail")
 
         // A half-written comment stays through its file leaving the diff, and the file is shown when it returns.
