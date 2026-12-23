@@ -252,17 +252,10 @@ private struct NewThreadForm: View {
         let short = ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
             ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
         return Button { open(.model) } label: {
-            HStack(spacing: SH.Space.xs) {
-                if let harness = model.selectedHarness { SHComposerHarnessMark(id: harness.rawValue) }
-                Text(short).lineLimit(1).truncationMode(.middle)
-                if pad, model.offersThinking { Text(model.thinking.title).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                SHChipChevron()
-            }
-            .font(.shSans(SHTouchComposerMetrics.chipSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.m)
-            .frame(minHeight: SH.Height.touch)
-            .contentShape(Rectangle())
+            // The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
+            SHTouchModelChipLabel(model: short, harness: model.selectedHarness?.rawValue,
+                                  thinking: pad && model.offersThinking ? model.thinking.title : nil,
+                                  padding: SH.Space.m, minHeight: SH.Height.touch)
         }
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")

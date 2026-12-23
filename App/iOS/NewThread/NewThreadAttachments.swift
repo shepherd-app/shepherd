@@ -63,15 +63,10 @@ struct NewThreadAttachButton: View {
     var body: some View {
         let supported = model.host?.supportsImages ?? true
         let room = NativeImage.maxPerSend - model.attachments.count
-        // The picker's label builds outside the main actor: resolve the tokens here.
-        let font = Font.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light)
-        let color = Color.sh.textSecondary
+        // The picker's label builds outside the main actor: resolve the side here.
+        let side = SH.Height.touch
         PhotosPicker(selection: $picked, maxSelectionCount: max(room, 1), matching: .images) {
-            Image(systemName: "plus")
-                .font(font)
-                .foregroundStyle(color)
-                .frame(width: SH.Height.touch, height: SH.Height.touch)
-                .contentShape(Rectangle())
+            SHTouchAttachLabel(side: side)
         }
         .disabled(!supported || room <= 0 || model.pendingImports > 0 || model.starting)
         .accessibilityLabel("Attach images")

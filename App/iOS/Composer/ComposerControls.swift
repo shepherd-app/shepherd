@@ -31,11 +31,7 @@ struct AttachButton: View {
                 Button("Commands", systemImage: "slash.circle", action: commands)
             }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
-                .foregroundStyle(Color.sh.textSecondary)
-                .frame(width: SHTouchComposerMetrics.attachSize, height: SHTouchComposerMetrics.attachSize)
-                .contentShape(Rectangle())
+            SHTouchAttachLabel()
                 .shTouchTarget(height: SHTouchComposerMetrics.attachSize, width: SHTouchComposerMetrics.attachSize)
         }
         .disabled(!canAttach && commands == nil)
@@ -94,17 +90,7 @@ struct ModelChip: View {
         let title = model.map { NativeModelChoices.chipTitle($0, name: name) } ?? "Model"
         let identity = harness.map { HarnessModelPicker.name(of: $0) + ", " } ?? ""
         Button(action: open) {
-            HStack(spacing: SH.Space.xs) {
-                if let harness { SHComposerHarnessMark(id: harness.rawValue) }
-                Text(title).lineLimit(1).truncationMode(.middle)
-                if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                if canChange { SHChipChevron() }
-            }
-            .font(.shSans(SHTouchComposerMetrics.chipSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.xs)
-            .frame(minHeight: SHTouchComposerMetrics.attachSize)
-            .contentShape(Rectangle())
+            SHTouchModelChipLabel(model: title, harness: harness?.rawValue, thinking: thinking, changeable: canChange)
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
