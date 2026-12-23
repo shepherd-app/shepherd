@@ -91,6 +91,15 @@ jobs:
             echo "::error::Under 20 GB free for the persistent build; clear build/ in the workspace."
             exit 1
           fi
+          # Signing copies the engine's node (over 100 MB) through TMPDIR, which is on the startup disk by
+          # default. When that disk is full, codesign fails with "internal error in Code Signing subsystem".
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
+          startup_mb=$(df -Pk /System/Volumes/Data | awk 'NR == 2 { print int($4 / 1024) }')
+          echo "Startup disk: ${startup_mb} MB free"
+          if (( startup_mb < 5120 )); then
+            echo "::warning::Under 5 GB free on the runner's startup disk."
+          fi
       # A GitHub-hosted VM is fresh, so checkout may clean. The release Mac keeps build/ and
       # .build/pi-engine-cache (ignored or untracked) between runs, so it must not git clean them:
       # checkout still force-updates every tracked file, and the marker below discards stale products.
