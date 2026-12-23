@@ -101,6 +101,40 @@ struct SidebarIconTests {
         return "\(color)"
     }
 
+    @Test func theSearchStopsAtItsLimitAndNeverLooksThroughTheHomeFolder() throws {
+        let folder = try makeScratchDirectory("many-folders")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for index in 0..<450 {
+            let set = folder.appending(path: "Media.xcassets/A\(String(format: "%03d", index)).appiconset")
+            try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
+            if index == 449 { try Data([1]).write(to: set.appending(path: "icon.png")) }
+        }
+        let root = open(folder.path, O_DIRECTORY | O_RDONLY)
+        defer { close(root) }
+        #expect(AppIconSearch.paths(in: root).isEmpty, "an asset catalog counts toward the limit")
+        #expect(SidebarIconResolver.searches(folder.resolvingSymlinksInPath().path))
+        for path in ["/", "/Users", FileManager.default.homeDirectoryForCurrentUser.path] { #expect(!SidebarIconResolver.searches(path)) }
+    }
+
+    @Test func aLayeredIconFollowsItsImages() throws {
+        let folder = try makeScratchDirectory("layer-edit")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let icon = folder.appending(path: "AppIcon.icon")
+        try FileManager.default.createDirectory(at: icon.appending(path: "Assets"), withIntermediateDirectories: true)
+        try Data(#"{"groups":[{"layers":[{"image-name":"mark.svg","name":"mark"}]}]}"#.utf8).write(to: icon.appending(path: "icon.json"))
+        func draw(_ color: String) throws {
+            try Data("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'><rect x='0' y='0' width='1024' height='1024' fill='\(color)'/></svg>".utf8)
+                .write(to: icon.appending(path: "Assets/mark.svg"))
+        }
+        let space = Space(name: "acme-web", path: folder.path), resolver = SidebarIconResolver(), start = ContinuousClock.now
+        #expect(resolver.icons(for: [space], now: start).isEmpty, "its image isn't there yet")
+        try draw("#ff0000")
+        let red = try middle(try #require(resolver.icons(for: [space], now: start.advanced(by: .seconds(130)))[space.id.rawValue]))
+        try draw("#00ff00")
+        let green = try middle(try #require(resolver.icons(for: [space], now: start.advanced(by: .seconds(260)))[space.id.rawValue]))
+        #expect([red, green] == ["red", "green"])
+    }
+
     /// Shepherd's own icons: gradients per appearance, and a drawing placed by a list of transforms.
     @Test(arguments: ["AppIcon", "AppIconNightly"])
     func drawsARealAppIcon(name: String) throws {

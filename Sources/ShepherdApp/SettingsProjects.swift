@@ -13,7 +13,7 @@ struct ProjectsSettings: View {
     var body: some View {
         Group {
             if let project = model.selected {
-                let icon = vm.spaceIcon(host: UUID(uuidString: project.host.id)) { $0.path == project.project.directory }
+                let icon = vm.spaceIcon(host: UUID(uuidString: project.host.id)) { $0.id == project.project.projectID }
                 ProjectSettingsDetail(model: model, project: project, cookies: vm.projectCookies, cookieScope: vm.cookieScope(for: project),
                                       hooks: vm.hooks,
                                       openHooks: {

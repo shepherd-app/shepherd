@@ -59,7 +59,9 @@ final class SidebarIconResolver: @unchecked Sendable {
             var volume = statfs(), directory = stat()
             guard fstatfs(folder, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
                   fstat(folder, &directory) == 0 else { continue }
-            /// The icon at `path`, or nil when it can't be used.
+            // An icon found by search is looked for, and a layered one drawn, again when its time is up: its stamp misses its images.
+            let searching = stillSearched[root] == nil
+            /// The icon at `path`, or nil when it can't be used. Files come and go between reads, so each is read once.
             func icon(at path: String) -> Data? {
                 // One descriptor-relative open rejects even intermediate symlinks. Nonblocking
                 // opens let us reject a FIFO without waiting for a writer.
@@ -75,7 +77,7 @@ final class SidebarIconResolver: @unchecked Sendable {
                              Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec),
                              Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec)]
                 let entry: Entry
-                if let hit = cache[key], hit.stamp == stamp {
+                if let hit = cache[key], hit.stamp == stamp, !(searching && path.hasSuffix("/icon.json")) {
                     entry = hit
                 } else {
                     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
@@ -93,14 +95,19 @@ final class SidebarIconResolver: @unchecked Sendable {
                 result[space.id.rawValue] = png
                 remaining -= png.count
             }
-            if let (path, png) = Self.candidates.lazy.compactMap({ path in icon(at: path).map { (path, $0) } }).first {
+            func first(_ paths: [String]) -> (path: String, png: Data)? {
+                for path in paths { if let png = icon(at: path) { return (path, png) } }
+                return nil
+            }
+            if let (path, png) = first(Self.candidates) {
                 if path == SpaceIconFile.path { chosen.insert(space.id.rawValue) }
                 use(png)
                 continue
             }
+            guard Self.searches(root) else { continue }
             let paths = stillSearched[root]?.paths ?? AppIconSearch.paths(in: folder)
-            if stillSearched[root] == nil { stillSearched[root] = (now.advanced(by: .seconds(120)), paths) }
-            if let png = paths.lazy.compactMap({ icon(at: $0) }).first { use(png) }
+            if searching { stillSearched[root] = (now.advanced(by: .seconds(120)), paths) }
+            if let (_, png) = first(paths) { use(png) }
         }
         missing = retry
         cache = next
@@ -109,6 +116,15 @@ final class SidebarIconResolver: @unchecked Sendable {
     }
 
     static let pixels = 48
+
+    /// The home folder and those above it hold folders macOS asks about, and no project.
+    static func searches(_ root: String) -> Bool { !(home + "/").hasPrefix(root == "/" ? root : root + "/") }
+
+    private static let home = NSHomeDirectory().withCString { path in
+        guard let real = realpath(path, nil) else { return NSHomeDirectory() }
+        defer { free(real) }
+        return String(cString: real)
+    }
 
     private static func bitmap(_ pixels: Int) -> CGContext? {
         CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,

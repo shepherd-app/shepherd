@@ -9,6 +9,8 @@ import ShepherdUI
 struct SpaceIconRow: View {
     let store: SettingsStore
     let hostID: UUID
+    /// Nil on a route saved before it said: `directory` finds the space.
+    let space: SpaceID?
     let directory: String
     @State private var items: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
@@ -18,7 +20,7 @@ struct SpaceIconRow: View {
 
     var body: some View {
         if let host = store.hosts.first(where: { $0.id == hostID }), host.serves(RemoteProtocol.spaceIconCapability),
-           let state = store.mobileHost(hostID)?.state, let icon = SpaceIconFacts(in: state, where: { $0.path == directory }) {
+           let state = store.mobileHost(hostID)?.state, let icon = SpaceIconFacts(in: state, where: { space.map { id in $0.id == id } ?? ($0.path == directory) }) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 SHListCard {
                     SettingsControlRow("Icon", note: icon.chosen ? "`\(icon.source)`" : icon.source) {

@@ -24,6 +24,10 @@ public enum SpaceIconFile {
         let root = open(real, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard root >= 0 else { throw unavailable }
         defer { close(root) }
+        var volume = statfs()
+        guard fstatfs(root, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+            throw ProjectFileError("unavailable", "Icons work only for a space on the Mac's own disks, not a network one.")
+        }
         if png != nil, mkdirat(root, ".shepherd", 0o755) != 0, errno != EEXIST { throw failed }
         let parent = openat(root, ".shepherd", O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY)
         if parent < 0, errno == ENOENT, png == nil { return }

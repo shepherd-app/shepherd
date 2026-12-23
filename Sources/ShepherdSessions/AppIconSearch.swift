@@ -5,30 +5,39 @@ import ImageIO
 /// Reads through descriptors relative to the project's folder, never following a link.
 enum AppIconSearch {
     private static let depth = 4
+    /// Every folder read counts, an asset catalog's too.
     /// ponytail: a repository with more folders than this near its top may keep its icon past the end; `.shepherd/icon.png` names it.
     private static let folderLimit = 400
     private static let skipped: Set<String> = [
         "node_modules", "vendor", "pods", "carthage", "build", "dist", "out", "target", "deriveddata", "third_party",
-        "test", "tests", "testdata", "fixtures", "examples", "docs", "venv",
+        "library", "test", "tests", "testdata", "fixtures", "examples", "docs", "venv",
     ]
 
     /// Paths worth reading, best first: an app's own icon before a site's, then the shallowest.
     static func paths(in root: Int32) -> [String] {
         var found: [(rank: Int, depth: Int, path: String)] = []
-        var folders = [""], level = 0, visited = 0
+        var folders = [""], level = 0, left = folderLimit
+        var volume = stat()
+        guard fstat(root, &volume) == 0 else { return [] }
+        /// Nothing once the limit is spent, or on another volume: a network one may never answer.
+        func entries(of folder: String) -> [(name: String, isFolder: Bool)] {
+            guard left > 0 else { return [] }
+            left -= 1
+            var info = stat()
+            guard folder.isEmpty || fstatat(root, folder, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_dev == volume.st_dev else { return [] }
+            return Self.entries(of: folder, in: root)
+        }
         while !folders.isEmpty, level < depth {
             var next: [String] = []
             for folder in folders {
-                visited += 1
-                guard visited <= folderLimit else { break }
-                for (name, isFolder) in entries(of: folder, in: root) {
+                for (name, isFolder) in entries(of: folder) {
                     let path = folder.isEmpty ? name : folder + "/" + name
                     if isFolder {
                         if name.hasSuffix(".icon") {
                             found.append((name == "AppIcon.icon" ? 0 : 1, level, path + "/icon.json"))
                         } else if name.hasSuffix(".xcassets") {
-                            for (set, isSet) in entries(of: path, in: root) where isSet && set.hasSuffix(".appiconset") {
-                                found += images(of: path + "/" + set, in: root)
+                            for (set, isSet) in entries(of: path) where isSet && set.hasSuffix(".appiconset") {
+                                found += images(of: path + "/" + set, among: entries(of: path + "/" + set), in: root)
                                     .map { (set == "AppIcon.appiconset" ? 2 : 3, level, $0) }
                             }
                         } else if !name.hasPrefix("."), !name.contains("."), !skipped.contains(name.lowercased()) {
@@ -48,8 +57,8 @@ enum AppIconSearch {
     }
 
     /// An icon set's largest images, without the ones drawn for dark or tinted Home Screens.
-    private static func images(of set: String, in root: Int32) -> [String] {
-        entries(of: set, in: root).compactMap { name, isFolder -> (String, Int64)? in
+    private static func images(of set: String, among entries: [(name: String, isFolder: Bool)], in root: Int32) -> [String] {
+        entries.compactMap { name, isFolder -> (String, Int64)? in
             let lowered = name.lowercased()
             guard !isFolder, lowered.hasSuffix(".png"), !lowered.contains("dark"), !lowered.contains("tinted") else { return nil }
             var info = stat()
