@@ -8,7 +8,7 @@ final class OrchestratorFlows: FlowCase {
         app.launchEnvironment["FIXTURE_FLOWS"] = "1"
     }
 
-    private func row(_ words: String) -> FlowElement {
+    private func orchestratorRow(_ words: String) -> FlowElement {
         FlowElement(name: "orchestrator-row") { app in
             app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Storefront", words)).firstMatch
         }
@@ -22,13 +22,13 @@ final class OrchestratorFlows: FlowCase {
 
     func testStopFromTheRowAndResumeFromThePage() throws {
         launch("sidebar-orchestrators", settle: 5, watching: [])
-        let working = row("needs you")
+        let working = orchestratorRow("needs you")
         showList(working)
         step("open-menu", settle: 2, watching: []) { working.find(app).press(forDuration: 1.2) }
         let stop = app.buttons["Stop all work"]
         XCTAssertTrue(stop.waitForExistence(timeout: 5), "the row's menu offers Stop all work")
         step("stop", settle: 2, watching: []) { stop.tap() }
-        let stopped = row("Stopped")
+        let stopped = orchestratorRow("Stopped")
         XCTAssertTrue(stopped.find(app).waitForExistence(timeout: 5), "the row says it is stopped")
         step("open-page", settle: 3, watching: []) { tap(stopped) }
         XCTAssertTrue(app.staticTexts["Work stopped"].waitForExistence(timeout: 5), "its page says the work is stopped")
