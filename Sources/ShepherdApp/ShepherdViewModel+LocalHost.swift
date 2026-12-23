@@ -101,6 +101,22 @@ extension ShepherdViewModel {
         }
     }
 
+    /// Keeps every Mac's accounts between launches. The background host here has a new id each launch.
+    func keepAccounts(in cache: AccountListingCache) {
+        harnessAccountConfig.keep(in: cache) { [weak self] id in id == self?.localHost?.id ? RemoteHostStore.thisMacListing : id }
+    }
+
+    /// Reads a connected Mac's accounts ahead of its harness pages, where none are known yet.
+    func prefetchAccounts(on hostID: UUID) {
+        guard let connection = remoteHosts.allConnections.first(where: { $0.id == hostID }), let client = connection.settingsClient else { return }
+        let host = SettingsHost(id: hostID, name: connection.config.name, client: client, capabilities: connection.capabilities)
+        guard host.supports(.harnessAccounts), host.supports(.hostSettings) else { return }
+        Task { [harnessAccountConfig] in
+            guard let settings = try? await client.hostSettings(.fetch) else { return }
+            await harnessAccountConfig.prefetchAccounts(of: settings.harnesses, on: host)
+        }
+    }
+
     /// A Settings page's data changed on the host: the page reads it again.
     func localHostSettingsChanged(_ page: RemoteSettingsPage) async {
         switch page {
@@ -116,6 +132,7 @@ extension ShepherdViewModel {
             // The host saw something change, which may be codex or agy: this app's pickers follow its own look.
             await settings.lookAtHarnesses()
             harnessAccountsRevision &+= 1
+            if let id = localHost?.id { prefetchAccounts(on: id) }
         // The list, unless a profile is open in the editor: its draft is the person's.
         case .subagents: if !subagentDefinitions.editing { await subagentDefinitions.refresh() }
         case .slashCommands:

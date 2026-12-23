@@ -882,9 +882,11 @@ final class ShepherdViewModel {
         self.yourPi.onExtensionsChanged = { [weak piAuth = self.piAuth] in Task { await piAuth?.refreshProviders() } }
         // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet), and the
         // completions seen while it was away.
+        hosts.onHostRemoved = { [weak self] hostID in self?.harnessAccountConfig.dropSaved(host: hostID) }
         hosts.onHostConnected = { [weak self] hostID in
             self?.skillsHostConnected(hostID)
             self?.resendSidebarSeen(to: hostID)
+            self?.prefetchAccounts(on: hostID)
         }
         threadStores.configure = { [weak self] agent, store in
             store.offline = self?.coordinatorHeldOff(agent) ?? false

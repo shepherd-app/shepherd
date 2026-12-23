@@ -1,57 +1,74 @@
 import Foundation
 import ShepherdProtocol
 
-/// The models each Mac last listed, kept on this device so a picker opens on them at once, after a relaunch too, while the Mac is
-/// asked again. One file per Mac, `<directory>/<host id>.json`. A cache, never a source: anything unreadable or from a later format
+/// What each Mac last answered, kept on this device so a page opens on it at once, after a relaunch too, while the Mac is asked
+/// again. One file per Mac, `<directory>/<host id>.json`. A cache, never a source: anything unreadable or from a later format
 /// is nothing, and the next answer replaces it.
-public struct ModelListingCache: Sendable {
+public struct HostListingCache<Listing: Codable & Sendable>: Sendable {
     /// Where the files go; nil keeps nothing (tests and fixtures).
     public let directory: URL?
 
     public init(directory: URL?) { self.directory = directory }
 
-    public static let none = ModelListingCache(directory: nil)
-
-    /// The phone and tablet app's: the system's caches folder, which it may empty when space is short.
-    public static var standard: ModelListingCache {
-        ModelListingCache(directory: URL.cachesDirectory.appending(path: "model-listings", directoryHint: .isDirectory))
-    }
+    public static var none: Self { Self(directory: nil) }
 
     private struct Entry: Codable {
         var version: Int
-        var listing: ModelListing
+        var listing: Listing
     }
 
-    private static let version = 1
-    /// Writes happen in the order they were asked for, off the caller's thread.
-    private static let writes = DispatchQueue(label: "shepherd.model-listings", qos: .utility)
+    private static var version: Int { 1 }
 
     private func file(_ host: UUID) -> URL? {
         directory?.appending(path: host.uuidString + ".json", directoryHint: .notDirectory)
     }
 
-    public func load(_ host: UUID) -> ModelListing? {
+    public func load(_ host: UUID) -> Listing? {
         guard let file = file(host), let data = try? Data(contentsOf: file),
               let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == Self.version else { return nil }
         return entry.listing
     }
 
-    public func save(_ listing: ModelListing, for host: UUID) {
+    public func save(_ listing: Listing, for host: UUID) {
         guard let directory, let file = file(host) else { return }
-        Self.writes.async {
+        listingWrites.async {
             guard let data = try? JSONEncoder().encode(Entry(version: Self.version, listing: listing)) else { return }
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            // Account rows can name the person: readable by this user alone.
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try? data.write(to: file, options: .atomic)
         }
     }
 
     public func forget(_ host: UUID) {
         guard let file = file(host) else { return }
-        Self.writes.async { try? FileManager.default.removeItem(at: file) }
+        listingWrites.async { try? FileManager.default.removeItem(at: file) }
     }
 
     /// Waits for the writes asked for so far.
-    public func flush() { Self.writes.sync {} }
+    public func flush() { listingWrites.sync {} }
+}
+
+/// Writes happen in the order they were asked for, off the caller's thread.
+private let listingWrites = DispatchQueue(label: "shepherd.host-listings", qos: .utility)
+
+/// The models each Mac last listed.
+public typealias ModelListingCache = HostListingCache<ModelListing>
+/// The accounts each Mac last listed, by `ClientHostConfig.Page`.
+public typealias AccountListingCache = HostListingCache<[String: [HostProviderStatus]]>
+
+extension HostListingCache {
+    /// The phone and tablet app's: the system's caches folder, which it may empty when space is short.
+    fileprivate static func caches(_ name: String) -> Self {
+        Self(directory: URL.cachesDirectory.appending(path: name, directoryHint: .isDirectory))
+    }
+}
+
+extension ModelListingCache {
+    public static var standard: Self { caches("model-listings") }
+}
+
+extension AccountListingCache {
+    public static var standard: Self { caches("account-listings") }
 }
 
 /// Each Mac's models as this device last heard them, from memory or `ModelListingCache`.

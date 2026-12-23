@@ -410,6 +410,7 @@ final class RemoteHostStore {
     @ObservationIgnored var onDropError: ((String) -> Void)?
     /// A host connected (again): what waits on it can go now (Settings ▸ Instructions' sync).
     @ObservationIgnored var onHostConnected: ((UUID) -> Void)?
+    @ObservationIgnored var onHostRemoved: ((UUID) -> Void)?
     /// A Mac of the fleet refused this app's token (`Connection.tokenRefused`): `FleetConnections` gets the app a new one.
     @ObservationIgnored var onFleetTokenRefused: (() -> Void)?
     /// This app's build, compared with the background host's (`BackgroundHostClient.asksToDrain`).
@@ -616,6 +617,7 @@ final class RemoteHostStore {
         }
         connection.panes.removeAll()
         knownListings.forget(id)
+        onHostRemoved?(id)
         persist()
     }
 
@@ -1066,7 +1068,7 @@ final class RemoteHostStore {
     }
 
     /// The background host on this Mac has a new id each launch; its saved listing doesn't.
-    private static let thisMacListing = UUID(uuid: UUID_NULL)
+    static let thisMacListing = UUID(uuid: UUID_NULL)
 
     private func listingKey(_ connection: Connection) -> UUID { connection.isLocalHost ? Self.thisMacListing : connection.id }
 

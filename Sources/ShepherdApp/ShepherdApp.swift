@@ -109,6 +109,7 @@ public struct ShepherdMacApp: App {
                 let vm = ShepherdViewModel(remoteHosts: RemoteHostStore(models: ModelListingCache(directory: listings)),
                                            firstLaunchWelcome: true, browserData: .persistent,
                                            longDraftsFile: ShepherdPaths.supportDirectory().appendingPathComponent("long-drafts.json"))
+                vm.keepAccounts(in: AccountListingCache(directory: ShepherdPaths.supportDirectory().appendingPathComponent("account-listings", isDirectory: true)))
                 vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()

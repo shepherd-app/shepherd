@@ -141,7 +141,7 @@ struct HarnessSwitchSection: View {
                     // Settings read, and this host doesn't run it.
                     SettingsFootnote("\(name) isn't available on \(host.name).")
                 } else if host.isConnected {
-                    SettingsFootnote("Reading \(name) on \(host.name)…")
+                    SettingsFootnote("Reading \(name) on \(host.name)…").shOnLongWait()
                 }
                 if let problem = store.hostSettings.problem {
                     SHBanner(.failed, title: problem) {
@@ -236,7 +236,7 @@ private struct HarnessAccountSections: View {
             } else if let providers = config.accounts(on: host, page: page) {
                 accounts(providers, config: config, host: host)
             } else {
-                SettingsFootnote("Reading \(harnessName)’s sign-ins on \(host.name)…")
+                SettingsFootnote("Reading \(harnessName)’s sign-ins on \(host.name)…").shOnLongWait()
             }
         }
     }

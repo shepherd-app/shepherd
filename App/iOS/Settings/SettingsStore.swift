@@ -76,6 +76,23 @@ final class SettingsStore {
         track()
     }
 
+    /// The shipped app's: accounts stay on this device between launches, and a Mac's are read as it connects, ahead of their pages.
+    func keepAccounts(in cache: AccountListingCache) {
+        hostConfig.keep(in: cache)
+        readsAhead = true
+        Task { await prefetchAccounts() }
+    }
+
+    @ObservationIgnored private var readsAhead = false
+
+    private func prefetchAccounts() async {
+        for host in hosts where host.isConnected && host.supports(.harnessAccounts) {
+            if hostSettings.settings(of: host) == nil { await hostSettings.refresh(host) }
+            guard let settings = hostSettings.settings(of: host) else { continue }
+            await hostConfig.prefetchAccounts(of: settings.harnesses, on: host)
+        }
+    }
+
     static func forget(host: UUID, in hosts: MobileHosts) {
         // Pending saves survive launches even if Settings has not been opened this launch.
         let store = of(hosts)
@@ -263,5 +280,6 @@ final class SettingsStore {
         hooks.use(hosts)
         spaceDialogs.keep(shownIn: hosts)
         if watchers > 0, connected { Task { await refresh() } }
+        if readsAhead, connected { Task { await prefetchAccounts() } }
     }
 }

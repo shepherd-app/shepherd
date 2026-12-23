@@ -69,8 +69,67 @@ public final class ClientHostConfig {
     public var claude: [UUID: [HostProviderStatus]] { accounts[.claude] ?? [:] }
     public var codex: [UUID: [HostProviderStatus]] { accounts[.codex] ?? [:] }
     public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
-    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
-        page == .providers ? providers[host.id] : accounts[page]?[host.id]
+    /// A page's accounts as the host last listed them, in this launch or an earlier one; nil when it never has.
+    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? { accounts(on: host.id, page: page) }
+
+    public func accounts(on host: UUID, page: Page) -> [HostProviderStatus]? {
+        (page == .providers ? providers[host] : accounts[page]?[host]) ?? saved(host)[page.rawValue]
+    }
+
+    /// Read on first use, so nothing waits on the files at launch. Not observed: a view that shows them follows the live rows.
+    @ObservationIgnored private var saved: [UUID: [String: [HostProviderStatus]]] = [:]
+    @ObservationIgnored private var cache = AccountListingCache.none
+    @ObservationIgnored private var savedAs: (UUID) -> UUID = { $0 }
+
+    /// Keeps accounts in `cache` between launches, each host under the id `savedAs` gives it.
+    public func keep(in cache: AccountListingCache, savedAs: @escaping (UUID) -> UUID = { $0 }) {
+        self.cache = cache
+        self.savedAs = savedAs
+        saved = [:]
+    }
+
+    /// The host left this device's list: what it answered goes too.
+    public func dropSaved(host: UUID) {
+        saved[host] = nil
+        cache.forget(savedAs(host))
+    }
+
+    private func saved(_ host: UUID) -> [String: [HostProviderStatus]] {
+        if let rows = saved[host] { return rows }
+        guard !forgotten.contains(host) else { return [:] }
+        let rows = cache.load(savedAs(host)) ?? [:]
+        saved[host] = rows
+        return rows
+    }
+
+    /// A sign-in under way or a failed read is this moment's, not what the next launch opens on.
+    private func save(_ rows: [HostProviderStatus], page: Page, on host: UUID) {
+        guard !rows.contains(where: { $0.problem != nil || $0.auth == .signingIn }) else { return }
+        var pages = saved(host)
+        guard pages[page.rawValue] != rows else { return }
+        pages[page.rawValue] = rows
+        saved[host] = pages
+        cache.save(pages, for: savedAs(host))
+    }
+
+    /// Reads the accounts of the host's harnesses this device knows nothing of yet, ahead of their pages. A failure is left for the page to say.
+    public func prefetchAccounts(of harnesses: [HostSettings.Harness], on host: SettingsHost) async {
+        guard canRead(host), host.supports(.harnessAccounts), let client = host.client else { return }
+        for harness in harnesses where harness.on && harness.installed != false {
+            guard let page = harness.id == AgentEngine.pi.rawValue ? .providers : Page(rawValue: harness.id), page == .providers || page.harness != nil,
+                  accounts(on: host, page: page) == nil else { continue }
+            let request: RemoteHostInventoryRequest = page == .providers ? .providers : .harnessAccounts(harness: page.rawValue)
+            guard case .providers(let rows)? = try? await client.hostInventory(request) else { continue }
+            guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
+            // The page opened meanwhile: its own read is newer.
+            guard accounts(on: host, page: page) == nil, accountRead[page]?[host.id] == nil else { continue }
+            if page == .providers { setProviders(rows, on: host) } else { updateAccounts(rows, page: page, on: host) }
+        }
+    }
+
+    private func setProviders(_ rows: [HostProviderStatus], on host: SettingsHost) {
+        providers[host.id] = rows
+        save(rows, page: .providers, on: host.id)
     }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
@@ -102,6 +161,7 @@ public final class ClientHostConfig {
 
     public func forget(host: UUID) {
         forgotten.insert(host)
+        dropSaved(host: host)
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
@@ -156,7 +216,7 @@ public final class ClientHostConfig {
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
-            case .providers(let value): providers[host.id] = value
+            case .providers(let value): setProviders(value, on: host)
             case .extensions(let value): extensions[host.id] = value
             case .subagent: break
             }
@@ -171,6 +231,7 @@ public final class ClientHostConfig {
     private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
         accountRead[page]?[host.id] = nil
         accounts[page, default: [:]][host.id] = rows
+        save(rows, page: page, on: host.id)
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],
            !rows.contains(where: { $0.id == provider && $0.isSignedIn }) {
             clearSignIn(on: host)
@@ -253,7 +314,7 @@ public final class ClientHostConfig {
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
-            case .providers(let value): providers[host.id] = value
+            case .providers(let value): setProviders(value, on: host)
             case .extensions(let value): extensions[host.id] = value
             case .signIn(let value):
                 if let page { loginPage[host.id] = page }
@@ -292,7 +353,7 @@ public final class ClientHostConfig {
     private func refreshProvidersQuietly(on host: SettingsHost) async {
         guard canRead(host), let client = host.client else { return }
         if let result = try? await client.hostInventory(.providers), case .providers(let value) = result, !forgotten.contains(host.id) {
-            providers[host.id] = value
+            setProviders(value, on: host)
         }
     }
 

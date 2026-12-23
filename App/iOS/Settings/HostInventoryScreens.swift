@@ -422,7 +422,7 @@ struct ProviderSections: View {
     var body: some View {
         let config = store.hostConfig
         HostConfigBody(store: store, configPage: .providers, explanation: nil) { host in
-            if let providers = config.providers[host.id] {
+            if let providers = config.accounts(on: host, page: .providers) {
                 let editable = config.canEdit(host)
                 HostSignInPanel(config: config, host: host, page: .providers,
                                 codePrompt: "After signing in, paste the code (or the whole address) the page shows.")

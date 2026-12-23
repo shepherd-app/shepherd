@@ -19,7 +19,7 @@ struct MuseScreen: View {
             if let target {
                 switch store.hostSettings.state(of: target) {
                 case .offline: SettingsFootnote("\(target.name) is offline.")
-                case .loading: SettingsFootnote("Reading Muse Code on \(target.name)…")
+                case .loading: SettingsFootnote("Reading Muse Code on \(target.name)…").shOnLongWait()
                 case .failed(let problem): SettingsFootnote(problem, tone: .failed)
                 case .loaded(let settings) where target.supports(.harnesses) && settings.harnesses.contains(where: { $0.id == "muse" }):
                     HarnessSwitchSection(store: store, harness: "muse", name: "Muse Code", target: target)
@@ -67,7 +67,7 @@ private struct MuseAccounts: View {
     }
 
     var body: some View {
-        if let rows = config.muse[host.id] {
+        if let rows = config.accounts(on: host, page: .muse) {
             if let subscription = rows.first(where: { $0.badge == "Subscription" }) {
                 SettingsSection("Subscription") {
                     SHListCard {
@@ -115,7 +115,7 @@ private struct MuseAccounts: View {
         } else if config.problems[host.id] != nil {
             Button("Try again") { Task { await config.refresh(.muse, on: host) } }.buttonStyle(.shTouchPill)
         } else {
-            SettingsFootnote("Reading Muse Code accounts on \(host.name)…")
+            SettingsFootnote("Reading Muse Code accounts on \(host.name)…").shOnLongWait()
         }
     }
 
