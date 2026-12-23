@@ -24,6 +24,15 @@ struct LoopPickSheet: View {
     }
 
     var body: some View {
+        content
+            .onChange(of: vm.loopRecords[key]?.latest?.id) { old, _ in
+                guard old != nil else { return }
+                chosen = nil
+                errorText = LoopPickModel.movedOn
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         if let model {
             LoopPickContent(model: model, chosen: chosen ?? model.preselected, words: $words, sending: sending, errorText: errorText,
                             choose: { chosen = $0 }, notNow: dismiss, build: { build(model) },
@@ -34,7 +43,7 @@ struct LoopPickSheet: View {
         } else {
             VStack(alignment: .leading, spacing: SH.Space.l) {
                 Text(LoopPickModel.goneTitle).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)
-                Text(errorText ?? LoopPickModel.gone)
+                Text(LoopPickModel.gone)
                     .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
                 HStack {
                     Spacer()

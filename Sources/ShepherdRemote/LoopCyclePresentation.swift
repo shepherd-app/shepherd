@@ -91,6 +91,8 @@ public struct LoopPickModel: Equatable, Sendable {
 
     /// What picking does, under the options.
     public static let footnote = "Building opens a thread in a new worktree and ends at a pull request. Nothing merges until you review it."
+    /// The loop reached another cycle's pick with this one open. Option ids repeat from cycle to cycle, so the choice is dropped.
+    public static let movedOn = "This loop moved on to a new cycle. These are its options now."
     public static let goneTitle = "Nothing to pick"
     public static let gone = "This cycle isn't waiting on a pick any more."
 

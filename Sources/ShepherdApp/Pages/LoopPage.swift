@@ -74,6 +74,11 @@ struct LoopPage: View {
         } message: {
             Text("Every step of this loop reads it in its journal.")
         }
+        // The suggestion and the reason typed for it belong to the cycle they were read in.
+        .onChange(of: model.cycle?.id) {
+            dismissing = nil
+            reason = ""
+        }
         .alert("Dismiss “\(dismissing?.title ?? "")”?", isPresented: Binding(get: { dismissing != nil }, set: { if !$0 { dismissing = nil } })) {
             TextField("Why", text: $reason, prompt: Text("Optional: why, so the loop doesn't suggest it again"))
             Button("Dismiss") {
