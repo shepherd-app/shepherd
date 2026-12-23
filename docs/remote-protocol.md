@@ -146,26 +146,38 @@ agents; no folder or file is touched.
 `RemoteProtocol.logicalProjectCapabilities` (`logicalProjects.*`, `logicalProjectRuntime*`,
 `experiments.projects.v1` and related), refuses their requests and keeps their records
 unchanged. The wire shapes still decode. Clients may use them only with an older host that offers
-them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.md).
+them. Don't remove or repurpose the shapes. See [ADR 0009](adr/0009-replace-projects-without-migration.md).
 
 **Sidebar icons** need no capability (older clients ignore the keys). `ShepherdState.sidebarIcons` holds a 48px PNG per space ID, drawn by
 the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push that changes them carries the images and a
 `sidebarIconRevision`; later pushes on that connection carry the revision alone. A state over the reader's frame limit goes without them.
 
+## Usage
+
+- `usage.dashboard.v1` gates `RemoteRequest.usage`. `.dashboard(UsageDashboardQuery)` answers what
+  every thread the host holds, and its helpers, spent in the period: 24 hourly or 7, 30 or 90 daily
+  buckets in the client's time zone, by harness, model and space. Each harness's own records are
+  read off the server queue (pi session files, Kestrel's `.harness-transcript`, Muse Code's runtime
+  `sessions/**/session.jsonl`), and each call counts once.
+- A call's cost is `reported` when the harness priced it, else `estimated` at the person's price or
+  the list price in pi's catalog, else its tokens are `unpricedTokens`, never $0.
+- `.setPrice(model:price:)` keeps or clears a price in the host's `usage-prices.json`. The client
+  sends it to one Mac (the one the page is narrowed to, else the first that answers, the next if it
+  fails); fleet sync takes it to the others (`usagePrice:`).
+- The client asks every Mac at once and adds the answers. A Mac that is offline, lacks the
+  capability or fails becomes a coverage line. Older hosts are refused before transmission.
+
 ## Orchestrators
 
-- `orchestrators.v1` is offered only while the host serves them; clients refuse with
-  `update_required` otherwise. `experiments.orchestrators.v1` offers the switch even when off
-  (`orchestratorsEnabled`, default false). The host refuses to turn it off while work is active or
-  queued.
-- A viewer sends work instructions only through the lead's inbox. Message, stop and resume carry an
-  operation ID and the scope revision the viewer saw.
-- Agent tools use `ExtensionMessage.orchestrator`, served only on the calling thread's own pi
-  connection.
-- `orchestrators.composer.v1` adds `.compose` (images and lead model, level and tier). Against older
-  hosts a client never drops a selection or attachment to fall back to text.
-- `orchestrators.scheduler.v1` adds `.schedule`. A scheduling resume releases only a scheduling pause;
-  no control undoes Stop or a host hold. Never substitute a chat message on an older host.
+- An Orchestrator is a thread whose `Agent.orchestrator` holds its work, sent with the rest of the state.
+  Reading and writing to it is `nativeThread`, as for any thread.
+- `orchestrators.v2` is offered only while the host has them on; clients refuse with `update_required`
+  otherwise. `RemoteRequest.orchestrators` starts one (answered `agentCreated`), or stops or resumes all
+  its work (`ok`). `experiments.orchestrators.v1` offers the switch even when off
+  (`orchestratorsEnabled`, default false). Off stops new ones being made; those there keep working.
+- Agent tools use `ExtensionMessage.orchestrator` (`OrchestratorCall`), served only on the calling
+  thread's own connection and only for work that thread dispatched.
+- `orchestrators.v1` was a separate team with its own conversation. Neither side of it is spoken now.
 
 ## Native threads
 
@@ -402,6 +414,9 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
   `fleet/credentials-excluded.json` keeps providers out.
 - Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local. A
   design's `comments.json` is merged by comment and reply id as it is written, and the merge sent back.
+- Usage prices (`usagePrice:<model>`, inline) sync a model at a time: the later write wins, and a
+  clear is the unit's deletion, so a Mac that slept through it drops the price instead of resending it.
+  A prices file that doesn't read is waited out, never read as no prices.
 - `fleet.sync.compact.v1` folds ops every known peer acked into a snapshot. Ops older than 30 days
   fold past a silent peer that has the capability; it resyncs from the snapshot. A peer without it
   blocks folding past its last ack and is never sent a snapshot. With no known peer nothing folds, so
@@ -422,10 +437,11 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
 
 Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `FleetMoveWire.swift`.
 
-- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send, the depth and
-  per-thread limits, and what a restart does. The setting is `fleetThreadsCanSend` (`send_off` while
-  off); a thread a person sends from New thread, a move and a loop step don't need it. The per-thread
-  cap is `fleetThreadCap`, 1 to 10. A receiver refuses new work under 20 GiB free (`disk_low`).
+- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send and what a
+  restart does. The setting is `fleetThreadsCanSend` (`send_off` while
+  off); a thread a person sends from New thread, a move and a loop step don't need it. No
+  limit applies to how many. `fleetThreadCap` is still synced only for older Macs, which hold a dispatch
+  past it (`heldLimit`) and refuse one three deep (`too_deep`). A receiver refuses new work under 20 GiB free (`disk_low`).
 - A Mac can't take a dispatch when it lacks git, lacks Xcode for a repository with an Xcode project at
   its top level, or can't start the model's provider (`host_not_ready`), or when the thread's model
   isn't in the models it reported (`model_missing`). Auto passes it by and naming it is refused. A

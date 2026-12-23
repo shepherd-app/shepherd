@@ -45,14 +45,9 @@ extension ShepherdViewModel {
             items.append(PaletteItem(id: "action.newProject", kind: .action("newProject"), section: .commands,
                                      title: "New project…", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
         }
-        if let orchestrators {
+        if orchestratorsAvailable {
             items.append(PaletteItem(id: "action.newOrchestrator", kind: .action("newOrchestrator"), section: .commands,
                                      title: "New Orchestrator", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
-            for lead in orchestrators.client.leads {
-                items.append(PaletteItem(id: "orchestrator.\(lead.id.rawValue)", kind: .action("orchestrator.\(lead.id.rawValue)"),
-                                         section: .projects, title: OrchestratorLeadRow.name(lead),
-                                         subtitle: lead.stopped ? "stopped" : nil, icon: "square.stack.3d.up"))
-            }
         }
         for connection in remoteHosts.connections where connection.phase == .connected {
             items.append(PaletteItem(id: "action.newRemoteSpace.\(connection.id.uuidString)",
@@ -78,6 +73,8 @@ extension ShepherdViewModel {
                                  title: "Open Loops", icon: SHGlyph.loops.symbolName))
         items.append(PaletteItem(id: "action.openForge", kind: .action("openForge"), section: .commands,
                                  title: "Open Issues & PRs", icon: "arrow.triangle.pull"))
+        items.append(PaletteItem(id: "action.openUsage", kind: .action("openUsage"), section: .commands,
+                                 title: "Open Usage", shortcut: keys.display(.openUsage), icon: SHGlyph.usage.symbolName))
         if designToolEnabled {
             items.append(PaletteItem(id: "action.openDesigns", kind: .action("openDesigns"), section: .commands,
                                      title: "Open Designs", icon: "rectangle.on.rectangle"))
@@ -379,8 +376,6 @@ extension ShepherdViewModel {
             requestThreadMove(.local(id), to: SpaceID(rawValue: value))
         case "fleetMove":
             if let (row, target) = movePaletteTargets().first(where: { $0.target.id.uuidString == value }) { requestFleetMove(row, to: target) }
-        case "orchestrator":
-            openOrchestrator(OrchestratorID(rawValue: value))
         case "sidePane":
             if let tab = SidePaneTab(rawValue: value) { selectSidePaneTab(tab) }
         case "appearance":
@@ -428,6 +423,7 @@ extension ShepherdViewModel {
             case "toggleSidebar": toggleSidebar()
             case "settings": showSettings = true
             case "openFleet": openDestination(.fleet)
+            case "openUsage": openDestination(.usage)
             case "openDesignSystems": openDesignSystems()
             case "openExtensions":
                 settingsSection = .pi

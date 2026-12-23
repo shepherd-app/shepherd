@@ -57,7 +57,9 @@ private struct AntigravityRows: View {
     }
 
     private func rows(config: ClientHostConfig, state: AntigravityPresentation, checking: Bool) -> some View {
-        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+        let editable = host.serves(RemoteProtocol.harnessAccountsCapability) && config.canEdit(host)
+        return VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            HostSignInPanel(config: config, host: host, page: .antigravity, codePrompt: "Paste the code Google’s page shows.")
             SHListCard {
                 if state.offersSwitch {
                     SettingsSwitchRow(harness.name, note: state.status, isOn: harness.on) { on in
@@ -68,7 +70,19 @@ private struct AntigravityRows: View {
                     SettingsRow(harness.name, subtitle: state.status, subtitleTone: state.statusFailed ? .failed : nil, chevron: false, wrapsText: true)
                 }
                 if let signIn = state.signIn {
-                    SettingsRow("Google", subtitle: signIn, subtitleTone: state.signInFailed ? .failed : nil, chevron: false, wrapsText: true)
+                    HStack(spacing: SH.Space.s) {
+                        SettingsRow("Google", subtitle: signIn, subtitleTone: state.signInFailed ? .failed : nil, chevron: false, wrapsText: true)
+                        if editable, state.offersSignIn {
+                            Button("Sign in") {
+                                Task { await config.perform(.harnessAccount(harness: "antigravity", provider: "google", action: .signIn), on: host) }
+                            }
+                            .buttonStyle(.settingsLink)
+                            .fixedSize()
+                            .disabled(checking)
+                            .accessibilityLabel("Sign in to Google")
+                            .padding(.trailing, SH.Space.l)
+                        }
+                    }
                 }
             }
             if state.offersSwitch { SettingsFootnote("Existing threads keep working when disabled.") }
@@ -79,7 +93,7 @@ private struct AntigravityRows: View {
             }
             if !host.serves(RemoteProtocol.harnessAccountsCapability) {
                 SettingsFootnote("Update Shepherd on \(host.name) to check Antigravity.")
-            } else if config.canEdit(host) {
+            } else if editable, state.offersCheck {
                 HStack(spacing: SH.Space.l) {
                     Button("Check again") {
                         Task {

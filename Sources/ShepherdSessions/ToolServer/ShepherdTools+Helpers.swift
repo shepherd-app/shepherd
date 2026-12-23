@@ -34,8 +34,8 @@ extension ShepherdTools {
         /// the coordinator (`SHEPHERD_PROJECT_COORDINATOR=1`). The ID is empty for a thread of no Project.
         var projectID: String
         var projectCoordinator: Bool
-        /// An Orchestrator thread's role (`SHEPHERD_ORCHESTRATOR_ROLE`): `lead`, `engineer`, or empty.
-        var orchestratorRole: String
+        /// This thread is an Orchestrator (`SHEPHERD_ORCHESTRATOR=1`).
+        var orchestrator: Bool
         /// The whole environment, for what has to start a process as the extension does.
         var environment: [String: String]
 
@@ -62,7 +62,7 @@ extension ShepherdTools {
             let project = (try? JSONSerialization.jsonObject(with: Data((environment["SHEPHERD_PROJECT_CONTEXT"] ?? "null").utf8), options: [.fragmentsAllowed])) as? [String: Any]
             projectID = project?["projectID"] as? String ?? ""
             projectCoordinator = environment["SHEPHERD_PROJECT_COORDINATOR"] == "1"
-            orchestratorRole = ["lead", "engineer"].contains(environment["SHEPHERD_ORCHESTRATOR_ROLE"] ?? "") ? environment["SHEPHERD_ORCHESTRATOR_ROLE"] ?? "" : ""
+            orchestrator = environment[OrchestratorExtension.environmentKey] == "1"
         }
     }
 

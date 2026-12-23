@@ -204,6 +204,9 @@ private final class FileEvents: @unchecked Sendable {
     private let seen = Locked<[String: UInt32]>([:])
     private var stream: FSEventStreamRef?
     private var barriers = 0
+    /// What was under the root at the last drain. FSEvents can merge a path's earlier creation, even from before the watch began, into its next
+    /// event, or not: a path that was already there was changed, not created.
+    private var existing: Set<String> = []
 
     init(root: URL, barrierDirectory: URL) {
         // FSEvents reports real paths (`/private/var/...`), which `resolvingSymlinksInPath` strips back to `/var`.
@@ -220,6 +223,7 @@ private final class FileEvents: @unchecked Sendable {
         stream = FSEventStreamCreate(nil, callback, &context, watched, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.01,
                                      FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
                                                               | kFSEventStreamCreateFlagUseCFTypes))
+        existing = paths()
         FSEventStreamSetDispatchQueue(stream!, DispatchQueue(label: "c-auth.file-events"))
         FSEventStreamStart(stream!)
     }
@@ -243,11 +247,19 @@ private final class FileEvents: @unchecked Sendable {
         try FileManager.default.removeItem(at: barrier)
         try await wait(for: barrier.path, flag: UInt32(kFSEventStreamEventFlagItemRemoved))
         let events = seen.withValue { all in defer { all = [:] }; return all }
-        return events.filter { $0.key.hasPrefix(root) && !Self.isPreferencesTemporary($0.key, under: root) }.map { path, flags in
+        let before = existing
+        existing = paths()
+        return events.filter { $0.key.hasPrefix(root) && !Self.isPreferencesTemporary($0.key, under: root) }.map { path, reported in
+            var flags = reported
+            if before.contains(path), flags & Self.removed == 0, flags & Self.created != 0 { flags = flags & ~Self.created | Self.changed }
             let kinds = [(Self.created, "created"), (Self.changed, "changed"), (Self.removed, "removed")]
                 .filter { flags & $0.0 != 0 }.map(\.1).joined(separator: ",")
             return "\(path.dropFirst(root.count)) \(kinds)"
         }.sorted()
+    }
+
+    private func paths() -> Set<String> {
+        Set((FileManager.default.enumerator(atPath: root)?.compactMap { $0 as? String } ?? []).map { "\(root)/\($0)" })
     }
 
     private func wait(for path: String, flag: UInt32) async throws {

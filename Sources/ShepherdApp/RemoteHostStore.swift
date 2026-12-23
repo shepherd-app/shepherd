@@ -253,6 +253,8 @@ final class RemoteHostStore {
         var skillsClient: (any SkillsClient)? { phase == .connected ? client : nil }
         /// What Settings' host picker reads and changes the host's settings through, while it's connected.
         var settingsClient: (any SettingsClient)? { phase == .connected ? client : nil }
+        /// What the Usage page reads the host's usage through, while it's connected.
+        var usageClient: (any UsageClient)? { phase == .connected ? client : nil }
         /// What the host told this Mac it can do, while connected.
         var capabilities: Set<String> { phase == .connected ? Set(client?.capabilities ?? []) : [] }
         /// The host takes every level pi has in `createAgent` (older hosts: Off to High).
@@ -976,6 +978,15 @@ final class RemoteHostStore {
 
     func agentAction(_ target: RemoteAgentRef, action: RemoteAgentAction) async throws {
         try await client(target.hostID, connected: true).agentAction(agentID: target.agentID, action: action)
+    }
+
+    /// Stops or resumes an Orchestrator on the Mac it runs on.
+    func orchestrator(_ target: RemoteAgentRef, stopped: Bool) async throws {
+        guard let connection = allConnections.first(where: { $0.id == target.hostID }),
+              connection.phase == .connected, let client = connection.client else {
+            throw RemoteHostClientError.disconnected
+        }
+        try await client.orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
     }
 
     /// Manage one of a host's automations, or read its runs.

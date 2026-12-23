@@ -169,11 +169,28 @@ public enum GitWorktree {
     public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
-        try run(["-C", (repo as NSString).expandingTildeInPath] + arguments)
+        let repo = (repo as NSString).expandingTildeInPath
+        try retryingUnreadableSibling {
+            try run(["-C", repo] + arguments)
+        } cleanup: {
+            // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
+            _ = try? run(["-C", repo, "branch", "-D", "--", branch])
+        }
         return destination
     }
 
-    /// Also used by the Orchestrator's more restricted Git process in its private managed directory.
+    /// `git worktree add` reads every other worktree's record first, and dies on one another git is just writing. Many threads
+    /// starting in one repository at once meet that now and then; it is over in a moment, so try again rather than make them queue.
+    static func retryingUnreadableSibling(attempts: Int = 5, _ add: () throws -> Void, cleanup: () -> Void = {}) throws {
+        for attempt in 1...attempts {
+            do { return try add() } catch let failure as Failure {
+                guard attempt < attempts, failure.message.contains("failed to read"), failure.message.contains("/worktrees/") else { throw failure }
+                cleanup()
+                usleep(useconds_t(attempt * 50_000))
+            }
+        }
+    }
+
     static func addArguments(destination: String, branch: String, from startPoint: String?, checkout: Bool) throws -> [String] {
         guard !FileManager.default.fileExists(atPath: destination) else {
             throw Failure(message: "\(destination) already exists")
@@ -205,9 +222,11 @@ public enum GitWorktree {
         guard !FileManager.default.fileExists(atPath: destination) else { throw Failure(message: "\(destination) already exists") }
         let hasLocal = (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/\(local)"])) != nil
         if remote, !hasLocal {
-            try run(["-C", repoPath, "worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
+            try retryingUnreadableSibling {
+                try run(["-C", repoPath, "worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
+            } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
         } else {
-            try run(["-C", repoPath, "worktree", "add", "--", destination, local])
+            try retryingUnreadableSibling { try run(["-C", repoPath, "worktree", "add", "--", destination, local]) }
         }
         return (destination, local)
     }

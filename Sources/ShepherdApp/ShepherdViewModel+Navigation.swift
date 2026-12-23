@@ -182,7 +182,7 @@ extension ShepherdViewModel {
     /// screen (nothing selected, or nothing left to select).
     var shownDestination: MainDestination? {
         // A page whose experiment is off is not shown; what was under it shows instead.
-        if let destination, projectPageAvailable || !isProjectDestination { return destination }
+        if let destination, projectsEnabled || !isProjectDestination { return destination }
         guard selectedRemoteAgent == nil else { return nil }
         return activeTabID == nil ? .newThread : nil
     }
@@ -205,9 +205,9 @@ extension ShepherdViewModel {
         // The Design tool's pages exist only while its experiment is on.
         if page == .designs || page == .newDesign || page == .designSystem, !designToolEnabled { return }
         // New thread opens in the project of the thread on screen, remote ones included.
-        if page == .newThread { newThread.prepare(for: self) }
+        if page == .newThread { newThread.orchestrator = false; newThread.prepare(for: self) }
         // A project's page needs one picked; `openLogicalProject` sets it before this runs.
-        if page == .project, orchestratorsAvailable ? orchestrators?.client.selected == nil : selectedLogicalProject == nil || !projectsEnabled { return }
+        if page == .project, selectedLogicalProject == nil || !projectsEnabled { return }
         leaveSidebarList()
         if selectedRemoteAgent != nil {
             remoteInspectingAgent = nil

@@ -14,6 +14,10 @@ struct AntigravityHarness: AgentHarness {
     let name = "Antigravity"
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
+    var takesHistoryAsText: Bool { true }
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+        HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).acp.json"))
+    }
     var keepsGoals: Bool { false }
 
     /// Antigravity's home, beside pi's.

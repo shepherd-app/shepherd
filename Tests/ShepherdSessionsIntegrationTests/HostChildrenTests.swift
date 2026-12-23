@@ -356,12 +356,12 @@ struct HostChildrenTests {
         #expect(texts.contains("first task") && texts.contains("second task"), "the resumed helper keeps its conversation")
     }
 
-    @Test func settingsLimitAKestrelThreadsHelpersAndAForkCarriesItsConversation() async throws {
+    @Test func settingsShapeAKestrelThreadsHelpersAndAForkCarriesItsConversation() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         var settings = Self.subagents
-        // Settings ▸ Agents ▸ Subagents: run at most one, on Kestrel's fixture model, with the parent's conversation.
-        settings.childEnvironment = ["SHEPHERD_CHILD_CONCURRENCY": "1", "SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture", "SHEPHERD_CHILD_CONTEXT": "fork"]
+        // Settings ▸ Agents ▸ Subagents: on Kestrel's fixture model, with the parent's conversation.
+        settings.childEnvironment = ["SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture", "SHEPHERD_CHILD_CONTEXT": "fork"]
         let thread = try await kestrel.startThread(launch: settings)
         var snapshot = try await thread.ready()
         _ = try await thread.send("remember the word heron", from: snapshot)
@@ -370,9 +370,9 @@ struct HostChildrenTests {
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": "slow work", "delivery": "report"]), from: snapshot)
         snapshot = try await thread.settled("the first helper at work") { $0.subagents?.first?.state == "running" && $0.messages.count >= 5 }
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": "second"]), from: snapshot)
-        let refused = try await thread.settled("the second start's answer") { $0.messages.count >= 8 }
-        let answer = refused.messages.last { $0.role == "toolResult" }?.blocks.map(\.text).joined() ?? ""
-        #expect(answer.contains("1 helpers are already running"), "\(answer)")
+        let second = try await thread.settled("the second start's answer") { $0.messages.count >= 8 }
+        let answer = second.messages.last { $0.role == "toolResult" }?.blocks.map(\.text).joined() ?? ""
+        #expect(answer.contains("native-") && !answer.contains("already running"), "\(answer)")
 
         let done = try await thread.settled("the first helper's result") { $0.subagents?.first?.state == "complete" }
         let run = try #require(done.subagents?.first)

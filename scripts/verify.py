@@ -61,8 +61,8 @@ SCREENS = {
     "Automations": ("automations-list", "automation-detail"), "Browser": ("browser-page",), "Commit": ("commit",),
     "Composer": ("composer", "models"), "DesignPad": ("design-board",), "Designs": ("designs", "design"),
     "Files": ("files-tree", "files-file"), "Fleet": ("fleet",), "Forge": ("forge-pulls", "forge-pr"),
-    "Home": ("home", "needsyou"), "NewThread": ("newthread", "newthread-models"),
-    "Orchestrators": ("orchestrator-composer",), "Projects": ("projects", "project"), "Review": ("review", "diff"),
+    "Home": ("home", "needsyou", "sidebar-orchestrators"), "NewThread": ("newthread", "newthread-models"),
+    "Projects": ("projects", "project"), "Review": ("review", "diff"),
     "Search": ("search", "palette"), "Settings": ("settings", "settings-models"), "SidePane": ("thread",),
     "Subagents": ("subagents", "subagent-run"), "Terminal": ("terminal",), "Thread": ("thread", "running", "question"),
 }

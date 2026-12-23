@@ -15,21 +15,16 @@ struct ProjectsDestination: View {
         case .files(let ref, let path): ProjectFilesScreen(ref: ref, path: path)
         case .usage(let ref): ProjectUsageScreen(ref: ref)
         case .settings(let ref): ProjectSettingsScreen(ref: ref)
-        case .orchestrator(let host): OrchestratorLeadScreen(host: host)
-        case .orchestratorWork(let host): OrchestratorWorkScreen(host: host)
-        case .orchestratorRecord(let host): OrchestratorEvidenceScreen(host: host)
         case .create(let host): NewProjectScreen(host: host)
         case .assign(let ref): AssignProjectTaskScreen(ref: ref)
         }
     }
 }
 
-/// The Projects tab's root, and the iPad's list screen: Orchestrators once a host serves them, else an older host's Projects.
+/// The Projects tab's root, and the iPad's list screen: an older host's Projects.
 struct ProjectsTabRoot: View {
-    @Environment(MobileOrchestrators.self) private var orchestrators
-
     var body: some View {
-        if orchestrators.replacesProjects { OrchestratorsScreen() } else { ProjectsScreen() }
+        ProjectsScreen()
     }
 }
 

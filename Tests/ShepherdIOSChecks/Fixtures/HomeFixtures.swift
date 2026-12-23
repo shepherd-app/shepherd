@@ -43,6 +43,7 @@ extension FixtureCatalog {
                                                             at: FixtureData.start + Double(index), depth: 1)
             if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
         }
+        let orchestrated = HomeFixtureData.orchestrated()
         // A flattened chain: only the middle thread crosses from acme-web to acme-api.
         var chain = family
         if let index = chain.state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
@@ -52,6 +53,11 @@ extension FixtureCatalog {
         }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            // An Orchestrator with its threads under it, each saying what its work has come to; and the form that starts one.
+            FixtureScreen(name: "sidebar-orchestrators", hosts: orchestrated, prepare: settle),
+            // Home on a Mac with Orchestrators on and none made yet, for the flow that starts the first.
+            FixtureScreen(name: "home-orchestrators-none", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), prepare: settle),
+            FixtureScreen(name: "newthread-orchestrator", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), presented: .newThread(.orchestrator(host: FixtureData.studio)), prepare: settle),
             FixtureScreen(name: "sidebar-icons", hosts: icons, prepare: settle),
             FixtureScreen(name: "sidebar-chain", hosts: [chain], prepare: settle),
             FixtureScreen(name: "sidebar-chain-selected", hosts: [chain], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
@@ -515,6 +521,42 @@ enum HomeFixtureData {
         hosts[1].state.agents[0].group = launch
         hosts[1].state.agents[1].group = cleanup
         return hosts
+    }
+
+    static func withOrchestrators(_ hosts: [FixtureHostData]) -> [FixtureHostData] {
+        var hosts = hosts
+        hosts[0].capabilities = (hosts[0].capabilities ?? hosts[0].defaultCapabilities) + [RemoteProtocol.orchestratorsCapability]
+        return hosts
+    }
+
+    /// Studio with Orchestrators on: one whose threads work, ask, and wait for a merge, and one piece not started.
+    static func orchestrated() -> [FixtureHostData] {
+        var host = ThreadFixtures.hosts()[0]
+        host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
+        host.state.automations = []
+        let now = Date(timeIntervalSince1970: FixtureData.start / 1000), space = FixtureData.shepherdSpace.id
+        // The one that asks first: on a real host the thread that needs the person is the one whose agent asked.
+        let workers = host.state.agents.filter { $0.id != FixtureData.extensions }.sorted { $0.status == .blocked && $1.status != .blocked }.map(\.id).prefix(2)
+        var lead = OrchestratorLead()
+        for (index, thread) in workers.enumerated() {
+            guard let id = try? lead.add(.init(title: "Piece \(index + 1)", brief: "Do it", spaceID: space), at: now) else { continue }
+            _ = lead.claim(id, thread: thread, branch: "orchestrator/w\(id)", at: now)
+            _ = lead.started(id, thread: thread, model: nil)
+            if index == 0 { lead.needsPerson(thread, "Asked you a question in its thread", tellLead: false, at: now) }
+            if index == 1 { lead.turnEnded(thread, text: "Opened it", pullRequest: .init(number: 412, url: "https://example.com/412", merged: false), at: now) }
+        }
+        _ = try? lead.add(.init(title: "Add low-stock filter", brief: "Do it", spaceID: space, after: [1]), at: now)
+        host.state.agents.removeAll { $0.id != FixtureData.extensions && !workers.contains($0.id) }
+        for index in host.state.agents.indices {
+            if host.state.agents[index].id == FixtureData.extensions {
+                host.state.agents[index].name = "Storefront"
+                host.state.agents[index].orchestrator = lead
+            } else {
+                host.state.agents[index].startedBy = StartedBy(agentID: FixtureData.extensions, agentTitle: "Storefront",
+                                                               at: FixtureData.start + Double(index), depth: 1)
+            }
+        }
+        return [host]
     }
 
     /// `count` Macs with a notice and no thread. Unreachable ones keep retrying, so their notices flip between Retry and

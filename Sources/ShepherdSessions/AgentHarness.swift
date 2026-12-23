@@ -54,6 +54,7 @@ public struct AgentHarnessLaunch: Sendable {
         if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        if agent.orchestrator != nil, agent.sideChatOf == nil { env[OrchestratorExtension.environmentKey] = "1" }
         // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user
         // where a person watches, the goal controller, and a title while the thread's name is open.
         // A side chat (`/btw`) asks nothing, keeps no goal and runs no hook, as pi's read-only one doesn't; nor does a Project's
@@ -135,6 +136,13 @@ public protocol AgentHarness: Sendable {
     /// Whether it can take over a turn another harness held part way (`get_restart_recovery`, `resume_session`). A thread
     /// moving to one that can't moves when its run ends.
     var continuesInterruptedTurns: Bool { get }
+    /// Whether another harness's conversation reaches its model as text in one message, which has to fit: a longer one is
+    /// compacted before the thread moves here.
+    var takesHistoryAsText: Bool { get }
+    /// The conversation it was handed for `sessionID` and hasn't got through to its model yet,
+    /// whether that model refused its last turn as too long, so its own session is no use either, and whether the harness
+    /// starts over with all of the conversation anyway (its session may or may not have taken what it was handed).
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool)
     /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
     var keepsGoals: Bool { get }
 }
@@ -153,6 +161,8 @@ extension AgentHarness {
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
     public var continuesInterruptedTurns: Bool { true }
+    public var takesHistoryAsText: Bool { false }
+    public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) { (0, false, false) }
     public var keepsGoals: Bool { true }
 }
 

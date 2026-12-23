@@ -18,7 +18,6 @@ struct SidebarContent: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
-    @Environment(MobileOrchestrators.self) private var orchestrators
     @Environment(\.shSidebarRoomy) private var roomy
     @Environment(\.shSidebarCard) private var card
     /// Hardware-keyboard list focus (pad only): the container takes focus while the navigator
@@ -45,19 +44,19 @@ struct SidebarContent: View {
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
             designs: designs.available,
             threadGroups: hosts.hosts.contains { $0.supports(RemoteProtocol.threadGroupsCapability) },
-            // Orchestrators stand where Projects did (`OrchestratorSidebarSection`); the old rows are not listed beside them.
-            projects: orchestrators.entry != .projects ? [] : projects.rows.compactMap { row in
+            projects: projects.rows.compactMap { row in
                 guard let project = projects.model.project(row.ref), let page = projects.pages[row.ref] else { return nil }
                 return SidebarLogicalProject(ref: row.ref, project: project, page: page, hostName: row.owner, selected: row.ref == shownProject)
             },
-            showsProjects: orchestrators.entry == .projects,
+            showsProjects: projects.isShown,
+            showsOrchestrators: hosts.hosts.contains { $0.supports(RemoteProtocol.orchestratorsCapability) },
             archivedProjectsShown: sidebar.showsArchivedProjects,
             selectedAutomation: nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
             triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: phone))
         let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) || pushed?.isAutomations == true ? .automations
-            : pushed?.isForge == true ? .forge : nil
+            : pushed?.isForge == true ? .forge : pushed == .home(.usage) ? .usage : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
@@ -95,11 +94,6 @@ struct SidebarContent: View {
             }
             .padding(.vertical, SHSidebarMetrics.destinationsPadding)
             .padding(.horizontal, inset)
-            // The phone's Orchestrators are its tab.
-            if !phone, orchestrators.replacesProjects {
-                OrchestratorSidebarSection()
-                    .padding(.horizontal, inset)
-            }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
@@ -261,6 +255,7 @@ struct SidebarContent: View {
         case .designs: PadDesignHooks.openList(navigator: navigator)
         case .automations: navigator.open(.home(.automations))
         case .forge: navigator.open(.forge(.list))
+        case .usage: navigator.open(.home(.usage))
         default: break
         }
     }

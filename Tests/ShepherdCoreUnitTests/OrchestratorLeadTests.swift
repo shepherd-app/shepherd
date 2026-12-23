@@ -1,0 +1,205 @@
+import Foundation
+import Testing
+@testable import ShepherdCore
+
+@Suite struct OrchestratorLeadTests {
+    let space = SpaceID(), now = Date(timeIntervalSince1970: 1_000)
+
+    private func draft(_ title: String = "Fix the badge", kind: OrchestratorWork.Kind = .change, after: [Int] = [], reviews: Int? = nil) -> OrchestratorWork.Draft {
+        .init(title: title, brief: "Do it", kind: kind, spaceID: space, after: after, reviews: reviews)
+    }
+
+    /// A lead with one change whose thread finished a turn on `branch`.
+    private func inReview() throws -> (OrchestratorLead, AgentID) {
+        var lead = OrchestratorLead()
+        let id = try lead.add(draft(), at: now), thread = AgentID()
+        let r1 = lead.claim(id, thread: thread, branch: "fix/badge", at: now)
+        #expect(r1)
+        _ = lead.started(id, thread: thread, model: nil)
+        lead.turnEnded(thread, text: "Opened the pull request", pullRequest: nil, at: now)
+        return (lead, thread)
+    }
+
+    @Test func independentWorkAllStartsTogether() throws {
+        var lead = OrchestratorLead()
+        for index in 1...100 { try lead.add(draft("Piece \(index)"), at: now) }
+        #expect(lead.startable.map(\.id) == Array(1...100))
+    }
+
+    @Test func dependentWorkStartsFromTheEarlierBranchWithoutWaitingForItsMerge() throws {
+        var (lead, thread) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        #expect(lead.startable.map(\.id) == [next])
+        #expect(lead.base(of: lead[next]!) == "fix/badge")
+        // Once merged, the project's own base has it.
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(lead.base(of: lead[next]!) == nil)
+        #expect(lead.startable.map(\.id) == [next])
+    }
+
+    /// What a real model wrote for "the first in this list" was W1, merged long before, so both pieces started at once.
+    @Test func aDependencyIsNamedByTitleOrWNumberAndNeverByABareNumber() throws {
+        var (lead, thread) = try inReview()
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        let before = lead
+        let bare = #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(draft("Delivery"), []), (draft("Total"), ["1"])], at: now) }
+        #expect(bare?.description.contains("exact title") == true)
+        #expect(lead == before, "all or nothing")
+        let late = #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(draft("Total"), ["Delivery"]), (draft("Delivery"), [])], at: now) }
+        #expect(late?.description.contains("before") == true)
+        let made = try lead.dispatch([(draft("Delivery"), []), (draft("Total"), ["delivery"]), (draft("Later"), ["W1"])], at: now)
+        #expect(made == [2, 3, 4])
+        #expect(lead[3]?.after == [2])
+        #expect(lead.startable.map(\.id) == [2, 4])
+    }
+
+    @Test func settledWorkIsNotReviewed() throws {
+        var (lead, thread) = try inReview()
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft("Review", reviews: 1), at: now) }
+    }
+
+    @Test func dependentWorkWaitsWhileTheEarlierThreadIsStillWriting() throws {
+        var (lead, _) = try inReview()
+        let next = try lead.add(draft("Then this", after: [1]), at: now)
+        try lead.resumed(1, at: now)
+        #expect(lead.startable.isEmpty)
+        #expect(lead.blocker(of: lead[next]!) == "Waiting for W1")
+    }
+
+    @Test func aThirdReviewIsRefusedWithWhatToDoInstead() throws {
+        var (lead, _) = try inReview()
+        for _ in 0..<OrchestratorLead.reviewLimit {
+            let review = try lead.add(draft("Review", reviews: 1), at: now), thread = AgentID()
+            #expect(lead[review]?.kind == .review)
+            let r2 = lead.claim(review, thread: thread, branch: "review", at: now)
+            #expect(r2)
+            _ = lead.started(review, thread: thread, model: nil)
+            lead.turnEnded(thread, text: "Two findings", pullRequest: nil, at: now)
+            #expect(lead[review]?.state == .done)
+        }
+        let refusal = #expect(throws: OrchestratorRefusal.self) { try lead.add(draft("Review", reviews: 1), at: now) }
+        #expect(refusal?.description.contains("known gaps") == true)
+        #expect(lead[1]?.reviewRounds == OrchestratorLead.reviewLimit)
+    }
+
+    @Test func onlyGitHubMakesWorkMerged() throws {
+        var (lead, thread) = try inReview()
+        let open = lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: false), at: now)
+        #expect(!open)
+        #expect(lead[1]?.state == .inReview)
+        let merged = lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(merged)
+        #expect(lead[1]?.state == .merged)
+        let again = lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(!again)
+    }
+
+    @Test func theLeadHearsTheLatestOfEachPieceOfWorkOnce() throws {
+        var (lead, thread) = try inReview()
+        #expect(lead.updates.map(\.kind) == [.finished])
+        try lead.resumed(1, at: now)
+        #expect(lead.updates.isEmpty)
+        lead.turnFailed(thread, "It crashed", at: now)
+        #expect(lead.updates.map(\.text) == ["It crashed"])
+    }
+
+    @Test func stoppingKeepsWaitingWorkFromStartingAndNamesTheThreadsToStop() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft("One"), at: now); try lead.add(draft("Two", after: [1]), at: now)
+        let thread = AgentID()
+        let r3 = lead.claim(1, thread: thread, branch: "a", at: now)
+        #expect(r3)
+        _ = lead.started(1, thread: thread, model: nil)
+        let threads = lead.stop(at: now)
+        #expect(threads == [thread])
+        #expect(lead.work.map(\.state) == [.stopped, .stopped])
+        // The turn it interrupted ends after the stop, and changes nothing.
+        lead.turnEnded(thread, text: "half", pullRequest: nil, at: now)
+        #expect(lead[1]?.state == .stopped)
+        #expect(lead.updates.isEmpty)
+    }
+
+    @Test func resumingPutsUnstartedWorkBackAndNamesWhatWasInterrupted() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft("Runs"), at: now); try lead.add(draft("Waits"), at: now); try lead.add(draft("Dropped"), at: now)
+        try lead.settle(3, .stopped, note: "No longer wanted", at: now)
+        let thread = AgentID()
+        let r4 = lead.claim(1, thread: thread, branch: "a", at: now)
+        #expect(r4)
+        _ = lead.started(1, thread: thread, model: nil)
+        _ = lead.stop(at: now)
+        let interrupted = lead.resume(at: now)
+        #expect(interrupted.map(\.id) == [1])
+        #expect(lead.work.map(\.state) == [.stopped, .waiting, .stopped])
+        #expect(!lead.stopped)
+    }
+
+    @Test func aStopWhileAThreadIsBeingMadeWins() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        _ = lead.stop(at: now)
+        let r5 = lead.claim(1, thread: AgentID(), branch: nil, at: now)
+        #expect(!r5)
+    }
+
+    @Test func aStopBetweenTheClaimAndTheThreadRefusesThatThreadAndAResumeStartsAfresh() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(1, thread: thread, branch: "a", at: now)
+        #expect(claimed)
+        let toStop = lead.stop(at: now)
+        #expect(toStop.isEmpty, "there is no thread yet")
+        let started = lead.started(1, thread: thread, model: nil)
+        #expect(!started)
+        _ = lead.resume(at: now)
+        #expect(lead.startable.map(\.id) == [1])
+    }
+
+    @Test func aTurnThatEndsBeforeItsStartIsRecordedStillCounts() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        let thread = AgentID()
+        _ = lead.claim(1, thread: thread, branch: "a", at: now)
+        lead.turnEnded(thread, text: "Done already", pullRequest: nil, at: now)
+        _ = lead.started(1, thread: thread, model: nil)
+        #expect(lead[1]?.state == .inReview)
+        #expect(lead.updates.map(\.text) == ["Done already"])
+    }
+
+    @Test func onlyThreadsWhoseWorkIsOverAndHeardOfAreClosed() throws {
+        var (lead, thread) = try inReview()
+        #expect(lead.finishedThreads.isEmpty)
+        try lead.settle(1, .done, note: "Nothing to merge", at: now)
+        #expect(lead.finishedThreads == [thread])
+    }
+
+    @Test func workLeftUnattendedIsMentionedOncePerState() throws {
+        var (lead, _) = try inReview()
+        lead.updates.removeAll()
+        let r6 = lead.unattended()
+        #expect(r6.map(\.id) == [1])
+        let r7 = lead.unattended()
+        #expect(r7.isEmpty)
+    }
+
+    @Test func aDeletedThreadLeavesItsRow() throws {
+        var (lead, thread) = try inReview()
+        lead.threadGone(thread, at: now)
+        #expect(lead[1]?.state == .stopped)
+        #expect(lead[1]?.threadID == nil)
+    }
+
+    @Test func anOlderOrNewerRecordStillLoads() throws {
+        let empty = try JSONDecoder().decode(OrchestratorLead.self, from: Data("{}".utf8))
+        #expect(empty == OrchestratorLead())
+        var (lead, _) = try inReview()
+        var json = String(decoding: try JSONEncoder().encode(lead), as: UTF8.self)
+        #expect(try JSONDecoder().decode(OrchestratorLead.self, from: Data(json.utf8)) == lead)
+        json = json.replacingOccurrences(of: "\"inReview\"", with: "\"orbiting\"")
+        #expect(try JSONDecoder().decode(OrchestratorLead.self, from: Data(json.utf8))[1]?.state == .stopped)
+        let next = try lead.add(draft("Next"), at: now)
+        #expect(next == 2)
+    }
+}

@@ -321,6 +321,8 @@ struct ViewCommands: Commands {
                     .disabled(!menu.canJumpToBoard)
                 Button(menu.sidebarVisible ? "Hide Sidebar" : "Show Sidebar") { later { vm?.toggleSidebar() } }
                     .keyboardShortcut(keys.shortcut(.toggleSidebar))
+                Button(ShortcutAction.openUsage.title) { later { vm?.openDestination(.usage) } }
+                    .keyboardShortcut(keys.shortcut(.openUsage))
                 // Settings ▸ Appearance ▸ Sidebar ▸ Organize by, here too (Sidebar — Projects). A picker
                 // puts the check in the state column, where VoiceOver reads it.
                 Picker("Organize Sidebar By", selection: Binding(get: { menu.sidebarStyle }, set: { style in later { vm?.setSidebarStyle(style) } })) {

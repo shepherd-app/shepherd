@@ -39,6 +39,15 @@ struct ThreadRowMenuItems: View {
 
     var body: some View {
         let sidebar = SidebarThreads.of(hosts)
+        if let host = hosts.host(thread.host), let client = host.connectedClient, host.supports(RemoteProtocol.orchestratorsCapability),
+           let orchestrator = host.agent(thread.agent)?.orchestrator, orchestrator.stopped || orchestrator.isBusy {
+            Button(orchestrator.stopped ? "Resume work" : "Stop all work", systemImage: orchestrator.stopped ? "play" : "stop") {
+                let (agent, stopping) = (thread.agent, !orchestrator.stopped)
+                AgentActions.run("Couldn’t \(stopping ? "stop" : "resume") the work", navigator: navigator) {
+                    try await client.orchestrators(stopping ? .stop(agent) : .resume(agent))
+                }
+            }
+        }
         if abilities.pin {
             let pinned = sidebar.isPinned(thread)
             let pin = ThreadRowAction.pin(pinned: pinned)

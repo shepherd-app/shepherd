@@ -106,15 +106,14 @@ struct FixtureHostData {
 
     /// Everything this build knows, `designs.v1` only while the host has designs to serve, and
     /// `issuesAndPRs.v1` only while it answers them. An updated host: it has the Orchestrators switch
-    /// (`experiments.orchestrators.v1`) and serves them (`orchestrators.v1`) only while the switch is on, so never by default.
+    /// (`experiments.orchestrators.v1`) and serves them (`orchestrators.v2`) only while the switch is on, so never by default.
     var defaultCapabilities: [String] {
         commonCapabilities.filter { !RemoteProtocol.logicalProjectCapabilities.contains($0) }
     }
 
     private var commonCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
-            $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorComposerCapability
-                && $0 != RemoteProtocol.orchestratorSchedulerCapability
+            $0 != RemoteProtocol.orchestratorsCapability
                 && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))
@@ -255,7 +254,7 @@ enum FixtureData {
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
         home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal
-            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + OrchestratorFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat
+            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat + usage
     }
 
     static func screen(named name: String) -> FixtureScreen? {

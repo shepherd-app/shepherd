@@ -75,20 +75,19 @@ struct ThreadView: View {
     @Environment(\.projectComposerSend) private var projectSend
     @Environment(\.projectActionCards) private var projectActionCards
     @Environment(\.projectWorkerThread) private var workerStyle
-    @Environment(\.orchestratorThread) private var orchestrator
     /// A design's Git merge, in its chat (GitDesignMerge): the card after the last turn, and the
     /// intro in an empty chat of a design opened from Git.
     @Environment(\.designGitChat) private var designGitChat
     /// A Project conversation or one of its worker threads: the boards space the column at 16pt, not an ordinary thread's 28 and 14.
-    private var leadColumn: Bool { (projectSend != nil && orchestrator == nil) || workerStyle != nil }
+    private var leadColumn: Bool { projectSend != nil || workerStyle != nil }
     /// No composer at all, not a disabled one: a resolved Project thread, or a held-off thread
     /// (offline and offering no send).
     private var composerHidden: Bool {
-        orchestrator?.inspecting == true || workerStyle?.composerHidden == true || (projectSend == nil && store.offline && !store.supports("send"))
+        workerStyle?.composerHidden == true || (projectSend == nil && store.offline && !store.supports("send"))
     }
     private var userOrigins: ProjectUserOrigins {
         ProjectUserOrigins(assignment: workerStyle?.assignmentOperations ?? [], runtime: projectSend?.runtimeOperations ?? [],
-                           coordinator: projectSend != nil && orchestrator == nil)
+                           coordinator: projectSend != nil)
     }
     /// Only this Mac's agents may receive paths from this Mac.
     var allowsLocalFiles = false
@@ -249,19 +248,9 @@ struct ThreadView: View {
                         VStack(alignment: .leading, spacing: spacing) {
                             // Counts the column's content (the rows' wrappers and its environment) being built again.
                             let _ = SHRenderProbe.tick("thread.column")
-                            if orchestrator == nil { notices }
-                            else if let style = orchestrator, store.olderCursor != nil {
-                                // A short page can't scroll out of the follow band. Keep the explicit history control
-                                // as well as native automatic paging, including a retry after a failed prepend.
-                                Button(style.inspecting ? "Earlier" : "Earlier messages") { loadHistoryPage() }
-                                    .buttonStyle(.sh(.secondary, size: .s))
-                                    .disabled(store.loadingOlder || !store.ready)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            if rows.isEmpty && (orchestrator == nil || !running) {
-                                if orchestrator?.inspecting == true {
-                                    if store.ready { quiet("Nothing recorded for this work yet.") }
-                                } else if let project = projectSend?.emptyState { project() }
+                            notices
+                            if rows.isEmpty {
+                                if let project = projectSend?.emptyState { project() }
                                 else if designGitChat?.opened == true { SHGitDesignIntro() }
                                 else { emptyState }
                             }
@@ -469,16 +458,7 @@ struct ThreadView: View {
                 // The composer draws "Jump to latest" over the fade it lays on the thread and under
                 // its card and menus, so the pill reads clearly and never covers an open menu.
                 // A resolved Project thread takes no message: no composer at all, not a disabled one.
-                if orchestrator?.inspecting == true, follower.showsJump(running: running) {
-                    SHJumpToLatest {
-                        historyAnchor.cancel()
-                        follower.jumpToLatest()
-                        jumpedTurn = nil
-                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                        tailGuard.asked()
-                    }
-                    .padding(.bottom, SH.Space.m)
-                } else if !composerHidden {
+                if !composerHidden {
                     Composer(store: store, input: input, allowsLocalFiles: allowsLocalFiles, active: active, isFocused: isFocused, agentName: agentName, hasTurns: !rows.isEmpty,
                              gutter: AppLayout.gutter, measuredInset: composerInset, listModels: listModels,
                              hookDirectory: allowsLocalFiles ? workingDirectory : hookDirectory,
@@ -867,7 +847,6 @@ struct ThreadView: View {
                       retry: retryAction(row, running: running), review: review, recordedTurn: row.recordedTurn,
                       turnActions: turnActions, thinking: thinking, wait: wait, arriving: arriving,
                       settled: settled, footer: card == nil, cards: projectCardState(row),
-                      noteIDs: orchestrator?.inspecting == false ? OrchestratorThreadStyle.noteIDs(row) : [:],
                       threadFold: workFolds.fold(row.id))
                 .equatable()
                 .modifier(CommentAnswer(inCard: card != nil))

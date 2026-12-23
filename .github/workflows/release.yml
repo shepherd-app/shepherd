@@ -59,6 +59,12 @@ jobs:
     env:
       SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps:
+      # Even a shell here-string needs a temporary file, and the release Mac's startup disk can be full.
+      - name: Keep temporary files off the startup disk
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
       # The release Mac keeps build/ and .build/ in this workspace for the build job: never git clean it.
       - uses: actions/checkout@v4
         with:
@@ -161,6 +167,12 @@ jobs:
       RELEASE_PLAN: ${{ needs.plan.outputs.plan }}
       SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps:
+      # As in the plan job.
+      - name: Keep temporary files off the startup disk
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
       # The release Mac's workspace holds the package the build kept: a cleaning checkout would
       # delete it. Hosted VMs start empty, so they clean as before.
       - uses: actions/checkout@v4
@@ -256,6 +268,12 @@ jobs:
       # Masks the self-hosted machine name in the job log (see release-build.yml).
       SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps: &publish-appcasts-steps
+      # As in the plan job.
+      - name: Keep temporary files off the startup disk
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
       # The release Mac shares one workspace between jobs, and the build job keeps its build/ there:
       # a cleaning checkout would delete it. Hosted VMs start empty, so they clean as before.
       - uses: actions/checkout@v4
@@ -287,7 +305,7 @@ jobs:
           curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
             "https://raw.githubusercontent.com/sparkle-project/Sparkle/$revision/Package.swift" \
             -o "$tools/Package.swift"
-          swift package --package-path "$tools" resolve
+          swift package --package-path "$tools" --cache-path "$PWD/.build/swiftpm-cache" resolve
           BIN=$(find "$tools/.build/artifacts" -path '*/Sparkle/bin' -type d)
           test -x "$BIN/generate_appcast"
           (umask 077 && echo "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_key")
@@ -442,6 +460,12 @@ jobs:
           rm -f "$RUNNER_TEMP/sparkle_key"
           rm -rf casts pages
           git worktree prune || true
+          # generate_appcast keeps an unpacked copy (over 400 MB) of every archive it has read, on the
+          # startup disk, and never drops one. Keep the newest eight: more than the feeds hold.
+          unpacked="$HOME/Library/Caches/Sparkle_generate_appcast"
+          if [[ -d "$unpacked" ]]; then
+            ls -t "$unpacked" | tail -n +9 | while IFS= read -r old; do rm -rf "${unpacked:?}/${old:?}"; done
+          fi
 
   # GitHub sometimes finds no macOS runner for the publisher and drops it after about 15
   # minutes ("not acquired by Runner of type hosted even after multiple attempts", the job
@@ -515,6 +539,8 @@ jobs:
             echo "::error::Under 20 GB free for the persistent build; clear build-ios/ in the workspace."
             exit 1
           fi
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
 
       # The release Mac keeps its workspace (the Mac build's build/ and .build/ among it), so checkout
       # must not git clean there; a hosted VM is fresh and may.
@@ -581,6 +607,7 @@ jobs:
           SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_IOS_SENTRY_DSN }}
         run: |
           xcodebuild archive \
+            -packageCachePath "$PWD/.build/swiftpm-cache" \
             -project Shepherd.xcodeproj \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
