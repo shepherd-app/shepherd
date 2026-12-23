@@ -248,11 +248,11 @@ enum HostInventoryMapping {
         case .noKey(let baseURL):
             // Clients keep this on disk, so not a name or password written into the address.
             auth = .noKey
-            var address = URLComponents(string: baseURL)
+            var address = baseURL.flatMap { URLComponents(string: $0) }
             address?.user = nil
             address?.password = nil
             address?.query = nil
-            detail = address?.string ?? ""
+            detail = address?.string
         }
         let accounts = row.accounts
         let several = (accounts?.accounts.count ?? 0) > 1
