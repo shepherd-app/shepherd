@@ -1,6 +1,6 @@
 # One UI across Mac and mobile
 
-Discovery, December 2026, at `2cbb4735f`. Status: **being built.** Section "Order of work" is the queue.
+Discovery, December 2026, at `2cbb4735f`. Status: **mostly landed.** See "Where it stands".
 
 > **Scope, from the owner:** unify the platforms. This is not a redesign of the mobile views. Direction A is the target because it suits that best. The Mac is the reference: where two platforms disagree, mobile follows the Mac, and the Mac does not change.
 
@@ -48,6 +48,27 @@ The same facts, words, order and parts on every platform. Each platform keeps it
 **What stays:** the phone's tabs and toolbar, every existing screen, the Mac's sidebar, shortcuts and density.
 
 **Not chosen:** B (one agent at a time) and C (a ledger by space). **Parked** as phone-only ideas: review controls at the bottom and a shorter New thread. Both are drawn, neither is in scope.
+
+## Where it stands
+
+December 22, 2026.
+
+| Landed on `nightly` | PR |
+| --- | --- |
+| An answer from a notification reaches the question it was asked for, or nothing | #1277 |
+| Questions keep their answer buttons after a loop's push | #1314 |
+| Review on iPhone and iPad follows the Mac's | #1268 |
+| Shared thread views (`ShepherdViews`), one set of touch controls, the away bar, threads first on the phone's Home, iPad's Overview row, shared side pane tabs | #1316 |
+
+| Left | Notes |
+| --- | --- |
+| Loops and Orchestrators | #1289, open. An independent check found a dismiss reason and a pick carried into the next cycle; both have fixes that need checking. |
+| Orchestrator screens freeze on iPhone when opened | Also on `nightly`. They are pushed with nested `navigationDestination(isPresented:)`. Pushing the chat and Work on `projectsPath` took about 0.3 s in 12 of 12 tries, against over 1 s in 12 of 20. Evidence, Back and Duo are untried. |
+| A hook can be approved from a notification without its command showing | Also on `nightly`. |
+| A question asked while the Mac is in use never reaches the phone | `PushNotifications.send` returns early, and the question already counts as pushed. |
+| A visible way to the side pane's tabs on the phone | The ••• menu has them all; a button may be enough instead of the drawer. |
+| One description of each settings page | Not started. |
+| The away bar at the largest text size, and its 9 pt shift on each try | Cosmetic. |
 
 ## How views are shared
 
