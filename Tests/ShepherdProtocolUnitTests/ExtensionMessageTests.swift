@@ -40,7 +40,7 @@ struct ExtensionMessageTests {
         .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
             .init(title: "Fix the badge", brief: "Do it"),
-            .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, after: [1]),
+            .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, after: ["Fix the badge"]),
             .init(title: "Check it", brief: "Try it", reviews: 1)])),
         .orchestrator(id: 88, agent: agent, request: .send(work: 1, text: "Fix line 4")),
         .orchestrator(id: 89, agent: agent, request: .finish(work: 1, outcome: .needsYou, note: "Which address?")),

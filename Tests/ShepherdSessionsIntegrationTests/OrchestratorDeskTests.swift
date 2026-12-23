@@ -145,7 +145,7 @@ struct OrchestratorDeskTests {
     @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "First", brief: "Say hello"), .init(title: "Second", brief: "stall", after: [1]))
+        try await s.dispatch(.init(title: "First", brief: "Say hello"), .init(title: "Second", brief: "stall", after: ["First"]))
         try await s.finishes(1)
         try await s.settled(1, .inReview)
         let first = try #require(s.thread(1)), path = try #require(first.worktreePath)
@@ -212,7 +212,7 @@ struct OrchestratorDeskTests {
     @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        try await s.dispatch(.init(title: "Runs", brief: "stall"), .init(title: "Waits", brief: "stall", after: [1]))
+        try await s.dispatch(.init(title: "Runs", brief: "stall"), .init(title: "Waits", brief: "stall", after: ["Runs"]))
         try await s.runs(1)
         let running = try #require(s.thread(1)?.id)
         #expect(s.record[2]?.state == .waiting, "it follows the first")

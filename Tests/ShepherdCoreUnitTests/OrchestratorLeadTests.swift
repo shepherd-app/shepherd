@@ -37,6 +37,28 @@ import Testing
         #expect(lead.startable.map(\.id) == [next])
     }
 
+    /// What a real model wrote for "the first in this list" was W1, merged long before, so both pieces started at once.
+    @Test func aDependencyIsNamedByTitleOrWNumberAndNeverByABareNumber() throws {
+        var (lead, thread) = try inReview()
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        let before = lead
+        let bare = #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(draft("Delivery"), []), (draft("Total"), ["1"])], at: now) }
+        #expect(bare?.description.contains("exact title") == true)
+        #expect(lead == before, "all or nothing")
+        let late = #expect(throws: OrchestratorRefusal.self) { try lead.dispatch([(draft("Total"), ["Delivery"]), (draft("Delivery"), [])], at: now) }
+        #expect(late?.description.contains("before") == true)
+        let made = try lead.dispatch([(draft("Delivery"), []), (draft("Total"), ["delivery"]), (draft("Later"), ["W1"])], at: now)
+        #expect(made == [2, 3, 4])
+        #expect(lead[3]?.after == [2])
+        #expect(lead.startable.map(\.id) == [2, 4])
+    }
+
+    @Test func settledWorkIsNotReviewed() throws {
+        var (lead, thread) = try inReview()
+        lead.pullRequestSeen(thread, .init(number: 4, url: "u", merged: true), at: now)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft("Review", reviews: 1), at: now) }
+    }
+
     @Test func dependentWorkWaitsWhileTheEarlierThreadIsStillWriting() throws {
         var (lead, _) = try inReview()
         let next = try lead.add(draft("Then this", after: [1]), at: now)

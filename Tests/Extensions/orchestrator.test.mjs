@@ -58,7 +58,7 @@ test('an Orchestrator gets its tools and its way of working, and loses no tool',
 
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
-  const work = [{ title: 'Fix', brief: 'Do it', after: [1] }];
+  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'] }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});

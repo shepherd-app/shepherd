@@ -40,6 +40,29 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     // MARK: The lead's calls
 
+    /// Adds everything one call asks for, or nothing. `after` names a piece by its title in this call, or earlier work as "W3". A bare
+    /// number is refused: a model counts it from the start of its own list, where W1 is something long finished.
+    public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], at now: Date) throws(OrchestratorRefusal) -> [Int] {
+        var next = self, made: [(title: String, id: Int)] = []
+        for (work, after) in asked {
+            var draft = work
+            for name in after.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                if let earlier = made.last(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }) {
+                    draft.after.append(earlier.id)
+                } else if name.first == "W" || name.first == "w", let id = Int(name.dropFirst()) {
+                    draft.after.append(id)
+                } else if asked.contains(where: { $0.work.title.caseInsensitiveCompare(name) == .orderedSame }) {
+                    throw OrchestratorRefusal("List “\(name)” before “\(work.title)”, which needs it.")
+                } else {
+                    throw OrchestratorRefusal("“\(name)” names no work. In after, use the exact title of another piece in this call, or earlier work as \"W3\".")
+                }
+            }
+            made.append((work.title, try next.add(draft, at: now)))
+        }
+        self = next
+        return made.map(\.id)
+    }
+
     /// Adds work to start as soon as what it waits for allows. Checks everything a start could trip on later.
     @discardableResult
     public mutating func add(_ draft: OrchestratorWork.Draft, at now: Date) throws(OrchestratorRefusal) -> Int {
@@ -49,6 +72,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         for id in draft.after where self[id] == nil { throw OrchestratorRefusal("There is no W\(id) to wait for.") }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
+            guard work[index].state.isOpen else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
             guard work[index].branch != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
             guard !work.contains(where: { $0.reviews == target && $0.state.isOpen }) else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")

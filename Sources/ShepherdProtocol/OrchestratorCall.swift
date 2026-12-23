@@ -25,11 +25,12 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
         public var project: String?
         public var model: String?
         public var thinking: ThinkingLevel?
-        public var after: [Int]?
+        /// Another piece's title in the same call, or earlier work as "W3" (`OrchestratorLead.dispatch`).
+        public var after: [String]?
         public var reviews: Int?
 
         public init(title: String, brief: String, kind: OrchestratorWork.Kind? = nil, project: String? = nil, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, after: [Int]? = nil, reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, after: [String]? = nil, reviews: Int? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind

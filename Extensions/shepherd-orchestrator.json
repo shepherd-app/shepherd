@@ -69,15 +69,15 @@
                 "after": {
                   "type": "array",
                   "items": {
-                    "type": "integer",
-                    "minimum": 1
+                    "type": "string",
+                    "minLength": 1
                   },
-                  "description": "Work numbers whose code this needs. It starts from their branch once they finish a turn."
+                  "description": "Only what this needs the code of: the exact title of a piece listed before it in this call, or earlier work as \"W3\". It starts from that branch once that work finishes a turn."
                 },
                 "reviews": {
                   "type": "integer",
                   "minimum": 1,
-                  "description": "Review this work instead of changing anything: its number."
+                  "description": "Review this open work instead of changing anything: the number of its W, 3 for W3."
                 },
                 "model": {
                   "type": "string",

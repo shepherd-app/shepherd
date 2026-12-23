@@ -128,18 +128,20 @@ final class OrchestratorDesk {
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             let state = server.state
             let home = state.agents.first { $0.id == id }?.spaceID
-            var ready: [OrchestratorWork.Draft] = []
+            var ready: [(work: OrchestratorWork.Draft, after: [String])] = []
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
-                ready.append(.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: draft.model,
-                                   thinking: draft.thinking, after: draft.after ?? [], reviews: draft.reviews))
+                ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: draft.model,
+                                    thinking: draft.thinking, reviews: draft.reviews), draft.after ?? []))
             }
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
-            let work = ready
+            let asked = ready
             // All or none: a refused item leaves nothing half dispatched.
-            let ids = try await change(id) { lead, now in try work.map { try lead.add($0, at: now) } }
+            let made = try await change(id) { lead, now in try lead.dispatch(asked, at: now).compactMap { lead[$0] } }
             pump(id)
-            return "Dispatched " + ids.map { "W\($0)" }.joined(separator: ", ")
+            return "Dispatched " + made.map { item in
+                "W\(item.id) \(item.title)" + (item.after.isEmpty ? "" : " (after " + item.after.map { "W\($0)" }.joined(separator: ", ") + ")")
+            }.joined(separator: "; ")
                 + ". You will be told when each finishes. Don't poll: end your turn unless you have more to dispatch or tell the person."
         case .send(let work, let text):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
