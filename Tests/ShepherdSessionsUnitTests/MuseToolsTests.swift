@@ -119,21 +119,31 @@ struct MuseToolsTests {
         #expect(try link(folder) == "/fixture/.agents/memory")
     }
 
+    /// The session still sits there, untrusted, so it has its tools again once the folder is cleaned.
     @Test(arguments: [".mcp.json", ".git/config", ".agents/hooks.json"])
-    func aFolderHoldingAStrayFileIsNotTrusted(stray: String) throws {
+    func aThreadStartedWhileItsFolderHoldsAStrayFileHasToolsOnceItIsGone(stray: String) throws {
         let fixture = MuseAdapterTests.Fixture(), folder = folder(fixture)
-        try MuseTools.workspace(MuseTools.workspaceName("/fixture"), in: fixture.directory, cwd: "/fixture")
+        _ = try MuseTools.workspace(MuseTools.workspaceName("/fixture"), in: fixture.directory, cwd: "/fixture")
         let file = folder.appendingPathComponent(stray)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.deletingLastPathComponent().path)
+        let parent = file.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent)
         try Data("{}".utf8).write(to: file)
-        let bridge = try open(fixture)
+
+        var bridge = try open(fixture)
         #expect(!bridge.configuration.hostTools && !bridge.configuration.arguments.contains("--trust-workspace"))
+        #expect(try started(fixture) == folder.path)
+        #expect(try prompt(fixture, "session/start").contains(folder.path), "it says which folder")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent)
+        try FileManager.default.removeItem(at: file)
+        bridge = try open(fixture)
+        #expect(bridge.configuration.hostTools && bridge.configuration.arguments.contains("--trust-workspace"))
     }
 
     @Test func aMemoryFolderOfItsOwnOrALinkElsewhereIsNotTrusted() throws {
         for link in [false, true] {
             let fixture = MuseAdapterTests.Fixture(), folder = folder(fixture), memory = folder.appendingPathComponent(".agents/memory")
-            try MuseTools.workspace(MuseTools.workspaceName("/fixture"), in: fixture.directory, cwd: "/fixture")
+            _ = try MuseTools.workspace(MuseTools.workspaceName("/fixture"), in: fixture.directory, cwd: "/fixture")
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.appendingPathComponent(".agents").path)
             try FileManager.default.removeItem(at: memory)
             if link {
@@ -180,6 +190,16 @@ struct MuseToolsTests {
         #expect((config["developerPrompt"] as? String)?.contains("Start a new thread to use them.") == true)
         try bridge.receiveHost(["type": "new_session", "id": "new"])
         #expect(try started(fixture) == folder(fixture).path)
+    }
+
+    /// With nowhere of Shepherd's to sit, the session uses the repo and trusts nothing.
+    @Test func aFolderThatCantBeMadeLeavesTheSessionInTheRepo() throws {
+        let fixture = MuseAdapterTests.Fixture()
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try Data().write(to: fixture.directory.appendingPathComponent("workspaces"))
+        let bridge = try open(fixture)
+        #expect(!bridge.configuration.hostTools && !bridge.configuration.arguments.contains("--trust-workspace"))
+        #expect(try started(fixture) == "/fixture")
     }
 
     @Test func musesOwnSubagentsAreOffOnlyWhereShepherdsReplaceThem() throws {

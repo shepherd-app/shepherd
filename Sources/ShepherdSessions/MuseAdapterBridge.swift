@@ -5,8 +5,8 @@ final class MuseBridge {
     typealias Sink = (MuseFrame) throws -> Void
     typealias Reply = (MuseBridge, MuseFrame, String?) throws -> Void
     let configuration: MuseConfiguration
-    /// The name of Shepherd's folder for the thread's, where a new session sits; nil without Shepherd's tools.
-    private let workspaceName: String?
+    /// Whether the launch wanted Shepherd's tools, so a new session sits in a folder of Shepherd's even when they're withheld.
+    private let wantsTools: Bool
     let host: Sink
     let server: Sink
     let relay: MuseToolRelay
@@ -37,22 +37,24 @@ final class MuseBridge {
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
         let history = try MuseHistory(home: configuration.historyHome, session: configuration.session, seed: configuration.seed)
-        var workspaceName: String?
-        if configuration.hostTools {
-            do {
-                let name = history.workspace ?? MuseTools.workspaceName(configuration.cwd)
-                try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd)
-                workspaceName = MuseTools.workspaceName(configuration.cwd)
-                if history.nativeID != nil, history.workspace == nil {
-                    configuration.withholdTools("This thread started before Shepherd’s tools worked with Muse Code. Start a new thread to use them.")
+        let wantsTools = configuration.hostTools
+        if wantsTools {
+            if history.nativeID != nil, history.workspace == nil {
+                configuration.withholdTools("This thread started without them, and Muse Code can’t add them later. Start a new thread to use them.")
+            } else {
+                do {
+                    let name = history.workspace ?? MuseTools.workspaceName(configuration.cwd)
+                    if let problem = try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd).problem {
+                        configuration.withholdTools(problem)
+                    }
+                } catch {
+                    configuration.withholdTools("Shepherd couldn’t make the folder Muse Code needs for them.")
                 }
-            } catch {
-                configuration.withholdTools((error as? MuseFailure)?.message ?? "Shepherd couldn’t make the folder Muse Code needs for them.")
             }
         }
         self.configuration = configuration
         self.history = history
-        self.workspaceName = workspaceName
+        self.wantsTools = wantsTools
         self.host = host
         self.server = server
         model = configuration.model
@@ -144,9 +146,18 @@ final class MuseBridge {
     private func open(_ destination: MuseHistory, replacing: MuseFrame? = nil) throws {
         let resume = destination.nativeID != nil
         if !resume {
-            destination.workspace = workspaceName
-            // A thread that moved since the launch has another folder to make.
-            if let name = workspaceName { try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd) }
+            destination.workspace = nil
+            if wantsTools {
+                // Checked again: /new can come long after the launch, to a thread that has moved since.
+                let name = MuseTools.workspaceName(configuration.cwd)
+                let made = try? MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd)
+                if configuration.hostTools, made == nil || made?.problem != nil {
+                    let why = made?.problem ?? "Shepherd couldn’t make the folder Muse Code needs for its tools."
+                    guard let replacing else { throw MuseFailure(why) }
+                    return try respond(replacing, error: why)
+                }
+                if made != nil { destination.workspace = name }
+            }
         }
         let folder = destination.workspace.map { MuseTools.folder($0, in: configuration.home) }
         var opening = configuration

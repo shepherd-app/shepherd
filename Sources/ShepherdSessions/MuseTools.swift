@@ -19,9 +19,9 @@ enum MuseTools {
     }
 
     /// Makes what's missing of the folder and locks it: a session in it can write there without asking. Project memory
-    /// links to the thread's folder, so notes are read from and kept in the repo. Throws when the folder can't be made, or
-    /// holds something Shepherd didn't put there, so it mustn't be trusted.
-    static func workspace(_ name: String, in home: URL, cwd: String) throws {
+    /// links to the thread's folder, so notes are read from and kept in the repo. Throws when the folder can't be made;
+    /// `problem` says it holds something Shepherd didn't put there, so it mustn't be trusted.
+    static func workspace(_ name: String, in home: URL, cwd: String) throws -> (folder: URL, problem: String?) {
         let manager = FileManager.default, folder = Self.folder(name, in: home), all = folder.deletingLastPathComponent()
         try manager.createDirectory(at: all, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // Two threads can start at once, and one mustn't lock the folder while the other is still filling it.
@@ -67,9 +67,7 @@ enum MuseTools {
         let clean = try holdsOnly([".git", ".agents"], folder) && holdsOnly(["HEAD", "objects", "refs"], git)
             && kind(head) == .typeRegular && kind(git.appendingPathComponent("objects")) == .typeDirectory
             && kind(git.appendingPathComponent("refs")) == .typeDirectory && holdsOnly(["memory"], agents) && linked
-        guard clean else {
-            throw MuseFailure("Shepherd’s tools are off in Muse Code, because its folder holds something Shepherd didn’t put there: \(folder.path)")
-        }
+        return (folder, clean ? nil : "Shepherd’s tools are off in Muse Code, because its folder holds something Shepherd didn’t put there: \(folder.path)")
     }
 
     /// Where Muse Code keeps project memory, under a session's folder.
