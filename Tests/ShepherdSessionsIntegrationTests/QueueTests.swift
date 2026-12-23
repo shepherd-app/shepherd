@@ -52,6 +52,31 @@ struct QueueTests {
         #expect(pi.stdin("abort").isEmpty)
     }
 
+    /// What kept a queued message back during a wait is lifted: it goes then, not when the background work ends.
+    @Test(arguments: ["release", "delete", "command"])
+    func aQueuedMessageFreedDuringABackgroundWaitGoes(how: String) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("stall", from: try await pi.ready())
+        let running = try await pi.snapshot("the run") { $0.running }
+        let first = UUID(), second = UUID()
+        _ = try await pi.send(how == "command" ? "/skill:taste and this" : "held back", operationID: first, from: running)
+        if how != "command" {
+            _ = try await pi.send("and this", operationID: second, from: running)
+            _ = try await pi.queue(.hold(id: first, held: true), from: running)
+        }
+        #expect(prompts(pi) == ["stall"])
+        try await pi.thread { $0.handle(.backgroundWait(on: "Render")) }
+        switch how {
+        case "release": _ = try await pi.queue(.hold(id: first, held: false), from: running)
+        case "delete": _ = try await pi.queue(.delete(id: first), from: running)
+        default: break
+        }
+        let expected = ["release": "held back", "delete": "and this", "command": "/skill:taste and this"][how]!
+        try await eventually("the message to go") { prompts(pi).contains { $0.hasPrefix(expected) } }
+    }
+
     @Test(arguments: [NativeQueueMode.oneAtATime, .all])
     func normalQueueDeliversAtTheNextBoundaryAndKeepsHostEdits(mode: NativeQueueMode) async throws {
         let remote = try RemoteHost()

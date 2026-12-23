@@ -431,6 +431,7 @@ extension RPCThreadState {
             remember(removed)
             completion(accepted)
             unyieldGoalIfQueueEmpty()
+            takeQueuedWhileWaiting()
         case .clear:
             var candidate = items
             let removed = NativeQueueRules.remove(items.filter { $0.entry.state == .queued }.map(\.entry.id), from: &candidate)
@@ -646,7 +647,9 @@ extension RPCThreadState {
         guard workAdmission(), !heldForHandOff else { return }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
         releaseLapsedHolds()
-        guard !piBusy, !paused, session.isAlive, isServable, dialogs.isEmpty else { return }
+        // A thread waiting on background work runs, and still takes what is queued.
+        guard !piBusy else { return takeQueuedWhileWaiting() }
+        guard !paused, session.isAlive, isServable, dialogs.isEmpty else { return }
         // An interrupt's messages are an explicit send: an editor open on another one doesn't hold them.
         if let ids = interrupting {
             guard !interruptAbortPending else { return }
@@ -674,7 +677,7 @@ extension RPCThreadState {
 
     /// Called while pi awaits its turn-end extension hook, before it dequeues steering.
     /// The host keeps editing ownership until this point; one host-selected batch goes to pi.
-    func deliverAtBoundary(expiresAt: Double, completion: @escaping () -> Void) {
+    func deliverAtBoundary(expiresAt: Double, commands: Bool = false, completion: @escaping () -> Void) {
         guard workAdmission(), !heldForHandOff, running, !paused, !stopRequested, session.isAlive, isServable,
               dialogs.isEmpty, compactingRun == nil, retry == nil,
               !inputActive, !inputOutcomeUnknown, dispatches.isEmpty, preparingPrompts.isEmpty, recoveryPreparations.isEmpty,
@@ -687,7 +690,7 @@ extension RPCThreadState {
         guard !items.contains(where: { $0.entry.held }) else { completion(); return }
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
-        guard let first = queued.first, !first.promptText.hasPrefix("/") else { completion(); return }
+        guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }
         deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
     }
@@ -695,7 +698,8 @@ extension RPCThreadState {
     /// A thread waiting on background work has finished its reply, so what is queued is its next input.
     func takeQueuedWhileWaiting() {
         guard backgroundWork != nil else { return }
-        deliverAtBoundary(expiresAt: Date().timeIntervalSince1970 * 1000 + 10_000) {}
+        // No settled run is coming for a command to wait for, and the adapter takes a skill at any time.
+        deliverAtBoundary(expiresAt: Date().timeIntervalSince1970 * 1000 + 10_000, commands: true) {}
     }
 
     /// Hands the first `count` queued items to pi as one prompt.
