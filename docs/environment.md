@@ -108,11 +108,9 @@ non-empty keychain export, so Node trusts private CAs (the sign-in bridge does t
 A Pi side chat (`/btw`) launches with `--tools read,grep,find,ls --no-mcp`, no MCP extension,
 `SHEPHERD_GOALS_ENABLED=0` and an empty `SHEPHERD_HOOKS_DIR`.
 
-**`SHEPHERD_ORCHESTRATOR_ROLE`** (`lead` or `engineer`; Orchestrator agents only) picks the tools
-`shepherd-orchestrator.ts` registers. A lead gets team and review tools plus host-checked, Space-scoped
-file and read-only shell operations, never pi's unrestricted builtins; an engineer reports progress and
-evidence for its own attempt. Any other value registers nothing, and the host decides what the agent may
-do.
+**`SHEPHERD_ORCHESTRATOR`** (`1`; an Orchestrator's own thread only) adds the `orchestrator_*` tools and
+its way of working on Pi and Kestrel alike, both from `shepherd-orchestrator.json`. The thread keeps every
+other tool. The threads it dispatches to never have it set.
 
 ## Tests, debugging and tooling
 

@@ -7,7 +7,7 @@ extension SessionServer {
     /// Only a thread a person writes to: not an automation's run, a loop's step, a Project's or an Orchestrator's own threads,
     /// or a design's chat.
     static func suggestsPrompts(environment: [String: String]) -> Bool {
-        ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP", "SHEPHERD_PROJECT_CONTEXT", "SHEPHERD_DESIGN_ID", OrchestratorExtension.roleKey]
+        ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP", "SHEPHERD_PROJECT_CONTEXT", "SHEPHERD_DESIGN_ID", OrchestratorExtension.environmentKey]
             .allSatisfy { (environment[$0] ?? "").isEmpty }
     }
 

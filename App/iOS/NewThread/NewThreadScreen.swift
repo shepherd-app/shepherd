@@ -10,6 +10,7 @@ import ShepherdSpeech
 /// the repo, host and worktree choices are that sheet; on iPad the repo, host and model each open a popover from the row.
 struct NewThreadScreen: View {
     let preferredHost: UUID?
+    var orchestrator = false
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
     @Environment(MobileNavigator.self) private var navigator
@@ -24,7 +25,7 @@ struct NewThreadScreen: View {
             }
         }
         .background(Color.sh.bgWindow)
-        .navigationTitle("New thread")
+        .navigationTitle(orchestrator ? "New Orchestrator" : "New thread")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if navigator.layout == .phone {
@@ -59,7 +60,7 @@ struct NewThreadScreen: View {
                 return
             }
             let model = NewThreadModel(hosts: hosts, threads: threads, navigator: navigator, preferredHost: preferredHost,
-                                       context: navigator.selectedThread)
+                                       context: navigator.selectedThread, orchestrator: orchestrator)
             self.model = model
             model.begin()
         }
@@ -128,7 +129,7 @@ private struct NewThreadForm: View {
     }
 
     private var promptField: some View {
-        TextField("What should the agent do?", text: $model.prompt, selection: $promptSelection, axis: .vertical)
+        TextField(model.orchestrator ? "What should the Orchestrator get done?" : "What should the agent do?", text: $model.prompt, selection: $promptSelection, axis: .vertical)
             .font(.shSans(MobileLayout.newThreadPromptSize))
             .lineSpacing(SH.Space.xs)
             .foregroundStyle(Color.sh.textPrimary)

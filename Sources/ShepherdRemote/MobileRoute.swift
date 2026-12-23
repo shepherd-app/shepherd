@@ -220,6 +220,8 @@ public enum HomeRoute: Hashable, Codable, Sendable {
 public enum NewThreadRoute: Hashable, Codable, Sendable {
     /// The prompt with its repo, host, model and thinking chips; `host` preselects one.
     case compose(host: UUID?)
+    /// The same form for an Orchestrator (`Agent.orchestrator`).
+    case orchestrator(host: UUID?)
 }
 
 /// Projects' screens (the Mac's ProjectLead behavior on iPhone, iPad and iPhone Duo). A Project is
@@ -236,11 +238,6 @@ public enum ProjectsRoute: Hashable, Codable, Sendable {
     /// What the Project's threads and their helpers have spent.
     case usage(LogicalProjectRef)
     case settings(LogicalProjectRef)
-    /// The host's selected Orchestrator's conversation (iPhone; iPad shows it as the detail's root).
-    case orchestrator(host: UUID)
-    /// Its team's work, and one assignment's record, pushed where the conversation has no room beside it.
-    case orchestratorWork(host: UUID)
-    case orchestratorRecord(host: UUID)
     /// Presented: New project on `host` (nil: the first owner that takes one).
     case create(host: UUID?)
     /// Presented: a new task for the Project's coordinator-free assignment.
@@ -251,7 +248,6 @@ public enum ProjectsRoute: Hashable, Codable, Sendable {
         switch self {
         case .list: return nil
         case .create(let host): return host
-        case .orchestrator(let host), .orchestratorWork(let host), .orchestratorRecord(let host): return host
         case .project(let r), .tasks(let r), .task(let r, _), .files(let r, _), .usage(let r), .settings(let r), .assign(let r): ref = r
         }
         if case .host(let id)? = ref?.home { return id }
@@ -498,14 +494,6 @@ extension MobileRoute {
     public var isTabRoot: Bool {
         switch self {
         case .settings(.root), .home(.more), .home(.automations), .designs(.list), .padDesign(.list), .projects(.list): true
-        default: false
-        }
-    }
-
-    /// An Orchestrator's own screens. They show what the host's client has selected, which a relaunch doesn't keep.
-    public var isOrchestrator: Bool {
-        switch self {
-        case .projects(.orchestrator), .projects(.orchestratorWork), .projects(.orchestratorRecord): true
         default: false
         }
     }

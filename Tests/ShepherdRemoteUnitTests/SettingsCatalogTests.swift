@@ -61,7 +61,7 @@ struct SettingsCatalogTests {
         #expect(fields == rows.union(Self.elsewhere))
         #expect(rows.isDisjoint(with: Self.elsewhere))
         let defaults = Mirror(reflecting: HostSettings.SubagentDefaults()).children.count
-        #expect(Row.allCases.filter { $0.setting == "subagentDefaults" }.count == defaults, "each subagent default has its row")
+        #expect(Row.allCases.filter { $0.setting == "subagentDefaults" }.count == defaults - 1, "each subagent default has its row, but how many run, which is no longer a limit")
         #expect(Row.allCases.filter { $0.setting == nil } == [.profiles, .worktreeStorage])
     }
 
@@ -74,7 +74,7 @@ struct SettingsCatalogTests {
             (.repoMCP, .mcpProjectConfig(true)), (.computerUse, .computerUseEnabled(true)), (.branchFrom, .worktreeBase(.head)),
             (.fetchFirst, .fetchBeforeCreating(false)), (.draftCommits, .generatePRDescriptions(false)), (.closeOnMerge, .closeOnMerge(true)),
             (.worktreeDelete, .worktreeDeleteAction(.ask)), (.commands, .slashCommand(name: "a", on: false)), (.compactAt, .compactAtPercent(80)),
-            (.subagentLimit, .subagentDefaults(.init())), (.subagentModel, .subagentDefaults(.init())),
+            (.subagentModel, .subagentDefaults(.init())),
             (.subagentThinking, .subagentDefaults(.init())), (.subagentContext, .subagentDefaults(.init())),
         ] + Row.allCases.compactMap { row in row.bundled.map { (row, .bundledExtension(id: $0, on: true)) } }
         #expect(Set(changes.map(\.0)) == Set(Row.allCases.filter { $0.setting != nil }))
@@ -118,7 +118,7 @@ struct SettingsCatalogTests {
             settings.apply(.bundledExtension(id: "nativeSubagents", on: false))
         }, on: Self.host())
         #expect(Row.allCases.filter { !off.shows($0) }
-            == [.designReferences, .computerUse, .subagentLimit, .subagentModel, .subagentThinking, .subagentContext])
+            == [.designReferences, .computerUse, .subagentModel, .subagentThinking, .subagentContext])
         let bare = SettingsCatalog.Shown(Self.settings { $0.bundledExtensions = [] }, on: Self.host([]))
         #expect(Row.allCases.filter(bare.shows) == [.model, .thinking, .sendQueued, .worktreeStorage, .branchFrom, .fetchFirst, .draftCommits])
     }

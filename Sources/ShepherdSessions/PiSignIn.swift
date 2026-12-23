@@ -463,7 +463,7 @@ public enum PiSignInScript {
     public static func install(in directory: URL, name: String = fileName) throws -> URL {
         let folder: URL
         switch name {
-        case "shepherd-pi-vision.mjs", "shepherd-loop-mcp.mjs", "shepherd-project-mcp-sign-in.mjs", "shepherd-orchestrator-auth.mjs":
+        case "shepherd-pi-vision.mjs", "shepherd-loop-mcp.mjs", "shepherd-project-mcp-sign-in.mjs":
             folder = directory.appendingPathComponent("bin")
         case fileName:
             folder = directory

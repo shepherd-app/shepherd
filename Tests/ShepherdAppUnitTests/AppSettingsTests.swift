@@ -356,7 +356,7 @@ struct AppSettingsTests {
         settings.childThinking = "high"
         settings.childContext = "fork"
         #expect(settings.childEnvironment == [
-            "SHEPHERD_CHILD_CONCURRENCY": "16", "SHEPHERD_CHILD_MODEL": "provider/model",
+            "SHEPHERD_CHILD_MODEL": "provider/model",
             "SHEPHERD_CHILD_THINKING": "high", "SHEPHERD_CHILD_CONTEXT": "fork",
         ])
     }

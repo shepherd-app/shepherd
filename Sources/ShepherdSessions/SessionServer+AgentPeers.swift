@@ -140,18 +140,6 @@ extension SessionServer {
                     + "Do the work here, or with your own subagents. (Settings ▸ Agents ▸ Threads can start threads lets you.)"))
                 return
             }
-            // Threads one thread started that run at once, counting ones still being made and ones made a moment ago whose pi hasn't said
-            // it is working yet.
-            let now = Self.nowMilliseconds()
-            let running = state.agents.count { agent in
-                guard let started = agent.startedBy, started.agentID == sender.id else { return false }
-                return agent.status == .working || agent.status == .blocked
-                    || (agent.status == .idle && agent.completedAt == nil && now - started.at < 60_000)
-            }
-            guard running + spawning[sender.id, default: 0] < defaults.threadCap else {
-                respond(.failed(code: "held_limit", message: "You already have \(defaults.threadCap) threads you started running. Wait for one to finish."))
-                return
-            }
             let expanded = (cwd as NSString).expandingTildeInPath
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
@@ -174,9 +162,7 @@ extension SessionServer {
             }
             let worktree = (place ?? (branch != nil ? .worktree : defaults.subThreadPlace)) == .worktree
             let spacePath = state.spaces.first { $0.id == spaceID }?.path
-            spawning[sender.id, default: 0] += 1
             Task { @MainActor in
-                defer { spawning[sender.id, default: 1] -= 1; if spawning[sender.id] == 0 { spawning[sender.id] = nil } }
                 do {
                     switch await spawnModel(model) {
                     case .success(let resolved): if let resolved { request.model = resolved }

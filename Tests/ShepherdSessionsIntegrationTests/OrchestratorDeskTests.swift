@@ -1,0 +1,294 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+@testable import ShepherdSessions
+import ShepherdTestSupport
+
+/// An Orchestrator's work on real threads, a stub pi and a scratch repository: started at once on branches of their own, told
+/// back to the lead, closed by a merge, moved off a limited provider, and stopped.
+@Suite("Orchestrator desk", .mainActorExclusive)
+@MainActor
+struct OrchestratorDeskTests {
+    @MainActor final class Setup {
+        let h: ScratchServer
+        let root: URL
+        let repo: URL
+        let lead = AgentID()
+        let mail: ExtensionClient
+        /// Read from the server, never held: a desk the host let go of must not go on hearing threads.
+        var desk: OrchestratorDesk { h.server.orchestratorDesk! }
+        let hosting: ThreadHosting
+        private var reporters: [Int: ExtensionClient] = [:]
+
+        init() async throws {
+            try StubPi.installAsEngine()
+            h = try ScratchServer.fresh()
+            root = try makeScratchDirectory("orch")
+            repo = root.appendingPathComponent("shop")
+            try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+            try "# shop\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Shepherd Tests"], ["config", "user.email", "tests@example.com"],
+                         ["add", "."], ["commit", "-qm", "initial"]] { _ = try git(args, in: repo) }
+            let hosting = ThreadHosting(defaults: {
+                ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
+                                       worktreeFetchBeforeCreate: false)
+            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            self.hosting = hosting
+            h.server.serveThreads(hosting)
+            let space = Space(name: "Shop", path: repo.path)
+            try await h.server.addSpace(space)
+            let pane = LeafPane(cwd: repo.path, agentID: lead)
+            let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+            var agent = Agent(id: lead, name: "Shop work", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+            agent.orchestrator = OrchestratorLead()
+            try await h.server.addAgent(agent, withTab: tab)
+            mail = try ExtensionClient(path: h.socketPath)
+            try mail.send(.helloAgent(agentID: lead))
+            h.server.serveOrchestrators(hosting)
+            _ = try #require(h.server.orchestratorDesk)
+        }
+
+        /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
+        func updateHost(_ meanwhile: () async throws -> Void) async throws {
+            weak var last = h.server.orchestratorDesk
+            h.server.orchestratorDesk = nil
+            try await eventuallyOnMain("the last build's desk to be gone") { last == nil }
+            try await meanwhile()
+            h.server.serveOrchestrators(hosting, tookOver: true)
+        }
+
+        /// The next message to the lead that says `words`.
+        func news(_ words: String) async throws -> String {
+            let client = Unchecked(value: mail)
+            while true {
+                if case .message(_, let text, _) = try await blocking({ try client.value.readReply(timeout: .seconds(30)) }), text.contains(words) { return text }
+            }
+        }
+
+        /// The stub pi loads no extensions, so what a worker's status extension reports as its turn starts and ends is said here.
+        func runs(_ work: Int) async throws {
+            try await eventuallyOnMain("W\(work)'s thread to start", timeout: .seconds(60)) {
+                if let item = self.record[work], item.state == .failed { throw OrchestratorRefusal("W\(work) failed: \(item.detail)") }
+                guard let id = self.record[work]?.threadID else { return false }
+                return self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id) != nil }
+            }
+            let id = try #require(record[work]?.threadID)
+            if reporters[work] == nil { reporters[work] = try ExtensionClient(path: h.socketPath) }
+            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .working))
+            try await eventuallyOnMain("W\(work) to work", timeout: .seconds(30)) { self.thread(work)?.status == .working }
+        }
+
+        /// Its turn starts, and ends once the stub has answered or failed.
+        func finishes(_ work: Int) async throws {
+            try await runs(work)
+            let id = try #require(record[work]?.threadID)
+            try await eventuallyOnMain("W\(work)'s turn to end", timeout: .seconds(30)) {
+                // Not the reply every stub conversation opens with: that one is there before the turn begins.
+                self.h.server.lastAssistantText(id).map { $0 != "Hello! How can I help?" } == true
+                    && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
+            }
+            try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
+        }
+
+        func stop() {
+            reporters.values.forEach { $0.closeConnection() }
+            mail.closeConnection()
+            h.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        var record: OrchestratorLead { h.server.state.agents.first { $0.id == lead }?.orchestrator ?? OrchestratorLead() }
+        func thread(_ work: Int) -> Agent? { record[work]?.threadID.flatMap { id in h.server.state.agents.first { $0.id == id } } }
+
+        @discardableResult
+        func dispatch(_ work: OrchestratorCall.Dispatch...) async throws -> String { try await desk.perform(.dispatch(work: work), from: lead) }
+
+        func settled(_ work: Int, _ state: OrchestratorWork.State) async throws {
+            do {
+                try await eventuallyOnMain("W\(work) to be \(state)", timeout: .seconds(30)) { self.record[work]?.state == state }
+            } catch {
+                Issue.record("W\(work) is \(String(describing: record[work]))")
+                throw error
+            }
+        }
+    }
+
+    @Test func independentWorkRunsAtOnceOnBranchesOfItsOwnAndComesBackToTheLead() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "One", brief: "stall"), .init(title: "Two", brief: "stall"))
+        for work in 1...2 { try await s.runs(work) }
+        #expect(s.thread(1)?.status == .working, "both run together")
+        let (one, two) = (try #require(s.thread(1)), try #require(s.thread(2)))
+        #expect(one.startedBy?.agentID == s.lead && two.startedBy?.agentID == s.lead, "they nest under the Orchestrator")
+        #expect(one.worktreePath != nil && two.worktreePath != nil && one.worktreePath != two.worktreePath)
+        #expect(one.worktreePath != s.repo.path, "nothing works in the shared checkout")
+
+        try await s.dispatch(.init(title: "Three", brief: "Say hello"))
+        try await s.finishes(3)
+        try await s.settled(3, .inReview)
+        let news = try await s.news("W3")
+        #expect(news.contains("Three") && news.contains("finished a turn"))
+        try await eventuallyOnMain("told once") { s.record.updates.isEmpty }
+    }
+
+    @Test func howeverMuchIsDispatchedAllOfItRunsAtOnce() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        _ = try await s.desk.perform(.dispatch(work: (1...12).map { .init(title: "Piece \($0)", brief: "stall") }), from: s.lead)
+        for work in 1...12 { try await s.runs(work) }
+        #expect((1...12).allSatisfy { s.thread($0)?.status == .working }, "all twelve run together")
+        #expect(Set((1...12).compactMap { s.thread($0)?.worktreePath }).count == 12)
+    }
+
+    @Test func dependentWorkBuildsOnTheUnmergedBranchAndAMergeClosesItsThread() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "First", brief: "Say hello"), .init(title: "Second", brief: "stall", after: ["First"]))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let first = try #require(s.thread(1)), path = try #require(first.worktreePath)
+        try await eventuallyOnMain("the second to start without a merge", timeout: .seconds(30)) { s.thread(2) != nil }
+
+        // Unpushed work keeps the thread, whatever GitHub says.
+        let checkout = URL(fileURLWithPath: path)
+        try "work\n".write(to: checkout.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 7)
+        s.desk.pullRequestSeen(first.id, ThreadPullRequest(ref: ref, state: .merged, headRefName: first.worktreeBranch ?? ""))
+        try await s.settled(1, .merged)
+        try await eventuallyOnMain("why it was kept") { s.record[1]?.detail.contains("uncommitted") == true }
+        #expect(s.thread(1) != nil && FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test func aSettledThreadIsClosedWithItsCheckout() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Look into it", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        try await s.settled(1, .done)
+        let thread = try #require(s.thread(1)), path = try #require(thread.worktreePath)
+        _ = try await s.desk.perform(.finish(work: 1, outcome: .done, note: "It was the cache"), from: s.lead)
+        #expect(!s.h.server.state.agents.contains { $0.id == thread.id })
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(s.record[1]?.state == .done && s.record[1]?.detail == "It was the cache", "its row stays")
+    }
+
+    @Test func aLimitWithNoApprovedModelWaitsForThePerson() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Limited", brief: "limit"))
+        try await s.finishes(1)
+        try await s.settled(1, .needsYou)
+        #expect(try await s.news("W1").contains("needs the person"))
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.setFallbacks(models: ["made/up"]), from: s.lead) }
+    }
+
+    @Test func aLimitMovesWorkToTheApprovedModelAndItGoesOn() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let lead = s.lead
+        try await s.h.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == lead }) else { return }
+            // The first is the limited provider's own: it can't help.
+            state.agents[index].orchestrator?.fallbackModels = ["stub/model-b", "anthropic/claude-sonnet"]
+        }
+        try await s.dispatch(.init(title: "Limited", brief: "limit"))
+        try await s.runs(1)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
+        try await s.finishes(1)
+        try await eventuallyOnMain("the work to move", timeout: .seconds(40)) { s.record[1]?.model == "anthropic/claude-sonnet" }
+        #expect(s.record[1]?.state == .working)
+        let box = Unchecked(value: worker)
+        guard case .message(_, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("the worker was not told to go on"); return
+        }
+        #expect(text.contains("you now run on anthropic/claude-sonnet"))
+        #expect(s.record.updates.isEmpty, "the lead has nothing to do about it")
+    }
+
+    @Test func stopEndsWhatRunsAndKeepsWhatWaitsFromStarting() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Runs", brief: "stall"), .init(title: "Waits", brief: "stall", after: ["Runs"]))
+        try await s.runs(1)
+        let running = try #require(s.thread(1)?.id)
+        #expect(s.record[2]?.state == .waiting, "it follows the first")
+        try await s.h.server.stopOrchestrator(s.lead)
+        try await eventuallyOnMain("the thread to stop", timeout: .seconds(30)) {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: running)?.running == false }
+        }
+        #expect(s.record.work.map(\.state) == [.stopped, .stopped] && s.record[2]?.threadID == nil)
+        await #expect(throws: OrchestratorRefusal.self, "stop is the person's") { try await s.dispatch(.init(title: "More", brief: "x")) }
+        try await s.h.server.resumeOrchestrator(s.lead)
+        #expect(try await s.news("resumed").contains("W1 Runs"), "the lead takes up what was interrupted")
+        #expect(s.record[2]?.state == .waiting, "what never started is back in line behind it")
+    }
+
+    /// As after a host that crashed: the thread is there, idle, and this host never saw it work.
+    @Test func workARestartInterruptedIsToldToGoOnOnce() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Cut short", brief: "stall"))
+        try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
+        let box = Unchecked(value: worker)
+        var told: String?
+        for _ in 0..<60 where told == nil {
+            await s.desk.continueInterrupted(after: 0)
+            if case .message(_, let text, _)? = try? await blocking({ try box.value.readReply(timeout: .milliseconds(500)) }) { told = text }
+        }
+        #expect(told?.contains("restarted while you were working") == true)
+        await s.desk.continueInterrupted(after: 0)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil, "once")
+    }
+
+    @Test func workGoesOnThroughAHostUpdateWhetherItsTurnEndsDuringOrAfterIt() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Ends during", brief: "Say hello"), .init(title: "Ends after", brief: "Say hello"))
+        try await s.runs(1)
+        try await s.runs(2)
+        try await s.updateHost {
+            try await s.finishes(1)
+            try await eventuallyOnMain("its turn to end unseen") { s.thread(1)?.status == .done }
+            #expect(s.record[1]?.state == .working)
+        }
+        try await s.settled(1, .inReview)
+        #expect(s.record[2]?.state == .working)
+        try await s.finishes(2)
+        try await s.settled(2, .inReview)
+    }
+
+    /// Its page must not go on saying "Running" beside "Work stopped".
+    @Test func stoppingEndsTheOrchestratorsOwnTurnToo() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        let server = s.h.server, lead = s.lead
+        func running() -> Bool? { server.queue.sync { server.rpcThread(forAgent: lead)?.running } }
+        var ready: NativeThreadSnapshot?
+        for _ in 0..<100 where ready == nil {
+            if case .snapshot(let now)? = try? await server.nativeThread(agentID: lead, request: .snapshot()) { ready = now }
+            else { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        let now = try #require(ready, "the Orchestrator could not be read")
+        let sent = try await server.nativeThread(agentID: lead, request: .send(
+            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), text: "stall", delivery: .steer))
+        if case .failure(_, let message) = sent { Issue.record("not sent: \(message)") }
+        try await eventuallyOnMain("its turn to run", timeout: .seconds(30)) { running() == true }
+        try await server.stopOrchestrator(lead)
+        try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
+        #expect(s.record.stopped)
+    }
+
+    @Test func anOrdinaryThreadCannotDispatch() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.dispatch(work: [.init(title: "x", brief: "y")]), from: AgentID()) }
+    }
+}

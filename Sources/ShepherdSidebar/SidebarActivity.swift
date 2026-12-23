@@ -11,6 +11,8 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
     case automations
     /// The new Projects (ProjectLead boards). Its rows are `SidebarLogicalProject`s, not thread rows.
     case projects
+    /// Orchestrators (`Agent.orchestrator`), each with the threads it dispatched under it. One that asks you is in Needs you.
+    case orchestrators
     /// Thread groups (Settings ▸ Experiments ▸ Thread groups): a row per group, its threads under it.
     case groups
 
@@ -24,6 +26,7 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
         case .designs: "Designs"
         case .automations: "Loops"
         case .projects: "Projects"
+        case .orchestrators: "Orchestrators"
         case .groups: "Groups"
         }
     }
@@ -81,13 +84,13 @@ extension [SidebarActivityItem] {
 }
 
 extension SidebarLists {
-    /// The user's order: Designs, Projects, Automations, Needs you, Working, Done, Pinned, Recents.
+    /// The user's order: Designs, Projects, Orchestrators, Automations, Needs you, Working, Done, Pinned, Recents.
     /// Pinned is opt-in and follows Done. Projects are not thread rows; `items` places them right after
     /// Designs, so thread status, attention and pins never move them. Automations' rows are its run threads, which
     /// `items` folds under `automationRows`.
     public var sections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
         // Groups is listed only while there are any (Thread groups on), so the order is the one it always was without them.
-        [(.designs, designs), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
+        [(.designs, designs), (.orchestrators, orchestrators), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
             + [(.working, working), (.done, done), (.pinned, pinned + pinnedGroups.flatMap(\.rows)), (.recents, recents)]
     }
 
@@ -119,7 +122,7 @@ extension SidebarLists {
     /// paired Mac serves them) leaves out that section. The Mac's sidebar and the touch sidebars (iPhone, iPhone Duo, iPad) both list these
     /// items, so the two have the same sections in the same order; `threadsFirst` (the phone's Home) moves only the places below them.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
-               showsProjects: Bool = true, archivedProjectsShown: Bool? = nil,
+               showsProjects: Bool = true, showsOrchestrators: Bool = false, archivedProjectsShown: Bool? = nil,
                selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil,
                threadsFirst: Bool = false) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
@@ -132,6 +135,11 @@ extension SidebarLists {
         for (section, rows) in threadsFirst ? threadsFirstSections : sections {
             if section == .automations {
                 items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
+                continue
+            }
+            // Its header is where the first one is made, so it shows without any where the host offers them.
+            if section == .orchestrators, rows.isEmpty, showsOrchestrators {
+                items.append(.header(.orchestrators, count: 0, collapsed: collapsed.contains(.orchestrators)))
                 continue
             }
             if section == .groups {
