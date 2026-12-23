@@ -18,7 +18,7 @@ struct OrchestratorDeskTests {
         let mail: ExtensionClient
         /// Read from the server, never held: a desk the host let go of must not go on hearing threads.
         var desk: OrchestratorDesk { h.server.orchestratorDesk! }
-        private let hosting: ThreadHosting
+        let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
         init() async throws {
@@ -84,7 +84,8 @@ struct OrchestratorDeskTests {
             try await runs(work)
             let id = try #require(record[work]?.threadID)
             try await eventuallyOnMain("W\(work)'s turn to end", timeout: .seconds(30)) {
-                self.h.server.lastAssistantText(id) != nil
+                // Not the reply every stub conversation opens with: that one is there before the turn begins.
+                self.h.server.lastAssistantText(id).map { $0 != "Hello! How can I help?" } == true
                     && self.h.server.queue.sync { self.h.server.rpcThread(forAgent: id)?.running == false }
             }
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
@@ -261,6 +262,28 @@ struct OrchestratorDeskTests {
         #expect(s.record[2]?.state == .working)
         try await s.finishes(2)
         try await s.settled(2, .inReview)
+    }
+
+    /// Its page must not go on saying "Running" beside "Work stopped".
+    @Test func stoppingEndsTheOrchestratorsOwnTurnToo() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        await s.h.server.startThreadPi(s.lead, hosting: s.hosting)
+        let server = s.h.server, lead = s.lead
+        func running() -> Bool? { server.queue.sync { server.rpcThread(forAgent: lead)?.running } }
+        var ready: NativeThreadSnapshot?
+        for _ in 0..<100 where ready == nil {
+            if case .snapshot(let now)? = try? await server.nativeThread(agentID: lead, request: .snapshot()) { ready = now }
+            else { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        let now = try #require(ready, "the Orchestrator could not be read")
+        let sent = try await server.nativeThread(agentID: lead, request: .send(
+            expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), text: "stall", delivery: .steer))
+        if case .failure(_, let message) = sent { Issue.record("not sent: \(message)") }
+        try await eventuallyOnMain("its turn to run", timeout: .seconds(30)) { running() == true }
+        try await server.stopOrchestrator(lead)
+        try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
+        #expect(s.record.stopped)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {
