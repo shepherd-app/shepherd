@@ -118,9 +118,9 @@ struct OrchestratorPresentationTests {
     }
 
     @Test func aModelReadsByItsNameAndIsFoundByItsNameOrID() throws {
-        let work = OrchestratorAssignment(engineerID: rowan.id, title: "Replay test", phase: .running, model: "anthropic/claude-opus-4-6")
+        let work = OrchestratorAssignment(engineerID: rowan.id, spaceID: space, title: "Replay test", phase: .running, model: "anthropic/claude-opus-4-6")
         let result = OrchestratorResult(engineers: [rowan], assignments: [work])
-        let names = ModelNameLookup([ModelListing(models: ["anthropic/claude-opus-4-6"], names: ["anthropic/claude-opus-4-6": "Claude Opus 4.6"])])
+        let names = ModelNameLookup([ModelListing(models: ["anthropic/claude-opus-4-6"], defaultModel: nil, names: ["anthropic/claude-opus-4-6": "Claude Opus 4.6"])])
         let row = try #require(OrchestratorWork.row(work.id, in: result))
         #expect(row.heading(names: names) == "Rowan · working · Claude Opus 4.6")
         #expect(row.heading(names: .none) == "Rowan · working · anthropic/claude-opus-4-6")
