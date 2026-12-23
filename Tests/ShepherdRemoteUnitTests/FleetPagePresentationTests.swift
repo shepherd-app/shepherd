@@ -311,19 +311,9 @@ struct FleetPagePresentationTests {
         #expect(Self.page(alone).summary.contains("no threads working"))
     }
 
-    @Test func theFooterDrawsADotPerMacAndCountsTheAsleep() {
-        let footer = Self.page().footer
-        #expect(footer.dots == [.thisMac, .connected, .asleep])
-        #expect(footer.detail == "1 asleep" && footer.paletteDetail == "1 asleep")
-        #expect(footer.label.contains("3 Macs") && footer.label.contains("Mac Studio"), "VoiceOver names the Mac that is asleep")
-    }
-
-    @Test func theFooterSaysAllAwakeOrJustThisMacWhenNoneSleeps() {
-        let awake = Self.page(Self.snapshot(studioLink: .connected)).footer
-        #expect(awake.detail == "All awake" && awake.paletteDetail == nil && awake.label.contains("3 Macs") && !awake.label.contains("asleep"))
-        var alone = Self.snapshot()
-        alone.peers = []
-        #expect(Self.page(alone).footer.detail == "Just this Mac")
+    @Test func thePaletteRowCountsTheAsleep() {
+        #expect(Self.page().paletteDetail == "1 asleep")
+        #expect(Self.page(Self.snapshot(studioLink: .connected)).paletteDetail == nil)
     }
 
     @Test func aFleetThatIsOffDrawsNothing() {
@@ -352,14 +342,6 @@ struct FleetPagePresentationTests {
         #expect(page.nextGoesTo == mac.nextGoesTo && page.summary == mac.summary)
         #expect(zip(page.cards, mac.cards).allSatisfy { $0.0.room == $0.1.room && $0.0.cpu == $0.1.cpu && $0.0.power == $0.1.power })
         #expect(page.cards[0].weightLabel == "Send work to MacBook Pro")
-    }
-
-    @Test func aClientsFooterNeverSaysThisMac() {
-        #expect(Self.clientPage().footer.detail == "1 asleep" && Self.clientPage().footer.label.contains("Mac Studio"))
-        var alone = Self.snapshot()
-        alone.peers = []
-        #expect(Self.clientPage(alone).footer.detail == "One Mac")
-        #expect(Self.clientPage(Self.snapshot(studioLink: .connected)).footer.detail == "All awake")
     }
 
     @Test func aMacWithNoNameIsStillNamedForAClient() {
@@ -480,10 +462,8 @@ struct FleetPagePresentationTests {
 
     @Test func theSidebarFooterFollowsTheSameRows() {
         let rows = FleetDeviceList.rows(page: Self.clientPage(), held: Self.held(), locale: Self.en, calendar: Self.utc)
-        let footer = FleetDeviceList.footer(rows)
-        #expect(footer.detail == "1 asleep" && footer.asleepCount == 1 && footer.dots == [.connected, .connected, .asleep])
-        #expect(footer.label.contains("3 Macs") && footer.label.contains("Mac Studio"))
-        #expect(FleetDeviceList.footer(Array(rows.prefix(2))).detail == "All awake")
-        #expect(FleetDeviceList.footer(Array(rows.prefix(1))).detail == "One Mac")
+        #expect(FleetDeviceList.footerDetail(rows) == "1 asleep")
+        #expect(FleetDeviceList.footerDetail(Array(rows.prefix(2))) == "All awake")
+        #expect(FleetDeviceList.footerDetail(Array(rows.prefix(1))) == "One Mac")
     }
 }

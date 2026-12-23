@@ -32,6 +32,40 @@ struct NativeMCPTransportTests {
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("shepherd-loop-mcp.mjs").path))
     }
 
+    @Test func stdioServersStartWithTheLoginShellsPathAndVariables() async throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let setup = PiSetup(engine: .missing(app: root), home: root, userHome: root.path)
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let program = bin.appendingPathComponent("fixture-mcp-server")
+        try #"""
+        #!/bin/sh
+        [ "$TOKEN" = example ] || exit 1
+        read -r init || exit 1
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+        read -r ready || exit 1
+        read -r action || exit 1
+        case "$action" in
+          *list*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"metric"}]}}' ;;
+          *call*) echo '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"count":17}}}' ;;
+        esac
+        """#.write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        let document = ["mcpServers": ["sample": ["command": "fixture-mcp-server", "env": ["TOKEN": "${FIXTURE_LOGIN_TOKEN}"]]]] as [String: Any]
+        try JSONSerialization.data(withJSONObject: document).write(to: setup.files.mcpConfig)
+        let shell = ["PATH": "\(bin.path):/usr/bin:/bin", "FIXTURE_LOGIN_TOKEN": "example"]
+        try await LoginShell.$suppliedEnvironment.withValue(shell) {
+            let report = try await NativeMCP.list(home: setup.files, environment: [:], timeout: 5)
+            let rootObject = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
+            let row = try #require((rootObject?["servers"] as? [[String: Any]])?.first)
+            #expect(row["state"] as? String == "connected")
+            let result = try await LoopMCP.bridge(setup)(.init(server: "sample", tool: "metric", arguments: Data("{}".utf8)),
+                                                         .init(directory: root.path, space: root.path))
+            #expect(try LoopMCP.number(in: result, path: "count") == 17)
+        }
+    }
+
     @Test func httpUsesSharedSignInSessionAndStreamedResult() async throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

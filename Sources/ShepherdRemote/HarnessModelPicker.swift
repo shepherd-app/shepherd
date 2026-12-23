@@ -48,7 +48,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var title: String
         /// How many models a search finds there; nil with no search.
         public var count: Int?
-        /// On, with no model to offer: nothing is signed in.
+        /// On, with no model to offer: nothing is signed in, as far as its host knows.
         public var signIn: Bool
         public var id: Tab { tab }
     }
@@ -86,10 +86,13 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Every harness that is on, pi first, in the rail's order.
     public let harnesses: [Harness]
     let models: [Model]
+    /// The harnesses whose models their host couldn't read (`ModelListing.failedHarnesses`).
+    let failed: Set<AgentEngine>
 
     /// `entries` in the host's order. `on` names the harnesses that are on where it is known (This Mac's Settings ▸ Harnesses),
     /// so one with nothing signed in still shows; else the harnesses are the ones `entries` list, and pi when they list none.
-    public init(entries: [Entry], on: [Harness]? = nil) {
+    public init(entries: [Entry], on: [Harness]? = nil, failed: Set<AgentEngine> = []) {
+        self.failed = failed
         models = entries.map { entry in
             let (engine, bare) = AgentEngine.parse(entry.id)
             let provider = NativeModelChoices.provider(bare)
@@ -103,9 +106,15 @@ public struct HarnessModelPicker: Equatable, Sendable {
         self.harnesses = harnesses.filter { $0.id == .pi } + harnesses.filter { $0.id != .pi }
     }
 
+    /// This picker less one harness and its models.
+    public func withoutHarness(_ engine: AgentEngine) -> HarnessModelPicker {
+        HarnessModelPicker(entries: models.filter { $0.engine != engine }.map(\.entry), on: harnesses.filter { $0.id != engine },
+                           failed: failed.subtracting([engine]))
+    }
+
     /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`, `names`).
     public init(listing: ModelListing, on: [Harness]? = nil) {
-        self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses)
+        self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses, failed: listing.failedEngines)
     }
 
     /// The listing's models as rows list them.
@@ -127,6 +136,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// "Pi", "Kestrel"; another as its id, capitalized.
     public static func name(of engine: AgentEngine) -> String {
         if engine == .muse { return "Muse Code" }
+        if engine == .antigravity { return "Antigravity" }
         if engine.rawValue == "claude" { return "Claude Code" }
         return engine == .pi ? "Pi" : engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst()
     }
@@ -135,6 +145,9 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     /// Whether `engine` has a model to offer.
     public func offersModels(_ engine: AgentEngine) -> Bool { models.contains { $0.engine == engine } }
+
+    /// Whether `engine` has no model to offer because its list couldn't be read: its page offers to try again, not to sign in.
+    public func failedToLoad(_ engine: AgentEngine) -> Bool { failed.contains(engine) && !offersModels(engine) }
 
     /// Each word typed appears in the model's id (without its harness) or its name, ignoring case: ids join words with
     /// hyphens, people type spaces.
@@ -147,7 +160,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         let words = Self.words(query)
         return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false)] + harnesses.map { harness in
             let count = words.isEmpty ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
-            return RailItem(tab: .harness(harness.id), title: harness.name, count: count, signIn: !offersModels(harness.id))
+            return RailItem(tab: .harness(harness.id), title: harness.name, count: count,
+                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id))
         }
     }
 
@@ -161,15 +175,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return .harness(harnesses.first { offersModels($0.id) }?.id ?? first.id)
     }
 
-    /// The tabs ←/→ step through: Recent and each harness.
+    /// The rail's tabs: Recent and each harness.
     public var tabs: [Tab] { [.recent] + harnesses.map { .harness($0.id) } }
-
-    /// The tab `step` places from `tab` (held at the ends).
-    public func tab(from tab: Tab, by step: Int) -> Tab {
-        let tabs = tabs
-        guard let index = tabs.firstIndex(of: tab) else { return tabs.first ?? tab }
-        return tabs[min(max(0, index + step), tabs.count - 1)]
-    }
 
     /// What the list shows. A search covers every harness, its sections led by their harness where more than one is on; else a
     /// harness's models by provider, or the still-offered recent models, newest first with each row's source.
@@ -234,8 +241,13 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
         if engine == .muse { return "Sign in with Meta to use your Muse Code plan, or add an API key." }
+        if engine == .codex { return "Sign in with ChatGPT to use your plan, or add an OpenAI API key." }
         return "Sign in to use \(name) models here."
     }
+
+    /// What it says instead where the list couldn't be read (`failedToLoad`), and its action.
+    public static let failedMessage = "Couldn't load models"
+    public static let retryTitle = "Try again"
 
     /// The empty page's action, and the list's last row.
     public static func settingsTitle(_ name: String) -> String { "Open Settings ▸ \(name)" }
@@ -245,6 +257,17 @@ public struct HarnessModelPicker: Equatable, Sendable {
 extension ModelListing {
     public var pickerHarnesses: [HarnessModelPicker.Harness]? {
         enabledHarnesses?.map { HarnessModelPicker.Harness(AgentEngine(rawValue: $0)) }
+    }
+
+    /// `failedHarnesses` as engines.
+    public var failedEngines: Set<AgentEngine> { Set((failedHarnesses ?? []).map { AgentEngine(rawValue: $0) }) }
+
+    /// Whether a harness that is on came with no models: signed out, or the host's ask of it failed. A client asks
+    /// again rather than keep such a listing.
+    public var isMissingAHarness: Bool {
+        guard let enabledHarnesses else { return false }
+        let listed = Set((newThreadModels ?? []).map { AgentEngine.parse($0).engine })
+        return enabledHarnesses.contains { !listed.contains(AgentEngine(rawValue: $0)) }
     }
 
     /// The unrestricted pi catalog is still available to pi-specific callers. A thread picker

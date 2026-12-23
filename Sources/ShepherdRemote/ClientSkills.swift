@@ -355,26 +355,6 @@ public final class ClientSkills {
         reference(in: hosts).flatMap { state(of: $0).snapshot?.autoUpdate } ?? false
     }
 
-    /// Every skill the host's agent loads, in pi's order: the installed ones that are on (less any
-    /// a skill from pi's setup shadows), then pi's own. Each is a name, a description, its SKILL.md
-    /// and how it's used.
-    public func loadedSkills(in hosts: [SkillsHost]) -> [(name: String, summary: String, location: String, invocation: SkillInvocation)] {
-        guard let snapshot = reference(in: hosts).flatMap({ state(of: $0).snapshot }) else { return [] }
-        let shadowed = snapshot.pi?.shadowedInstalled ?? [:]
-        let installed = snapshot.skills.filter { $0.isOn && shadowed[$0.name] == nil }.map {
-            (name: $0.name, summary: $0.summary, location: "\(snapshot.directory)/\($0.name)/SKILL.md", invocation: $0.invocation)
-        }
-        let outside = (snapshot.pi?.skills ?? []).filter(\.isUsed).map {
-            (name: $0.name, summary: $0.summary, location: $0.path, invocation: $0.invocation)
-        }
-        return installed + outside
-    }
-
-    /// What every automatic skill the host's agent loads costs in every prompt, pi's own included.
-    public func promptTokens(in hosts: [SkillsHost]) -> Int {
-        SkillsText.promptTokens(loadedSkills(in: hosts).filter { $0.invocation == .automatic }.map { ($0.name, $0.summary, $0.location) })
-    }
-
     /// Where the host keeps its skills ("~/.agents/skills").
     public func directory(in hosts: [SkillsHost]) -> String {
         reference(in: hosts).flatMap { state(of: $0).snapshot?.directory } ?? "~/.agents/skills"
@@ -425,7 +405,9 @@ public final class ClientSkills {
     @discardableResult
     public func remove(_ name: String, in hosts: [SkillsHost]) -> Task<Void, Never> {
         // Undo is offered once the host has removed it: a refusal puts the skill back instead.
-        post(.remove(name: name), in: hosts, then: { [self] in removal = Removal(name: name) }) { snapshot in
+        // An earlier removal of this name is over, so this one is a change to offer Undo for again.
+        if removal?.name == name { removal = nil }
+        return post(.remove(name: name), in: hosts, then: { [self] in removal = Removal(name: name) }) { snapshot in
             snapshot.skills.removeAll { $0.name == name }
         }
     }

@@ -131,6 +131,22 @@ struct RemoteDesignCacheTests {
         }
     }
 
+    /// A picture of a board is kept only when the uploads it lacks are ones the design lacks too.
+    @Test func anUploadThatFailedToArriveCanBeAskedAgainAndAMissingOneCannot() async throws {
+        let fake = FakeDesignHost(files: [:], assets: ["3f2a91c0": (name: "3f2a91c0.png", data: Self.bytes(64))])
+        let remote = source(fake)
+        fake.failAssetAfter = 0
+        let dropped = await remote.blob("3f2a91c0")
+        #expect(dropped?.name == nil && remote.canRetryBlob("3f2a91c0"))
+        let arrived = await remote.blob("3f2a91c0")
+        #expect(arrived?.name == "3f2a91c0.png" && !remote.canRetryBlob("3f2a91c0"))
+        let absent = await remote.blob("gone")
+        #expect(absent?.name == nil && !remote.canRetryBlob("gone"))
+        let away = RemoteDesignSource(key: remote.key, cache: RemoteDesignCache()) { nil }
+        let offline = await away.blob("3f2a91c0")
+        #expect(offline?.name == nil && away.canRetryBlob("3f2a91c0"))
+    }
+
     @Test func aSecondSyncFetchesOnlyWhatChanged() async throws {
         let fake = FakeDesignHost(files: ["A.dc.html": Data("<x-dc>A</x-dc>".utf8), "B.dc.html": Data("<x-dc>B</x-dc>".utf8),
                                          "styles/app.css": Data(":root{}".utf8)])

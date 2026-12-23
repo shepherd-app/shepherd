@@ -74,6 +74,8 @@ private struct NewThreadForm: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The row's width, which says whether its chips fit on one line.
     @State private var rowWidth: CGFloat = .infinity
+    /// The one-line row's width with the thinking level and nothing cut, measured unseen.
+    @State private var leveledRowWidth: CGFloat = 0
     /// The start has taken past `MobileLayout.startingIndicatorDelay`: only then does the form say "Starting…".
     @State private var startingShown = false
     /// Popovers widen with the text size, so a host's name still fits at accessibility sizes.
@@ -84,7 +86,8 @@ private struct NewThreadForm: View {
     @State private var dictationCaret = DictationCaret()
     /// The prompt's selection, so dictation's words go in at the cursor.
     @State private var promptSelection: TextSelection?
-    private static let dictationKey = "newThread"
+    @Environment(\.mobileWindow) private var window
+    private var dictationKey: String { MobileDictation.newThreadKey(window: window.id) }
 
     var body: some View {
         ScrollView {
@@ -122,7 +125,7 @@ private struct NewThreadForm: View {
         }
         .shAnimation(.disclosure, value: model.attachments.count)
         .shAnimation(.content, value: model.errorText)
-        .onDisappear { MobileDictation.shared.leave(Self.dictationKey) }
+        .onDisappear { MobileDictation.shared.forget(dictationKey) }
     }
 
     private var promptField: some View {
@@ -180,7 +183,10 @@ private struct NewThreadForm: View {
     private var row: some View {
         let stacked = typeSize >= .xxxLarge || rowWidth < MobileLayout.newThreadRowStackWidth
         return rowParts(stacked: stacked)
+            // The width on offer, not the stack's own: a sheet that opens narrow would otherwise stay stacked once it has grown.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
+            .background(alignment: .leading) { if pad, !stacked { leveledRow } }
             .padding(.horizontal, -SH.Space.m)
             .frame(minHeight: SH.Height.touch)
             .disabled(model.starting)
@@ -192,23 +198,60 @@ private struct NewThreadForm: View {
         layout {
             NewThreadAttachButton(model: model)
             workplace(stacked: stacked)
-            if !stacked { Spacer(minLength: SH.Space.s) }
-            modelChip
+            if !stacked { Spacer(minLength: 0) }
+            // On one line the thinking word gives way before the host's name; the picker still shows it.
+            modelChip(level: pad && model.offersThinking && (stacked || leveledRowWidth <= rowWidth))
             if MobileDictation.shared.enabled {
                 SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer) }
             }
         }
     }
 
+    /// `rowParts` on one line as it would be with everything whole, for its width alone. A measure rather than
+    /// `ViewThatFits`, which would swap the chip out from under its own popover as the level changes.
+    private var leveledRow: some View {
+        HStack(spacing: SH.Space.s) {
+            Color.clear.frame(width: SH.Height.touch, height: 0)
+            HStack(spacing: SH.Space.xs) {
+                repoLabel(model.repoName ?? "Choose repo")
+                hostLabel(model.host?.name ?? "Choose host")
+            }
+            .font(.sh(.ui, weight: .regular))
+            .padding(.horizontal, SH.Space.m)
+            Color.clear.frame(width: 0, height: 0)
+            modelChipLabel(level: model.offersThinking)
+            if MobileDictation.shared.enabled { SHDictationButton(listening: false) {} }
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leveledRowWidth = $0 }
+        .hidden()
+        .disabled(true)
+        .accessibilityHidden(true)
+    }
+
+    private func repoLabel(_ repo: String) -> some View {
+        HStack(spacing: SH.Space.s) {
+            Image(systemName: SHGlyph.repository.symbolName).font(.sh(.ui, weight: .regular)).accessibilityHidden(true)
+            Text(repo).fontWeight(.medium).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private func hostLabel(_ host: String) -> some View {
+        HStack(spacing: SH.Space.xs) {
+            Text("on \(host)").lineLimit(1).truncationMode(.tail)
+            SHChipChevron()
+        }
+    }
+
     // MARK: Dictation
 
     private var dictationLive: DictationLive? {
-        MobileDictation.shared.enabled ? MobileDictation.shared.live(for: Self.dictationKey) : nil
+        MobileDictation.shared.enabled ? MobileDictation.shared.live(for: dictationKey) : nil
     }
 
     private var dictationComposer: DictationComposer {
         let model = model, caret = dictationCaret
-        return DictationComposer(id: Self.dictationKey, read: { model.prompt }, write: { model.prompt = $0 }, selection: { caret.range },
+        return DictationComposer(id: dictationKey, read: { model.prompt }, write: { model.prompt = $0 }, selection: { caret.range },
                                  send: { if model.canSend { model.start() } }, host: model.host?.id.uuidString)
     }
 
@@ -219,12 +262,9 @@ private struct NewThreadForm: View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: SH.Space.xs))
         layout {
             Button { open(pad ? .repo : .workspace) } label: {
-                HStack(spacing: SH.Space.s) {
-                    Image(systemName: SHGlyph.repository.symbolName).font(.sh(.ui, weight: .regular)).accessibilityHidden(true)
-                    Text(repo).fontWeight(.medium).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
-                }
-                .frame(minHeight: SH.Height.touch)
-                .contentShape(Rectangle())
+                repoLabel(repo)
+                    .frame(minHeight: SH.Height.touch)
+                    .contentShape(Rectangle())
             }
             // The host's name gives way first, as the row's note says: the repo is what the thread is about.
             // ⌥⌘P and ⇧⌘M on a hardware keyboard, as the Mac's Choose Space… and Choose Model….
@@ -233,12 +273,9 @@ private struct NewThreadForm: View {
             .accessibilityLabel("Repo, \(repo)")
             .popover(isPresented: pad ? panel(.repo) : .constant(false), arrowEdge: .top) { repoPopover }
             Button { open(pad ? .host : .workspace) } label: {
-                HStack(spacing: SH.Space.xs) {
-                    Text("on \(host)").lineLimit(1).truncationMode(.tail)
-                    SHChipChevron()
-                }
-                .frame(minHeight: SH.Height.touch)
-                .contentShape(Rectangle())
+                hostLabel(host)
+                    .frame(minHeight: SH.Height.touch)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Host, \(host)")
             .popover(isPresented: pad ? panel(.host) : .constant(false), arrowEdge: .top) { hostPopover }
@@ -248,19 +285,15 @@ private struct NewThreadForm: View {
         .padding(.horizontal, SH.Space.m)
     }
 
-    /// "claude-opus ⌄", with the thinking level after it on iPad: opens the sheet (popover on iPad) that chooses both.
-    private var modelChip: some View {
-        let short = ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
-            ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
-        return Button { open(.model) } label: {
-            // The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
-            SHTouchModelChipLabel(model: short, harness: model.selectedHarness?.rawValue,
-                                  thinking: pad && model.offersThinking ? model.thinking.title : nil,
-                                  padding: SH.Space.m, minHeight: SH.Height.touch)
+    /// "claude-opus ⌄", with the thinking level after it on iPad where the row has room: opens the sheet (popover on iPad)
+    /// that chooses both.
+    private func modelChip(level: Bool) -> some View {
+        Button { open(.model) } label: {
+            modelChipLabel(level: level)
         }
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")
-        .accessibilityValue([model.selectedHarness.map { HarnessModelPicker.name(of: $0) }, short].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([model.selectedHarness.map { HarnessModelPicker.name(of: $0) }, modelTitle].compactMap { $0 }.joined(separator: ", "))
         .popover(isPresented: pad ? panel(.model) : .constant(false), arrowEdge: .top) {
             // The picker with its harness rail (PickerIPad), at its own width.
             NewThreadModelPopover(model: model, picker: harnessPicker)
@@ -268,6 +301,17 @@ private struct NewThreadForm: View {
                 .presentationBackground(Color.sh.bgRaised)
                 .accessibilityLabel("Model")
         }
+    }
+
+    private var modelTitle: String {
+        ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+            ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
+    }
+
+    /// The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
+    private func modelChipLabel(level: Bool) -> some View {
+        SHTouchModelChipLabel(model: modelTitle, harness: model.selectedHarness?.rawValue, thinking: level ? model.thinking.title : nil,
+                              padding: SH.Space.m, minHeight: SH.Height.touch)
     }
 
     private func open(_ panel: NewThreadModel.Panel) {
@@ -352,9 +396,12 @@ private struct NewThreadForm: View {
         }
     }
 
-    /// What stops Start, or the host's error. Waiting on the host reads as progress.
+    /// Why dictation didn't listen or stopped, then what stops Start, or the host's error. Waiting on the host reads as progress.
     @ViewBuilder
     private var status: some View {
+        if MobileDictation.shared.enabled, let problem = MobileDictation.shared.problems[dictationKey] {
+            SHBanner(.failed, title: problem)
+        }
         if let error = model.errorText {
             SHBanner(.failed, title: "Couldn't start the thread", message: error) {
                 switch model.blocker {

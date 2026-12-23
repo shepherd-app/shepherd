@@ -1,11 +1,11 @@
 import Testing
+import ShepherdRemote
 @testable import ShepherdApp
 
 /// The Settings search field lists matching rows under their section and jumps to the first
 /// section with a match.
 @Suite("Settings search")
 struct SettingsSearchTests {
-
     /// Sub-pages open from a page and highlight it in the nav.
     @Test func subPagesHighlightTheirParent() {
         #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands])
@@ -48,7 +48,9 @@ struct SettingsSearchTests {
         ("claude code", .hooks, [".claude/settings.json"]),
         ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
+        ("full access", .codex, ["Codex"]),
         ("where they live", .subagents, ["Folder"]),
+        ("agy", .antigravity, ["Antigravity"]),
     ] as [(String, SettingsSection, [String])])
     func rowsMatchByKeyword(query: String, section: SettingsSection, rows: [String]) {
         #expect(section.matches(for: query) == rows)
@@ -86,7 +88,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.experiments.items.contains("Projects"))
     }
 
-
     /// Naming the page lists everything on it.
     @Test(arguments: SettingsSection.allCases)
     func matchingASectionTitleListsAllItsRows(section: SettingsSection) {
@@ -99,8 +100,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.tools.matches(for: "stdio", rows: ["postgres"]) == ["Add server"])
         #expect(SettingsSection.fleet.matches(for: "lin").isEmpty)
     }
-
-
 
     /// Pi's own settings are found on Pi, Shepherd's on Tools and Agents, each row on one page only.
     @Test func harnessOwnedRowsAreFoundOnPi() {
@@ -140,6 +139,31 @@ struct SettingsSearchTests {
     @Test func piThemeSyncIsNotASetting() {
         #expect(SettingsSection.allCases.allSatisfy { !$0.items.contains("Sync pi theme") })
         #expect(SettingsSection.appearance.matches(for: "theme") == ["Mode"])
+    }
+
+    /// The saved page values are the app's own and never change with the catalog's.
+    @Test func savedPagesKeepTheirValues() {
+        #expect(SettingsSection.allCases.map(\.rawValue) == ["general", "appearance", "keyboard", "pi", "kestrel", "muse", "claude", "codex", "antigravity", "models", "agents",
+                                                             "instructions", "skills", "tools", "hooks", "projects", "worktrees", "apps", "fleet",
+                                                             "advanced", "experiments", "subagents", "piSlashCommands"])
+        for section in SettingsSection.allCases { #expect(SettingsSection(section.page) == section) }
+    }
+
+    /// A row this Mac's switches keep off its page is not found, and one they put there is.
+    @Test func searchFollowsTheSwitchesOnThisMac() {
+        let off = SettingsCatalog.Shown(designTool: false, computerUse: false, nativeSubagents: false)
+        let on = SettingsCatalog.Shown(designTool: true, computerUse: true, nativeSubagents: true)
+        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools), ("concurrency", .pi)] {
+            #expect(section.matches(for: query, shown: off).isEmpty, "\(query)")
+        }
+        #expect(SettingsSection.tools.matches(for: "computer use", shown: on) == ["Computer use"])
+        #expect(SettingsSection.tools.matches(for: "design_get", shown: on) == ["Design references"])
+        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on) == ["Run at most"])
+    }
+
+    @Test func experimentsFindsEveryRowItsPageDraws() {
+        #expect(SettingsSection.experiments.matches(for: "dictation") == ["Dictation"])
+        #expect(SettingsSection.experiments.matches(for: "thread groups") == ["Thread groups"])
     }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])

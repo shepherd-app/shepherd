@@ -214,12 +214,14 @@ struct PadListDetail<List: View, Detail: View, Single: View>: View {
     @ViewBuilder let list: List
     @ViewBuilder let detail: Detail
     @ViewBuilder let single: Single
+    /// Told whether the detail is drawn beside the list, as either arrangement appears.
+    var drawn: (_ beside: Bool) -> Void = { _ in }
 
     var body: some View {
         GeometryReader { proxy in
             let fold = proxy.verticalFold
             if fold == nil, proxy.size.width < listWidth + MobileLayout.splitDetailMinWidth {
-                single
+                single.onAppear { drawn(false) }
             } else {
                 HStack(spacing: 0) {
                     list
@@ -228,6 +230,7 @@ struct PadListDetail<List: View, Detail: View, Single: View>: View {
                     SHHairline(.vertical)
                     detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .onAppear { drawn(true) }
             }
         }
     }
@@ -249,6 +252,33 @@ struct DuoTopEdge: ViewModifier {
                 .contentMargins(.top, duo ? SH.Space.l : 0, for: .scrollContent)
                 .toolbarBackgroundVisibility(duo ? .hidden : .automatic, for: .navigationBar)
         }
+    }
+}
+
+/// A screen's head drawn in its column where the bars run down the side (iPhone Duo), in place of the bar's title item, which
+/// the system centres on more than the column. Centred as a phone's (DuoClosedPR); `leading` starts the column at the top edge
+/// (DuoBookChanges).
+struct DuoColumnHead<Head: View>: ViewModifier {
+    let shown: Bool
+    var leading = false
+    /// Another bar is over the column (`ThreadArrangement`'s Changes), so the head sits under it, not at the top edge.
+    var underBar = false
+    @ViewBuilder let head: Head
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if shown {
+                    head
+                        .shBarTitleType()
+                        .padding(.horizontal, leading ? MobileLayout.padThreadGutter : MobileLayout.gutter)
+                        .padding(.vertical, leading ? 0 : SH.Space.s)
+                        .frame(maxWidth: .infinity, minHeight: leading ? SHPadPaneMetrics.duoHeadHeight : nil,
+                               alignment: leading ? .leading : .center)
+                        .background(Color.sh.bgWindow)
+                }
+            }
+            .ignoresSafeArea(.container, edges: shown && leading && !underBar ? .top : [])
     }
 }
 

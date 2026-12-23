@@ -56,6 +56,8 @@ public final class ReviewCommitStore {
     public private(set) var operationID: UUID?
     public private(set) var operation: RemoteWorktreeOperation?
     public private(set) var steps: [OperationStep] = []
+    /// The host held the operation and then answered that it doesn't (it restarted or updated): no outcome will come.
+    public private(set) var operationLost = false
     public var error: String?
     /// The file rows, derived once per change of the files or the selection.
     public private(set) var rows: [ReviewCommitFileRow] = []
@@ -338,11 +340,11 @@ public final class ReviewCommitStore {
 
     /// The sheet closed. A finished commit, or one whose outcome never came back, is done with:
     /// the next Commit… reads the checkout again, where the host's HEAD check keeps a commit that
-    /// landed from landing twice. One still running keeps its progress. True when the review
-    /// should reload.
+    /// landed from landing twice. One still running keeps its progress, unless the host no longer
+    /// holds it. True when the review should reload.
     @discardableResult
     public func closed() -> Bool {
-        guard operationID != nil, operation?.finished != false else { return false }
+        guard operationID != nil, operation?.finished != false || operationLost else { return false }
         reset()
         return true
     }
@@ -361,14 +363,15 @@ public final class ReviewCommitStore {
             }
         } catch {
             guard !invalidated else { return true }
+            if operation != nil, case .rejected(let code, _)? = error as? RemoteHostClientError, code == "query_failed" { operationLost = true }
             self.error = "\(Self.sentence(error)) Don't commit again."
         }
         return operation?.finished == true
     }
 
-    /// Polls until the operation finishes.
+    /// Polls until the operation finishes, or the host no longer holds it.
     public func poll(every interval: Duration = .seconds(1)) async {
-        while !Task.isCancelled, operationID != nil, operation?.finished != true {
+        while !Task.isCancelled, operationID != nil, operation?.finished != true, !operationLost {
             if await pollOnce() { return }
             try? await Task.sleep(for: interval)
         }
@@ -379,6 +382,7 @@ public final class ReviewCommitStore {
         guard !invalidated else { return }
         operationID = status.id
         operation = status
+        operationLost = false
         steps = operationSteps(status.progress)
         stage = .operation
     }
@@ -393,7 +397,8 @@ public final class ReviewCommitStore {
 
     /// Done with a finished commit (or never started): the next one starts over.
     public func reset() {
-        guard operation?.finished != false else { return }
+        guard operation?.finished != false || operationLost else { return }
+        operationLost = false
         loadID = UUID()
         loading = false
         submitting = false

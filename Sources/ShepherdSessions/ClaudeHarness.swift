@@ -9,7 +9,7 @@ import Synchronization
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    /// Used only when Claude Code can't report its own list.
+    /// Used only when Claude Code can't report its own list and never has (`HarnessModelsUnlisted`).
     static let fallback = ["default", "opus", "sonnet", "haiku"].map { ClaudeAccount.Model(id: $0, effortLevels: ClaudeAdapter.effortLevels) }
     private static let cache = Mutex<(key: String, at: Date, models: [ClaudeAccount.Model])?>(nil)
     private let support: URL
@@ -26,19 +26,26 @@ public struct ClaudeHarness: AgentHarness {
         runtimes = HarnessRuntimeStore(root: support.appendingPathComponent("harnesses"))
     }
 
-    public func models() -> ModelListing {
-        guard let executable, ClaudeAccount(executable: executable, root: home).isSignedIn() else {
+    public func models() throws -> ModelListing {
+        guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
             return ModelListing(models: [], defaultModel: nil)
         }
-        let models = available(executable)
+        do { return Self.listing(try available(executable)) }
+        catch { throw HarnessModelsUnlisted(reason: error, offering: Self.listing(Self.fallback)) }
+    }
+
+    /// The adapter has no restart recovery.
+    public var continuesInterruptedTurns: Bool { false }
+
+    static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
         var names: [String: String] = [:]
         for model in models { names["anthropic/" + model.id] = model.name }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
-                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, $0.effortLevels) },
+                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            serviceTiers: Self.tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+                            serviceTiers: tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
     }
 
     /// The Fast switch, on the models Claude Code says support fast mode.
@@ -57,12 +64,11 @@ public struct ClaudeHarness: AgentHarness {
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
     /// models, and later ones) instead of keeping a list here. Cached per runtime for ten minutes.
-    private func available(_ executable: URL) -> [ClaudeAccount.Model] {
+    private func available(_ executable: URL) throws -> [ClaudeAccount.Model] {
         let key = executable.path
         if let hit = Self.cache.withLock({ $0 }), hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
-        guard let reported = try? ClaudeAccount(executable: executable, root: home).availableModels(), !reported.isEmpty else {
-            return Self.fallback
-        }
+        let reported = try ClaudeAccount(executable: executable, root: home).availableModels()
+        guard !reported.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
         Self.cache.withLock { $0 = (key, Date(), reported) }
         return reported
     }
@@ -100,6 +106,13 @@ public struct ClaudeHarness: AgentHarness {
         return child
     }
 
+    /// Removes what launching `sessionID` wrote beside its conversation: its instructions, and an MCP config that holds expanded secrets.
+    func removeLaunchFiles(sessionID: String) {
+        guard let folder = directory(sessionID) else { return }
+        for name in ["instructions.md", "system.md", "mcp.json"] {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
 
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
@@ -154,8 +167,6 @@ public struct ClaudeHarness: AgentHarness {
             env.merge(launch.toolEnvironment.filter { $0.key.hasPrefix("SHEPHERD_") }) { $1 }
             env[KestrelLaunch.hostToolsKey] = "1"
             env["SHEPHERD_DEFER_TOOLS"] = nil
-            env[HooksExtension.environmentKey] = nil
-            env[GoalExtension.environmentKey] = nil
             if launch.threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
         }
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue

@@ -30,6 +30,18 @@ struct AutomationTriggerTests {
         #expect(schedule.next(after: Self.date(after), calendar: Self.utc) == Self.date(expected))
     }
 
+    @Test(arguments: [
+        ("FREQ=MINUTELY;INTERVAL=30", "2026-10-30T10:37:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=30;BYHOUR=9", "2026-10-31T09:07:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=7", "2026-10-30T10:10:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=30;COUNT=2", nil),
+        ("FREQ=MINUTELY;INTERVAL=30;UNTIL=20261030T103000Z", nil),
+    ] as [(String, String?)])
+    func aMinutelyScheduleSavedYearsAgoKeepsItsGrid(rrule: String, expected: String?) {
+        let schedule = AutomationSchedule(rrule: rrule, start: Self.date("2019-03-04T00:07:12Z").timeIntervalSince1970)
+        #expect(schedule.next(after: Self.date("2026-10-30T10:10:00Z"), calendar: Self.utc) == expected.map(Self.date))
+    }
+
     @Test func countAndUntilEndTheSchedule() {
         let start = Self.date("2026-10-01T09:00:00Z").timeIntervalSince1970
         let counted = AutomationSchedule(rrule: "FREQ=DAILY;COUNT=2", start: start)
@@ -125,6 +137,15 @@ struct AutomationTriggerTests {
         var copy = Automation(name: "n", prompt: "p", cwd: "/tmp")
         try AutomationSettings(of: before).apply(to: &copy)
         #expect(copy.trigger == before.trigger && copy.model == before.model)
+    }
+
+    /// The host reads an edit that names one limit and keeps the other.
+    @Test(arguments: [(#"{"limits":{"maxPerDay":5}}"#, 0, 5), (#"{"limits":{"maxConcurrent":3}}"#, 3, 0)])
+    func anEditOfOneLimitKeepsTheOther(json: String, concurrent: Int, perDay: Int) throws {
+        var automation = Automation(name: "n", prompt: "p", cwd: "/tmp",
+                                    limits: AutomationLimits(maxConcurrent: 0, maxPerDay: 0))
+        try JSONDecoder().decode(AutomationSettings.self, from: Data(json.utf8)).apply(to: &automation)
+        #expect(automation.limits == AutomationLimits(maxConcurrent: concurrent, maxPerDay: perDay))
     }
 
     @Test func limitsKeepDefaultsAndValidateUnlimited() throws {

@@ -112,20 +112,21 @@ struct ClientAppsTests {
         #expect(row.status == words)
     }
 
-    @Test func aRunWhoseAppWasRemovedStillShowsButCantBeStoppedOrRunBecauseTheHostRefusesBoth() {
-        let gone = RemoteAppProcess(spaceID: Self.web, name: "Old", run: RemoteAppRun(status: .running, command: "make old"))
-        let page = AppsPresentation.page(host: "studio-mac", own: [], spaces: [SpaceApps(space: Self.web, name: "acme-web", apps: [])], runs: [gone])
-        let row = page.row("acme-web/Old")
-        #expect(row?.defined == false && row?.actionTitle == "Stop" && row?.subtitle == "Terminal · make old")
-        #expect(row?.actionBlocked == "Removed from its file, so it can't be stopped from here.")
-        #expect(page.groups[0].rows.isEmpty, "the host's own group is shown empty")
-        let ended = AppsPresentation.page(host: "studio-mac", own: [], spaces: [SpaceApps(space: Self.web, name: "acme-web", apps: [])],
-                                          runs: [RemoteAppProcess(spaceID: Self.web, name: "Old", run: RemoteAppRun(status: .exited(code: 1), command: "make old"))])
-        #expect(ended.row("acme-web/Old")?.actionTitle == "Restart" && ended.row("acme-web/Old")?.actionBlocked == nil, "the host restarts from the run, not the file")
+    @Test func aRunWhoseAppWasRemovedStillShowsAndCanBeStoppedOrRestartedButNotRun() {
+        func row(_ status: RemoteAppRun.Status) -> AppRowValue? {
+            let gone = RemoteAppProcess(spaceID: Self.web, name: "Old", run: RemoteAppRun(status: status, command: "make old"))
+            return AppsPresentation.page(host: "studio-mac", own: [], spaces: [SpaceApps(space: Self.web, name: "acme-web", apps: [])], runs: [gone])
+                .row("acme-web/Old")
+        }
+        let running = row(.running)
+        #expect(running?.defined == false && running?.actionTitle == "Stop" && running?.subtitle == "Terminal · make old")
+        #expect(running?.actionBlocked == nil, "the host stops a live run whose app is gone")
+        #expect(row(.exited(code: 1))?.actionTitle == "Restart" && row(.exited(code: 1))?.actionBlocked == nil, "the host restarts from the run")
+        #expect(row(.failed("nope"))?.actionBlocked == "Removed from its file, so it can't be run from here.")
     }
 
-    @Test func stoppingARunWhoseAppWasRemovedSendsNothing() async throws {
-        let gone = RemoteAppProcess(spaceID: Self.web, name: "Old", run: RemoteAppRun(status: .running, command: "make old"))
+    @Test func runningAnAppThatWasRemovedSendsNothing() async throws {
+        let gone = RemoteAppProcess(spaceID: Self.web, name: "Old", run: RemoteAppRun(status: .failed("nope"), command: "make old"))
         let fake = Self.fake(runs: [gone])
         let model = ClientApps()
         let host = Self.host(fake)
@@ -134,38 +135,23 @@ struct ClientAppsTests {
         #expect(row.actionBlocked != nil)
         let before = fake.requests.count
         await model.perform(row, on: host)
-        #expect(fake.requests.count == before, "no stop request goes out")
+        #expect(fake.requests.count == before, "no run request goes out")
         #expect(model.problems[host.id] == nil)
     }
 
-    @Test func anAppRemovedOnTheMacWhileTheRunIsLiveCantBeStoppedFromTheOpenPage() async throws {
+    @Test func anAppRemovedOnTheMacWhileTheRunIsLiveCanStillBeStoppedFromTheOpenPage() async throws {
         let live = RemoteAppProcess(spaceID: Self.web, name: "Storybook", run: RemoteAppRun(status: .running, command: "pnpm storybook"))
         let fake = Self.fake(runs: [live])
         let model = ClientApps()
         let host = Self.host(fake)
         await model.load(host, spaces: Self.spaces)
-        #expect(model.state(of: host).page?.row("acme-web/Storybook")?.actionBlocked == nil)
 
         fake.spaces = [Self.web: [Self.webApp], Self.api: []]
         await model.poll(host)
         let row = try #require(model.state(of: host).page?.row("acme-web/Storybook"))
-        #expect(row.defined == false && row.actionBlocked != nil)
-        let before = fake.requests.count
+        #expect(row.defined == false && row.actionBlocked == nil)
         await model.perform(row, on: host)
-        #expect(!fake.requests.dropFirst(before).contains { if case .stop = $0 { true } else { false } }, "no stop request goes out")
-    }
-
-    @Test func anAppEditedOnTheMacAfterItsRunEndedWarnsRestartOnTheOpenPage() async throws {
-        let ended = RemoteAppProcess(spaceID: Self.web, name: "Storybook", run: RemoteAppRun(status: .exited(code: 1), command: "pnpm storybook"))
-        let fake = Self.fake(runs: [ended])
-        let model = ClientApps()
-        let host = Self.host(fake)
-        await model.load(host, spaces: Self.spaces)
-        #expect(model.state(of: host).page?.row("acme-web/Storybook")?.restartCommand == nil)
-
-        fake.spaces = [Self.web: [Self.webApp, AppDefinition(name: "Storybook", command: "pnpm storybook --ci")], Self.api: []]
-        await model.poll(host)
-        #expect(model.state(of: host).page?.row("acme-web/Storybook")?.restartCommand == "pnpm storybook")
+        #expect(fake.requests.contains(.stop(spaceID: Self.web, name: "Storybook", mac: false)))
     }
 
     @Test func anAppEditedOnTheMacThatNeverRanShowsItsNewCommandOnTheOpenPage() async throws {
@@ -189,22 +175,6 @@ struct ClientAppsTests {
         fake.unreadable = [Self.web]
         await model.poll(host)
         #expect(model.state(of: host).page?.row("acme-web/Storybook")?.defined == true)
-    }
-
-    @Test func restartShowsTheCommandItRunsWhenTheDefinitionChangedSinceTheRun() throws {
-        let edited = AppDefinition(name: "Storybook", command: "pnpm storybook --ci")
-        func row(_ run: RemoteAppRun) throws -> AppRowValue {
-            let page = AppsPresentation.page(host: "studio-mac", own: [], spaces: [SpaceApps(space: Self.web, name: "acme-web", apps: [edited])],
-                                             runs: [RemoteAppProcess(spaceID: Self.web, name: "Storybook", run: run)])
-            return try #require(page.row("acme-web/Storybook"))
-        }
-        let ended = try row(RemoteAppRun(status: .exited(code: 1), command: "pnpm storybook"))
-        #expect(ended.actionTitle == "Restart")
-        #expect(ended.subtitle == "Terminal · pnpm storybook --ci", "the definition is the new one")
-        #expect(ended.restartCommand == "pnpm storybook", "Restart runs the previous run's")
-        #expect(try row(RemoteAppRun(status: .exited(code: 1), command: "pnpm storybook --ci")).restartCommand == nil, "unchanged says nothing more")
-        #expect(try row(RemoteAppRun(status: .running, command: "pnpm storybook")).restartCommand == nil, "only an ended run restarts")
-        #expect(try row(RemoteAppRun(status: .exited(code: 1))).restartCommand == nil, "no command recorded")
     }
 
     @Test func runStopAndRestartGoToTheHostWithTheSpaceOrNoneForTheHostsOwn() async throws {
@@ -278,6 +248,13 @@ struct ClientAppsTests {
         let host = Self.host(fake)
         await model.load(host, spaces: [Space(id: Self.web, name: "acme-web", path: "/x", hidden: true)])
         #expect(!fake.requests.contains { if case .list = $0 { true } else { false } })
+    }
+
+    @Test func aHostThatCantListItsAppsSaysWhyInsteadOfThatOneIsGone() {
+        #expect(ClientApps.State.offline.notice("Studio") == "Studio is offline.")
+        #expect(ClientApps.State.unsupported.notice("Studio") == "Update Shepherd on Studio to see its apps.")
+        #expect(ClientApps.State.failed("The host said no.").notice("Studio") == "The host said no.")
+        #expect(ClientApps.State.loading.notice("Studio") == nil)
     }
 
     @Test func offlineAndOlderHostsSayWhyAndSendNothing() async {

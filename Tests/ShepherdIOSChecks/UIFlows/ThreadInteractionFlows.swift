@@ -64,9 +64,10 @@ final class ThreadInteractionFlows: FlowCase {
     // MARK: Find
 
     /// ⌘F on an iPad's hardware keyboard, from the composer: the thread's find bar takes the keyboard (not the field's own Find),
-    /// ↩ goes to the newest of the two turns that say "speaker" and reads "1 of 2", ⇧↩ wraps to the older, and closing the bar gives
-    /// the composer the keyboard back. Unlike the motion flows, this one asserts what it sees. Esc is not pressed: XCUITest delivers
-    /// no Esc to the simulator's app (neither a focused text view's presses nor a key command sees one).
+    /// ⇧↩ goes to the oldest of the two turns that say "speaker" and reads "2 of 2" (a plain ↩ would read "1 of 2"), ↩ goes on from there
+    /// and keeps the keyboard for the next, and closing the bar gives the composer the keyboard back. Unlike the motion flows, this one
+    /// asserts what it sees. Esc is not pressed: XCUITest delivers no Esc to the simulator's app (neither a focused text view's presses
+    /// nor a key command sees one).
     func testFindInThread() {
         launch("flow-send", settle: 6)
         let field = FlowElement(name: "find-field") { $0.textFields["Find in thread"].firstMatch }
@@ -78,10 +79,19 @@ final class ThreadInteractionFlows: FlowCase {
         guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the find bar") }
         step("type", watching: [title, field]) { app.typeText("speaker") }
         XCTAssertEqual(field.find(app).value as? String, "speaker", "the find field has the keyboard")
+        // Once text is typed, the Duo's simulator hands the app only modifier keys (logged in UIApplication.sendEvent): the bar's button
+        // stands in for ⇧↩ there, and ↩ comes as typed text.
+        let duo = environment["FLOW_DEVICE"] == "duo"
+        step("shift-return", settle: 2, watching: [title, field]) {
+            if duo { press(button("previous-match", "Previous match")) } else { app.typeKey("\n", modifierFlags: .shift) }
+        }
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ goes to the oldest match")
         step("return", settle: 2, watching: [title, field]) { app.typeText("\n") }
-        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes to the first of two matches")
-        step("shift-return", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: .shift) }
-        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ wraps to the oldest match")
+        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes on to the next match, the newest")
+        step("return-again", settle: 2, watching: [title, field]) {
+            if duo { app.typeText("\n") } else { app.typeKey("\n", modifierFlags: []) }
+        }
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "the field kept the keyboard after ↩")
         step("close", watching: [title, composer, field]) { press(button("close-find", "Close find")) }
         XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
         step("type-in-composer", watching: [title, composer]) { app.typeText("ok") }
@@ -101,7 +111,25 @@ final class ThreadInteractionFlows: FlowCase {
         step("reply-streams", settle: 9, watching: [title, composer, sent]) {}
     }
 
-    /// Return on the hardware keyboard sends as the Send button does; the composer shrinks back as the field empties.
+    /// ⇧↩ on a hardware keyboard adds a line and sends nothing; ↩ sends as the Send button does.
+    func testHardwareReturnSends() {
+        launch("flow-send", settle: 6)
+        let sent = anyElement("sent-message", beginning: "first line")
+        step("focus", watching: [title, composer, send]) { focusComposer() }
+        // The first hardware key only sends the simulator's on-screen keyboard away (testFindInThread).
+        step("hardware-keyboard", watching: [title, composer]) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type", settle: 1.5, watching: [title, composer]) { type("first line") }
+        step("shift-return", settle: 1.5, watching: [title, composer]) {
+            app.typeKey("\n", modifierFlags: .shift)
+            app.typeText("second")
+        }
+        XCTAssertEqual(composer.find(app).value as? String, "first line\nsecond", "⇧↩ adds a line")
+        step("return", settle: 3, watching: [title, composer, send, sent]) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertTrue(sent.find(app).waitForExistence(timeout: 5), "↩ sends")
+        XCTAssertNotEqual(composer.find(app).value as? String, "first line\nsecond", "the draft went")
+    }
+
+    /// The composer grows with a long message and shrinks back as the field empties.
     func testComposerGrowAndShrink() {
         launch("flow-send", settle: 6)
         step("focus", watching: [title, composer, send]) { focusComposer() }
@@ -212,6 +240,22 @@ final class ThreadInteractionFlows: FlowCase {
         step("commands-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
         step("skills-open", settle: 1.5, watching: watched) { type("$de") }
         step("skills-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
+    }
+
+    /// ↩ and Tab on a hardware keyboard pick the open list's first match and send nothing. (Esc can't be delivered here:
+    /// see testFindInThread; `SHComposerKey`'s unit tests cover it.)
+    func testKeyboardPicksFromList() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        step("focus", watching: watched) { focusComposer() }
+        step("hardware-keyboard", watching: watched) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type-command", settle: 1.5, watching: watched) { type("/re") }
+        step("return-picks", settle: 1.5, watching: watched) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/review ", "↩ picks the first command")
+        step("clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8)) }
+        step("type-again", settle: 1.5, watching: watched) { type("/comp") }
+        step("tab-picks", settle: 1.5, watching: watched) { app.typeKey(XCUIKeyboardKey.tab, modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/compact ", "Tab picks the first command")
     }
 
     // MARK: Images

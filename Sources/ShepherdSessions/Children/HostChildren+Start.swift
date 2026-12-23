@@ -47,6 +47,8 @@ extension HostChildren {
 
     // MARK: - Models
 
+    static let noAntigravityHelpers = "Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model."
+
     /// The harness, model and thinking level a helper runs with: the call's, else its profile's, else Settings', else the
     /// parent's. A name the harness that would run it doesn't have is refused here, saying who named it.
     func resolveModel(profile: ChildProfiles.Profile?, explicit: String?) throws -> (engine: AgentEngine, model: String, thinking: String?) {
@@ -56,6 +58,7 @@ extension HostChildren {
                 throw Failure("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.")
             }
             let (engine, model) = AgentEngine.parse(parent)
+            if engine == .antigravity { throw Failure(Self.noAntigravityHelpers) }
             return (engine, model, nil)
         }
         var name = requested, thinking: String?
@@ -71,6 +74,8 @@ extension HostChildren {
         case .claude:
             guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
             try claude.check(model: model)
+        case .antigravity:
+            throw Failure(Self.noAntigravityHelpers)
         case .kestrel:
             guard let kestrel = configuration.launcher.kestrel else {
                 throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Kestrel, or pass a Pi model.")
@@ -80,6 +85,9 @@ extension HostChildren {
         case .muse:
             guard let muse = configuration.launcher.muse else { throw Failure("Enable Muse Code to run a Muse helper.") }
             try muse.check(model: model)
+        case .codex:
+            guard let codex = configuration.launcher.codex else { throw Failure("Enable Codex to run a Codex helper.") }
+            try codex.check(model: model)
         case .pi:
             let models = host.piModels()
             guard models.contains(model) else {
@@ -257,7 +265,7 @@ extension HostChildren {
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept.map(HarnessHistory.readable)]), to: file, mode: 0o600)
                     // The helper reads it with --seed-history; without this a forked helper started blank.
                     seed = file
-                } else if run.engine == .muse {
+                } else if run.engine.helperUsesAdapter {
                     let file = dir.appendingPathComponent("fork.json")
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept]), to: file, mode: 0o600)
                     seed = file
@@ -270,13 +278,14 @@ extension HostChildren {
             } else if run.engine == .pi {
                 try ChildFork.writePiSession([], cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
             }
-            let wait = run.engine != .muse && run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
-            let ask = run.engine == .muse ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : Self.askRule
+            let adapter = run.engine.helperUsesAdapter
+            let wait = !adapter && run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
+            let ask = adapter ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : Self.askRule
             let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(ask)\n"
             try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
             appendIndex(["kind": "child", "child": lock.withLock { descriptor(run) }])
             var receipt = try launch(run, message: queueInput?.text ?? run.task, cancellation: cancellation, seed: seed,
-                                     images: queueInput?.images ?? [], parentTool: queueInput == nil && workflowID == nil && cancellation != nil)
+                                     images: queueInput?.images ?? [])
             if let startNote { receipt["note"] = startNote }
             return receipt
         } catch {
@@ -293,6 +302,8 @@ extension HostChildren {
         run.starting = starting; run.closed = ChildGate(); run.stopping = nil
         run.cancelled = false; run.preparing = true; run.settled = false
         run.state = "queued"; run.startedAt = Self.now(); run.endedAt = nil
+        // The last launch's counts must not stop this one while it is still being prepared.
+        run.launchCounts = (run.toolCalls, run.turns); run.launchTokens = 0
         return starting
     }
 
@@ -349,8 +360,7 @@ extension HostChildren {
     }
 
     /// Starts (or resumes) the helper's process and hands it `message`. Returns its record once it took the prompt.
-    func launch(_ run: Run, message: String, cancellation: ToolCallCancellation?, seed: URL? = nil, images: [[String: Any]] = [],
-                parentTool: Bool = false) throws -> [String: Any] {
+    func launch(_ run: Run, message: String, cancellation: ToolCallCancellation?, seed: URL? = nil, images: [[String: Any]] = []) throws -> [String: Any] {
         let (closed, question) = lock.withLock { (run.closed, run.questionID) }
         let watch = cancellation?.onCancel { [weak self] in
             Thread.detachNewThread { self?.stop(run, expected: closed) }
@@ -370,8 +380,8 @@ extension HostChildren {
             if !run.needsReply { dropNotice(run.id) }
             run.attempt = UUID().uuidString.lowercased()
             run.exitCode = nil; run.endedAt = nil; run.startedAt = Self.now(); run.state = "running"
-            run.stalled = false; run.lastOutputAt = run.startedAt
-            run.runningTools = []; run.currentTool = nil; run.launchCounts = (run.toolCalls, run.turns)
+            run.stalled = false; run.lastOutputAt = configuration.awakeClock()
+            run.runningTools = []; run.currentTool = nil; run.launchCounts = (run.toolCalls, run.turns); run.launchTokens = 0
             run.relayTools = relayTools; run.relays = [:]
             var plan = ChildLauncher.Run(id: run.id, dir: run.dir, cwd: run.cwd, engine: run.engine,
                                          model: AgentEngine.parse(run.model).model, thinking: run.thinking, tools: run.tools,
@@ -405,11 +415,18 @@ extension HostChildren {
                 registered = relayTools
             }
             let state = try command(run, "get_state", timeout: 20)
-            // Muse opens the selected model before answering get_state. Its tool modes are enforced at launch.
-            let catalog = run.engine == .muse ? nil : try command(run, "get_available_models")
-            let harness = run.engine == .claude ? "Claude Code" : run.engine == .muse ? "Muse Code" : run.engine == .kestrel ? "Kestrel" : "Pi"
+            // An adapter opens the selected model before answering get_state. Its tool modes are enforced at launch.
+            let adapter = run.engine.helperUsesAdapter
+            let catalog = adapter ? nil : try command(run, "get_available_models")
+            let harness = switch run.engine {
+            case .claude: "Claude Code"
+            case .muse: "Muse Code"
+            case .codex: "Codex"
+            case .kestrel: "Kestrel"
+            default: "Pi"
+            }
             let (missing, expected): ([String], String) = lock.withLock {
-                (run.engine == .muse ? [] : run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
+                (adapter ? [] : run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
             if !missing.isEmpty, run.engine == .claude { throw Failure("Claude Code helper cannot use: \(missing.joined(separator: ", ")).") }
             if !missing.isEmpty {
@@ -421,9 +438,9 @@ extension HostChildren {
                 return "\(provider)/\(id)"
             }
             let reported = stateModel.flatMap { model in (model["provider"] as? String).flatMap { p in (model["id"] as? String).map { "\(p)/\($0)" } } }
-            if run.engine == .muse {
-                guard state?["sessionFile"] as? String == run.sessionFile else { throw Failure("Muse Code did not open the helper's isolated session.") }
-                guard reported == expected else { throw Failure("Muse Code did not open the requested helper model \(expected).") }
+            if adapter {
+                guard state?["sessionFile"] as? String == run.sessionFile else { throw Failure("\(harness) did not open the helper's isolated session.") }
+                guard reported == expected else { throw Failure("\(harness) did not open the requested helper model \(expected).") }
             } else if reported != expected || !listed.contains(expected) {
                 if run.engine == .claude { throw Failure("Choose an available Claude Code model and sign in again.") }
                 let place = "the helper's \(harness)"
@@ -449,7 +466,6 @@ extension HostChildren {
             stop(run, reason: failure, expected: closed)
             throw Failure(failure)
         }
-        _ = parentTool
         return lock.withLock { brief(run) }
     }
 
@@ -497,6 +513,9 @@ extension HostChildren {
         if run.engine == .muse, !FileManager.default.fileExists(atPath: run.dir.appendingPathComponent("sessions/session.msp.json").path) {
             throw Failure("The Muse Code helper's session binding is missing. Start a new helper.")
         }
+        if run.engine == .codex, !FileManager.default.fileExists(atPath: run.dir.appendingPathComponent("sessions/session.codex.json").path) {
+            throw Failure("The Codex helper's session binding is missing. Start a new helper.")
+        }
         let starting = try lock.withLock {
             try cancellation?.check()
             guard current(run), runs[run.id] === run else { throw Failure("No active parent session") }
@@ -513,7 +532,7 @@ extension HostChildren {
             return starting
         }
         defer { starting.open() }
-        do { return try launch(run, message: message, cancellation: cancellation, parentTool: cancellation != nil) }
+        do { return try launch(run, message: message, cancellation: cancellation) }
         catch {
             failPreparation(run, error, cancellation: cancellation)
             throw error
@@ -535,7 +554,9 @@ extension HostChildren {
             return run.process != nil && !run.exited && !run.settled && !run.cancelled
         }
         if working { return try send(run, message, mode: mode ?? "steer", question: question, expected: closed) }
-        return try resume(run, message, cancellation: cancellation, question: question, expected: closed)
+        let stopped = run.engine == .pi && run.tools.contains("bash")
+        return try resume(run, stopped ? "\(message)\n\n\(Self.askedJobsNote)" : message, cancellation: cancellation, question: question,
+                          expected: closed)
     }
 
     /// A person's message from the app's card or inspector: recorded beside the session first, so the inspector captions
@@ -564,6 +585,8 @@ extension HostChildren {
         case .resume:
             _ = try resume(run, run.task, cancellation: nil)
         case .pause, .continue:
+            // Pause is a command of pi's child extension; another harness would take it as words for its model.
+            guard run.engine == .pi else { throw Failure("This helper’s harness can’t pause.") }
             let closed = try lock.withLock {
                 guard run.process != nil, !run.exited, !run.settled, !run.cancelled else { throw Failure("Child is not running") }
                 return run.closed

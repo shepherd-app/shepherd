@@ -41,7 +41,7 @@ private enum Outbox {
      }
     """
 
-    static var file: DiffFile { GitDiff.parse(diff)[0] }
+    static var file: DiffFile { DiffFile.parse(diff)[0] }
 
     static func rows(_ layout: ChangesLayout, revealed: IndexSet = []) -> [SHChangesRow] {
         ChangesRows.rows(file, layout: layout, revealed: revealed, truncated: false, colors: nil, words: nil, tints: (.green, .red))
@@ -145,7 +145,6 @@ struct ChangesRowsTests {
         let tinted = added.text.runs.filter { $0.backgroundColor != nil }.map { String(added.text[$0.range].characters) }
         #expect(!tinted.isEmpty && !tinted.contains(added.source), "some words, never the whole line: \(tinted)")
     }
-
 }
 
 @Suite("Changes pane copy")
@@ -188,6 +187,28 @@ struct ChangesTextTests {
         session.list = ChangesList(scope: .lastTurn, revision: ChangesRevision(old: "a", new: "b"),
                                    comparison: ChangesComparison(head: "End of turn", base: "Start of turn", turn: turn), files: [])
         #expect(ChangesText.compareLead(session) == .turn(title: "The agent’s last turn", detail: ChangesText.turnDetail(turn)))
+    }
+
+    /// Revert discards back to HEAD, so only a diff of the working tree against HEAD offers it.
+    @Test func onlyADiffOfTheWorkingTreeAgainstHEADOffersRevert() {
+        for (reference, offered) in [(nil, true), ("pr", false), ("main..HEAD", false), ("HEAD", false)] as [(String?, Bool)] {
+            let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: reference)
+            session.isPRMode = reference == "pr"
+            #expect(session.canRevertFiles == offered, "\(reference ?? "no reference")")
+        }
+        let loading = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, isLoading: true)
+        #expect(!loading.canRevertFiles, "the files up may still be a reference's")
+        let failed = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, loadError: "git failed")
+        #expect(!failed.canRevertFiles)
+
+        let engine = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil)
+        engine.engine = ChangesEngine.unused
+        #expect(engine.canRevertFiles)
+        engine.list = ChangesList(scope: .branch(base: nil), revision: ChangesRevision(old: "a", new: "b"),
+                                  comparison: ChangesComparison(head: "agent/x", base: "main"), files: [])
+        #expect(!engine.canRevertFiles, "the branch's files are still up")
+        engine.scope = .branch(base: nil)
+        #expect(!engine.canRevertFiles)
     }
 
     /// The agent's reply to a sent review turns the pane to Last turn; any other settled turn

@@ -197,7 +197,6 @@ struct ViewProbe: NSViewRepresentable {
     }
 }
 
-
 /// A host's answer held until the test opens it.
 @MainActor
 final class HostGate {

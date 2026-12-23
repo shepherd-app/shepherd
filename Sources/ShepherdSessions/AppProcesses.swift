@@ -133,6 +133,8 @@ public final class AppProcesses: @unchecked Sendable {
                       completion: (@Sendable (AppProcessSnapshot) -> Void)? = nil) {
         queue.async {
             if let live = self.processes[key], live.status.isLive { completion?(live.snapshot); return }
+            // What the last run left in the background would hold the port of this one.
+            self.processes[key]?.tree.signalDescendants(SIGKILL)
             let snapshot = self.spawn(key, command: command, directory: directory, port: address?.port ?? Self.defaultPort(address))
             self.scheduleNotify()
             completion?(snapshot)
@@ -145,13 +147,13 @@ public final class AppProcesses: @unchecked Sendable {
             defer { completion?() }
             guard let process = self.processes[key], process.status.isLive, !process.stopping else { return }
             process.stopping = true
-            process.tree.signalDescendants(SIGTERM)
+            Self.signalOwned(process.tree, of: process.pid, SIGTERM)
             kill(-process.pid, SIGTERM)
             self.scheduleNotify()
             self.queue.asyncAfter(deadline: .now() + self.grace) { [weak process] in
                 guard let process else { return }
                 // A job that ignored SIGTERM can outlive the shell that started it.
-                process.tree.signalDescendants(SIGKILL)
+                Self.signalOwned(process.tree, of: process.pid, SIGKILL)
                 // The leader is unreaped until its exit is handled, so its group id is still ours.
                 guard process.status.isLive else { return }
                 kill(-process.pid, SIGKILL)
@@ -167,10 +169,10 @@ public final class AppProcesses: @unchecked Sendable {
             return processes.values.filter(\.status.isLive).map { ($0.pid, $0.tree) }
         }
         let pids = live.map(\.pid)
-        for app in live { app.tree.signalDescendants(SIGTERM); kill(-app.pid, SIGTERM) }
+        for app in live { Self.signalOwned(app.tree, of: app.pid, SIGTERM); kill(-app.pid, SIGTERM) }
         let deadline = Date().addingTimeInterval(grace)
         while Date() < deadline, pids.contains(where: { Self.alive($0) }) { usleep(20_000) }
-        for app in live { app.tree.signalDescendants(SIGKILL); kill(-app.pid, SIGKILL) }
+        for app in live { Self.signalOwned(app.tree, of: app.pid, SIGKILL); kill(-app.pid, SIGKILL) }
     }
 
     /// Forgets an app that has ended (Settings' removed app, a dismissed exit).
@@ -337,21 +339,47 @@ public final class AppProcesses: @unchecked Sendable {
         var revision: Int
     }
 
-    /// The live apps, with none started and nothing read from them after: this process is replaced next, or
+    /// An app that ended or couldn't start, kept to say why. Not a `Handoff`: a build reads one of those as running.
+    struct Ended: Codable {
+        var space: SpaceID?
+        var name: String
+        /// Nil for one that couldn't start, which `failure` says why.
+        var exitCode: Int32?
+        var failure: String?
+        var port: Int?
+        var directory: String
+        var command: String
+        var lines: [String]
+        var dropped: Int
+        var revision: Int
+    }
+
+    /// The live and the ended apps, with none started and nothing read from them after: this process is replaced next, or
     /// `resumeAfterHandoff` is called. Nil while one is being stopped, whose SIGKILL deadline is this process's.
-    func handoff() -> [Handoff]? {
+    func handoff() -> (live: [Handoff], ended: [Ended])? {
         queue.sync {
             guard !closed, !processes.values.contains(where: { $0.stopping && $0.status.isLive }) else { return nil }
             closed = true
             // Nothing more runs here, an app's exit included: what happens from now on is the next build's to see.
             queue.suspend()
-            return processes.compactMap { key, process in
+            func space(_ key: AppKey) -> SpaceID? { if case .space(let id) = key.scope { id } else { nil } }
+            let live: [Handoff] = processes.compactMap { key, process in
                 guard process.status.isLive else { return nil }
-                let space: SpaceID? = if case .space(let id) = key.scope { id } else { nil }
-                return Handoff(space: space, name: key.name, pid: process.pid, reader: process.reader, directory: process.directory,
+                return Handoff(space: space(key), name: key.name, pid: process.pid, reader: process.reader, directory: process.directory,
                                command: process.command, port: process.port, portFromAddress: process.portFromAddress,
                                lines: process.lines, dropped: process.dropped, partial: process.partial, revision: process.revision)
             }
+            var ended: [Ended] = processes.compactMap { key, process in
+                guard case .exited(let code) = process.status else { return nil }
+                return Ended(space: space(key), name: key.name, exitCode: code, port: process.port, directory: process.directory,
+                             command: process.command, lines: process.lines, dropped: process.dropped, revision: process.revision)
+            }
+            ended += failures.map { key, snapshot -> Ended in
+                let why: String? = if case .failed(let message) = snapshot.status { message } else { nil }
+                return Ended(space: space(key), name: key.name, failure: why, directory: snapshot.directory, command: snapshot.command,
+                             lines: [], dropped: 0, revision: 0)
+            }
+            return (live, ended)
         }
     }
 
@@ -361,8 +389,9 @@ public final class AppProcesses: @unchecked Sendable {
         queue.sync { closed = false }
     }
 
-    /// Takes over the apps a previous build of this host ran, still this process's children after `execve`.
-    func adopt(_ apps: [Handoff]) {
+    /// Takes over the apps a previous build of this host ran, still this process's children after `execve`, and what it knew
+    /// of the ones that had ended.
+    func adopt(_ apps: [Handoff], ended: [Ended] = []) {
         queue.sync {
             for app in apps {
                 let process = Process(pid: app.pid, directory: app.directory, command: app.command, port: app.port,
@@ -374,6 +403,21 @@ public final class AppProcesses: @unchecked Sendable {
                 process.revision = app.revision
                 processes[AppKey(scope: app.space.map(AppScope.space) ?? .mac, name: app.name)] = process
                 watch(process, reader: app.reader)
+            }
+            for app in ended {
+                let key = AppKey(scope: app.space.map(AppScope.space) ?? .mac, name: app.name)
+                guard let code = app.exitCode else {
+                    failures[key] = AppProcessSnapshot(status: .failed(app.failure ?? "It couldn’t start."), port: nil, directory: app.directory,
+                                                       command: app.command, lineCount: 0, revision: 0, stopping: false)
+                    continue
+                }
+                // Its process is reaped, so it gets no pid: nothing signals or watches an app that isn't live.
+                let process = Process(pid: 0, directory: app.directory, command: app.command, port: app.port)
+                process.status = .exited(code)
+                process.lines = app.lines
+                process.dropped = app.dropped
+                process.revision = app.revision
+                processes[key] = process
             }
             scheduleNotify()
         }
@@ -391,7 +435,14 @@ public final class AppProcesses: @unchecked Sendable {
         // Helpers the command left behind must not outlive it (BoundedCommand does the same),
         // and the unreaped leader still pins the group id while they are killed.
         kill(-process.pid, SIGKILL)
-        process.tree.signalDescendants(SIGKILL)
+        if process.stopping || closed {
+            Self.signalOwned(process.tree, of: process.pid, SIGKILL)
+        } else {
+            process.tree.signalDescendants(SIGKILL)
+            // It ended by itself: starting a server in the background can be all it was for. A job still running stays until
+            // the app is started again.
+            process.tree.capture(session: process.pid)
+        }
         var status: Int32 = 0
         while waitpid(process.pid, &status, 0) < 0 && errno == EINTR {}
         let signal = status & 0x7f
@@ -486,6 +537,14 @@ public final class AppProcesses: @unchecked Sendable {
         case "https": return 443
         default: return nil
         }
+    }
+
+    /// Signals what the app started outside its group. Its session is searched first while the leader
+    /// is our unreaped child; after that, what was found before is all there is to signal.
+    private static func signalOwned(_ tree: OwnedProcessTree, of pid: pid_t, _ signal: Int32) {
+        var info = siginfo_t()
+        if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 { tree.capture(session: pid) }
+        tree.signalDescendants(signal)
     }
 
     private static func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 && !exitedUnreaped(pid) }

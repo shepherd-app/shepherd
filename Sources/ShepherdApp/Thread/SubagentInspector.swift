@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSessions
 
 /// The inspector for one subagent run (Agents board): header, the run's brief, its own
 /// transcript one step smaller than the thread, following live, and a Steer composer. A
@@ -197,7 +198,7 @@ private struct SubagentRunInspector: View {
                     position.flatMap { siblings.count > 1 ? "\($0 + 1) of \(siblings.count)" : nil }]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
-        return SHInspectorHeader(role, state: run.map(SubagentPresentation.state) ?? .idle, meta: subtitle?.lead ?? "No longer listed",
+        return SHInspectorHeader(role, meta: subtitle?.lead ?? "No longer listed",
                                  since: subtitle?.since, until: subtitle?.until, hot: subtitle?.hot ?? false, detail: detail) {
             if let run, !SubagentPresentation.isFinished(run) {
                 // The board's Stop is a word in ink beside ⋯ and ×; Pause and the sibling steps are in ⋯.
@@ -208,7 +209,7 @@ private struct SubagentRunInspector: View {
                     .padding(.horizontal, SH.Space.xs).padding(.vertical, SH.Space.xs)
             }
             SHOptionsMenu("Inspector options") {
-                if let run, !SubagentPresentation.isFinished(run), nativeRunPhase(run) != .asked {
+                if let run, !SubagentPresentation.isFinished(run), nativeRunPhase(run) != .asked, run.paused == true || nativeRunCanPause(run) {
                     Button(run.paused == true ? "Continue" : "Pause") {
                         Task { await store.subagentCommand(runID: runID, action: run.paused == true ? .continue : .pause) }
                     }
@@ -249,8 +250,7 @@ private struct SubagentRunInspector: View {
             let text = state == .failed ? (run.exitReason ?? run.summary) : (run.summary ?? run.output)
             return text?.isEmpty == false ? text : nil
         }
-        return SHRunBrief(goal: run?.task ?? run?.label ?? "", note: run.flatMap(SubagentPresentation.goalNote),
-                          result: result, resultLabel: asked ? "Asked the parent" : "Result", resultState: state) {
+        return SHRunBrief(result: result, resultLabel: asked ? "Asked the parent" : "Result", resultState: state) {
             if let run, let files = run.files, !files.isEmpty { touchedFiles(files, run: run) }
         }
     }
@@ -306,8 +306,8 @@ private struct SubagentRunInspector: View {
                     }
                     .buttonStyle(.sh(.secondary, size: .s))
                     .shAnimation(.content, value: forking)
-                    .disabled(!active || forking || run.sessionFile == nil)
-                    .help("Fork as a new agent with this run's transcript")
+                    .disabled(!active || forking || run.sessionFile == nil || !SubagentFork.supports(run.model))
+                    .help(SubagentFork.supports(run.model) ? "Fork as a new agent with this run's transcript" : SubagentFork.refusal)
                     .accessibilityLabel("Fork \(Self.role(run)) as a new agent")
                 }
                 Button("Copy transcript") { copyTranscript() }
@@ -323,52 +323,12 @@ private struct SubagentRunInspector: View {
 
     private func composer(_ run: ChildRun?) -> some View {
         let role = Self.role(run)
-        let sh = Color.sh
         // The same Steer command, called Reply while the run waits on its parent's answer.
         let words = run.map(nativeRunSteerWords) ?? .steer
-        #if os(macOS)
         return VStack(alignment: .leading, spacing: 0) {
             steerBox(role: role, words: words)
             notice(store.notice)
         }
-        #else
-        return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                TextField(words.label(role), text: $draft,
-                          prompt: Text("\(words.label(role)) — \(words == .reply ? "it was waiting on its parent" : "delivered before its next turn")")
-                              .foregroundStyle(sh.textTertiary),
-                          axis: .vertical)
-                    .lineLimit(1...AppLayout.steerMaxLines).textFieldStyle(.plain).font(.sh(.body)).autocorrectionDisabled()
-                    .foregroundStyle(sh.textPrimary).tint(sh.lantern)
-                    .focused($composing)
-                    .padding(EdgeInsets(top: AppLayout.steerTopInset, leading: SH.Space.l, bottom: SH.Space.xxs, trailing: SH.Space.l))
-                    .onKeyPress(.return, phases: .down) { press in
-                        if let result = SHReturnKey.lineBreak(for: press) { return result }
-                        send()
-                        return .handled
-                    }
-                    .accessibilityLabel(words.label(role))
-                HStack(spacing: SH.Space.s) {
-                    Text("to: \(role) · not the parent").font(.shMono(11)).foregroundStyle(sh.textTertiary)
-                        .lineLimit(1).padding(.horizontal, SH.Space.s)
-                    Spacer(minLength: SH.Space.s)
-                    Button(words.verb) { send() }
-                        .buttonStyle(.sh(.primary, size: .m))
-                        .disabled(!canAct || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help(words.help ?? "")
-                }
-                .padding(EdgeInsets(top: SH.Space.xs, leading: SH.Space.s, bottom: SH.Space.s, trailing: SH.Space.s))
-            }
-            // The boards' `.cmp`: one line, the same focused or not.
-            .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-            .shBorder(sh.lineStrong, radius: SH.Radius.m)
-            .contentShape(Rectangle())
-            .onTapGesture { composing = true }
-            .padding(EdgeInsets(top: AppLayout.steerTopInset, leading: SH.Space.l, bottom: SH.Space.l, trailing: SH.Space.l))
-            notice(store.notice)
-        }
-        .overlay(alignment: .top) { SHHairline() }
-        #endif
     }
 
     /// The boards' `.gsv-steer`: a hairline box (radius 12) holding the field and, at its right, a send circle. Who it goes
@@ -430,11 +390,7 @@ private struct SubagentRunInspector: View {
                 forkError = "Couldn't load the full transcript. Nothing was copied."
                 return
             }
-            let text = transcript.messages.compactMap { message -> String? in
-                if let tool = message.toolName { return "[\(tool)] " + message.blocks.map(\.text).joined(separator: "\n") }
-                let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-                return text.isEmpty ? nil : "\(message.role): \(text)"
-            }.joined(separator: "\n\n")
+            let text = nativeTranscriptText(transcript.messages)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
@@ -670,7 +626,7 @@ final class SubagentTranscriptModel {
             return
         }
         guard !Task.isCancelled, generation == epoch, reloadTicket == ticket, self.runID == runID else { return }
-        let spliced = Self.splice(messages, newest: page)
+        let spliced = nativeTranscriptSplice(messages, newest: page)
         setMessages(spliced.messages, marksArrivals: loaded && !messages.isEmpty)
         if spliced.replaced {
             olderCursor = page.olderCursor
@@ -678,15 +634,6 @@ final class SubagentTranscriptModel {
         }
         if page.olderCursor == nil { setEarlierCount(0); olderCursor = nil }
         setLoaded()
-    }
-
-    /// Keeps older pages the reader already loaded: the fresh newest page replaces everything
-    /// from its first entry on. With no overlap the page replaces the whole transcript.
-    nonisolated static func splice(_ current: [NativeThreadMessage], newest page: NativeSubagentTranscript) -> (messages: [NativeThreadMessage], replaced: Bool) {
-        if let first = page.messages.first, let overlap = current.firstIndex(where: { $0.entryID == first.entryID }) {
-            return (Array(current[..<overlap]) + page.messages, false)
-        }
-        return (page.messages, true)
     }
 
     /// Pages backwards until the first entry.
@@ -700,8 +647,7 @@ final class SubagentTranscriptModel {
             guard let page = await store.subagentTranscript(runID: runID, beforeEntryID: cursor),
                   !Task.isCancelled, generation == epoch, self.runID == runID else { break }
             guard page.olderCursor != cursor else { break }
-            let ids = Set(messages.map(\.entryID))
-            setMessages(page.messages.filter { !ids.contains($0.entryID) } + messages)
+            setMessages(nativeTranscriptPrepend(messages, older: page))
             olderCursor = page.olderCursor
             setEarlierCount(page.earlierCount)
         }

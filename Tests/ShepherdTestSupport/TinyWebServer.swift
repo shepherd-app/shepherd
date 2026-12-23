@@ -61,7 +61,7 @@ public final class TinyWebServer: @unchecked Sendable {
 
     public func url(_ path: String) -> URL { URL(string: origin + path)! }
 
-    public func start(diagnostic: (@Sendable (String) -> Void)? = nil) async throws {
+    public func start() async throws {
         listener.newConnectionHandler = { [self] connection in
             connections.withValue { $0.append(connection) }
             connection.start(queue: .global())
@@ -71,22 +71,15 @@ public final class TinyWebServer: @unchecked Sendable {
             listener.stateUpdateHandler = { [listener] state in
                 switch state {
                 case .ready:
-                    diagnostic?("web-listener.ready")
                     listener.stateUpdateHandler = nil
                     continuation.resume()
                 case .failed(let error):
-                    diagnostic?("web-listener.failed")
                     listener.stateUpdateHandler = nil
                     continuation.resume(throwing: error)
-                case .setup: diagnostic?("web-listener.setup")
-                case .waiting: diagnostic?("web-listener.waiting")
-                case .cancelled: diagnostic?("web-listener.cancelled")
-                @unknown default: diagnostic?("web-listener.unknown")
+                default: break
                 }
             }
-            diagnostic?("web-listener.start.before")
             listener.start(queue: .global())
-            diagnostic?("web-listener.start.after")
         }
         port = listener.port?.rawValue ?? 0
     }

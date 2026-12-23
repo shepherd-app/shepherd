@@ -42,7 +42,7 @@ private struct AppsGroupView: View {
                 let key = AppKey(scope: group.scope, name: app.name)
                 AppRow(app: app, process: model.process(key),
                        run: { vm.runApp(app, key: key) }, stop: { vm.stopApp(key) }, restart: { vm.restartApp(key) },
-                       edit: { model.edit(app, scope: group.scope) }, remove: { model.remove(key) })
+                       edit: { model.edit(app, scope: group.scope) }, remove: { vm.removeApp(key) })
             }
             if !group.suggestions.isEmpty {
                 AppSuggestionRow(scripts: group.suggestions.map(\.script)) { model.addSuggestions(group) }
@@ -103,14 +103,6 @@ private struct AppRow: View {
         }
     }
 
-    static func symbol(_ opens: AppDefinition.Opens) -> String {
-        switch opens {
-        case .browser: "globe"
-        case .terminal: "apple.terminal"
-        case .window: "macwindow"
-        }
-    }
-
     /// "Browser tab · localhost:3000", "Terminal", "Its own window".
     static func place(_ app: AppDefinition) -> String {
         switch app.opens {
@@ -159,19 +151,6 @@ struct AppStatusLabel: View {
         case .exited(let code): return "Exited (code \(code))"
         case .failed(let why): return why
         }
-    }
-}
-
-/// The small Quick action tag beside an app's name.
-private struct AppTag: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.shSans(AppLayout.appsTagSize, .medium))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.s)
-            .frame(height: AppLayout.appsTagHeight)
-            .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
     }
 }
 

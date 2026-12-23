@@ -349,6 +349,9 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case pi, kestrel, claude
     /// A picker targets its own Mac, not whichever Mac Settings would normally show.
     case muse(host: UUID?)
+    case codex(host: UUID?)
+    /// The same for Antigravity, whose agy is one Mac's own.
+    case antigravity(host: UUID?)
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.

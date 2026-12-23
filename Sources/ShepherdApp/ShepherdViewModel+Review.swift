@@ -200,7 +200,9 @@ extension ShepherdViewModel {
     /// Discard one file's changes (the pane confirmed first) in `cwd`, the directory its diff
     /// came from, then reload the diff in place. A review retargeted meanwhile is left alone.
     func revertReviewFile(_ session: ReviewSession, file: DiffFile, in cwd: String) {
-        guard reviewSessions[session.paneID] === session, !session.isPRMode else { return }
+        guard reviewSessions[session.paneID] === session, session.canRevertFiles,
+              // A confirmation from before the thread moved, not one of a folder an agent has since asked to see.
+              cwd == session.cwd || !session.movedFrom.contains(cwd) else { return }
         let agentID = session.agentID
         Task {
             do {
@@ -325,6 +327,34 @@ extension ShepherdViewModel {
             reviewSessions.removeValue(forKey: paneID)
         }
         subagentInspector.forget(.local(agentID))
+    }
+
+    /// The folder an agent's thread works in.
+    private func threadFolder(_ agentID: AgentID) -> String? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }),
+              let tab = state.tabs.first(where: { $0.id == agent.tabID }),
+              let pane = tab.layout.leaves.first(where: { $0.agentID == agentID }) ?? tab.layout.leaves.first else { return nil }
+        return (pane.cwd as NSString).expandingTildeInPath
+    }
+
+    /// A review of the thread's own folder follows the thread to another checkout, comments and all: left
+    /// behind, its Revert would act on files the pane no longer lists.
+    func followMovedReviews() {
+        for session in reviewSessions.values {
+            guard let old = session.agentCwd, let new = threadFolder(session.agentID), new != old else { continue }
+            let follows = session.cwd == old
+            session.agentCwd = new
+            session.movedFrom.insert(old)
+            session.movedFrom.remove(new)
+            guard follows else { continue }
+            session.retarget(cwd: new, keepingUnsent: true)
+            if session.engine != nil {
+                session.engine = makeChangesEngine(session.agentID, new)
+                loadChanges(session)
+            } else {
+                reloadReview(session, reference: session.isPRMode ? "pr" : session.reference)
+            }
+        }
     }
 
     func pruneReviewSessions() {
@@ -565,11 +595,7 @@ extension ShepherdViewModel {
     func localChangesEngine(agentID: AgentID, cwd: String) -> ChangesEngine {
         // The background host's Changes engine follows its agents' turns (a host not connected
         // yet answers nothing). Another folder than the agent's own is named (`changes.cwd.v1`).
-        let own = state.agents.first { $0.id == agentID }.flatMap { agent in
-            state.tabs.first { $0.id == agent.tabID }.flatMap { tab in
-                (tab.layout.leaves.first { $0.agentID == agentID } ?? tab.layout.leaves.first).map { ($0.cwd as NSString).expandingTildeInPath }
-            }
-        }
+        let own = threadFolder(agentID)
         return remoteChangesEngine(localRef(agentID) ?? RemoteAgentRef(hostID: UUID(), agentID: agentID), cwd: cwd == own ? nil : cwd)
     }
 
@@ -645,13 +671,15 @@ extension ShepherdViewModel {
 
     private func runTurn(_ owner: SidePaneOwner, turnID: UUID, redo: Bool) async -> String? {
         do {
+            let target: RemoteAgentRef
             switch owner {
             case .local(let agentID):
                 guard let ref = localRef(agentID) else { throw BackgroundHostClient.HostStarting() }
-                _ = try await remoteHosts.agentQuery(ref, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
-            case .remote(let target):
-                _ = try await remoteHosts.agentQuery(target, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
+                target = ref
+            case .remote(let ref):
+                target = ref
             }
+            _ = try await remoteHosts.agentQuery(target, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
             return nil
         } catch let error as ChangesError {
             return changesTurnRefusal(error, redo: redo)
@@ -695,6 +723,14 @@ extension ShepherdViewModel {
         }
         // A git reference other than the PR's is not a scope: that review loads the old way.
         let usesEngine = reference == nil || reference == "pr"
+
+        // The user's unsent comments win over an agent asking for another diff.
+        if let respond, let unsent = reviewSessions.values.first(where: { $0.agentID == agentID && $0.hasUnsentText }),
+           unsent.cwd != cwdPath || (unsent.engine != nil) != usesEngine {
+            respond(.failed(code: "unsent_review", message: "Your request was not shown: the user has an unsent review of \(unsent.cwd). "
+                + "It arrives as a message when they submit."))
+            return
+        }
 
         // One review per agent, regardless of entry point: an agent re-requesting a review
         // reloads the one it has.

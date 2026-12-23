@@ -68,4 +68,27 @@ struct TextGenerationTests {
         let fallback = await draft(nil)
         #expect(!fallback.drafted && fallback.title.contains("notes.txt"))
     }
+
+    /// Why Settings leaves Muse Code and Claude Code out of Short text (`HarnessSupport.does`): beside a pi that answers,
+    /// neither does, and neither is handed to pi.
+    @Test func onlyPiAnswersForItsOwnModels() async throws {
+        let dir = try makeScratchDirectory("short-text")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let stub = dir.appendingPathComponent("pi-engine"), log = dir.appendingPathComponent("launches")
+        try "#!/bin/sh\necho \"$@\" >> '\(log.path)'\necho 'Fix badge'\n".write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let pi = PiSetup(engine: PiEngine(command: [stub.path], packageDirectory: nil, version: nil, node: .onPath("node")),
+                         home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        func answers(_ setting: String) async throws -> [String?] {
+            let choice = try #require(TextGeneration(setting))
+            return [await choice.reply(prompt: "Fix a badge", system: "", pi: pi, kestrel: nil, cwd: dir.path),
+                    await choice.title(prompt: "Fix a badge", pi: pi, kestrel: nil, cwd: dir.path)]
+        }
+        #expect(try await answers("pi:anthropic/mini") == ["Fix badge\n", "Fix badge"])
+        let launches = try String(contentsOf: log, encoding: .utf8)
+        #expect(launches.contains("--model anthropic/mini"))
+        #expect(try await answers("muse:meta/spark") == [nil, nil])
+        #expect(try await answers("claude:anthropic/mini") == [nil, nil])
+        #expect(try String(contentsOf: log, encoding: .utf8) == launches, "no other harness's model starts pi")
+    }
 }

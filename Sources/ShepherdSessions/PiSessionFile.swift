@@ -278,13 +278,6 @@ public enum PiSessionFile {
         return false
     }
 
-    /// The `version` a session file's header names.
-    public static func headerVersion(_ data: Data) -> Int? {
-        let line = data.prefix(64 * 1024).split(separator: UInt8(ascii: "\n"), maxSplits: 1, omittingEmptySubsequences: false).first ?? Data()
-        guard let header = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], header["type"] as? String == "session" else { return nil }
-        return (header["version"] as? NSNumber)?.intValue ?? 1
-    }
-
     public struct ForkFailure: Error, CustomStringConvertible {
         public let message: String
         public init(message: String) { self.message = message }

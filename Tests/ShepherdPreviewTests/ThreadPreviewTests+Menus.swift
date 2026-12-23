@@ -14,26 +14,8 @@ extension ThreadPreviewTests {
         SHSlashCommand(name: "release-notes", description: "Draft release notes from commits since the last tag", arguments: "[tag]", tag: "prompt"),
     ]
 
-    /// The ModelPicker board's list, each row's second line the levels its model takes.
-    static let boardModels = [
-        SHModelSection(title: "Recent", options: [
-            SHModelOption(id: "anthropic/claude-opus", title: "claude-opus", subtitle: "Off, Low, Medium, High", note: "200K", isCurrent: true),
-            SHModelOption(id: "anthropic/claude-fable-5-1", title: "claude-fable-5-1", subtitle: "Off, Minimal, Low, Medium, High, Extra high, Max", note: "200K"),
-        ]),
-        SHModelSection(title: "anthropic", options: [
-            SHModelOption(id: "anthropic/claude-sonnet", title: "claude-sonnet", subtitle: "Off, Minimal, Low, Medium, High", note: "200K", fast: true),
-            SHModelOption(id: "anthropic/claude-haiku", title: "claude-haiku", subtitle: "No thinking", note: "200K"),
-        ]),
-    ]
-
-    static func thinkingOptions(_ ids: [String]) -> [SHThinkingOption] {
-        NativeThinkingLevel.levels(ids).map { SHThinkingOption(id: $0.id, title: $0.title, note: $0.note) }
-    }
-
-    /// The SlashMenu, ModelPicker and composer menu boards at the app's sizes: the slash menu over
-    /// an 820pt composer card (typed "/s", a long name, a prompt, the highlighted row's ⏎), the
-    /// model picker searched for "opus" over long ids, and the model settings popover for a model
-    /// with all seven levels and one with pi's standard five.
+    /// The SlashMenu board at the app's sizes: the slash menu over an 820pt composer card (typed "/s", a long name, a
+    /// prompt, the highlighted row's ⏎).
     func composerMenus() async throws {
         let column: CGFloat = 820
         let size = CGSize(width: 924, height: 1110)
@@ -44,23 +26,6 @@ extension ThreadPreviewTests {
             SHSlashCommand(name: "ship-it", description: "Commit, push and open a pull request for the working tree", tag: "prompt"),
             SHSlashCommand(name: "summarize-session", description: "Write a summary of this session into NOTES.md", tag: "prompt"),
         ]
-        let opus = [
-            SHModelSection(title: "Recent", options: [
-                SHModelOption(id: "cpa/~anthropic/claude-opus-4-8-thinking-max", title: "~anthropic/claude-opus-4-8-thinking-max",
-                              subtitle: "Off, Minimal, Low, Medium, High, Extra high, Max", note: "1M", isCurrent: true),
-            ]),
-            SHModelSection(title: "AG", options: [
-                SHModelOption(id: "AG/claude-opus-4-6-thinking-extended-context", title: "claude-opus-4-6-thinking-extended-context",
-                              subtitle: "Off, Minimal, Low, Medium, High", note: "200K"),
-                SHModelOption(id: "AG/claude-opus-4-6", title: "claude-opus-4-6", subtitle: "Off, Minimal, Low, Medium, High, Extra high", note: "200K"),
-            ]),
-            SHModelSection(title: "cpa", options: [
-                SHModelOption(id: "cpa/~anthropic/claude-opus-4-5-20251101", title: "~anthropic/claude-opus-4-5-20251101",
-                              subtitle: "Off, Minimal, Low, Medium, High", note: "200K"),
-                SHModelOption(id: "cpa/~openrouter/anthropic/claude-opus-4.1", title: "~openrouter/anthropic/claude-opus-4.1",
-                              subtitle: "No thinking", note: "200K"),
-            ]),
-        ]
         func card(_ draft: String) -> some View {
             SHComposer(isFocused: true) {
                 Text(draft).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).frame(maxWidth: .infinity, alignment: .leading)
@@ -69,12 +34,6 @@ extension ThreadPreviewTests {
                 Spacer(minLength: 8)
                 SHComposerActionButton(.send, enabled: true) {}
             }
-        }
-        func settings(_ levels: [String], current: String) -> some View {
-            SHModelSettings(models: [SHModelOption(id: "anthropic/claude-opus-4-8-thinking-max", title: "claude-opus-4-8-thinking-max", isCurrent: true),
-                                     SHModelOption(id: "anthropic/claude-opus-4-6", title: "claude-opus-4-6")],
-                            thinking: Self.thinkingOptions(levels), currentThinking: current, speeds: [], currentSpeed: "standard",
-                            chooseModel: { _ in }, chooseThinking: { _ in }, chooseSpeed: { _ in }, allModels: {}, close: {})
         }
         try await Preview.render("composer-menus", size: size) {
             VStack(alignment: .leading, spacing: 20) {
@@ -88,14 +47,6 @@ extension ThreadPreviewTests {
                     card("/re")
                 }
                 .frame(width: column)
-                HStack(alignment: .bottom, spacing: 20) {
-                    SHModelPicker(query: .constant("opus"), sections: opus, selection: .constant(1), shortcut: "⇧⌘M",
-                                  onChoose: { _ in }, onClose: {})
-                    VStack(alignment: .leading, spacing: 20) {
-                        settings(["off", "minimal", "low", "medium", "high", "xhigh", "max"], current: "xhigh")
-                        settings(["off", "minimal", "low", "medium", "high"], current: "medium")
-                    }
-                }
             }
             .padding(32)
             .frame(width: size.width, height: size.height, alignment: .topLeading)

@@ -8,12 +8,6 @@ import ShepherdTestKit
 /// A thread's conversation carried between pi's session and another harness's (`HarnessHistory`).
 @Suite("A conversation carried between harnesses")
 struct HarnessHistoryTests {
-    private func scratch() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("harness-history-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     private func jsonl(_ objects: [[String: Any]]) throws -> Data {
         var data = Data()
         for object in objects {
@@ -70,7 +64,7 @@ struct HarnessHistoryTests {
     }
 
     @Test func aTranscriptAppendsToPisSessionOnlyWhatIsNewer() throws {
-        let root = try scratch()
+        let root = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("work").path
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -111,6 +105,15 @@ struct HarnessHistoryTests {
         #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root, model: nil) == 0)
         #expect(try Data(contentsOf: file).split(separator: 10).count == entries.count)
 
+        // The thread's level comes last, after its model, and is no message.
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root,
+                                              model: "anthropic/claude", thinking: .high) == 0)
+        let latest = try (try Data(contentsOf: file)).split(separator: 10).suffix(2)
+            .map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        #expect(latest.map { $0["type"] as? String } == ["model_change", "thinking_level_change"])
+        #expect(latest.last?["thinkingLevel"] as? String == "high")
+        #expect(latest.last?["parentId"] as? String == latest.first?["id"] as? String)
+
         // pi reads it back as its context: the summary, what it kept, and nothing before.
         let seed = try #require(HarnessHistory.seed(piSession: try Data(contentsOf: file)))
         let context = try #require((try JSONSerialization.jsonObject(with: seed) as? [String: Any])?["context"] as? [[String: Any]])
@@ -137,7 +140,7 @@ struct HarnessHistoryTests {
         #expect(HarnessHistory.withNote(talk, text: "note") == talk)
 
         // Kestrel's transcript, with the note it was given, back to pi: everything but the note.
-        let root = try scratch()
+        let root = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("work").path
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -152,8 +155,39 @@ struct HarnessHistoryTests {
         #expect(HarnessHistory.seed(transcript: transcript).map { String(decoding: $0, as: UTF8.self).contains(HarnessHistory.noteType) } == false)
     }
 
+    /// A Codex reply keeps Codex's name in pi's session, so pi never takes it for its own, and Codex's own compaction
+    /// stands in for nothing there.
+    @Test func aCodexReplyKeepsItsNameAndItsPrivateCompactionStaysBehind() throws {
+        let root = try makeScratchDirectory("harness-history")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let transcript = root.appendingPathComponent("t.harness-transcript")
+        try jsonl([["role": "user", "content": [["type": "text", "text": "start"]], "timestamp": 1_000.0],
+                   ["role": "assistant", "api": "codex:app-server", "content": [["type": "text", "text": "done"]], "timestamp": 1_001.0],
+                   ["role": "compactionSummary", "summary": "Codex compacted the conversation.", "opaque": true, "timestamp": 1_002.0]])
+            .write(to: transcript)
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "c1", cwd: cwd, sessionsRoot: root, model: nil) == 2)
+        let file = try #require(PiSessionFile.file(sessionID: "c1", cwd: cwd, sessionsRoot: root))
+        let written = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        #expect(written.contains("codex:app-server") && !written.contains("kestrel:codex"))
+        #expect(!written.contains("Codex compacted"))
+    }
+
+    /// A level the new model's list leaves out is moved to one it takes; a model the list says nothing of keeps it.
+    @Test func aMovedThreadsLevelIsOneItsNewModelTakes() {
+        let listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: nil, thinkingLevels: ["acme/large": ["off", "high"]])
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/large", listing: listing) == .high)
+        #expect(SessionServer.handOffLevel(.max, model: "acme/large", listing: listing) == .high)
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .medium)
+        // Claude Code takes Off on every model with effort levels.
+        let claude = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["low", "high"])])
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .off)
+        #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .high)
+    }
+
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
-        let directory = try scratch()
+        let directory = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ThreadOriginStore(directory: directory)
         let mark = ThreadOriginStore.HarnessSwitch(at: 1_500, harness: "Kestrel", model: "anthropic/claude")
@@ -168,6 +202,44 @@ struct HarnessHistoryTests {
         let row = RPCThreadState.message(mark)
         #expect(row.role == "custom" && row.blocks.first?.text == "Switched to Kestrel · anthropic/claude")
         #expect(RPCThreadState.isRecordRow(row))
+    }
+
+    private func goalRecord(_ id: String, _ parent: String, _ goal: Any) -> [String: Any] {
+        entry(id, parent, "custom", ["customType": "shepherd.goal", "data": ["version": 2, "goal": goal]])
+    }
+
+    @Test func pisNewestGoalTakesItsTextFromTheRecordThatSetIt() throws {
+        let id = "00000000-0000-0000-0000-000000000001"
+        var fields: [String: Any] = ["id": id, "revision": 1, "text": "ship it", "state": "working", "elapsedSeconds": 1.0,
+                                     "tokensUsed": 2, "deadline": 9_000.0]
+        let set = goalRecord("g1", "e5", fields)
+        fields["revision"] = 2
+        fields["text"] = nil
+        let later = goalRecord("g2", "g1", fields)
+        let goal = try #require(HarnessHistory.goal(piSession: try jsonl(piSession + [set, later])))
+        #expect(goal.id == id && goal.revision == 2 && goal.text == "ship it" && goal.deadline == 9_000)
+        let carried = try #require(HarnessHistory.carried(goal))
+        #expect(carried.state == .paused && carried.deadline == 9_000)
+        #expect(HarnessHistory.goal(piSession: try jsonl(piSession + [set, later, goalRecord("g3", "g2", NSNull())])) == nil)
+    }
+
+    @Test func aCarriedGoalOrItsAbsenceBecomesPisNewestLeaf() throws {
+        let root = try makeScratchDirectory("harness-goal")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        func contents() -> Data {
+            PiSessionFile.file(sessionID: "s3", cwd: cwd, sessionsRoot: root).flatMap { try? Data(contentsOf: $0) } ?? Data()
+        }
+        // Nothing to clear: no session is made for it.
+        try HarnessHistory.appendGoal(nil, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(contents().isEmpty)
+        let goal = NativeGoal(id: "00000000-0000-0000-0000-000000000002", revision: 3, text: "ship it", state: .paused, deadline: 9_000)
+        try HarnessHistory.appendGoal(goal, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(HarnessHistory.goal(piSession: contents()) == goal)
+        try HarnessHistory.appendGoal(nil, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(HarnessHistory.goal(piSession: contents()) == nil)
+        #expect(HarnessHistory.piBranch(contents()).branch.last?.fields["customType"] as? String == "shepherd.goal")
     }
 
     @Test func aSwitchNoteNamesTheModelAsItsHarnessDidAndAnOlderNoteKeepsTheID() throws {

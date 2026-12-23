@@ -7,6 +7,8 @@
 //   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
 //   "recall …"  each earlier user message it was sent, as "read: a | b"
 //   "system a | b"  whether the system prompt holds each of a and b, as "yes,no"
+//   "long N"    an answer N characters long
+//   a notice with a cut answer in it: "read: " and the notice's end
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
@@ -84,6 +86,15 @@ const server = http.createServer(async (req, res) => {
   if (text.startsWith("composer probe")) {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
+    return finish("stop");
+  }
+  const long = /^long (\d+)$/.exec(text);
+  if (long) {
+    res.write(chunk({ content: "x".repeat(Number(long[1])) }));
+    return finish("stop");
+  }
+  if (text.includes("[Cut at ")) {
+    res.write(chunk({ content: `read: ${text.slice(-900)}` }));
     return finish("stop");
   }
   // "recall …" says each earlier user message it was sent, so a test sees what the model read (context a harness added

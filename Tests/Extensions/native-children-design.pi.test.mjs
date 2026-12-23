@@ -36,9 +36,7 @@ async function shepherd(dir) {
     const lines = children.jsonLines((frame) => {
       frames.push({ ...frame, connection });
       const reply = (body) => socket.write(JSON.stringify({ id: frame.id, ...body }) + "\n");
-      if (frame.type === "prepareProjectConfiguration") {
-        socket.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
-      } else if (frame.type === "designRead" && !frame.path) {
+      if (frame.type === "designRead" && !frame.path) {
         reply({ type: "design", snapshot: { designID: "d1", revision, index: { v: 3, title: "Checkout", boards: {}, order: [] }, boards: {} } });
       } else if (frame.type === "designRead") {
         reply({ type: "designBoard", board: { path: frame.path, source: BOARD, sha256: "aa", revision } });

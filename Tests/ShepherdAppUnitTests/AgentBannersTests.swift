@@ -144,9 +144,6 @@ struct AgentBannersTests {
                         message("assistant", "Done. Tests pass.")]
         #expect(AgentBanners.closingReply(in: messages) == "Done. Tests pass.")
         #expect(AgentBanners.closingReply(in: messages + [message("user", "And the docs?")]) == nil)
-        #expect(AgentBanners.lastPrompt(in: messages) == "Fix it")
-        #expect(AgentBanners.lastPrompt(in: messages + [message("user", "Later", status: "queued")]) == "Fix it",
-                "a queued message has not opened a turn")
     }
 
     // MARK: Questions
@@ -181,7 +178,21 @@ struct AgentBannersTests {
         let unread = AgentBanners.question(nil, asked: "Name?", title: "Triage", target: .agent(AgentID()), automation: true)
         #expect(unread.actions == [.open])
         #expect(unread.body == "Name?")
-        #expect(unread.subtitle == "Automation question")
+        #expect(unread.subtitle == "Loop question")
+    }
+
+    /// Agreeing to a hook is done in its thread, where its whole command shows.
+    @Test @MainActor func aHooksConsentOnlyOpens() {
+        let ask = NativeThreadDialog(id: "h", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow])
+        let banner = ThreadBanners.question([ask], asked: ask.title, title: "Triage", target: .agent(AgentID()), automation: false)
+        #expect(banner.actions == [.open])
+        // A card that can't be read, and a thread that couldn't be.
+        let title = NativeHookProposal.marker + "\n{"
+        let malformed = NativeThreadDialog(id: "h", kind: .select, title: title, options: [NativeHookProposal.addToMac, NativeHookProposal.notNow])
+        for dialogs in [[malformed], []] {
+            let banner = ThreadBanners.question(dialogs, asked: title, title: "Triage", target: .agent(AgentID()), automation: false)
+            #expect(banner.actions == [.open] && banner.body == "A hook is waiting on you")
+        }
     }
 
     @Test func aHostGoingAwaySaysSoWithRetry() {
@@ -223,6 +234,15 @@ struct AgentBannersTests {
     }
 
     /// A loop's banner carries its loop and what it is about, so a click opens the pick; each kind is its own banner.
+    @Test func aClosedThreadsBannerSaysWhichBranchStayed() {
+        let remote = "its branch on GitHub"
+        let plain = AgentBanners.pullRequestClosed(agent(.done), number: 4, branch: "agent/fix", remote: remote)
+        #expect(plain.body == "Deleted the thread, its worktree, agent/fix and its branch on GitHub.")
+        let kept = AgentBanners.pullRequestClosed(agent(.done), number: 4, branch: "feat/next", remote: remote, keptBranch: "agent/fix")
+        #expect(kept.body == "Deleted the thread, its worktree and its branch on GitHub. "
+                + "Kept the local branch agent/fix: Shepherd found no other branch or remote holding all its commits.")
+    }
+
     @Test @MainActor func aLoopsBannerCarriesItsLoopAndKind() {
         let loop = AutomationID()
         let pick = AgentBanners.automation(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", loop: loop, kind: .pick)
@@ -231,7 +251,7 @@ struct AgentBannersTests {
         let met = AgentBanners.automation(title: "Checkout latency", body: "Goal met.", loop: loop, kind: .goalMet)
         #expect(met.identifier != pick.identifier, "a goal met doesn't replace the pick waiting")
         let plain = AgentBanners.automation(title: "Watch CI", body: "The run couldn't start.")
-        #expect(AgentNotifications.userInfo(plain)["loopID"] == nil && plain.subtitle == "Automation")
+        #expect(AgentNotifications.userInfo(plain)["loopID"] == nil && plain.subtitle == "Loop")
     }
 
     // MARK: Once per question

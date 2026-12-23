@@ -22,6 +22,7 @@
         var keyEcho: KeyEchoState = .init()
         var pointer: PointerSelectionState = .init()
         var focusBridge: FocusBridgeState = .init()
+        var accessibilityText: AccessibilityTextState = .init()
 
         /// Called after anything that may have changed the selection: a click or a drag ending,
         /// a key, Select All (Shepherd: the terminal's Add to message bar).

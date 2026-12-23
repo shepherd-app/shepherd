@@ -228,7 +228,7 @@ public struct SHCompactionSummary: View {
                     }
                     Group {
                         if section.files.isEmpty {
-                            Text(section.text).font(.sh(.ui, weight: .regular))
+                            Text(SHLinkSchemes.filtered(section.text)).font(.sh(.ui, weight: .regular))
                         } else {
                             Text(section.files.joined(separator: ", ")).font(.sh(.caption).monospaced())
                         }
@@ -278,7 +278,7 @@ public struct SHCompactionSummary: View {
                         Text(section.title).font(.shSans(12, .semibold)).foregroundStyle(sh.textPrimary)
                     }
                     if section.files.isEmpty {
-                        Text(section.text).font(.shSans(12.5)).lineSpacing(3).foregroundStyle(sh.textSecondary)
+                        Text(SHLinkSchemes.filtered(section.text)).font(.shSans(12.5)).lineSpacing(3).foregroundStyle(sh.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     } else {

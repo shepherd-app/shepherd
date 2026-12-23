@@ -31,6 +31,8 @@ public enum SHQuestionPictureMetrics {
     public static let pickedLine: CGFloat = 2
     /// The description under a card's name: one line on the board, two before it truncates.
     public static let descriptionLines = 2
+    /// Touch cards are narrower than the board's text at larger sizes: a third line before it truncates.
+    public static let touchDescriptionLines = 3
     /// "Recommended" and ↗ sit 8pt in from the picture's corners; ↗ is a 24pt square holding a 10pt glyph.
     public static let cornerInset: CGFloat = SH.Space.m
     public static let lookButton: CGFloat = SH.Height.controlS
@@ -40,6 +42,14 @@ public enum SHQuestionPictureMetrics {
     public static let cardsAcross = 4
     public static let scrollCount = 7
     public static let scrollSpan = 2
+    /// Touch: the narrowest card that holds "Recommended", ↗ and a name side by side with the others.
+    public static let wideCardMin: CGFloat = 150
+
+    /// Whether a row `width` across gives every card in view `wideCardMin`; else the cards are swiped.
+    public static func rowFits(_ count: Int, width: CGFloat) -> Bool {
+        let across = CGFloat(max(1, min(count, cardsAcross)))
+        return (width - cardSpacing * (across - 1)) / across >= wideCardMin
+    }
     /// The closer look: 30pt tabs, the picture 340pt tall, a 1.5pt ink line round the tab in view.
     public static let tabHeight: CGFloat = 30
     public static let tabLine: CGFloat = 1.5
@@ -47,6 +57,8 @@ public enum SHQuestionPictureMetrics {
     /// Touch: a card takes 62% of the row so the next one shows; its picture is 118pt; ↗ a 30pt circle.
     public static let touchCardShare: CGFloat = 0.62
     public static let touchPicture: CGFloat = 118
+    /// Side by side, the cards' picture is never shorter than ↗ and its insets.
+    public static let touchPictureFloor: CGFloat = touchLookButton + cornerInset * 2
     public static let touchLookButton: CGFloat = 30
     public static let touchLookGlyph: CGFloat = 12
     /// The page dots under the cards.
@@ -66,6 +78,8 @@ public struct SHQuestionPictureCard: View {
     let pick: () -> Void
     let look: (() -> Void)?
     @State private var hovering = false
+    /// Touch, side by side: the height the row's pictures share; nil is the card's own.
+    var rowPictureHeight: CGFloat?
 
     public init(_ option: SHQuestionDockOption, picture: SHQuestionPicture?, picked: Bool, pick: @escaping () -> Void,
                 look: (() -> Void)?) {
@@ -85,7 +99,7 @@ public struct SHQuestionPictureCard: View {
                 // The picture fills its box around its centre, as the boards draw it: no bands.
                 SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
                     .frame(maxWidth: .infinity)
-                    .frame(height: Self.pictureHeight)
+                    .frame(height: rowPictureHeight ?? Self.pictureHeight)
                     .clipped()
                     .overlay(alignment: .topLeading) {
                         if option.recommended { SHQuestionPictureTag().padding(M.cornerInset) }
@@ -100,6 +114,11 @@ public struct SHQuestionPictureCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        // On the button, which VoiceOver lands on; the container keeps "Look closer" its own.
+        .accessibilityLabel(option.title)
+        .accessibilityValue(option.detail ?? "")
+        .accessibilityHint(option.recommended ? "Recommended" : "")
+        .accessibilityAddTraits(picked ? .isSelected : [])
         .overlay(alignment: .topTrailing) {
             if let look, option.hasPicture { lookButton(look).padding(M.cornerInset) }
         }
@@ -107,10 +126,6 @@ public struct SHQuestionPictureCard: View {
         .shAnimation(.hover, value: hovering)
         .shAnimation(.hover, value: picked)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(option.title)
-        .accessibilityValue(option.detail ?? "")
-        .accessibilityHint(option.recommended ? "Recommended" : "")
-        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
         #if os(macOS)
         .help("\(option.title) (\(option.number))")
         #endif
@@ -153,12 +168,12 @@ public struct SHQuestionPictureCard: View {
         .padding(M.cardLabelPadding)
         #else
         HStack(alignment: .top, spacing: SH.Space.l) {
-            SHQuestionRadio(picked: picked).padding(.top, SH.Space.xxs)
+            SHQuestionLineRadio(picked: picked, font: .sh(.title))
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(option.title).font(.sh(.title)).foregroundStyle(sh.textPrimary).lineLimit(1)
                 if let detail = option.detail {
-                    Text(detail).font(.sh(.body)).foregroundStyle(sh.textSecondary)
-                        .lineLimit(M.descriptionLines)
+                    Text(detail).font(.shSans(SHTouchQuestionMetrics.detailSize)).foregroundStyle(sh.textSecondary)
+                        .lineLimit(M.touchDescriptionLines)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -256,6 +271,8 @@ public struct SHQuestionPictureRow: View {
     let picked: Int?
     let pick: (Int) -> Void
     let look: (Int) -> Void
+    /// Touch: the row's measured width, which sets the pictures' shared height.
+    @State private var width: CGFloat = 0
 
     public init(options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], picked: Int?, pick: @escaping (Int) -> Void,
                 look: @escaping (Int) -> Void) {
@@ -266,11 +283,29 @@ public struct SHQuestionPictureRow: View {
         self.look = look
     }
 
+    /// Touch: the height that shows the widest picture whole in a card of the shared width, so none loses its
+    /// sides; nil until both are known, and on the Mac.
+    private var pictureHeight: CGFloat? {
+        #if os(iOS)
+        let M = SHQuestionPictureMetrics.self
+        guard width > 0, options.count <= M.cardsAcross, !options.isEmpty,
+              let widest = options.compactMap({ pictures[$0.number]?.aspect }).max() else { return nil }
+        let card = (width - M.cardSpacing * CGFloat(options.count - 1)) / CGFloat(options.count)
+        return min(M.touchPicture, max(M.touchPictureFloor, card / widest))
+        #else
+        return nil
+        #endif
+    }
+
     public var body: some View {
         let M = SHQuestionPictureMetrics.self
         if options.count <= M.cardsAcross {
             HStack(alignment: .top, spacing: M.cardSpacing) { cards(scrolling: false) }
                 .fixedSize(horizontal: false, vertical: true)
+                #if os(iOS)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                #endif
         } else {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: M.cardSpacing) { cards(scrolling: true) }
@@ -282,9 +317,10 @@ public struct SHQuestionPictureRow: View {
 
     @ViewBuilder private func cards(scrolling: Bool) -> some View {
         let M = SHQuestionPictureMetrics.self
+        let height = pictureHeight
         ForEach(options) { option in
-            let card = SHQuestionPictureCard(option, picture: pictures[option.number], picked: picked == option.number,
-                                             pick: { pick(option.number) }, look: { look(option.number) })
+            let card = sized(SHQuestionPictureCard(option, picture: pictures[option.number], picked: picked == option.number,
+                                                   pick: { pick(option.number) }, look: { look(option.number) }), height)
             if scrolling {
                 card.containerRelativeFrame(.horizontal, count: M.scrollCount, span: M.scrollSpan, spacing: M.cardSpacing)
                     .frame(maxHeight: .infinity)
@@ -292,6 +328,12 @@ public struct SHQuestionPictureRow: View {
                 card.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private func sized(_ card: SHQuestionPictureCard, _ height: CGFloat?) -> SHQuestionPictureCard {
+        var card = card
+        card.rowPictureHeight = height
+        return card
     }
 }
 
@@ -424,7 +466,7 @@ extension SHQuestionDock {
 
 #if os(iOS)
 /// AskPicsPhone: the cards in a row you swipe, a page at a time with the next one showing, and page dots
-/// under them; `wide` (iPad with room) lays them out as the Mac's row instead.
+/// under them; `wide` (a panel with room) lays them out as the Mac's row instead.
 public struct SHQuestionPictureCarousel: View {
     let options: [SHQuestionDockOption]
     let pictures: [Int: SHQuestionPicture]
@@ -528,7 +570,7 @@ public struct SHQuestionPictureViewer: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
-                Text(SHProseInline.attributed(question)).font(.sh(.title)).foregroundStyle(sh.textPrimary)
+                Text(SHProseInline.unrouted(question)).font(.sh(.title)).foregroundStyle(sh.textPrimary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)

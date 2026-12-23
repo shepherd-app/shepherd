@@ -81,12 +81,25 @@ extension View {
             .frame(minHeight: MobileLayout.touchBarHeight)
             .glassEffect(.regular, in: Capsule())
             .padding(.horizontal, horizontalInset)
-            .padding(.top, MobileLayout.touchBarFade)
             .padding(.bottom, SH.Space.xs)
+            .floatingBarFade()
+    }
+
+    /// What a floating bottom bar stands on: room above it that fades out of the page, then the
+    /// window's color down to the screen's edge. Apply it to the whole width, outside the bar's insets.
+    func floatingBarFade() -> some View {
+        padding(.top, MobileLayout.touchBarFade)
             .background(
                 LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .center)
                     .allowsHitTesting(false)
             )
+            // Under the safe area the bar rides. Filled apart from the gradient, whose end point follows its height.
+            .background(alignment: .bottom) {
+                Color.clear
+                    .frame(height: SH.Space.xxs)
+                    .background(Color.sh.bgWindow, ignoresSafeAreaEdges: .bottom)
+                    .allowsHitTesting(false)
+            }
     }
 }
 

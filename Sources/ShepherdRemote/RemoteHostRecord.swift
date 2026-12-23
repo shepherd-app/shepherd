@@ -26,6 +26,8 @@ public struct RemoteHostRecord: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     /// Every way to reach the host, in the order to try them. Never empty.
     public var routes: [RemoteHostRoute]
+    /// The person typed `name`, so the fleet's name doesn't replace it.
+    public var named = false
 
     public var address: String { routes.first?.host ?? "" }
     public var port: UInt16 { routes.first?.port ?? Self.defaultPort }
@@ -40,12 +42,13 @@ public struct RemoteHostRecord: Codable, Hashable, Identifiable, Sendable {
         self.routes = routes
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, address, port, routes }
+    private enum CodingKeys: String, CodingKey { case id, name, address, port, routes, named }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        named = try c.decodeIfPresent(Bool.self, forKey: .named) ?? false
         if let saved = try c.decodeIfPresent([RemoteHostRoute].self, forKey: .routes), !saved.isEmpty {
             routes = saved
         } else {
@@ -60,6 +63,7 @@ public struct RemoteHostRecord: Codable, Hashable, Identifiable, Sendable {
         try c.encode(address, forKey: .address)
         try c.encode(port, forKey: .port)
         try c.encode(routes, forKey: .routes)
+        if named { try c.encode(named, forKey: .named) }
     }
 
     /// The listener's default port (Shepherd Nightly serves on 7434).
@@ -91,17 +95,17 @@ public struct RemoteHostRecord: Codable, Hashable, Identifiable, Sendable {
 }
 
 extension RemoteHostRecord {
-    /// Runs `connect` over the host's routes in order (its index and the route) and answers with the first that
-    /// succeeds. A refused token or another protocol fails the same way on every route, so it ends the round; any
-    /// other failure goes on to the next. Throws the last route's failure, or `CancellationError` once cancelled.
-    public func firstRoute<T>(isolation: isolated (any Actor)? = #isolation,
+    /// Runs `connect` over the host's routes (its index and the route), in order or in `order`, and answers with the
+    /// first that succeeds. A failure that is the same on every route (`RemoteHostFailure.endsRound`) ends the round; any
+    /// other goes on to the next. Throws the last route's failure, or `CancellationError` once cancelled.
+    public func firstRoute<T>(order: [Int]? = nil, isolation: isolated (any Actor)? = #isolation,
                               _ connect: (Int, RemoteHostRoute) async throws -> T) async throws -> T {
         var failure: any Error = RemoteHostClientError.timeout
-        for (index, route) in routes.enumerated() {
+        for index in order ?? Array(routes.indices) {
             try Task.checkCancellation()
-            do { return try await connect(index, route) } catch { failure = error }
+            do { return try await connect(index, routes[index]) } catch { failure = error }
             try Task.checkCancellation()
-            guard RemoteHostFailure(failure).retries else { break }
+            guard !RemoteHostFailure(failure).endsRound else { break }
         }
         throw failure
     }
@@ -129,15 +133,14 @@ public struct RemoteHostEntry: Equatable, Sendable {
     /// Nil keeps the token already saved (editing a host without retyping it).
     public var token: String?
 
-    /// `token` nil or blank means "keep the saved one"; pass `requireToken` for a new host.
+    /// `token` nil or blank means "keep the saved one".
     /// An empty name falls back to the address.
-    public init(name: String, address: String, port: String, token: String?, requireToken: Bool = false) throws(Problem) {
+    public init(name: String, address: String, port: String, token: String?) throws(Problem) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, !address.contains(where: \.isWhitespace) else { throw .address }
         guard let port = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else { throw .port }
         let token = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         let kept = token?.isEmpty == false ? token : nil
-        if requireToken, kept == nil { throw .token }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = name.isEmpty ? address : name
         self.address = address

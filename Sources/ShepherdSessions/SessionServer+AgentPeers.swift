@@ -211,12 +211,8 @@ extension SessionServer {
     /// The most threads a detailed `agent_list` returns; the rest are counted.
     static let detailedListMax = 50
 
-    /// What agent_list shows `sender`: every thread in every space on this host, and no design's agent. Reads state only.
-    public static func peerInfos(in state: ShepherdState, sender: AgentID) -> [AgentPeerInfo] {
-        peerList(in: state, sender: sender, details: false).rows
-    }
-
-    /// The same, as the plain list sends it (every thread, texts as they are) or, with `details`, newest first, at most `detailedListMax`, with
+    /// What agent_list shows `sender`: threads in every space on this host, and no design's agent. Reads state only.
+    /// The plain list is every thread, texts as they are; with `details`, newest first, at most `detailedListMax`, with
     /// how many older ones it left out, and every text one short line.
     static func peerList(in state: ShepherdState, sender: AgentID, details: Bool)
         -> (rows: [AgentPeerInfo], omitted: Int, directories: [String]) {

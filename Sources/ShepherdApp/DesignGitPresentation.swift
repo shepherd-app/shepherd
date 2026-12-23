@@ -155,7 +155,7 @@ enum DesignGitPresentation {
                             canPush: !blocked && !rows.isEmpty && input.hasMessage && !s.offline)
         }
         let incomingCard = incoming ? s.incoming.map {
-            SHGitPanelState.Incoming(subject: $0.subject, author: $0.author, hash: $0.hash, files: $0.files.map(shown))
+            SHGitMergeCommit(subject: $0.subject, author: $0.author, hash: $0.hash, files: $0.files.map(shown))
         } : nil
         let push: String? = !reviewing && s.isClean && s.ahead > 0 && s.behind == 0 && !s.offline ? (failed ? "Retry push" : "Push") : nil
         return SHGitPanelState(branch: s.branch, repository: repository(s.remoteURL), sync: sync, syncTone: syncTone,

@@ -265,7 +265,7 @@ struct LogicalProjectPreviewTests {
         _ = ref
     }
 
-    /// A Project paused by the runtime holding a message with an image, beside one the engine refused: the queued one in the composer's
+    /// A Project the person paused, holding a message with an image, beside one the engine refused: the queued one in the composer's
     /// shared Up next (read-only, the image by name), the refused one in the transcript with the owner's reason. All from the real runtime.
     @Test func pausedQueueWithAnImageAndARefusedMessage() async throws {
         let (world, ref) = try await running([])
@@ -274,9 +274,11 @@ struct LogicalProjectPreviewTests {
         // The stub engine refuses a prompt with "refuse" in it: a definite refusal, recorded with its reason.
         #expect(await vm.logicalProjects.sendMessage(ref, text: "Please refuse this one so its note shows."))
         try await eventuallyOnMain("the refusal is recorded") { vm.state.projects.first?.messages.contains { $0.phase == .failed } == true }
-        let running = try #require(vm.state.projects.first)
-        _ = try await world.coordinator.perform(projectID: running.id, expectedRevision: running.revision, request: .pause)
-        try await eventuallyOnMain("paused and acknowledged") { vm.state.projects.first.map { $0.paused && !$0.interruptPending } == true }
+        // The person's Pause: after one the runtime made, the next message restarts the Project and is queued only for a moment.
+        #expect(await vm.logicalProjects.setPaused(ref, true), "Pause: \(vm.logicalProjects.failure?.message ?? "no refusal")")
+        try await eventuallyOnMain("paused by the person and stopped") {
+            vm.state.projects.first.map { $0.paused && $0.pausedByPerson && !$0.interruptPending } == true
+        }
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")!
         #expect(await vm.logicalProjects.sendMessage(ref, text: "Use this sketch for the reading-list layout when you continue.",
                                                       images: [NativeImage(mimeType: "image/png", data: png, name: "reading-list-sketch.png")]))

@@ -18,7 +18,7 @@ struct FleetLocalFacts: Sendable {
     var repoKeys: [String]
     /// Dispatches this host promised a place to that haven't started (`FleetPressureSample.reserved`).
     var reserved: Int
-    /// Changes when pi's model catalog may have (`PiModelCatalog.changeKey`): the report's models are read again then.
+    /// Changes when the models this Mac offers may have (`SessionServer.fleetModelsKey`): the report's are read again then.
     var modelsKey: String
 
     init(activeAgents: Int = 0, commandAgents: Int = 0, spaces: [(name: String, path: String)] = [], mcpConfig: URL? = nil, repoKeys: [String] = [], reserved: Int = 0,
@@ -76,7 +76,8 @@ enum FleetReadiness {
         for (name, value) in servers {
             guard let entry = value as? [String: Any], let command = (entry["command"] as? String)?.trimmingCharacters(in: .whitespaces), !command.isEmpty,
                   (entry["shepherd"] as? [String: Any])?["enabled"] as? Bool != false else { continue }
-            byCommand[command, default: []].append(name)
+            let args = (entry["args"] as? [Any] ?? []).compactMap { $0 as? String }
+            byCommand[MCPPiConfig.program(command: command, args: args), default: []].append(name)
         }
         return byCommand.keys.sorted().map { ($0, byCommand[$0]!.sorted()) }
     }

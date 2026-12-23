@@ -198,15 +198,9 @@ final class BrowserTunnelSession {
         if tunnels.isEmpty { stopScanning() }
     }
 
-    /// The client's connection is gone (or tunnels are switched off): every tunnel ends, every
-    /// socket closes.
+    /// The client's connection is gone: every tunnel ends, every socket closes.
     func closeAll() {
         for tunnel in Array(tunnels.values) { remove(tunnel) }
-    }
-
-    /// Tunnels are switched off while some are open: each is told.
-    func endAll(code: String) {
-        for tunnel in Array(tunnels.values) { end(tunnel, code: code) }
     }
 
     // MARK: Pace

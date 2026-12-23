@@ -84,8 +84,9 @@ never links ShepherdApp or ShepherdSessions.
 
 **`SessionServer` is the single source of truth** for the persisted `ShepherdState` and every
 live session. One serial queue owns all of it; [rules](docs/rules.md#server-concurrency) says how to
-work with that queue. `onThreadRevision` and `onDesignRevision` are only hints to pull, at most once
-per display frame and only for what is on screen.
+work with that queue. `onThreadRevision`, `onDesignRevision` and `nativeThreadChanged` are only hints
+to pull, only for what is on screen: the callbacks at most once per display frame, the thread hint
+every 33 ms to this Mac's app and 250 ms to a paired device.
 
 **`ShepherdViewModel`** (`ShepherdViewModel+*.swift`) holds only presentation state. It takes the
 host's workspace as its own (`+LocalHost`), keeps user mutations ordered, and re-adopts the host's
@@ -108,10 +109,11 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | Agent thread: turns, queue, questions | `ShepherdSessions/RPCSession.swift`, `RPCThreadState*.swift`; `ShepherdRemote/NativeThreadStore.swift`; `ShepherdApp/Thread/`; [thread scroll plan](docs/plans/thread-scroll.md) |
 | Harness choice, launch and switching | `ShepherdSessions/AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see [Harnesses](#harnesses) |
 | Pi engine, launch and home | `ShepherdSessions/PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`; `Extensions/shepherd-pi/`; [docs/pi-engine.md](docs/pi-engine.md) |
-| Kestrel and Muse Code | `ShepherdSessions/Kestrel*`, `Muse*` |
+| Kestrel, Muse Code, Claude Code and Codex | `ShepherdSessions/Kestrel*`, `Muse*`, `Claude*`, `Codex*`; `Adapter*` (what Muse Code and Codex share) |
+| Antigravity | `ShepherdSessions/Antigravity*` (release, discovery, adapter, models, sign-in status); `ShepherdApp/SettingsAntigravity.swift`, `AntigravityAccountStore.swift`; `ShepherdRemote/AntigravityPresentation.swift` |
 | Runtime installation, sign-in | `ShepherdApp/HarnessManager.swift`; `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift`, `PiSignIn.swift`; `ShepherdApp/*AccountStore.swift` |
-| Subagents and workflows | `Extensions/shepherd-children*.ts` (Pi parents; the spec); `ShepherdSessions/Children/HostChildren*.swift` (Kestrel and Muse Code parents, same behavior); `ShepherdRemote/NativeSubagent*.swift` |
-| Agents messaging and starting agents | `Extensions/shepherd-panes.ts` (Pi); `ShepherdSessions/SessionServer+HarnessPeers.swift` (Kestrel and Muse Code), `SessionServer+Agent*.swift`, `AgentMessageFraming.swift` |
+| Subagents and workflows | `Extensions/shepherd-children*.ts` (Pi parents; the spec); `ShepherdSessions/Children/HostChildren*.swift` (parents on other harnesses, same behavior); `ShepherdRemote/NativeSubagent*.swift` |
+| Agents messaging and starting agents | `Extensions/shepherd-panes.ts` (Pi); `ShepherdSessions/SessionServer+HarnessPeers.swift` (other harnesses), `SessionServer+Agent*.swift`, `AgentMessageFraming.swift` |
 | Changes pane, undo, review, commit | `ShepherdSessions/Changes/`, `ReviewCommit.swift`; `ShepherdApp/Changes*.swift`, `DiffReview*.swift` |
 | Worktrees | `ShepherdSessions/GitWorktree.swift`, `WorktreeQueries.swift`; `ShepherdApp/*Worktree*.swift` |
 | Terminals | `ShepherdSessions/PTYSession.swift`; `ShepherdApp/HostTerminalLeaf.swift`, `TerminalHost.swift` |
@@ -128,12 +130,12 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | Fleet (paired Macs, sync, dispatch) | `ShepherdSessions/Fleet/`; `ShepherdRemote/Fleet*.swift`; `ShepherdApp/Fleet*.swift` |
 | Remote listener and iOS client | `ShepherdSessions/Remote*.swift`; `ShepherdRemote/RemoteHostClient.swift`; `App/iOS/`; [docs/remote-protocol.md](docs/remote-protocol.md); [open iOS gaps](docs/plans/platform-parity.md) |
 | Issues and PRs | `ShepherdSessions/Forge/`, `PullRequestLinks.swift`; `ShepherdApp/Forge/` |
-| Sidebar, palette, shortcuts, settings | `ShepherdSidebar/`; `ShepherdApp/SidebarView.swift`, `CommandPalette*.swift`, `Keybindings.swift`, `Settings*.swift`; `ShepherdRemote/ActionRegistry.swift` |
+| Sidebar, palette, shortcuts, settings | `ShepherdSidebar/`; `ShepherdApp/SidebarView.swift`, `CommandPalette*.swift`, `Keybindings.swift`, `Settings*.swift`; `ShepherdRemote/ActionRegistry.swift`, `SettingsCatalog*.swift` (the pages and rows both apps draw) |
 | Screen capture and dictation | `ShepherdApp/Capture/`; `ShepherdSpeech/`; [capture plan](docs/plans/screen-capture.md) |
 
 ## Harnesses
 
-A thread runs on Pi, Kestrel or Muse Code, recorded in `Agent.engine`. A model ID alone isn't
+A thread runs on Pi, Kestrel, Muse Code, Claude Code, Codex or Antigravity, recorded in `Agent.engine`. A model ID alone isn't
 enough, because two harnesses can offer the same model under different accounts. The host builds
 the catalog, resolves the choice and launches the adapter. In a model list, an ID with no harness
 prefix is Pi's. In a request to change a thread's model, it means a model on the thread's current
@@ -148,20 +150,37 @@ flowchart LR
     Session --> K[Kestrel RPC]
     Session --> M[Muse adapter]
     M --> MC[Muse Code]
+    Session --> C[Claude adapter]
+    C --> CC[Claude Code]
+    Session --> X[Codex adapter]
+    X --> CA[codex app-server]
+    Session --> A[Antigravity adapter]
+    A --> AGY[agy acp]
 ```
 
 - **Handoff.** `SessionServer+HarnessSwitch.swift` holds a running turn at a safe boundary,
-  transfers the conversation through `HarnessHistory` and continues through restart recovery.
+  transfers the conversation through `HarnessHistory` and continues through restart recovery
+  (a move to Muse Code, Claude Code, Codex or Antigravity, which have none, waits for the run to end).
   Tool aliases let the model follow older calls in the transcript.
-- **Tools.** Pi loads extensions. Kestrel registers tools over its control channel, and Muse joins
-  through `MuseToolChannel`. `ShepherdSessions/ToolServer/` runs native tool requests off the
+- **Tools.** Pi loads extensions. Kestrel registers tools over its control channel. Muse and Codex
+  join through `MuseToolChannel` and Claude Code through `ClaudeToolRelay`. Antigravity uses Muse's relay, as a
+  `shepherd` MCP server that a process up to three levels below Shepherd's own `agy` may join.
+  `ShepherdSessions/ToolServer/` runs native tool requests off the
   server queue, bound to the thread. A helper's model can select another harness.
+- **Adapters.** `Shepherd --muse-rpc`, `--claude-rpc`, `--codex-rpc` and `--antigravity-rpc` translate a harness's
+  own protocol into the one the host speaks. Each keeps its own transcript of the thread under the harness's home.
+- **Access.** An ordinary Muse, Codex or Antigravity thread runs with full access and asks for no approval, on
+  start and on resume. Restricted threads, side chats and helpers get less
+  ([SECURITY.md](SECURITY.md#codex-threads)).
 - **MCP.** For external servers, Pi's adapter talks to `Shepherd --thread-mcp` (`ThreadMCP`),
   which uses Shepherd's Swift server selection, transports and credentials, not Pi's MCP client.
   MCP sign-ins are separate from model accounts. `Shepherd --tools-mcp` goes the other way: it
   exposes Shepherd's tools to an MCP client.
-- **Packaging.** Standard builds stage Pi and link KestrelRPC. Every build installs Muse Code
-  from Meta under `<support>/harnesses`. The private managed Dev build also resolves versioned Pi
+- **Packaging.** Standard builds stage Pi and link KestrelRPC. Every build installs Muse Code,
+  Claude Code, Codex and Antigravity from their makers under `<support>/harnesses`, when the person asks. Antigravity's
+  sessions are Shepherd's own files under `<support>/antigravity`. Codex runs
+  with `<support>/codex` as its `CODEX_HOME`. Both run only when their maker signed them and they are new enough
+  (`HarnessDiscovery`). The private managed Dev build also resolves versioned Pi
   and Kestrel runtimes there. Activating a runtime affects later launches only. The private
   catalog is not a production update feed.
 

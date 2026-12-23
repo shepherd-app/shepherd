@@ -3,6 +3,7 @@ import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSpeech
 
 // New thread track's screens: the form, Where it runs (the iPad's Run on popover), the model
 // picker, Add repo's folder browser, a host on an older Shepherd, images, an error, and every
@@ -80,6 +81,16 @@ extension FixtureCatalog {
                               }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
+            // Codex on beside pi: the picker opens on it, its models led by its id.
+            FixtureScreen(name: "newthread-models-codex", hosts: NewThreadFixtures.codexHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("codex:openai/gpt-6")
+                                  form.panel = .model
+                              }
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                          }),
             FixtureScreen(name: "newthread-picker-changes", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
                           prepare: { _ in
@@ -102,6 +113,22 @@ extension FixtureCatalog {
                                   form.setModel("anthropic/claude-opus-5")
                                   form.panel = .model
                               }
+                          }),
+            // Antigravity on and signed in, its list not read: "Couldn't load models" and Try again.
+            FixtureScreen(name: "newthread-models-failed", hosts: {
+                var hosts = NewThreadFixtures.harnessHosts()
+                hosts[0].enabledHarnesses = ["pi", "kestrel", "antigravity"]
+                hosts[0].failedHarnesses = ["antigravity"]
+                return hosts
+            }(), routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("anthropic/claude-opus-5")
+                                  form.panel = .model
+                              }
+                              try? await Task.sleep(for: .seconds(1))
+                              MobileHarnessPicker.active?.choose(tab: "harness:antigravity")
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
             // A search across both harnesses: "opus" in pi's and Kestrel's.
             FixtureScreen(name: "newthread-models-search", hosts: NewThreadFixtures.harnessHosts(),
@@ -147,6 +174,10 @@ extension FixtureCatalog {
                                   form.errorText = "A branch named \(NewThreadFixtures.branch) already exists on Studio."
                               }
                           }),
+            FixtureScreen(name: "newthread-dictation-stopped", hosts: NewThreadFixtures.hosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in await NewThreadFixtures.dictationStops() },
+                          setup: { DictationFixture.on(.installed(bytes: ParakeetModel.downloadBytes)) }),
             FixtureScreen(name: "newthread-offline", hosts: [NewThreadFixtures.hosts()[2]],
                           presented: NewThreadFixtures.compose,
                           prepare: { _ in await NewThreadFixtures.form() }),
@@ -215,6 +246,23 @@ enum NewThreadFixtures {
         }
     }
 
+    /// Studio with Codex on beside pi.
+    static func codexHosts() -> [FixtureHostData] {
+        hosts().enumerated().map { index, host in
+            guard index == 0 else { return host }
+            var host = host
+            let codex = ["codex:openai/gpt-6", "codex:openai/gpt-6-mini"]
+            host.enabledHarnesses = ["pi", "codex"]
+            host.models = ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"]
+            host.newThreadModels = host.models + codex
+            host.contexts = ["anthropic/claude-opus-5": "200K", "anthropic/claude-sonnet-5": "1M",
+                             "codex:openai/gpt-6": "400K", "codex:openai/gpt-6-mini": "400K"]
+            host.serviceTiers = ["codex:openai/gpt-6": ["standard", "fast"]]
+            host.thinkingLevels = Dictionary(uniqueKeysWithValues: codex.map { ($0, ["low", "medium", "high", "xhigh"]) })
+            return host
+        }
+    }
+
     /// FixtureData's hosts with the boards' repos, answering creationOptions and listDir.
     /// `oldBuildHost` makes build-01 an older Shepherd: no creation options, worktrees or
     /// images.
@@ -266,6 +314,29 @@ enum NewThreadFixtures {
         if model.usesWorktree { model.setBranch(branch) }
         await FixtureWindows.wait("new thread worktree base", seconds: 5) { !model.usesWorktree || model.base.resolved }
         change(model)
+    }
+
+    /// The microphone goes while New thread listens: the form says so.
+    @MainActor static func dictationStops() async {
+        await form()
+        guard let model = NewThreadModel.active else { FixtureCheck.fail("New thread form disappeared") }
+        SidebarAutomationsCheck.enableAccessibility()
+        let microphone = SilentMicrophone()
+        MobileDictation.shared.driver.makeEngine = { _ in SilentEngine() }
+        MobileDictation.shared.driver.makeMicrophone = { microphone }
+        MobileDictation.shared.toggle(DictationComposer(id: MobileDictation.newThreadKey(window: MobileWindowSeed.lone.id), read: { model.prompt }, write: { model.prompt = $0 },
+                                                        selection: { nil }, send: {}))
+        await FixtureWindows.wait("dictation listening", seconds: 10) { microphone.listening }
+        microphone.lose()
+        await FixtureWindows.wait("the stopped microphone's line on New thread", seconds: 10) {
+            (FixtureWindows.shared.primary?.windows ?? []).contains { window in
+                var top = window.rootViewController
+                while let next = top?.presentedViewController { top = next }
+                guard let top else { return false }
+                return NewThreadPopoverCheck.elements(in: top).contains { $0.accessibilityLabel?.contains("The microphone stopped") == true }
+            }
+        }
+        FixtureCheck.report("FIXTURE CHECK ok: New thread says the microphone stopped")
     }
 
     @MainActor static func exercisePicker() async {

@@ -63,7 +63,8 @@ test("asking tools get an optional short reason; others and tools with their own
   const own = { name: "human.ask", parameters: Type.Object({ question: Type.String(), short: Type.Boolean() }) };
   const read = { name: "read", parameters: Type.Object({ path: Type.String() }) };
   const late = { name: "late_question", parameters: Type.Object({ question: Type.String() }) };
-  const tools = [ask, strict, own, read];
+  const server = { name: "mcp__docs__ask_question", parameters: Type.Object({}) };
+  const tools = [ask, strict, own, read, server];
   const pi = fakePi(tools);
   await withEnvironment({ SHEPHERD_AGENT_ID: "a", SHEPHERD_SOCKET: path.join(dir, "absent.sock") }, async () => {
     install(pi);
@@ -76,6 +77,7 @@ test("asking tools get an optional short reason; others and tools with their own
       }
       assert.equal(own.parameters.properties.short.type, "boolean", "a tool's own short stays its own");
       assert.equal(read.parameters.properties.short, undefined, "only asking tools are offered one");
+      assert.equal(server.parameters.properties.short, undefined, "an MCP tool asks its server, not the person");
 
       // The asking tool never receives the short Shepherd added; one with its own keeps it.
       const input = { question: "Retention?", short: "retention?" };
@@ -93,6 +95,40 @@ test("asking tools get an optional short reason; others and tools with their own
       assert.deepEqual(Object.keys(ask.parameters.properties), ["question", "short"]);
     } finally {
       await pi.fire("session_shutdown");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("an MCP tool named like a question never marks the thread blocked", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-reason-mcp-"));
+  const socketPath = path.join(dir, "s.sock");
+  const statuses = [];
+  const shepherd = net.createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      for (let nl; (nl = buffer.indexOf("\n")) >= 0; buffer = buffer.slice(nl + 1)) {
+        const frame = JSON.parse(buffer.slice(0, nl));
+        if (frame.type === "setAgentStatus") statuses.push(frame.status);
+      }
+    });
+    socket.on("error", () => {});
+  });
+  await new Promise((r) => shepherd.listen(socketPath, r));
+  const pi = fakePi([]);
+  await withEnvironment({ SHEPHERD_AGENT_ID: "a", SHEPHERD_SOCKET: socketPath }, async () => {
+    install(pi);
+    try {
+      await pi.fire("session_start");
+      await until("the connection", () => statuses.includes("idle"));
+      await pi.fire("tool_execution_start", { toolName: "mcp__docs__ask_question", toolCallId: "m" });
+      await pi.fire("agent_start");
+      await until("the run", () => statuses.includes("working"));
+      assert(!statuses.includes("blocked"), statuses.join());
+    } finally {
+      await pi.fire("session_shutdown");
+      shepherd.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

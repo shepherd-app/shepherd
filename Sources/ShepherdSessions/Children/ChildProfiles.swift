@@ -281,7 +281,6 @@ enum ChildProfiles {
     private static func scan(_ root: URL, source: String) throws -> (agents: [Profile], diagnostics: [[String: Any]]) {
         var agents: [Profile] = [], diagnostics: [[String: Any]] = [], folders = 0
         guard let canonical = realpath(root.path, nil) else { throw Problem("The subagent folder is missing") }
-        let rootPath = String(cString: canonical)
         free(canonical)
         func scan(_ directory: URL, depth: Int) throws {
             var info = stat()
@@ -315,7 +314,6 @@ enum ChildProfiles {
                 }
             }
         }
-        _ = rootPath
         try scan(root, depth: 0)
         var counts: [String: Int] = [:]
         for agent in agents { counts[agent.name, default: 0] += 1 }

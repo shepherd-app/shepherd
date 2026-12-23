@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdRemote
 
 /// Settings ▸ Slash commands (SettingsPiSlashCommands): the commands pi lists on this Mac, grouped
 /// by where each comes from, a switch on each. Off disables the command in every thread here, in
@@ -17,7 +18,7 @@ struct SlashCommandsSettings: View {
         let groups = presentation.groups.map { group in
             (group, group.rows.filter { filter == .all || (filter == .on) == $0.isOn })
         }.filter { !$0.1.isEmpty }
-        SettingsPage(title: "Slash commands") {
+        SettingsPage(title: SettingsCatalog.Page.slashCommands.title) {
             SettingsGroup(title: "") {
                 SettingsFilterRow(label: "Show", selection: $filter, options: [
                     (.all, "All \(presentation.total)"),
@@ -27,7 +28,7 @@ struct SlashCommandsSettings: View {
             }
             if presentation.total == 0 {
                 SettingsGroup(title: "Commands") {
-                    SettingsRow(title: "No commands yet", subtitle: "pi lists its commands when an agent starts, so they appear once one is running.") { EmptyView() }
+                    SettingsRow(title: SettingsCatalog.noCommands, subtitle: SettingsCatalog.noCommandsHint) { EmptyView() }
                 }
             } else if groups.isEmpty {
                 SettingsGroup(title: "Commands") {
@@ -36,7 +37,7 @@ struct SlashCommandsSettings: View {
             }
             ForEach(groups, id: \.0.id) { group, rows in
                 SettingsGroup(title: group.title,
-                              footnote: group.id == groups.last?.0.id ? "Off removes a command from the / menu and refuses it if typed." : nil,
+                              footnote: group.id == groups.last?.0.id ? SettingsCatalog.commandsFootnote : nil,
                               lazy: true) {
                     ForEach(rows) { row in
                         SlashCommandListRow(row: row) { settings.setSlashCommand(row.name, on: $0) }

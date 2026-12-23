@@ -22,7 +22,6 @@ struct BranchCardTests {
         #expect(read.additions == additions && read.deletions == deletions)
     }
 
-
     @Test func otherBranchesListAskingThenRunningThenRecentOncePerBranch() {
         let space = SpaceID(), elsewhere = SpaceID(), tab = TabID()
         let now = Date(timeIntervalSince1970: 1_000_000)
@@ -86,6 +85,19 @@ struct BranchCardTests {
         let busy = list.rows(now: now, moves: true)
         #expect(busy.map(\.pick) == [.checkout, .none, .none, .checkout])
         #expect(busy[2].word == "In use by Payout screen · can’t move while running")
+    }
+
+    /// A base is only recorded: a branch another checkout has can be one, and so can origin's copy of a local branch.
+    @Test func changeBaseOffersEveryBranchButTheCurrentOne() {
+        let list = BranchPickerList(branches: ChangesBranches(defaultBase: "origin/main", branches: [
+            ChangesBranch(name: "agent/refund-events", isRemote: false, isCurrent: true, committedAt: 30),
+            ChangesBranch(name: "main", isRemote: false, worktree: "/tmp/acme-web", committedAt: 20),
+            ChangesBranch(name: "origin/main", isRemote: true, committedAt: 20),
+            ChangesBranch(name: "origin/HEAD", isRemote: true, committedAt: 20),
+        ]), threads: [:], mainCheckout: "/tmp/acme-web")
+        let rows = list.rows(choosingBase: true)
+        #expect(rows.map(\.name) == ["agent/refund-events", "main", "origin/main"])
+        #expect(rows.map(\.pick) == [.none, .checkout, .checkout])
     }
 
     @Test(arguments: [(AgentStatus.idle, nil as String?, nil as String?), (.done, nil, nil), (.working, nil, "running"),

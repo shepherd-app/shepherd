@@ -127,6 +127,10 @@ final class NativeThreadStores<Key: Hashable> {
     func input(for key: Key) -> ThreadInput {
         if let input = inputs[key] { return input }
         let input = ThreadInput()
+        // Said as the input is made, before any view reads it: views ask for inputs as they draw.
+        if let drafts, let id = draftID(key), drafts.hadAttachments(id) {
+            input.attachments.reject(ComposerAttachments.unsavedMessage)
+        }
         inputs[key] = input
         return input
     }
@@ -141,8 +145,10 @@ final class NativeThreadStores<Key: Hashable> {
     var hostReportsStalls: ((Key) -> Bool)?
     /// Sets what the owner's state says about a store when it is made (a coordinator held off on purpose starts held off).
     var configure: ((Key, NativeThreadStore) -> Void)?
-    /// Unsent drafts kept across launches, for keys with a string raw value (an `AgentID`); nil keeps none.
+    /// Unsent drafts kept across launches, for keys `draftID` names; nil keeps none.
     var drafts: ComposerDrafts?
+    /// The name a key's drafts are saved under, or nil to keep none. By default its string raw value (an `AgentID`).
+    var draftID: (Key) -> String? = { ($0 as? any RawRepresentable)?.rawValue as? String }
 
     func store(for key: Key) -> NativeThreadStore {
         if let store = stores[key] { return store }
@@ -151,17 +157,16 @@ final class NativeThreadStores<Key: Hashable> {
         if let hostReportsStalls { store.hostReportsStalls = { hostReportsStalls(key) } }
         configure?(key, store)
         install(store, for: key)
-        if let drafts, let id = Self.draftID(key) {
+        if let drafts, let id = draftID(key) {
             if store.draft.isEmpty, let saved = drafts.restore(id) { store.draft = saved }
             // Sends captured before the last quit or crash: back as of unknown outcome, never sent again.
             store.adoptRecovered(drafts.recovered(id))
             watchRecoveries(store, key: key, id: id, drafts: drafts)
             watchDraft(store, key: key, id: id, drafts: drafts)
+            watchAttachments(store, input(for: key), key: key, id: id, drafts: drafts, had: false)
         }
         return store
     }
-
-    private static func draftID(_ key: Key) -> String? { (key as? any RawRepresentable)?.rawValue as? String }
 
     /// Each change of the store's draft is noted (debounced in `drafts`), for as long as the store is this key's.
     private func watchDraft(_ store: NativeThreadStore, key: Key, id: String, drafts: ComposerDrafts) {
@@ -169,7 +174,31 @@ final class NativeThreadStores<Key: Hashable> {
             Task { @MainActor [weak self, weak store] in
                 guard let self, let store, stores[key] === store else { return }
                 drafts.note(id, draft: store.draft)
+                // An emptied draft has nothing to miss an attachment.
+                if store.draft.isEmpty, let input = inputs[key], !Self.holdsAttachments(store, input) {
+                    drafts.note(id, hasAttachments: false)
+                    if input.attachments.saysUnsaved { input.attachments.clearError() }
+                }
                 watchDraft(store, key: key, id: id, drafts: drafts)
+            }
+        }
+    }
+
+    private static func holdsAttachments(_ store: NativeThreadStore, _ input: ThreadInput) -> Bool {
+        !input.attachments.isEmpty || input.capture != nil || !store.attachedFiles.isEmpty
+            || !store.attachedReferences.isEmpty || !store.attachedElements.isEmpty
+    }
+
+    /// Notes when the composer starts or stops holding attachments. Only a change is noted, so what an
+    /// earlier run held stays noted while this run's composer is still empty.
+    private func watchAttachments(_ store: NativeThreadStore, _ input: ThreadInput, key: Key, id: String, drafts: ComposerDrafts, had: Bool) {
+        let has = Self.holdsAttachments(store, input)
+        if has != had { drafts.note(id, hasAttachments: has) }
+        if has, input.attachments.saysUnsaved { input.attachments.clearError() }
+        withObservationTracking { _ = Self.holdsAttachments(store, input) } onChange: { [weak self, weak store, weak input] in
+            Task { @MainActor [weak self, weak store, weak input] in
+                guard let self, let store, let input, stores[key] === store, inputs[key] === input else { return }
+                watchAttachments(store, input, key: key, id: id, drafts: drafts, had: has)
             }
         }
     }

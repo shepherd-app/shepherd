@@ -6,10 +6,4 @@ extension ShepherdViewModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
-
-    /// Settings ▸ MCP servers.
-    func openMCPSettings() {
-        settingsSection = .tools
-        showSettings = true
-    }
 }

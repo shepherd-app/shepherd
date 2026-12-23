@@ -65,7 +65,7 @@ extension SessionServer {
         let agentID = spawn.agent.id, state = self.state
         // The agent's process from before an update is about to be taken up: a second one would share its conversation.
         guard await enqueueValue({ self.pendingAdoption == nil }) else { return nil }
-        guard !creatingAgents.contains(agentID), spawn.handOff || !switchingHarness.contains(agentID),
+        guard !creatingAgents.contains(agentID), spawn.handOff || switchingHarness[agentID] == nil,
               let agent = state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
               let tab = state.tabs.first(where: { $0.id == agent.tabID }),
               let pane = tab.layout.leaf(withID: paneID), pane.agentID == agentID else { return nil }
@@ -120,6 +120,7 @@ extension SessionServer {
         spawningAgents += 1
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
+        replacedKeyAgents.remove(agent.id)
         var (fresh, problem) = (false, spawn.problem)
         if let runtimes = harnessOffer.runtimeStore(for: agent.engine ?? .pi) {
             let id = agent.engine ?? .pi
@@ -127,6 +128,17 @@ extension SessionServer {
                 let name = harnessName(id)
                 throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
             }
+        }
+        if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {
+            // codex may have been updated or removed since Shepherd last looked.
+            let discovery = harness.discovery
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
+        if agent.engine == .antigravity, let harness = harnesses[.antigravity] as? AntigravityHarness {
+            // agy may have been updated or removed since Shepherd last looked.
+            let discovery = harness.discovery
+            if let reason = await Task.detached(operation: { discovery.refresh() }).value.reason { throw AgentStartFailure(message: reason) }
         }
         if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
@@ -241,11 +253,12 @@ extension SessionServer {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
                 let inherited = await projects.launchDefaults(for: cwd)
-                var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+                // A space's default model is pi's: a Codex thread with none of its own takes Codex's default.
+                var model = spawn.takeModelOverride() ?? agent.model ?? (engine == .codex ? nil : inherited?.model)
                 if model == nil {
                     let catalog = modelCatalog, offer = harnessOffer
                     model = await Task.detached {
-                        guard offer.runtimes != nil || engine == .claude else { return catalog().defaultModel }
+                        guard offer.runtimes != nil || offer.runtimeStore(for: engine) != nil else { return catalog().defaultModel }
                         let listing = offer.models(of: harness)
                         return listing.defaultModel ?? listing.models.first
                     }.value
@@ -338,8 +351,9 @@ extension SessionServer {
     }
 
     /// Settings ▸ Harnesses as a thread starts: agent_spawn offers these, and the host checks again when one is asked for.
+    /// The first is the default of a managed build.
     var enabledHarnesses: [AgentEngine] {
-        ([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }).filter(harnessOffer.isOn)
+        AgentEngine.byDefault([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }, engine: { $0 }).filter(harnessOffer.isOn)
     }
 
     var harnessEnvironment: [String: String] {
@@ -351,6 +365,9 @@ extension SessionServer {
         if harnessOffer.isOn(.kestrel), let engine = (harnesses[.kestrel] as? KestrelHarness)?.engine { env[KestrelLaunch.childKey] = KestrelLaunch.childLaunch(engine) }
         if harnessOffer.isOn(.muse), let muse = harnesses[.muse] as? MuseHarness {
             env["SHEPHERD_MUSE_CHILD"] = ChildLauncher.museSetup(muse)
+        }
+        if harnessOffer.isOn(.codex), let codex = harnesses[.codex] as? CodexHarness {
+            env["SHEPHERD_CODEX_CHILD"] = ChildLauncher.codexSetup(codex)
         }
         return env
     }

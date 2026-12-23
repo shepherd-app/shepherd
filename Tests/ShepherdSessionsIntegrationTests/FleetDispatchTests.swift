@@ -51,7 +51,7 @@ struct FleetDispatchTests {
 
     /// A scratch host in a fleet: a checkout of the origin that is a space with the repo's key, its own counters
     /// and clock, a stub pi for its threads, and the settings the app would hold.
-    final class Mac: @unchecked Sendable {
+    final class Mac: FleetTestMac, @unchecked Sendable {
         let host: ScratchServer
         let port: UInt16
         let name: String
@@ -63,8 +63,6 @@ struct FleetDispatchTests {
         let developer: URL
         let token: String
         let settings: Locked<HostSettings>
-        var server: SessionServer { host.server }
-        var peersFile: URL { host.dir.appendingPathComponent("fleet/peers.json") }
 
         /// `dir` and `port` restart a Mac over its own files. `repoKey: nil` is a Mac whose checkout isn't known by any key.
         /// `checkout: false` is a Mac with no checkout of the repository and no space for it. A clone on a Mac goes under its own scratch
@@ -121,17 +119,12 @@ struct FleetDispatchTests {
             }
             // Issuing the test token starts Fleet. A returning peer can deliver work immediately.
             await MainActor.run {
-                server.serveThreads(ThreadHosting(defaults: {
-                    ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-                }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+                server.serveStubThreads()
             }
             // Serving threads installs the host's own window relay. Restore the test updater before Fleet can accept requests.
             await prepare?(server)
-            let tokenURL = scratch.appendingPathComponent("remote-token")
-            let socket = scratch.appendingPathComponent("h.sock").path
-            let port = try await RestartablePort.listen(port) { try server.startRemoteListener(port: $0, tokenURL: tokenURL) }
-            token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            try server.startLocalListener(path: socket, tokenURL: tokenURL)
+            let (bound, token, socket) = try await openFleetListeners(host, port: port)
+            self.token = token
             let settings = settings
             server.setFleetHostSettings { [weak server] change in
                 let now = settings.withValue { $0.apply(change); return $0 }
@@ -141,19 +134,7 @@ struct FleetDispatchTests {
             server.startFleetAndWait()
             let local = RemoteHostClient(localSocket: socket)
             _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")
-            (self.host, self.port, self.local) = (host, port, local)
-        }
-
-        func stop(keepFiles: Bool = false) {
-            local.disconnect()
-            host.stop(keepFiles: keepFiles)
-        }
-
-        func hostID() async throws -> UUID { try #require(try await local.fleetRead().snapshot.hostID) }
-
-        func pair(with other: Mac) async throws {
-            let code = try #require(try await other.local.fleetAction(.startJoin).join).code
-            try #require(try await local.fleetAction(.pair(host: "127.0.0.1", port: other.port, code: code)).paired)
+            (self.host, self.port, self.local) = (host, bound, local)
         }
 
         /// Stop, as the thread's own view of it (the abort request ends here).
@@ -197,15 +178,6 @@ struct FleetDispatchTests {
                 return running != nil
             }
             return try #require(running)
-        }
-
-        func connectAsPeer(_ other: Mac) async throws -> RemoteHostClient {
-            let file = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: other.peersFile)) as? [String: Any])
-            let peers = try #require(file["peers"] as? [[String: Any]])
-            let token = try #require(peers.first { $0["name"] as? String == name }?["myToken"] as? String)
-            let client = RemoteHostClient()
-            _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: other.name, capabilities: [], expectingHostID: nil, fetchesState: false)
-            return client
         }
 
         /// Sets the thread's status as its pi's status extension would.
@@ -370,8 +342,7 @@ struct FleetDispatchTests {
         #expect(theirs.map(\.dispatchID) == [info.dispatchID] && theirs.first?.mine == false, "another thread sees it, not as its own")
         #expect(a.sent() == before, "listing changes nothing")
 
-        try await eventuallyOnMain("the receiver to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         try await eventuallyOnMain("the stub to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
         try b.report(thread.id, .working)
         try await eventuallyOnMain("the receiver to report working") { b.taken().first?.activity == "working" }
@@ -457,8 +428,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("Update checkout notes.", title: "Checkout notes", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         try await eventuallyOnMain("the stub to start in the worktree") {
             StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue }
@@ -501,8 +471,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("Read checkout notes.", title: "Read notes", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         #expect(try Self.head(worktree) == origin.sha)
         #expect(try git(["status", "--porcelain=v1"], in: worktree) == " M README.md\n")
@@ -528,8 +497,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("Use branch fix/payment if available.", title: "Investigate flaky payments from dashboard", host: "Mac mini"))
-        try await eventuallyOnMain("the receiving Mac to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let branch = try #require(thread.worktreeBranch)
         #expect(branch == "fleet/investigate-flaky-payments-from")
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
@@ -566,8 +534,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("Push changes to \(target).", title: "Payment review", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let assigned = try #require(thread.worktreeBranch)
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         try b.report(thread.id, .working)
@@ -608,8 +575,7 @@ struct FleetDispatchTests {
         let parent = Parent(agent: agent, extension: try ExtensionClient(path: a.host.socketPath), mac: a)
         try parent.hello()
         let info = try parent.info(try await parent.dispatch(host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to start") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let branch = try #require(thread.worktreeBranch)
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         try b.report(thread.id, .working)
@@ -680,8 +646,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("flaky-hold", host: "Mac mini"))
-        try await eventuallyOnMain("the receiving Mac to start the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         try await eventuallyOnMain("the stub to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
         try b.report(thread.id, .working)
@@ -703,8 +668,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("flaky-hold", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to start") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         try await Self.wait("pi to run the held turn") {
             await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: thread.id)?.running == true }
         }
@@ -811,8 +775,7 @@ struct FleetDispatchTests {
         try parent.hello()
         let before = SessionServer.nowMilliseconds()
         let info = try parent.info(try await parent.dispatch("flaky-hold", host: "Mac mini"))
-        try await eventuallyOnMain("the receiving Mac to start the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         try b.report(thread.id, .working)
         try await eventuallyOnMain("the opening turn to start and its status to reach the sender") {
             a.sent().first?.activity == "working" && b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.running == true }
@@ -1265,8 +1228,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch(host: "Mac mini"))
-        try await eventuallyOnMain("the windowless receiver to start the thread") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         try b.report(thread.id, .working)
         try await eventuallyOnMain("the first turn to work") { b.taken().first?.activity == "working" }
         try b.report(thread.id, .done)
@@ -1335,8 +1297,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("flaky-hold escaped-job-fixtures fleet-disk-failure", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to start") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let jobs = EscapedJobs(cwd: URL(fileURLWithPath: try #require(thread.worktreePath)))
         let orphan = try await jobs.adopted("orphan"), detached = try await jobs.adopted("session")
         #expect(getpgid(orphan) == orphan && getsid(orphan) != orphan)
@@ -1493,8 +1454,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("flaky-hold fleet-close-background fleet-detached", host: "Mac mini"))
-        try await eventuallyOnMain("the receiver to run the dispatch") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         let pidFile = worktree.appendingPathComponent("fleet-child-pid")
         func childPID() -> Int32? { (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap(Int32.init) }
@@ -1523,8 +1483,7 @@ struct FleetDispatchTests {
         try parent.hello()
         let info = try parent.info(try await parent.dispatch("flaky-hold fleet-close-background fleet-disk-failure", host: "Mac mini"))
         let close = { try await parent.call { .fleetDispatchClose(id: $0, agentID: parent.agent.id, dispatchID: info.dispatchID) } }
-        try await eventuallyOnMain("the receiving Mac to start") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
         let pidFile = worktree.appendingPathComponent("fleet-child-pid")
         try await eventuallyOnMain("the stub to launch its background process") {
@@ -1734,8 +1693,7 @@ struct FleetDispatchTests {
         let spawn = AgentSpawn(agent: parent.agent, cwd: a.folder.path, settings: AgentLaunchSettings())
         _ = try #require(try await a.server.respawnAgent(spawn))
         let info = try parent.info(try await parent.dispatch(key: "call-1", host: "Mac mini"))
-        try await Self.wait("B to run it") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
 
         a.pressStop(parent.agent.id)
         try await Self.wait("A's record to end cancelled") { a.sent().first?.state == .cancelled }
@@ -1869,8 +1827,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         _ = try parent.info(try await parent.dispatch(key: "call-1", title: "Fix flaky payment test", host: "Mac mini"))
-        try await Self.wait("B to run it") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         // The parent's pi goes away before the thread finishes.
         parent.extension.closeConnection()
         try await Self.wait("A to see the pi gone") { a.server.queue.sync { a.server.fleet != nil } }
@@ -1896,8 +1853,7 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         _ = try parent.info(try await parent.dispatch(key: "call-1", host: "Mac mini"))
-        try await Self.wait("B to run it") { b.taken().first?.state == .running }
-        let thread = try #require(b.dispatched.first)
+        let thread = try await b.runningThread()
         let (dir, port) = (b.host.dir, b.port)
         b.stop(keepFiles: true)
 
@@ -1941,6 +1897,78 @@ struct FleetDispatchTests {
         restartedA.server.queue.sync { restartedA.server.fleet?.dispatch.evaluate(); restartedA.server.fleet?.dispatch.linkChanged() }
         try await Self.wait("the links to settle") { restartedA.server.queue.sync { restartedA.server.fleet?.isConnected(restartedB.server.fleet?.identity.hostID ?? UUID()) } == true }
         #expect(restartedA.sent().first?.state == .heldRestart && restartedB.dispatched.isEmpty && restartedB.taken().isEmpty)
+    }
+
+    @Test func stoppingWorkWhileTheLinkIsDownStopsItThereWhenTheLinkIsBack() async throws {
+        let (a, b, origin) = try await Self.pair()
+        defer { a.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch(key: "stop", host: "Mac mini"))
+        _ = try await b.runningThread()
+        try await Self.wait("A to follow the dispatch as running") { a.sent().first?.state == .running }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await Self.wait("A to see B's link down") { try await a.local.fleetRead().snapshot.peers.first?.link != .connected }
+        #expect(try await parent.cancel(info).state == "cancelled")
+
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        try await Self.wait("B to be told", timeout: .seconds(30)) {
+            restarted.taken().first?.state == .cancelled && a.sent().first?.cancelPending == nil
+        }
+    }
+
+    /// A build that takes over reads its agents' output before the fleet has its records, so the end of a turn can go unheard.
+    @Test func aTurnThatEndedBeforeTheFleetStartedStillSendsItsResult() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch(key: "unheard", host: "Mac mini")
+        let thread = try await b.runningThread()
+        try await eventuallyOnMain("the stub pi to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
+        try b.report(thread.id, .working)
+        try await Self.wait("B to see it working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.startedWorking } == true }
+        // The records aren't loaded yet when the turn ends.
+        b.server.queue.sync { b.server.fleet?.dispatch.inbound = [:] }
+        try b.report(thread.id, .done)
+        try await Self.wait("the thread to be done") { b.server.state.agents.first { $0.id == thread.id }?.status == .done }
+        b.server.queue.sync {
+            b.server.fleet?.dispatch.stop()
+            b.server.fleet?.dispatch.start()
+        }
+        #expect(await parent.nextMessage()?.delivery == .task)
+        try await Self.wait("both records to finish") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+    }
+
+    /// After a restart, or with a build that takes over, the fleet starts before the thread is loaded: its ended turn is taken up
+    /// once the thread serves.
+    @Test func aTurnThatEndedBeforeTheThreadWasLoadedSendsItsResultOnceItServes() async throws {
+        let (a, b, origin) = try await Self.pair()
+        defer { a.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch(key: "unloaded", host: "Mac mini")
+        let thread = try await b.runningThread()
+        try await eventuallyOnMain("the stub pi to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
+        try b.report(thread.id, .working)
+        try await Self.wait("B to see it working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.startedWorking } == true }
+        // Nothing hears the turn end: the record stays running.
+        b.server.queue.sync { b.server.fleet?.dispatch.inbound = [:] }
+        try b.report(thread.id, .done)
+        try await Self.wait("the thread to be done") { b.server.state.agents.first { $0.id == thread.id }?.status == .done }
+        try b.server.queue.sync { try b.server.store.update { _ in } }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        #expect(restarted.taken().first?.state == .running, "the fleet started with the thread not loaded")
+        let kept = try #require(restarted.dispatched.first)
+        #expect(try await restarted.server.respawnAgent(AgentSpawn(agent: kept, cwd: "", settings: AgentLaunchSettings())) != nil)
+        #expect(await parent.nextMessage()?.delivery == .task)
+        try await Self.wait("both records to finish") { a.sent().first?.state == .done && restarted.taken().first?.state == .done }
     }
 
     // MARK: What a thread is told

@@ -296,6 +296,13 @@ final class FixtureRunner {
         if ProcessInfo.processInfo.environment["FIXTURE_HINGE_MEMORY"] == "forget" { HingeMemory.forget() }
         // "1": no board picture is kept on disk, as on the app's first launch (UI flows: the Designs tiles draw from nothing).
         if ProcessInfo.processInfo.environment["FIXTURE_COLD_PICTURES"] == "1" { DesignPictures.cache.removeAll() }
+        // Drafts live in the standard domain, so what one UI flow left unsent would open the next one's composer.
+        for host in hosts {
+            let prefix = NativeDraftKey.prefix(host: host.data.id)
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
         // A fresh preferences domain per launch, removed first so nothing carries over.
         let suite = "shepherd.ios.fixture"
         let defaults = UserDefaults(suiteName: suite)!

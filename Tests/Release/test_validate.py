@@ -24,6 +24,40 @@ def frame(t, first, rows, *callers, hidden=False, height=500, following=False, c
             "events": [{"caller": caller} for caller in callers]}
 
 
+def scroll_scenarios(row="a"):
+    """Ten still frames per scroll scenario, with every expected writer probe seen."""
+    scenarios = {name: [frame(i / 100, row, {row: 0}) for i in range(10)]
+                 for name in (*validate.SCROLL_SCENARIOS, *validate.SCROLL_EXTRA_SCENARIOS)}
+    for name, sites in validate.SCROLL_EXPECTED_WRITERS.items():
+        scenarios[name][1]["events"] = [{"caller": f"thread.write.{writer}", "detail": detail}
+                                       for writer, detail in sites]
+    return scenarios
+
+
+def run_scroll(root, scenarios, returncode=0, printed=None, extra_patches=()):
+    """Runs the scroll-stability case in `root` against a fake fixture, which writes `scenarios`
+    as its trace, prints `printed` and exits with `returncode`."""
+    def dev_fixture(command, **kwargs):
+        if "--validate-scroll-stability" not in command:
+            return subprocess.CompletedProcess(command, 0)
+        if scenarios is not None:
+            Path(kwargs["env"]["SHEPHERD_SCROLL_TRACE"]).write_text(json.dumps(scenarios), encoding="utf-8")
+        if printed is not None:
+            print(printed, file=kwargs["stdout"])
+        return subprocess.CompletedProcess(command, returncode)
+
+    with contextlib.ExitStack() as patches:
+        for patcher in (patch.object(validate, "ROOT", root), patch.object(validate.sys, "platform", "darwin"),
+                        patch.object(validate, "source_identity", return_value={}),
+                        patch.object(validate.subprocess, "check_output", return_value=b"Xcode fixture"),
+                        patch.object(validate.subprocess, "run", side_effect=dev_fixture), *extra_patches,
+                        contextlib.redirect_stdout(io.StringIO())):
+            patches.enter_context(patcher)
+        code = validate.main(["--case", "scroll-stability"])
+    [report] = (root / ".build/validation").glob("*/result.json")
+    return code, json.loads(report.read_text(encoding="utf-8")), report
+
+
 class ValidateTests(unittest.TestCase):
     def test_scroll_compares_the_same_row_when_the_deck_reveals_it(self):
         frames = [
@@ -193,11 +227,7 @@ class ValidateTests(unittest.TestCase):
             validate.scroll_evidence({})
 
     def test_missing_writer_site_keeps_motion_and_step_evidence_with_its_own_exit(self):
-        scenarios = {name: [frame(i / 100, "a", {"a": 0}) for i in range(10)]
-                     for name in (*validate.SCROLL_SCENARIOS, *validate.SCROLL_EXTRA_SCENARIOS)}
-        for name, sites in validate.SCROLL_EXPECTED_WRITERS.items():
-            scenarios[name][1]["events"] = [{"caller": f"thread.write.{writer}", "detail": detail}
-                                           for writer, detail in sites]
+        scenarios = scroll_scenarios()
         switch = scenarios["switch-away-back"]
         # Same ID, wrong site. The old ID-only check let this through.
         cancel = next(event for event in switch[1]["events"] if event["detail"] == "history.cancel")
@@ -218,21 +248,9 @@ class ValidateTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-
-            def dev_fixture(command, **kwargs):
-                if "--validate-scroll-stability" in command:
-                    Path(kwargs["env"]["SHEPHERD_SCROLL_TRACE"]).write_text(json.dumps(scenarios), encoding="utf-8")
-                return subprocess.CompletedProcess(command, 0)
-
-            with (patch.object(validate, "ROOT", root), patch.object(validate.sys, "platform", "darwin"),
-                  patch.object(validate, "source_identity", return_value={}),
-                  patch.object(validate.subprocess, "check_output", return_value=b"Xcode fixture"),
-                  patch.object(validate.subprocess, "run", side_effect=dev_fixture),
-                  patch.object(validate, "check_scroll_actions", side_effect=check_actions),
-                  contextlib.redirect_stdout(io.StringIO())):
-                code = validate.main(["--case", "scroll-stability"])
-            [report] = (root / ".build/validation").glob("*/result.json")
-            result = json.loads(report.read_text(encoding="utf-8"))
+            code, result, report = run_scroll(
+                root, scenarios,
+                extra_patches=[patch.object(validate, "check_scroll_actions", side_effect=check_actions)])
             self.assertEqual((code, result["exit_status"], result["status"]), (3, 3, "writer_probe_failed"))
             steps = {step["step"]: step for step in result["steps"]}
             self.assertEqual(steps["switch-away-back"]["status"], "failed")
@@ -289,11 +307,7 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual((during_input["hold_releases"], during_input["input_seam_closures"]), ([], 1))
 
     def test_first_move_height_loss_and_top_gap_each_fail_the_case(self):
-        scenarios = {name: [frame(i / 100, "user-0", {"user-0": 0}) for i in range(10)]
-                     for name in (*validate.SCROLL_SCENARIOS, *validate.SCROLL_EXTRA_SCENARIOS)}
-        for name, sites in validate.SCROLL_EXPECTED_WRITERS.items():
-            scenarios[name][1]["events"] = [{"caller": f"thread.write.{writer}", "detail": detail}
-                                           for writer, detail in sites]
+        scenarios = scroll_scenarios("user-0")
         flick = scenarios["flick-and-stop"]
         flick[0].update(following=True, documentHeight=1500)
         flick[1]["events"] = [{"caller": "fixture.scrollInput", "scrollDelta": -5}]
@@ -301,25 +315,14 @@ class ValidateTests(unittest.TestCase):
             sample.update(rows={"user-0": 5}, offset=5, documentHeight=1500)
         wheel = scenarios["wheel-walk-to-top"]
 
-        def dev_fixture(command, **kwargs):
-            if "--validate-scroll-stability" in command:
-                Path(kwargs["env"]["SHEPHERD_SCROLL_TRACE"]).write_text(json.dumps(scenarios), encoding="utf-8")
-            return subprocess.CompletedProcess(command, 0)
-
         for loss, gap, failed in ((879, 0, "first-move-off-tail"), (0, 12, "wheel-walk-to-top")):
             with self.subTest(step=failed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 flick[2]["documentHeight"] = 1500 - loss
                 for sample in wheel:
                     sample["rows"]["user-0"] = gap
-                with (patch.object(validate, "ROOT", root), patch.object(validate.sys, "platform", "darwin"),
-                      patch.object(validate, "source_identity", return_value={}),
-                      patch.object(validate.subprocess, "check_output", return_value=b"Xcode fixture"),
-                      patch.object(validate.subprocess, "run", side_effect=dev_fixture),
-                      patch.object(validate, "check_scroll_actions"), contextlib.redirect_stdout(io.StringIO())):
-                    code = validate.main(["--case", "scroll-stability"])
-                [report] = (root / ".build/validation").glob("*/result.json")
-                result = json.loads(report.read_text(encoding="utf-8"))
+                code, result, report = run_scroll(
+                    root, scenarios, extra_patches=[patch.object(validate, "check_scroll_actions")])
                 self.assertEqual((code, result["status"]), (1, "assertion_failed"))
                 [step] = [step for step in result["steps"] if step["status"] == "failed"]
                 self.assertEqual(step["step"], failed)
@@ -332,19 +335,7 @@ class ValidateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
 
-            def dev_fixture(command, **kwargs):
-                if "--validate-scroll-stability" in command:
-                    print(diagnostic, file=kwargs["stdout"])
-                    return subprocess.CompletedProcess(command, 4)
-                return subprocess.CompletedProcess(command, 0)
-
-            with (patch.object(validate, "ROOT", root), patch.object(validate.sys, "platform", "darwin"),
-                  patch.object(validate, "source_identity", return_value={}),
-                  patch.object(validate.subprocess, "check_output", return_value=b"Xcode fixture"),
-                  patch.object(validate.subprocess, "run", side_effect=dev_fixture), contextlib.redirect_stdout(io.StringIO())):
-                code = validate.main(["--case", "scroll-stability"])
-            [report] = (root / ".build/validation").glob("*/result.json")
-            result = json.loads(report.read_text(encoding="utf-8"))
+            code, result, _ = run_scroll(root, None, returncode=4, printed=diagnostic)
             self.assertEqual((code, result["exit_status"], result["status"]), (4, 4, "intent_mismatch"))
             self.assertIn(diagnostic, result["reason"])
 
@@ -480,18 +471,28 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("Look first: Tests/Fixtures/c-state.json.", output)
         self.assertIn("Evidence error: 1.json: invalid or duplicate step record", output)
 
-    def test_seeded_rename_checks_require_the_golden_comparison_and_completion(self):
-        matched = "rename, restart and sidebar matched the golden"
-        record = {"status": "passed", "expected": matched, "actual": matched, "evidence": []}
-        complete = {**record, "step": "complete"}
-        code, _, result = self.run_case([complete], case="seeded-thread-rename")
-        self.assertEqual(code, 1)
-        self.assertEqual(result["missing_steps"], [["compare-golden", None]])
-        code, output, result = self.run_case([{**record, "step": "compare-golden"}, complete],
-                                             case="seeded-thread-rename")
-        self.assertEqual(code, 0)
-        self.assertEqual(result["status"], "passed")
-        self.assertIn("PASS mac/seeded-thread-rename", output)
+    def test_golden_cases_require_the_comparison_and_completion(self):
+        for case, matched in (("seeded-thread-rename", "rename, restart and sidebar matched the golden"),
+                              ("c-auth", "refusal corpus matched the golden"),
+                              ("c-settings", "every settings write path matched the golden")):
+            with self.subTest(case=case):
+                record = {"status": "passed", "expected": matched, "actual": matched, "evidence": []}
+                complete = {**record, "step": "complete"}
+                code, _, result = self.run_case([complete], case=case)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["missing_steps"], [["compare-golden", None]])
+                if case == "c-settings":
+                    failed = {**record, "step": "compare-golden", "status": "failed",
+                              "expected": "sync.host.defaultThinking.reply.settings.defaultThinking = \"low\"",
+                              "actual": "sync.host.defaultThinking.reply.settings.defaultThinking = \"high\""}
+                    code, output, result = self.run_case([failed], case=case)
+                    self.assertEqual(code, 1)
+                    self.assertIn("FAIL mac/c-settings/compare-golden [local host]", output)
+                    self.assertIn("Tests/Fixtures/settings-write-paths.json", result["steps"][0]["look_first"])
+                code, output, result = self.run_case([{**record, "step": "compare-golden"}, complete], case=case)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["status"], "passed")
+                self.assertIn(f"PASS mac/{case}", output)
 
     def test_launch_gate_requires_every_host_step_and_fails_on_a_failed_one(self):
         summary = "the host answered and held its descriptors with 150 synced spaces"
@@ -510,33 +511,3 @@ class ValidateTests(unittest.TestCase):
         code, output, _ = self.run_case(steps + [complete], case="c-launch")
         self.assertEqual(code, 0)
         self.assertIn("PASS mac/c-launch [real host]", output)
-
-    def test_refusal_corpus_requires_the_golden_comparison_and_completion(self):
-        matched = "refusal corpus matched the golden"
-        record = {"status": "passed", "expected": matched, "actual": matched, "evidence": []}
-        complete = {**record, "step": "complete"}
-        code, _, result = self.run_case([complete], case="c-auth")
-        self.assertEqual(code, 1)
-        self.assertEqual(result["missing_steps"], [["compare-golden", None]])
-        code, output, result = self.run_case([{**record, "step": "compare-golden"}, complete], case="c-auth")
-        self.assertEqual(code, 0)
-        self.assertEqual(result["status"], "passed")
-        self.assertIn("PASS mac/c-auth", output)
-
-    def test_settings_write_path_checks_require_the_golden_comparison_and_completion(self):
-        matched = "every settings write path matched the golden"
-        record = {"status": "passed", "expected": matched, "actual": matched, "evidence": []}
-        complete = {**record, "step": "complete"}
-        code, _, result = self.run_case([complete], case="c-settings")
-        self.assertEqual(code, 1)
-        self.assertEqual(result["missing_steps"], [["compare-golden", None]])
-        failed = {**record, "step": "compare-golden", "status": "failed",
-                  "expected": "sync.host.defaultThinking.reply.settings.defaultThinking = \"low\"",
-                  "actual": "sync.host.defaultThinking.reply.settings.defaultThinking = \"high\""}
-        code, output, result = self.run_case([failed], case="c-settings")
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL mac/c-settings/compare-golden [local host]", output)
-        self.assertIn("Tests/Fixtures/settings-write-paths.json", result["steps"][0]["look_first"])
-        code, output, result = self.run_case([{**record, "step": "compare-golden"}, complete], case="c-settings")
-        self.assertEqual(code, 0)
-        self.assertIn("PASS mac/c-settings", output)

@@ -170,7 +170,7 @@ struct AutomationPresentationTests {
     @Test func anOlderHostsAutomationsAreReadOnly() throws {
         let row = try #require(AutomationsModel(hosts: [Self.host([Self.automation("a")], manageable: false)], runs: [:]).rows.first)
         #expect(!row.abilities.toggle && !row.abilities.run && !row.abilities.stop && !row.abilities.edit)
-        #expect(row.abilities.readOnlyReason == "Update Shepherd on Studio to manage its automations from here.")
+        #expect(row.abilities.readOnlyReason == "Update Shepherd on Studio to manage its loops from here.")
     }
 
     @Test func rowsCarryTheirHostOnlyWhenThereIsMoreThanOne() {
@@ -187,10 +187,10 @@ struct AutomationPresentationTests {
     @Test(arguments: [
         (RemoteAutomationRequest.run, RemoteHostClientError.rejected(code: "no_such_automation", message: "It is gone."),
          "Couldn't start the run: It is gone."),
-        (.run, .timeout, "The host didn't answer, so the run may have started. Check the automation before trying again."),
-        (.delete, .disconnected, "The host didn't answer, so the automation may have been deleted. Check the automation before trying again."),
+        (.run, .timeout, "The host didn't answer, so the run may have started. Check the loop before trying again."),
+        (.delete, .disconnected, "The host didn't answer, so the loop may have been deleted. Check the loop before trying again."),
         (.setEnabled(enabled: false), .timeout,
-         "The host didn't answer, so the automation may have been turned off. Check the automation before trying again."),
+         "The host didn't answer, so the loop may have been turned off. Check the loop before trying again."),
         (.runs, .timeout, "Couldn't read the runs: the host didn't answer."),
     ])
     func aChangeThatDidNotComeBackSaysWhatMayHaveHappened(_ request: RemoteAutomationRequest, _ error: RemoteHostClientError,
@@ -273,13 +273,5 @@ struct AutomationPresentationTests {
     ])
     func durationsReadShort(_ seconds: Double, _ text: String) {
         #expect(AutomationsModel.duration(seconds) == text)
-    }
-
-    @Test(arguments: [
-        (0.0, "Today 02:00"), (-86_400, "Yesterday 02:00"),
-    ])
-    func theLastRunSaysTodayOrYesterday(_ offset: Double, _ text: String) {
-        let date = Date(timeIntervalSince1970: Self.t0 + offset)
-        #expect(AutomationsModel.dayTime(date, now: Date(timeIntervalSince1970: Self.t0 + 3600), timeZone: Self.utc, locale: Self.posix) == text)
     }
 }

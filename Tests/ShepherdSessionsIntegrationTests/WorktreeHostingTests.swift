@@ -119,6 +119,93 @@ struct WorktreeHostingTests {
         #expect(!(try git(["branch", "--format=%(refname:short)"], in: hosted.repo)).contains("agent/sign-in"))
     }
 
+    /// The checkout switched to another branch: the loss checks count that branch's HEAD, so the
+    /// branch Shepherd made goes only when something else holds all its commits.
+    @Test(arguments: [false, true])
+    func deleteKeepsAnOriginalBranchWhoseCommitsNothingElseHolds(onlyThere: Bool) async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        if onlyThere {
+            try "fix\n".write(to: tree.appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
+            for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: tree) }
+        }
+        let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        try git(["switch", "-qc", "feat/other", "main"], in: tree)
+        await hosted.scratch.server.setAgentCheckout(agentID, AgentCheckout(branch: "feat/other", changedFiles: 0))
+
+        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
+            Issue.record("expected worktree info"); return
+        }
+        #expect(info.branch == "agent/fix-login", "the dialog names the branch Delete removes")
+        #expect(info.warning == nil)
+        let id = UUID()
+        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
+        let operation = try await finished(id, agentID: agentID, in: hosted)
+
+        #expect(operation.error == nil)
+        #expect(!FileManager.default.fileExists(atPath: checkout))
+        let branches = try git(["branch", "--format=%(refname:short)"], in: hosted.repo)
+        #expect(branches.contains("agent/fix-login") == onlyThere)
+        #expect(branches.contains("feat/other"))
+        #expect(operation.note == (onlyThere ? GitWorktree.keptBranchNote("agent/fix-login") : nil))
+    }
+
+    /// A rebase stopped on a conflict leaves HEAD on no branch: Delete still works, and the branch
+    /// being rebased keeps the commits only it holds.
+    @Test func aWorktreeStoppedMidRebaseIsDeletedAndKeepsItsBranch() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        try "# acme-web\nbranch\n".write(to: tree.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", "branch"]] { try git(args, in: tree) }
+        try "# acme-web\nmain\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        #expect(throws: (any Error).self) { try git(["rebase", "main"], in: tree) }
+
+        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
+            Issue.record("expected worktree info"); return
+        }
+        #expect(info.branch == "agent/fix-login")
+        #expect(info.warning == "1 uncommitted change")
+        let id = UUID()
+        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
+        let operation = try await finished(id, agentID: agentID, in: hosted)
+
+        #expect(operation.error == nil)
+        #expect(!FileManager.default.fileExists(atPath: checkout))
+        #expect(try git(["branch", "--format=%(refname:short)"], in: hosted.repo).contains("agent/fix-login"))
+        #expect(operation.note == GitWorktree.keptBranchNote("agent/fix-login"))
+    }
+
+    /// Commits made on a detached HEAD are on no branch: they are the loss the person confirms.
+    @Test func aDetachedWorktreeWarnsOfCommitsOnNoBranchThenDeletes() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        try git(["switch", "-q", "--detach"], in: tree)
+        try git(["commit", "-q", "--allow-empty", "-m", "loose"], in: tree)
+        let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+
+        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
+            Issue.record("expected worktree info"); return
+        }
+        #expect(info.warning == "1 commit on no branch or remote")
+        let id = UUID()
+        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
+        let operation = try await finished(id, agentID: agentID, in: hosted)
+
+        #expect(operation.error == nil)
+        #expect(!FileManager.default.fileExists(atPath: checkout))
+        #expect(!(try git(["branch", "--format=%(refname:short)"], in: hosted.repo)).contains("agent/fix-login"),
+                "the branch's commits are all on main")
+        #expect(operation.note == nil)
+    }
+
     /// Add space on the host refuses a folder a worktree operation holds, and takes it once the operation lets go.
     @Test func aCheckoutWithAWorktreeOperationRunningCannotBecomeASpace() async throws {
         let hosted = try await host()
@@ -174,6 +261,68 @@ struct WorktreeHostingTests {
         _ = try await hosted.client.agentQuery(agentID: agentID, query: .branchAbort)
         #expect(try await status()?.conflict == nil)
         #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
+    }
+
+    /// A device stops waiting long before the Mac's own Update would, so the host's limit for it is shorter.
+    @Test func aDevicesUpdateStopsAtItsOwnShorterLimit() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        let tree = URL(fileURLWithPath: checkout)
+        try "fix\n".write(to: tree.appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: tree) }
+        try "# acme-web\nmore\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        // The rebase is already under way when its checkout hook runs, and the hook outlasts the limit.
+        let hook = hosted.repo.appendingPathComponent(".git/hooks/post-checkout")
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\nsleep 30\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+
+        let server = hosted.scratch.server
+        do {
+            _ = try await BranchGit.$deviceUpdateTimeout.withValue(3) {
+                try await server.branch(.branchUpdate(base: "main", rebase: true), agentID: agentID)
+            }
+            Issue.record("expected the device's limit to stop the rebase")
+        } catch let failure as BranchGit.Failure {
+            #expect(failure.timedOut)
+        }
+    }
+
+    /// A commit, a worktree delete and a branch Update run inside the host, so it waits for them before it becomes the next
+    /// build, and not for ever.
+    @Test func anUpdateWaitsForAnOperationInACheckout() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let server = hosted.scratch.server
+        // No such bundle: past the checks the answer is that the build isn't there, and nothing is ever replaced.
+        let bundle = hosted.scratch.dir.appendingPathComponent("Next.app")
+        let waiting = "finishing a commit or worktree change"
+
+        hosted.queries.busy.insert(hosted.repo.path)
+        try await eventually("the update to wait") { @Sendable in await server.becomeBuild(at: bundle) == waiting }
+        #expect(hosted.queries.handoffBlocker(now: ContinuousClock.now + WorktreeQueries.handoffPatience) == nil)
+        hosted.queries.busy.remove(hosted.repo.path)
+        #expect(hosted.queries.handoffBlocker() == nil)
+
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
+        try "# acme-web\nmore\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
+        let gate = hosted.scratch.dir.appendingPathComponent("hook-gate")
+        let hook = hosted.repo.appendingPathComponent(".git/hooks/post-checkout")
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\nwhile [ ! -f '\(gate.path)' ]; do sleep 0.1; done\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        defer { FileManager.default.createFile(atPath: gate.path, contents: nil) }
+
+        let update = Task { try await server.branch(.branchUpdate(base: "main", rebase: true), agentID: agentID) }
+        try await eventually("the update to wait for the branch Update") { @Sendable in await server.becomeBuild(at: bundle) == waiting }
+        FileManager.default.createFile(atPath: gate.path, contents: nil)
+        _ = try await update.value
+        #expect(hosted.queries.handoffBlocker() == nil)
     }
 
     @Test func aClientCommitsAThreadsChangeThroughTheHost() async throws {

@@ -175,6 +175,18 @@ extension NativeQuestionPicks {
     }
 }
 
+/// What is half chosen for one question: kept outside the panel, so hiding it or building the screen again keeps it.
+public struct NativeQuestionDraft: Equatable, Sendable {
+    public var picks: NativeQuestionPicks
+    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
+    public var preselected: Int?
+
+    public init(_ prompt: NativeQuestionPrompt) {
+        picks = NativeQuestionPicks(prompt)
+        preselected = picks.picked
+    }
+}
+
 /// An answer the picks make.
 public enum NativeQuestionAnswer: Equatable, Sendable {
     /// An option, exactly as offered.

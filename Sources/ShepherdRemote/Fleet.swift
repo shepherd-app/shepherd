@@ -29,7 +29,7 @@ public struct FleetHost: Equatable, Sendable {
     public var port: UInt16
     public var phase: RemoteHostPhase
     public var state: ShepherdState
-    /// The host has not answered since the app started: `state` is what it said last time (`HostStateCache`), not a connection that
+    /// The host has not answered since the app started or came back to the front: `state` is what it said last time, not a connection that
     /// dropped, so its threads read as they last were, in their groups and undimmed, instead of offline until it answers.
     public var awaiting: Bool
     /// A new attempt is under way while `phase` still says why the last one failed: the notice keeps the words it had (no shorter line to
@@ -345,23 +345,25 @@ public struct FleetAttention: Identifiable, Equatable, Sendable {
     public var hostTag: String?
     /// When the thread last moved (ms since epoch).
     public var since: Double?
+    /// Its Mac is not back yet (`FleetHost.awaiting`): the card shows what it last said, and nothing can be sent to it.
+    public var reconnecting = false
 
     public var id: String { "\(ref.host.uuidString)/\(ref.agent.rawValue)/\(dialogID ?? "blocked")" }
 
-    /// The card's kind line (MobileInbox): "A thread", "A run of the automation Nightly".
+    /// The card's kind line (MobileInbox): "A thread", "A run of the loop Nightly".
     public var originLabel: String {
         switch origin {
         case .thread: "A thread"
-        case .automation(let name): "A run of the automation \(name)"
+        case .automation(let name): "A run of the loop \(name)"
         case .project: "A Project's thread"
         }
     }
 
-    /// The iPad's kind line (iPadInbox, iPadOverview): "Thread", "Automation".
+    /// The iPad's kind line (iPadInbox, iPadOverview): "Thread", "Loop".
     public var shortOriginLabel: String {
         switch origin {
         case .thread: "Thread"
-        case .automation: "Automation"
+        case .automation: "Loop"
         case .project: "Project"
         }
     }
@@ -422,8 +424,6 @@ public struct FleetModel: Equatable, Sendable {
     public var hosts: [FleetHostCard] = []
     /// The hosts that are not connected, for Home's notices.
     public var offlineHosts: [FleetHostCard] = []
-    /// "Studio · build-01 · MacBook Air", for the sidebar's footer.
-    public var hostNames = ""
     public var needsYou: [FleetAttention] = []
     /// Threads not waiting on you, most recently active first; running ones lead.
     public var recents: [FleetThreadRow] = []
@@ -440,9 +440,6 @@ public struct FleetModel: Equatable, Sendable {
 
     public init() {}
 
-    public var offlineCount: Int { offlineHosts.count }
-    public var connectedCount: Int { hosts.count - offlineHosts.count }
-
     /// Threads and automation runs going now: the overview's Running now.
     public var runningCount: Int { running.count + automationsRunning.count }
 
@@ -456,11 +453,6 @@ public struct FleetModel: Equatable, Sendable {
         parts.append("\(runningCount) running")
         parts.append(nativeCount(hosts.count, "host"))
         return parts.joined(separator: " · ")
-    }
-
-    /// "1 host offline", nil when every host is connected.
-    public var offlineSummary: String? {
-        offlineCount == 0 ? nil : "\(offlineCount) host\(offlineCount == 1 ? "" : "s") offline"
     }
 
     public init(hosts: [FleetHost], digests: [FleetRef: FleetDigest]) {
@@ -506,7 +498,8 @@ public struct FleetModel: Equatable, Sendable {
                 let space = spaces[agent.spaceID]
                 let ordinary = host.state.isSidebarThread(agent, workers: workers)
                 let attention = connected ? Self.attention(agent, ref: ref, digest: digest, automation: automation,
-                                                           project: !ordinary, hostName: host.name, hostTag: tag) : []
+                                                           project: !ordinary, hostName: host.name, hostTag: tag,
+                                                           reconnecting: !host.phase.isConnected) : []
                 needs += attention.count
                 needsYou.append(contentsOf: attention)
                 // Automation runs live under Automations, not among the threads.
@@ -539,7 +532,6 @@ public struct FleetModel: Equatable, Sendable {
         // A host that has yet to answer since launch is connecting, not offline: no notice (and no Retry) draws for it, then goes.
         let awaiting = Set(hosts.filter(\.awaiting).map(\.id))
         offlineHosts = self.hosts.filter { !$0.phase.isConnected && !awaiting.contains($0.id) }
-        hostNames = self.hosts.map(\.name).joined(separator: " · ")
         let live = { (row: FleetAutomationRow) in !row.offline && (row.runStatus == .working || row.runStatus == .blocked) }
         automationsRunning = automations.filter(live)
         automationsQuiet = automations.filter { !live($0) }
@@ -550,7 +542,7 @@ public struct FleetModel: Equatable, Sendable {
 
 
     static func attention(_ agent: Agent, ref: FleetRef, digest: FleetDigest?, automation: Automation?, project: Bool = false,
-                          hostName: String, hostTag: String?) -> [FleetAttention] {
+                          hostName: String, hostTag: String?, reconnecting: Bool = false) -> [FleetAttention] {
         var items: [FleetAttention] = []
         let origin: FleetAttention.Origin = project ? .project : automation.map { .automation($0.name) } ?? .thread
         let since = digest?.lastActivity ?? agent.lastActiveAt
@@ -558,8 +550,8 @@ public struct FleetModel: Equatable, Sendable {
             let reply: FleetAttention.Reply
             // A hook's consent prompt is answered in its thread, and reads as the question dock words it, never as the card's JSON.
             let consent = NativeHookPrompt.isConsent(kind: question.kind.rawValue, title: question.title, options: question.options)
-            let hook = consent ? NativeHookPrompt(NativeThreadDialog(id: question.dialogID, kind: question.kind, title: question.title,
-                                                                     options: question.options, message: question.message))?.readable : nil
+            let hook = consent ? NativeThreadDialog(id: question.dialogID, kind: question.kind, title: question.title,
+                                                    options: question.options, message: question.message) : nil
             if !question.answerable || consent {
                 reply = .open
             } else {
@@ -570,15 +562,15 @@ public struct FleetModel: Equatable, Sendable {
                 }
             }
             items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name,
-                                        question: hook?.question ?? (consent ? "A hook is waiting on you" : question.title),
-                                        message: hook?.message ?? (consent ? nil : question.message), reason: shortReason(agent.waitingReason) ?? "asked you", reply: reply,
+                                        question: consent ? NativeHookPrompt.spoken(hook) : question.title,
+                                        message: consent ? NativeHookPrompt(hook)?.readable.message : question.message, reason: shortReason(agent.waitingReason) ?? "asked you", reply: reply,
                                         dialogID: question.dialogID, session: digest?.session, hostName: hostName,
-                                        hostTag: hostTag, since: since))
+                                        hostTag: hostTag, since: since, reconnecting: reconnecting))
         } else if agent.status == .blocked {
             // The host's live state names the question before (or without) the thread's snapshot.
             items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name, question: agent.waitingOn ?? "Waiting on you",
                                         reason: shortReason(agent.waitingReason) ?? "needs you", reply: .open, session: digest?.session,
-                                        hostName: hostName, hostTag: hostTag, since: since))
+                                        hostName: hostName, hostTag: hostTag, since: since, reconnecting: reconnecting))
         }
         return items
     }

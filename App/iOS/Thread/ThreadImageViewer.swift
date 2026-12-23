@@ -33,12 +33,16 @@ final class ThreadImageViewerState: Identifiable {
     let origin: String
     @ObservationIgnored private let images: NativeThreadImages?
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
+    /// The thread's fetch run the slots were last asked in, and those a failed fetch left (`follow`).
+    @ObservationIgnored private var askedRun: Int?
+    @ObservationIgnored private var lost: Set<Int> = []
 
     init(set: ThreadImageSet, index: Int, images: NativeThreadImages?) {
         slots = zip(set.refs, set.names).map { Slot.loading(name: $1, ref: $0) }
         self.index = set.refs.indices.contains(index) ? index : 0
         origin = set.origin
         self.images = images
+        askedRun = images?.runs.count
         reach()
     }
 
@@ -50,6 +54,21 @@ final class ThreadImageViewerState: Identifiable {
 
     func previous() { if hasPrevious { index -= 1; reach() } }
     func next() { if hasNext { index += 1; reach() } }
+
+    /// The thread's fetch run now; nil for images that are all here.
+    var run: Int? { images?.runs.count }
+
+    /// The thread is fetching again: what was stopped is asked for, and what failed on the way is tried once more.
+    func follow() {
+        guard run != askedRun else { return }
+        askedRun = run
+        close()
+        for position in lost {
+            if case .failed(let name, let ref, _) = slots[position] { slots[position] = .loading(name: name, ref: ref) }
+        }
+        lost.removeAll()
+        reach()
+    }
 
     func retry() {
         guard case .failed(let name, let ref, _)? = current else { return }
@@ -86,9 +105,11 @@ final class ThreadImageViewerState: Identifiable {
                 case .unavailable:
                     self.slots[position] = .failed(name: name, ref: ref, message: "This image isn't in the thread any more.")
                 case .failed(let why):
+                    self.lost.insert(position)
                     self.slots[position] = .failed(name: name, ref: ref, message: why)
+                // Stays loading until the thread fetches again (`follow`).
                 case .cancelled:
-                    self.slots[position] = .failed(name: name, ref: ref, message: ThreadImageLoad.interrupted)
+                    break
                 }
             }
         }
@@ -108,18 +129,21 @@ struct ThreadImageViewer: View {
     }
 
     var body: some View {
-        if let slot = state.current {
-            switch slot {
-            case .ready(let name, let ref, let data, let picture):
-                viewer(name: name, ref: ref, content: .picture(Image(uiImage: picture)), facts: Self.facts(ref, bytes: data.count),
-                       copy: { UIPasteboard.general.image = picture },
-                       add: { addToMessage(data, name); close() }, retry: nil)
-            case .loading(let name, let ref):
-                viewer(name: name, ref: ref, content: .loading, facts: "", copy: nil, add: nil, retry: nil)
-            case .failed(let name, let ref, let message):
-                viewer(name: name, ref: ref, content: .failed(message), facts: "", copy: nil, add: nil, retry: { state.retry() })
+        Group {
+            if let slot = state.current {
+                switch slot {
+                case .ready(let name, let ref, let data, let picture):
+                    viewer(name: name, ref: ref, content: .picture(Image(uiImage: picture)), facts: Self.facts(ref, bytes: data.count),
+                           copy: { UIPasteboard.general.image = picture },
+                           add: { addToMessage(data, name); close() }, retry: nil)
+                case .loading(let name, let ref):
+                    viewer(name: name, ref: ref, content: .loading, facts: "", copy: nil, add: nil, retry: nil)
+                case .failed(let name, let ref, let message):
+                    viewer(name: name, ref: ref, content: .failed(message), facts: "", copy: nil, add: nil, retry: { state.retry() })
+                }
             }
         }
+        .onChange(of: state.run, initial: true) { state.follow() }
     }
 
     private func viewer(name: String, ref: NativeImageRef, content: SHImageViewer.Content, facts: String, copy: (() -> Void)?,

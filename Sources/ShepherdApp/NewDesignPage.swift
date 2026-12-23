@@ -190,7 +190,11 @@ struct NewDesignPage: View {
                               }, chooseSpeed: { _ in }, openSettings: { engine in
                                   menu = nil
                                   vm.openHarnessSettings(engine)
-                              }, close: { menu = nil; composing = true })
+                              }, close: { menu = nil; composing = true }, retry: {
+                                  await vm.retryFailedModels(hostID: nil)
+                                  await draft.refreshModels(vm)
+                                  picker.update(draft.harnessPicker, current: draft.model)
+                              })
                     .equatable()
                     .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }

@@ -17,7 +17,15 @@ final class GlanceBridge {
     private let hosts: MobileHosts
     private let windows: MobileWindows
     private let feed: HomeFeed
-    private var glance: SHGlance?
+    /// What the surfaces were last written, and the newer glance waiting its turn.
+    private var pacer: SHGlancePacer
+    private var glance: SHGlance? { pacer.published }
+    /// Home's model as the held glance was made, for the followed threads when it is written.
+    private var heldModel: FleetModel?
+    private var trailing: Task<Void, Never>?
+    /// One activity update at a time; the newest glance to show waits its turn.
+    private var syncing: Task<Void, Never>?
+    private var nextSync: (glance: SHGlance, model: FleetModel)?
     private var poll: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     /// The person swiped the Watch away: it stays gone until nothing runs.
@@ -25,9 +33,13 @@ final class GlanceBridge {
     /// A forced publish waits for the hosts to settle (back in front, a heartbeat): what the
     /// surfaces show must be marked fresh even when nothing in it changed.
     private var forcePending = false
+    /// The count the Needs you control was last told to read; nil reloads it whatever the count.
+    private var controlCount: Int?
 
     /// While in front, the snapshot is republished this often so its stale time moves on.
     static let heartbeatInterval: Duration = .seconds(60)
+    /// The longest a running thread's new command waits to reach the surfaces (`SHGlancePacer`).
+    static let progressInterval: Duration = .seconds(10)
     /// How long a Watch with nothing left running stays on the Lock Screen.
     static let quietLinger: TimeInterval = 15 * 60
 
@@ -35,7 +47,7 @@ final class GlanceBridge {
         self.hosts = hosts
         self.windows = windows
         feed = HomeFeed.of(hosts)
-        glance = GlanceStore.read()
+        pacer = SHGlancePacer(published: GlanceStore.read())
         GlanceActions.handler = { [weak self] command in
             guard let self else { throw GlanceFailure("Open Shepherd and try again.") }
             try await self.perform(command)
@@ -52,9 +64,14 @@ final class GlanceBridge {
         heartbeat?.cancel()
         poll = nil
         heartbeat = nil
-        guard active else { return }
+        guard active else {
+            // What was waiting its turn is the newest there will be. Home's model is about to empty, so it is not derived again.
+            release()
+            return
+        }
+        controlCount = nil
         // Home's feed reads the threads that run or wait only while someone watches it.
-        poll = Task { [feed] in await feed.watch() }
+        poll = Task { [feed] in await feed.watch(.glance) }
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.heartbeatInterval)
@@ -67,6 +84,8 @@ final class GlanceBridge {
     private func track() {
         withObservationTracking {
             _ = feed.model
+            // Opening a failed thread takes it off the surfaces.
+            _ = SidebarThreads.of(hosts).state
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }
         }
@@ -83,17 +102,67 @@ final class GlanceBridge {
         // its threads would read as gone and end the Watch.
         let model = feed.model
         guard !model.hosts.contains(where: { $0.phase == .connecting || $0.phase == .disconnected }) else { return }
-        let next = Self.glance(model, now: Date())
-        let changed = glance.map { $0.items != next.items || $0.hosts != next.hosts } ?? true
-        guard changed || forcePending else { return }
+        let seen = SidebarThreads.of(hosts).state
+        let next = Self.glance(model, seen: seen.failureSeen, now: Date())
+        let step = pacer.offer(next, force: forcePending)
         forcePending = false
-        glance = next
-        GlanceStore.write(next)
-        WidgetCenter.shared.reloadAllTimelines()
-        Task { await syncActivities(next) }
+        switch step {
+        case .publish:
+            cancelTrailing()
+            write(next)
+            sync(next, model: model)
+        case .hold:
+            heldModel = model
+            guard trailing == nil else { return }
+            trailing = Task { [weak self] in
+                try? await Task.sleep(for: Self.progressInterval)
+                guard !Task.isCancelled else { return }
+                self?.release()
+            }
+        case .nothing:
+            break
+        }
     }
 
-    private func syncActivities(_ everything: SHGlance) async {
+    /// Writes the glance held for its turn, if any.
+    private func release() {
+        let model = heldModel
+        cancelTrailing()
+        guard let next = pacer.release(), let model else { return }
+        write(next)
+        sync(next, model: model)
+    }
+
+    private func cancelTrailing() {
+        trailing?.cancel()
+        trailing = nil
+        heldModel = nil
+    }
+
+    /// Shows `glance` on the activities after any update under way, so an older one never lands last.
+    private func sync(_ glance: SHGlance, model: FleetModel) {
+        nextSync = (glance, model)
+        guard syncing == nil else { return }
+        syncing = Task { [weak self] in
+            while let self, let next = self.nextSync {
+                self.nextSync = nil
+                await self.syncActivities(next.glance, model: next.model)
+            }
+            self?.syncing = nil
+        }
+    }
+
+    private func write(_ next: SHGlance) {
+        GlanceStore.write(next)
+        WidgetCenter.shared.reloadAllTimelines()
+        // A widget reload leaves controls as they were, and this one draws only the count.
+        let count = next.needsYou.count
+        guard count != controlCount else { return }
+        controlCount = count
+        ControlCenter.shared.reloadControls(ofKind: GlanceStore.needsYouControlKind)
+    }
+
+    private func syncWatch(_ everything: SHGlance) async {
         let glance = everything.finished(after: Date().addingTimeInterval(-Self.quietLinger))
         let stale = glance.updated.addingTimeInterval(SHGlance.staleAfter)
         let content = ActivityContent(state: glance.forActivity(), staleDate: stale,
@@ -110,11 +179,18 @@ final class GlanceBridge {
                   let watch = try? Activity.request(attributes: WatchActivity(), content: content) {
             watchDismissal(watch)
         }
+    }
+
+    private func syncActivities(_ glance: SHGlance, model: FleetModel) async {
+        await syncWatch(glance)
+        let stale = glance.updated.addingTimeInterval(SHGlance.staleAfter)
         for follow in Activity<FollowActivity>.activities where follow.activityState == .active || follow.activityState == .stale {
-            guard let item = followed(follow.attributes.item) else {
+            guard let item = followed(follow.attributes.item, in: model) else {
                 await follow.end(nil, dismissalPolicy: .immediate)
                 continue
             }
+            // An offline Mac's row is only what it last said: left as last sent, its stale date passes and the activity says so.
+            if Self.offline(follow.attributes.item, in: model) { continue }
             let one = ActivityContent(state: SHGlance(items: [item], hosts: glance.hosts, updated: glance.updated).forActivity(kept: 1),
                                       staleDate: stale)
             if item.state == .done || item.state == .failed {
@@ -149,7 +225,7 @@ final class GlanceBridge {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             throw GlanceFailure("Live Activities are disabled. Enable them for Shepherd in Settings.")
         }
-        guard let item = followed(Self.id(ref)) else {
+        guard !Self.offline(Self.id(ref), in: feed.model), let item = followed(Self.id(ref), in: feed.model) else {
             throw GlanceFailure("This thread isn't available to follow yet. Refresh Home and try again.")
         }
         let glance = SHGlance(items: [item], hosts: glance?.hosts ?? [], updated: Date())
@@ -168,10 +244,14 @@ final class GlanceBridge {
     }
 
     /// The followed thread as Home last read it, whatever its state.
-    private func followed(_ id: String) -> SHGlance.Item? {
-        let model = feed.model
+    private func followed(_ id: String, in model: FleetModel) -> SHGlance.Item? {
         if let asking = model.needsYou.first(where: { Self.id($0.ref) == id }) { return Self.item(asking) }
         return model.recents.first { Self.id($0.ref) == id }.map(Self.item)
+    }
+
+    /// Whether the thread's Mac is not connected, so its row is its last known state.
+    static func offline(_ id: String, in model: FleetModel) -> Bool {
+        model.recents.contains { Self.id($0.ref) == id && $0.offline }
     }
 
     // MARK: Buttons and links
@@ -180,14 +260,63 @@ final class GlanceBridge {
         switch command {
         case .answer(let host, let agent, let dialogID, let session, let option, let confirms):
             let answer: NativeDialogAnswer = confirms ? .confirm(value: option == "Yes") : .select(value: option)
-            try await send(host: host, agent: agent, .answer(expectedSessionID: session.piSessionID, generation: session.generation,
-                                                             operationID: UUID(), dialogID: dialogID, answer: answer))
+            try await Self.answer(answer, dialogID: dialogID, session: session, host: host, agent: agent, hosts: hosts)
+            if hosts.foreground { Task { await feed.refresh() } }
+            await settle("\(host)/\(agent)", as: .running, dialogID: dialogID)
         case .stop(let host, let agent, let session):
             try await send(host: host, agent: agent, .abort(expectedSessionID: session.piSessionID, generation: session.generation,
                                                             operationID: UUID()))
+            await settle("\(host)/\(agent)", as: .done)
         case .open(let url):
             guard let navigator = windows.open.first?.navigator else { throw GlanceFailure("Open Shepherd and try again.") }
             Self.open(url, navigator: navigator)
+        }
+    }
+
+    /// Shows an accepted button on the card it was pressed on. In front, the next read does; behind, nothing
+    /// publishes and Home's model may be empty, so the last glance and activities are edited in place. Awaited
+    /// by the intent: the app may be suspended once it returns.
+    private func settle(_ id: String, as state: SHGlance.State, dialogID: String? = nil) async {
+        guard !hosts.foreground else { return }
+        // An update still on its way is older than this.
+        await syncing?.value
+        let now = Date()
+        if let last = GlanceStore.read() ?? glance {
+            let next = last.settling(id, as: state, dialogID: dialogID, at: now)
+            if next != last {
+                pacer.wrote(next)
+                write(next)
+                await syncWatch(next)
+            }
+        }
+        for follow in Activity<FollowActivity>.activities
+        where follow.attributes.item == id && (follow.activityState == .active || follow.activityState == .stale) {
+            let last = follow.content.state
+            let next = last.settling(id, as: state, dialogID: dialogID, at: now)
+            guard next != last else { continue }
+            let content = ActivityContent(state: next, staleDate: follow.content.staleDate)
+            if state == .done {
+                await follow.end(content, dismissalPolicy: .default)
+            } else {
+                await follow.update(content)
+            }
+        }
+    }
+
+    /// Answers from a widget or a Live Activity, which may have been drawn before a question was known to belong in its thread.
+    static func answer(_ answer: NativeDialogAnswer, dialogID: String, session: SHGlance.Session, host: String, agent: String,
+                       hosts: MobileHosts) async throws {
+        guard let id = UUID(uuidString: host) else { throw GlanceFailure("That host is no longer on this device.") }
+        let agentID = AgentID(rawValue: agent)
+        try await hosts.withClient(id) { client in
+            guard case .snapshot(let thread) = try await client.nativeThread(agentID: agentID, request: .snapshot()) else {
+                throw GlanceFailure("Open Shepherd to answer this one.")
+            }
+            do { try NotificationAnswer.checkConsent(dialog: dialogID, in: thread) }
+            catch let refusal as NotificationAnswer.Refusal { throw GlanceFailure(refusal.message) }
+            let result = try await client.nativeThread(agentID: agentID, request: .answer(
+                expectedSessionID: session.piSessionID, generation: session.generation, operationID: UUID(), dialogID: dialogID, answer: answer))
+            if case .failure(_, let message) = result { throw GlanceFailure(message) }
         }
     }
 
@@ -220,13 +349,15 @@ final class GlanceBridge {
     static func id(_ ref: AgentRef) -> String { "\(ref.host.uuidString)/\(ref.agent.rawValue)" }
 
     /// Every host's work as the glance surfaces draw it: what needs you, what failed or finished
-    /// today, what runs (threads and automation runs), and which hosts this device reaches.
-    static func glance(_ model: FleetModel, now: Date, calendar: Calendar = .current) -> SHGlance {
+    /// today, what runs (threads and automation runs), and which hosts this device reaches. A failure
+    /// already `seen` is left out, so it no longer keeps a card up.
+    static func glance(_ model: FleetModel, seen: (FleetRef) -> Bool, now: Date, calendar: Calendar = .current) -> SHGlance {
         var items = model.needsYou.map(item)
         var ids = Set(items.map(\.id))
         func today(_ date: Date?) -> Bool { date.map(calendar.isDateInToday) ?? false }
         for row in model.recents where !row.offline && row.design == nil && !ids.contains(id(row.ref)) {
             let item = item(row)
+            if item.state == .failed && seen(row.ref) { continue }
             if item.state == .running || today(item.since) {
                 items.append(item)
                 ids.insert(item.id)

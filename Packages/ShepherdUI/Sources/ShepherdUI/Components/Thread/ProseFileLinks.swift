@@ -35,7 +35,9 @@ public struct SHProseFileLinks: Equatable {
     /// here (`root` nil).
     public static func resolve(_ link: URL, root: URL?) -> URL? {
         guard let root, isLocal(link) else { return nil }
-        if link.scheme != nil { return link.standardizedFileURL }
+        let link = withoutPosition(link)
+        // Rebuilt from the path, so a `#fragment` is not part of the file.
+        if link.scheme != nil { return URL(fileURLWithPath: link.path(percentEncoded: false)).standardizedFileURL }
         let path = link.path(percentEncoded: false)
         guard !path.isEmpty else { return nil }
         if path.hasPrefix("/") { return URL(fileURLWithPath: path).standardizedFileURL }
@@ -43,11 +45,37 @@ public struct SHProseFileLinks: Equatable {
         return root.appending(path: path).standardizedFileURL
     }
 
-    /// A link to a file path (no scheme, or `file:`), wherever the file is.
+    /// A link to a file path (no scheme, `file:`, or a bare `name.ext:line`), wherever the file is.
     public static func isLocal(_ link: URL) -> Bool {
         guard let scheme = link.scheme?.lowercased() else { return true }
-        return scheme == "file"
+        return scheme == "file" || isBareNameWithPosition(link)
     }
+
+    /// A local `link` without the `:line` or `:line:column` an agent writes after a path, and then without its fragment. By text,
+    /// never by looking on disk: this runs while a view's body is drawn.
+    static func withoutPosition(_ link: URL) -> URL {
+        let written = link.absoluteString
+        let path = written.prefix { $0 != "#" && $0 != "?" }
+        guard let position = path.range(of: "(:[0-9]+){1,2}$", options: .regularExpression) else { return link }
+        return URL(string: String(path[..<position.lowerBound])) ?? link
+    }
+
+    /// `ThreadView.swift:42`: URL parsing takes the name for a scheme. Only a known source or text extension counts, so
+    /// `example.com:8080` stays what it was.
+    private static func isBareNameWithPosition(_ link: URL) -> Bool {
+        let written = link.absoluteString.prefix { $0 != "#" }
+        guard let position = written.range(of: "(:[0-9]+){1,2}$", options: .regularExpression) else { return false }
+        let name = written[..<position.lowerBound]
+        guard !name.contains(where: { $0 == "/" || $0 == ":" }), let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return positionExtensions.contains(name[name.index(after: dot)...].lowercased())
+    }
+
+    private static let positionExtensions: Set<String> = [
+        "bash", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv", "dart", "ex", "exs", "go", "gradle", "h", "hpp", "html",
+        "ini", "java", "js", "json", "jsonl", "jsx", "kt", "lock", "log", "lua", "m", "md", "mjs", "mm", "mod", "nix", "php", "plist",
+        "proto", "py", "rb", "rs", "scss", "sh", "sql", "sum", "svelte", "svg", "swift", "tf", "toml", "ts", "tsx", "txt", "vue",
+        "xml", "yaml", "yml", "zig", "zsh",
+    ]
 
     static func hasLocalLink(_ text: AttributedString) -> Bool {
         text.runs.contains { $0.link.map(isLocal) ?? false }

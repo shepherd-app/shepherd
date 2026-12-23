@@ -38,14 +38,7 @@ public enum SHMCPMetrics {
     public static let visibleToolChips = 4
     /// What a Tool exposure choice's hit area extends past its label (15pt in SF, 17 in Geist), above and below, for a 24pt pointer target.
     public static let optionHitPadding: CGFloat = 5
-    public static let sheetStepIcon: CGFloat = 16
-    public static let sheetStepGap: CGFloat = 12
-    public static let sheetIconTile: CGFloat = 36
     public static let sheetWidth: CGFloat = 520
-    public static let sheetTitleSize: CGFloat = 16
-    public static let sheetSubtitleSize: CGFloat = 12.5
-    public static let sheetStepTitleSize: CGFloat = 13
-    public static let sheetStepNoteSize: CGFloat = 12
 }
 
 /// A server's state as its dot: green connected, blue starting, hollow before pi has

@@ -28,8 +28,8 @@ struct KestrelLaunchTests {
         #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
     }
 
-    /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout as long as
-    /// the tool server had, and the environment marks the launch for the host (`ShepherdHostTools`).
+    /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout long enough
+    /// to wait on a person, and the environment marks the launch for the host (`ShepherdHostTools`).
     @Test func shepherdsToolsAreTheHostsNotAToolServerOnTheLine() throws {
         var engine = engine
         engine.shepherdTools = true
@@ -41,7 +41,7 @@ struct KestrelLaunchTests {
                                                 toolEnvironment: ["SHEPHERD_PANES": "1"])
         let script = command.argv.joined(separator: " ")
         #expect(!script.contains(ShepherdToolServer.argument) && !script.contains("--mcp"))
-        #expect(script.contains(" --host-tool-timeout 3600"))
+        #expect(script.contains(" --host-tool-timeout 604800"), "a question waits on the person for days, not an hour")
         #expect(command.env[KestrelLaunch.hostToolsKey] == "1" && command.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue)
 
         engine.shepherdTools = false
@@ -152,6 +152,7 @@ struct KestrelLaunchTests {
         #expect(readers("kestrel:deepseek/blind").isEmpty)
         #expect(readers("pi:openai/reader") == ["@host:openai/reader"])
         #expect(readers("pi:deepseek/blind").isEmpty)
+        #expect(readers("muse:meta/spark").isEmpty, "Muse Code reads no pictures for another model (`HarnessSupport.does`)")
         let command = try #require(KestrelLaunch.visionCommand("kestrel:openai/reader", engine: engine, offered: offered))
         #expect(command == engine.command + ["--provider", "openai-api", "--provider-label", "openai", "--model", "reader",
                                              "--no-tools", "--no-session", "--max-turns", "1"])
@@ -177,24 +178,6 @@ struct KestrelLaunchTests {
         context = KestrelLaunch.context(model: "anthropic/claude-haiku-5", trimToolOutput: false, compactAtPercent: nil, visionModel: "",
                                         kestrel: kestrel, catalog: catalog)
         #expect(context.describers.isEmpty && context.contextWindow == 1_000_000, "a model that sees needs no describer")
-    }
-
-    /// A side chat reads and searches and changes nothing, with none of Shepherd's tools or features.
-    @Test func aSideChatIsReadOnly() throws {
-        var agent = Agent(name: "Side chat", spaceID: SpaceID(), tabID: TabID())
-        agent.sideChatOf = AgentID()
-        var tools = engine
-        tools.shepherdTools = true
-        tools.home = try makeScratchDirectory("kestrel-side-chat")
-        defer { try? FileManager.default.removeItem(at: tools.home) }
-        let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: tools, model: "deepseek/flash", thinking: nil,
-                                                instructionsDirectory: URL(fileURLWithPath: "/nowhere"), userHome: "/Users/someone",
-                                                socketPath: "/tmp/s.sock")
-        #expect(command.argv.joined(separator: " ").contains(" --read-only"))
-        #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
-        let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
-        #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
-        #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
     }
 
     @Test func instructionsUseOnlyGlobalAndNearestRepositoryAgentsFiles() throws {
@@ -261,12 +244,16 @@ struct KestrelLaunchTests {
     }
 
     @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
-        #expect(AgentHarnesses.rows(switched: [:]) == [
+        // Codex's and Antigravity's rows say what was found on this Mac (`CodexHarnessTests`, `AntigravityHarnessTests`).
+        func rows(_ switched: [String: Bool]) -> [HostSettings.Harness] {
+            AgentHarnesses.rows(switched: switched).filter { !["codex", "antigravity"].contains($0.id) }
+        }
+        #expect(rows([:]) == [
             HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
             HostSettings.Harness(id: "claude", name: "Claude Code", note: "Not installed", on: false, installed: false),
             HostSettings.Harness(id: "kestrel", name: "Kestrel", note: KestrelEngine.version, on: false),
         ])
-        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, false, true])
+        #expect(rows(["pi": false, "kestrel": true]).map(\.on) == [false, false, true])
     }
 
     /// A fork, a side chat, a thread moved here, an automation's run and a design's agent continue or start on Kestrel like
@@ -374,6 +361,9 @@ struct KestrelLaunchTests {
         let script = command.argv.joined(separator: " ")
         #expect(script.contains(" --read-only") && !script.contains("--host-tool-timeout") && !script.contains("--mcp"))
         #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
+        let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
+        #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
+        #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
         let prompt = try? String(contentsOf: home.appendingPathComponent("prompts/\(agent.effectivePiSessionID).md"), encoding: .utf8)
         #expect(prompt?.contains("# Working in Shepherd") != true)
     }

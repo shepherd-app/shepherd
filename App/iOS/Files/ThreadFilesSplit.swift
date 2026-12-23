@@ -139,9 +139,12 @@ struct ThreadFilePadRow: View, Equatable {
                 }
                 .font(.sh(.micro, weight: .semibold))
                 .frame(width: MobileLayout.filesChevron)
-                Image(systemName: icon)
-                    .font(.shSans(MobileLayout.filesTreeText))
-                    .opacity(row.kind == .note ? 0 : 1)
+                // The folder is the wider symbol: its slot keeps every name at a level on one edge.
+                ZStack {
+                    Image(systemName: "folder").hidden()
+                    Image(systemName: icon).opacity(row.kind == .note ? 0 : 1)
+                }
+                .font(.shSans(MobileLayout.filesTreeText))
                 Text(row.name)
                     .font(row.kind == .note ? .sh(.micro) : .shSans(MobileLayout.filesTreeText, selected ? .medium : .regular))
                     .shShimmer(active: agentWorking || row.kind == .folder(expanded: true, loading: true))
@@ -211,8 +214,10 @@ struct ThreadFileTab: View {
         }
         .padding(.horizontal, SH.Space.l)
         .frame(height: MobileLayout.filesTabHeight)
-        .background(active ? sh.bgSelected : .clear, in: Capsule())
-        .padding(.horizontal, SH.Space.xxs)
+        .background(active ? sh.bgRaised : .clear)
+        .overlay(alignment: .top) { if active { sh.lantern.frame(height: MobileLayout.filesActiveTabRule) } }
+        .overlay(alignment: .trailing) { SHHairline(.vertical) }
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Close", systemImage: "xmark", action: close)

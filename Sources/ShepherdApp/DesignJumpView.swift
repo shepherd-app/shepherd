@@ -80,12 +80,27 @@ struct DesignJumpCard: View {
             }
         }
         .onAppear { fieldFocused = true }
-        .onKeyPress(.upArrow) { model.move(-1); return .handled }
-        .onKeyPress(.downArrow) { model.move(1); return .handled }
+        .onKeyPress(.upArrow) { move(-1) }
+        .onKeyPress(.downArrow) { move(1) }
+        .shSpeaksAfterTyping(model.query.isEmpty ? nil : model.query) { spokenRow ?? Self.emptyText(model) }
         .onKeyPress(.tab) { model.cycleScope(); return .handled }
         .onKeyPress(.escape) { close(); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Jump to a board")
+    }
+
+    private func move(_ step: Int) -> KeyPress.Result {
+        model.move(step)
+        SHRowSpeech.voiceOver.say { spokenRow }
+        return .handled
+    }
+
+    private var spokenRow: String? {
+        model.highlighted.map { SHRowSpeech.jump(title: $0.title, meta: $0.meta, tag: $0.tag) }
+    }
+
+    private static func emptyText(_ model: DesignJumpModel) -> String {
+        model.query.isEmpty ? (model.scope == .thisDesign ? "No boards yet" : "No designs yet") : "No matches"
     }
 
     private func list(rows: [DesignJumpItem], highlight: Int, pictures: Int) -> some View {
@@ -105,7 +120,7 @@ struct DesignJumpCard: View {
                             .id(item.id)
                     }
                     if rows.isEmpty {
-                        Text(model.query.isEmpty ? (model.scope == .thisDesign ? "No boards yet" : "No designs yet") : "No matches")
+                        Text(Self.emptyText(model))
                             .font(Font.sh(.caption))
                             .foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, minHeight: SHJumpMetrics.rowHeight)

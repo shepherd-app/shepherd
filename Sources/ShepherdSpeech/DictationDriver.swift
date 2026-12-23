@@ -33,9 +33,19 @@ public struct DictationComposer {
     }
 }
 
+/// A composer's `id` where a device has several windows (iPad): two windows showing one thread are two composers, so only the
+/// window that started a run can end it by leaving.
+public enum DictationWindowKey {
+    public static func composer(_ name: String, window: UUID) -> String { "\(window.uuidString)/\(name)" }
+    /// Whether `key` is a composer of `window`.
+    public static func belongs(_ key: String?, to window: UUID) -> Bool { key?.hasPrefix("\(window.uuidString)/") == true }
+}
+
 /// Dictation on one device, the same on the Mac, iPhone and iPad: which composer listens and its run, the hold-to-talk
 /// key's gesture, and what ends a run from outside (the experiment turned off, the composer going away, the app going to
 /// the back). The platform feeds it key events and tells it when a composer leaves; the composers read `live(for:)`.
+///
+/// A microphone that stops and can't go on ends it too, and the composer says so.
 ///
 /// Anything that ends a run from outside keeps the words heard so far and never sends them (`interrupt`).
 @MainActor @Observable
@@ -110,6 +120,11 @@ public final class DictationDriver {
             guard let self, let run, self.run === run else { return }
             self.end()
         }
+        run.onLost = { [weak self, weak run] in
+            guard let self, let run, self.run === run else { return }
+            self.interrupt()
+            self.problems[composer.id] = "The microphone stopped. Start again to keep dictating."
+        }
         self.run = run
         self.composer = composer
         listening = composer.id
@@ -172,6 +187,13 @@ public final class DictationDriver {
     /// `id`'s composer left the screen or can't take dictation now.
     public func leave(_ id: String) {
         if listening == id { interrupt() }
+    }
+
+    /// `id`'s composer is gone for good: it leaves, and why it last didn't listen goes with it, so a later composer under
+    /// the same id starts clean. A composer that can come back to show the line only leaves.
+    public func forget(_ id: String) {
+        leave(id)
+        problems[id] = nil
     }
 
     private func end() {

@@ -81,6 +81,39 @@ struct StateRecoveryTests {
         #expect(try host.persisted().agents.first?.name == "Saved")
     }
 
+    /// The launch after a recovery loads cleanly, without the rejected agent: its queued messages and change
+    /// history are still not orphans.
+    @Test func aLaterLaunchKeepsTheQueueAndHistoryOfARejectedAgent() async throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("state.json")
+        let space = Fixture.space(), good = Fixture.agent(in: space), bad = Fixture.agent(in: space)
+        let input = Fixture.workspace([good, bad], space: space)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+        var agents = try #require(json["agents"] as? [[String: Any]])
+        agents[1]["name"] = 123
+        json["agents"] = agents
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let queued = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: "not sent yet", sentAt: 1000), images: [])
+        let recovery = AgentRecoveryStore(directory: dir.appendingPathComponent("agent-recovery"))
+        try recovery.save(AgentRecoveryStore.Checkpoint(sessionID: "stub-session", active: false, items: [queued], pending: [],
+                                                        paused: false, mode: .oneAtATime, attempts: 0), for: bad.agent.id)
+        try TurnStore(url: dir.appendingPathComponent("changes/turns.json")).updateAndCheckpoint(bad.agent.id) {
+            $0.append(TurnRecord(turn: ChangesTurn(id: UUID(), startedAt: 1000, state: .ready), cwd: dir.path))
+        }
+
+        let recovered = try ScratchServer(dir: dir)
+        defer { recovered.stop() }
+        try await recovered.server.renameAgent(good.agent.id, to: "Saved")
+        recovered.stop(keepFiles: true)
+        let relaunched = try ScratchServer(dir: dir)
+        defer { relaunched.stop() }
+
+        #expect(relaunched.server.state.agents.map(\.id) == [good.agent.id])
+        #expect(FileManager.default.fileExists(atPath: recovery.file(for: bad.agent.id).path))
+        #expect(try relaunched.server.changes.turnStore.history(bad.agent.id).records.count == 1)
+    }
+
     @Test func unreadableStateIsNeverMovedOrOverwritten() throws {
         let dir = try makeScratchDirectory()
         let url = dir.appendingPathComponent("state.json")

@@ -234,6 +234,20 @@ struct NewThreadDesignTests {
         #expect(draft.references.count == 5)
     }
 
+    /// After a relaunch the page says the draft's attachments are gone; a design piece attached again answers it.
+    @Test func attachingADesignAgainTakesTheUnsavedLineAway() async throws {
+        let w = try await Self.workspace()
+        defer { w.app.stop() }
+        w.vm.openNewThread()
+        let draft = w.vm.newThread
+        draft.prompt = "Build the pay button"
+        draft.attachments.reject(ComposerAttachments.unsavedMessage)
+        try await #require(draft.referenceChips).io.attach(try reference(.board, in: w))
+        #expect(draft.references.count == 1)
+        try await eventuallyOnMain("the line to go") { draft.attachments.error == nil }
+        #expect(draft.prompt == "Build the pay button")
+    }
+
     @Test func aDesignThatIsGoneIsRefusedWithItsReason() async throws {
         let w = try await Self.workspace()
         defer { w.app.stop() }
@@ -247,7 +261,8 @@ struct NewThreadDesignTests {
         #expect(draft.references.isEmpty)
     }
 
-    @Test func aDesignThatWentBeforeItsSendLeavesTheThreadWithItsWordsAndAnError() async throws {
+    @Test(arguments: [false, true])
+    func aDesignThatWentBeforeItsSendLeavesTheThreadWithItsWordsAndAnError(typedSince: Bool) async throws {
         let w = try await Self.workspace()
         defer { w.app.stop() }
         w.vm.openNewThread()
@@ -255,14 +270,29 @@ struct NewThreadDesignTests {
         try await eventuallyOnMain("the model capabilities to load") { !draft.loadingDefaults }
         try await #require(draft.referenceChips).io.attach(try reference(.board, in: w))
         draft.prompt = "Build the pay button"
+        let png = NativeImage(mimeType: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        draft.attachments.add([("screen.png", ImageAttachment(name: "screen.png", image: png))])
         _ = try await w.app.server.deleteDesign(w.design.id)
+        // pi is held, so the delivery cannot fail before the composer has its words.
+        try Data(#"{"gate":"release-opening"}"#.utf8)
+            .write(to: w.app.dir.appendingPathComponent("stub-pi-startup.json"))
 
         draft.send(w.vm)
         try await eventuallyOnMain("the new agent to be selected") { w.vm.selectedAgentID != nil && !draft.starting }
         let id = try #require(w.vm.selectedAgentID)
+        if typedSince { w.vm.threadStores.store(for: id).draft = "Typed since" }
+        FileManager.default.createFile(atPath: w.app.dir.appendingPathComponent("release-opening").path, contents: nil)
         try await eventuallyOnMain("the failure to be said", timeout: .seconds(60)) { w.vm.remoteActionError != nil }
         #expect(w.vm.remoteActionError?.hasPrefix("The thread started, but its design didn't go: ") == true)
-        #expect(w.vm.threadStores.store(for: id).draft == "Build the pay button", "what was typed is not lost")
+        let store = w.vm.threadStores.store(for: id)
+        let images = w.vm.threadStores.input(for: id).attachments
+        if typedSince {
+            #expect(store.draft == "Typed since" && store.attachedReferences.isEmpty && images.isEmpty, "the composer is left as it was")
+        } else {
+            #expect(store.draft == "Build the pay button", "what was typed is not lost")
+            #expect(store.attachedReferences.count == 1)
+            #expect(images.items.map(\.name) == ["screen.png"])
+        }
     }
 
     // MARK: Another host

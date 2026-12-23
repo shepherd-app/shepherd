@@ -2,6 +2,20 @@ import Foundation
 import ShepherdCore
 
 extension StateStore {
+    /// The agents any recovery has rejected (the `rejected-*` copies beside state.json). Later launches load cleanly
+    /// without them, and their queued messages and history must not be pruned as orphans.
+    func setAsideAgentIDs() -> Set<AgentID> {
+        let prefix = "\(url.lastPathComponent).rejected-"
+        let files = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(),
+                                                                  includingPropertiesForKeys: nil)) ?? []
+        return Set(files.filter { $0.lastPathComponent.hasPrefix(prefix) }.flatMap { file -> [AgentID] in
+            guard let data = try? Data(contentsOf: file),
+                  let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let agents = document["agents"] as? [Any] else { return [] }
+            return agents.compactMap { (($0 as? [String: Any])?["id"] as? String).map { AgentID(rawValue: $0) } }
+        })
+    }
+
     /// Reject only records with a known broken dependency. Other invalid references are left
     /// for validate() to refuse, rather than guessed at or rewritten.
     func recover(_ original: Data, archiveID: String) throws -> (ShepherdState, URL) {

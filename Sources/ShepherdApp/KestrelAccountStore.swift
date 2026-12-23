@@ -30,6 +30,8 @@ final class KestrelAccountStore {
     private let validate: @Sendable (String, String) async throws -> Void
     private(set) var pending: Set<String> = []
     var didChange: () -> Void = {}
+    /// An API key was saved or removed, by Kestrel's provider id: engines already running still hold the old one.
+    var keyChanged: (String) -> Void = { _ in }
     /// Kestrel's providers whose sign-in or key a Kestrel thread's turn was refused with (`noteTurnError`), until it is
     /// signed in or saved again: the page says so beside it, as Settings ▸ Pi ▸ Sign-in does for pi's.
     private(set) var refused: Set<String> = []
@@ -225,12 +227,14 @@ final class KestrelAccountStore {
             do { try await Task.detached { [secrets] in try secrets.set(value, for: provider) }.value }
             catch { throw RemoteCreateAgentError("Couldn’t save this key to the Mac’s Keychain.") }
             refused.remove(provider)
+            keyChanged(provider)
         case .signOut where knownKey:
             let removed = await Task.detached { [secrets] in
                 secrets.remove(provider)
                 return !secrets.accounts(withPrefix: provider).contains(provider)
             }.value
             guard removed else { throw RemoteCreateAgentError("Couldn’t remove this key from the Mac’s Keychain.") }
+            keyChanged(provider)
         default: throw RemoteCreateAgentError("Kestrel doesn’t support this account action.")
         }
         didChange()

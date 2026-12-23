@@ -73,6 +73,11 @@ public enum WorktreeDeletion {
         "\(warning) will be lost with the worktree."
     }
 
+    /// What a finished delete removed. A `note` says the host kept a branch, so none is claimed gone.
+    public static func removedMessage(note: String?) -> String {
+        note == nil ? "Agent, checkout and local branch removed" : "Agent and checkout removed"
+    }
+
     /// What a failed start means. A host refusal left nothing running, so the operation is
     /// forgotten; anything else (a dropped connection, a timeout) may have started it, so its
     /// status is still checked and the delete is never sent again.

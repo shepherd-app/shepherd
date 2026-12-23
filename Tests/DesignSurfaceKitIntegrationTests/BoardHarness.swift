@@ -13,6 +13,13 @@ final class BoardHarness {
     static let fixtures = tests.appendingPathComponent("Fixtures/project", isDirectory: true)
     static let designs = tests.deletingLastPathComponent().appendingPathComponent("Designs", isDirectory: true)
 
+    /// The golden numbering of `name`: a "tid:path tag" line per element.
+    static func golden(_ name: String) throws -> [String] {
+        let data = try Data(contentsOf: designs.appendingPathComponent("element-ids.json"))
+        let boards = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["boards"] as? [String: [String]])
+        return try #require(boards[name])
+    }
+
     let folder: URL
     let project: URL
     let surface: DesignSurface

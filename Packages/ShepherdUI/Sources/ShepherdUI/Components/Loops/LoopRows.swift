@@ -75,19 +75,12 @@ public struct LoopSuggestionRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: SH.Space.xs) {
+            Group {
                 if let act {
-                    Button(status, action: act)
+                    Button(action: act) { trailing.shTouchTarget(height: note == nil ? SH.Space.xl : SH.Space.xxxl) }
                         .buttonStyle(.shLink(color: statusTone.color, font: .sh(.ui, weight: .medium)))
                 } else {
-                    Text(status).font(.sh(.ui, weight: .regular)).foregroundStyle(statusTone.color)
-                }
-                if let note {
-                    Text(note)
-                        .font(.sh(.caption))
-                        .foregroundStyle(Color.sh.textTertiary)
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
+                    trailing.font(.sh(.ui, weight: .regular)).foregroundStyle(statusTone.color)
                 }
             }
             .padding(.leading, SH.Space.xl)
@@ -100,6 +93,23 @@ public struct LoopSuggestionRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel([title, detail, status, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityActions {
+            if let dismiss { Button("Dismiss Suggestion…", action: dismiss) }
+        }
+    }
+
+    /// How it stands over its note, one target when it is a button: its font and color come from whichever it is.
+    private var trailing: some View {
+        VStack(alignment: .trailing, spacing: SH.Space.xs) {
+            Text(status)
+            if let note {
+                Text(note)
+                    .font(.sh(.caption))
+                    .foregroundStyle(Color.sh.textTertiary)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+            }
+        }
     }
 }
 
@@ -251,16 +261,21 @@ public struct LoopOptionRow: View {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                 LoopRadio(on: selected)
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text("\(letter) · \(title)").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                    // "Recommended" takes its room from the title's line only, so the facts under it keep the row's width.
+                    HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
+                        Text("\(letter) · \(title)").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if recommended { Text("Recommended").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
+                    }
                     if !summary.isEmpty {
                         Text(summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
                     }
                     if let facts, !facts.isEmpty {
-                        Text(facts).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
+                        Text(facts).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if recommended { Text("Recommended").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
             }
             .padding(.vertical, SH.Space.m)
             .contentShape(Rectangle())

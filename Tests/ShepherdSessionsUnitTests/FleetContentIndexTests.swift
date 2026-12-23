@@ -19,8 +19,8 @@ struct FleetContentIndexTests {
         let index: FleetContentIndex
         let added = Locked<[[FleetHash]]>([])
         let removed = Locked<[[FleetHash]]>([])
-        /// Paths the stub classifier says git tracks; every `.log` is ignored and the rest untracked.
-        let tracked = Locked<Set<String>>([])
+        /// What the index is told when it asks whether its folder is a checkout, and how often it asked.
+        let checks = Locked(0)
 
         init(files: [String: String] = [:], rules: FleetExclusions = FleetExclusions(), maxFiles: Int = FleetContentIndex.maxFiles,
              lostEventsInterval: TimeInterval = FleetContentIndex.lostEventsInterval,
@@ -29,20 +29,9 @@ struct FleetContentIndexTests {
             root = base.appendingPathComponent("acme-web", isDirectory: true)
             storage = base.appendingPathComponent("index", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let tracked = tracked
-            let folder = root.path
-            let classifier = FleetGitClassifier { _, paths in
-                var all = Set<String>()
-                let walker = FileManager.default.enumerator(atPath: folder)
-                while let path = walker?.nextObject() as? String {
-                    var isDirectory: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: folder + "/" + path, isDirectory: &isDirectory), !isDirectory.boolValue, !path.hasPrefix(".git/") { all.insert(path) }
-                }
-                let scope = paths.map(Set.init) ?? all
-                let inGit = tracked.current
-                return .init(tracked: scope.intersection(inGit), untracked: scope.filter { !inGit.contains($0) && !$0.hasSuffix(".log") })
-            }
-            index = FleetContentIndex(root: root.path, storage: storage, exclusions: rules, classifier: classifier, maxFiles: maxFiles,
+            let checks = checks
+            index = FleetContentIndex(root: root.path, storage: storage, exclusions: rules,
+                                       isCheckout: { _ in checks.withValue { $0 += 1 }; return true }, maxFiles: maxFiles,
                                        lostEventsInterval: lostEventsInterval, clock: clock)
             let (added, removed) = (added, removed)
             index.onDelta = { new, gone in added.withValue { $0.append(new) }; removed.withValue { $0.append(gone) } }
@@ -129,24 +118,75 @@ struct FleetContentIndexTests {
         #expect(decoded.isEmpty)
     }
 
+    // MARK: What makes a folder a checkout
+
+    @Test func changesToGitsOwnFilesAskNothingAboutTheCheckout() throws {
+        let checkout = try Checkout(files: Self.tree)
+        checkout.scan()
+        let asked = checkout.checks.current
+        try checkout.write(".git/index", "changed")
+        try checkout.write(".gitignore", "*.log\n")
+        try checkout.write("src/new.ts", "new\n")
+        checkout.event([".git/index", ".gitignore", "src/new.ts"])
+        let drifted = checkout.index.queue.sync { checkout.index.verify(sample: 1_000) }
+        #expect(!drifted)
+        #expect(checkout.checks.current == asked)
+        #expect(checkout.entries["src/new.ts"] != nil)
+    }
+
+    /// An index of `folder` under a scratch base, with the real check, scanned once.
+    private func scanned(_ folder: String, repositories: [String], deleting: Bool = false) throws -> (state: FleetContentIndex.State, files: Set<String>) {
+        let base = try makeScratchDirectory("checkout")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: root.appendingPathComponent("a.txt"))
+        for repository in repositories {
+            try FileManager.default.createDirectory(at: base.appendingPathComponent(repository + "/.git"), withIntermediateDirectories: true)
+        }
+        let index = FleetContentIndex(root: root.path, storage: base.appendingPathComponent("index", isDirectory: true))
+        if deleting { try FileManager.default.removeItem(at: root) }
+        return index.queue.sync {
+            index.rescan(initial: true)
+            return (index.state, Set(index.entries.keys))
+        }
+    }
+
+    @Test func aFolderInsideARepositoryIsACheckoutAndOthersAreNot() throws {
+        let subfolder = try scanned("acme/web", repositories: ["acme"])
+        #expect(subfolder.state == .ready && subfolder.files == ["a.txt"])
+        #expect(try scanned("acme/web", repositories: []).state == .notGit)
+        #expect(try scanned("acme/web", repositories: ["acme"], deleting: true).state == .notGit, "a deleted worktree inside another repository")
+    }
+
+    @Test(arguments: [FleetGitClass.tracked, .untracked, .ignored])
+    func aSavedIndexWithAnyGitClassLoads(state: FleetGitClass) throws {
+        let base = try makeScratchDirectory("saved")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let storage = FleetIndexStorage(directory: base)
+        let content = Data("x".utf8)
+        let entry = FleetIndexEntry(kind: .file, size: 1, modified: 1, hash: FleetHash(of: content), gitID: FleetGitBlobID.of(content), state: state)
+        try storage.writeSnapshot(["a.txt": entry])
+        try storage.writeMeta(.init(version: FleetIndexStorage.version, root: "/tmp/acme", rules: "rules", eventID: 1, volume: "v", directories: [:]))
+        #expect(storage.load(root: "/tmp/acme", rules: "rules")?.entries == ["a.txt": entry])
+    }
+
     // MARK: What the index holds
 
-    @Test func theIndexHoldsEveryFileWithItsHashesAndGitClass() throws {
+    @Test func theIndexHoldsEveryFileWithItsHashes() throws {
         let checkout = try Checkout(files: Self.tree)
         try FileManager.default.createDirectory(at: checkout.root.appendingPathComponent(".git"), withIntermediateDirectories: true)
         try Data("ref".utf8).write(to: checkout.root.appendingPathComponent(".git/HEAD"))
         try FileManager.default.createSymbolicLink(atPath: checkout.root.appendingPathComponent("latest").path, withDestinationPath: "src/app.ts")
         try checkout.write("scripts/run.sh", Self.tree["scripts/run.sh"]!, executable: true)
-        checkout.tracked.withValue { $0 = ["README.md", "package.json", "src/app.ts", "src/lib/util.ts", "scripts/run.sh"] }
         checkout.scan()
         let entries = checkout.entries
         // Everything but .git; node_modules and .env included.
         #expect(Set(entries.keys) == Set(Self.tree.keys).union(["latest"]))
         let readme = try #require(entries["README.md"])
-        #expect(readme.hash == checkout.hash("# acme-web\n") && readme.size == 11 && readme.kind == .file && readme.state == .tracked)
+        #expect(readme.hash == checkout.hash("# acme-web\n") && readme.size == 11 && readme.kind == .file)
         #expect(readme.gitID == FleetGitBlobID.of(Data("# acme-web\n".utf8)))
         #expect(entries["scripts/run.sh"]?.kind == .executable)
-        #expect(entries[".env"]?.state == .untracked && entries["debug.log"]?.state == .ignored && entries["node_modules/left-pad/index.js"]?.state == .untracked)
         // A link is its target text, never followed.
         #expect(entries["latest"]?.kind == .symlink && entries["latest"]?.hash == checkout.hash("src/app.ts"))
         // The manifest has every content hash and every directory's.
@@ -391,6 +431,22 @@ struct FleetContentIndexTests {
     }
 
     // MARK: Checking
+
+    @Test func aCheckWithNothingNewBuildsNoTree() throws {
+        let checkout = try Checkout(files: Self.tree)
+        checkout.scan()
+        /// Trees rebuilt by one periodic check.
+        func check() -> Int {
+            let before = checkout.index.queue.sync { checkout.index.treeRebuilds }
+            #expect(!checkout.index.queue.sync { checkout.index.verify() })
+            return checkout.index.queue.sync { checkout.index.treeRebuilds } - before
+        }
+        #expect(check() == 1, "the first check after a walk looks at it")
+        #expect(check() == 0)
+        try checkout.write("src/app.ts", "export const app = 3\n", modified: Date(timeIntervalSince1970: 1_700_001_000))
+        checkout.event(["src/app.ts"])
+        #expect(check() == 1)
+    }
 
     @Test func aSpotCheckFindsWhatTheIndexMissedAndRepairsItWithARescan() throws {
         let checkout = try Checkout(files: Self.tree)

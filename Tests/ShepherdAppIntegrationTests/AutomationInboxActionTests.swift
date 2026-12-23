@@ -62,7 +62,7 @@ struct AutomationInboxActionTests {
         try StubPi.installAsEngine()
         let repo = try makeScratchRepo()
         let items = Locked<[GitHubItem]>([])
-        let app = try AppHarness(triggerSource: AutomationTriggers.Source(activity: { _ in items.current }, originRepo: { _ in "acme/app" }))
+        let app = try AppHarness(triggerSource: AutomationTriggers.Source(activity: { _, _ in items.current }, originRepo: { _ in "acme/app" }))
         defer { app.stop() }
         let space = Fixture.space(path: repo.path)
         var state = Fixture.state(spaces: [space], agents: [])
@@ -137,7 +137,7 @@ struct AutomationInboxActionTests {
         try StubPi.installAsEngine()
         let items = Locked<[GitHubItem]>([])
         let local = try AppHarness()
-        let remote = try RemoteHostHarness(triggerSource: AutomationTriggers.Source(activity: { _ in items.current },
+        let remote = try RemoteHostHarness(triggerSource: AutomationTriggers.Source(activity: { _, _ in items.current },
                                                                                   originRepo: { _ in "acme/app" }))
         defer { local.stop(); remote.stop() }
         let vm = try await local.start()
@@ -241,7 +241,9 @@ struct AutomationInboxActionTests {
         let saved = try #require(app.server.state.automations.first)
         #expect(saved.serviceTier == .fast && saved.model == (form.model.isEmpty ? nil : form.model))
         #expect(saved.limits == AutomationLimits(maxConcurrent: 2, maxPerDay: maxPerDay))
-        #expect(saved.trigger == .schedule(AutomationSchedule(rrule: "FREQ=MINUTELY;INTERVAL=30")))
+        // The host anchors a new rule when it saves it.
+        guard case .schedule(let schedule) = saved.trigger else { Issue.record("expected a schedule"); return }
+        #expect(schedule.rrule == "FREQ=MINUTELY;INTERVAL=30" && schedule.start != nil)
 
         // Read back, the editor shows what was saved; clearing Speed saves the default.
         let key = AutomationKey(host: PageHost.localID, automation: saved.id)
@@ -253,6 +255,7 @@ struct AutomationInboxActionTests {
         edited.settings = reread.settings
         try await vm.saveAutomation(key, host: PageHost.localID, draft: edited)
         #expect(app.server.state.automations.first?.serviceTier == nil)
+        #expect(app.server.state.automations.first?.trigger == saved.trigger)
         #expect(app.server.state.automations.first?.limits.maxPerDay == maxPerDay)
     }
 }

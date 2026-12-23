@@ -49,6 +49,10 @@ struct UserTurnView: View, Equatable {
         note = turn.sendingNote
     }
 
+    static func == (lhs: UserTurnView, rhs: UserTurnView) -> Bool {
+        lhs.bubbles == rhs.bubbles && lhs.fromQueue == rhs.fromQueue && lhs.note == rhs.note && lhs.host == rhs.host
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: MobileLayout.turnItemSpacing) {
             if let fromQueue { SHQueueDivider(count: fromQueue) }
@@ -396,7 +400,7 @@ struct ToolOutputSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if output.truncated {
-                    Text("The host clipped this output; the full text is in the agent's session file.")
+                    Text("The host left part of this output out; the full text is in the agent's session file.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(MobileLayout.gutter)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.sh.bgWindow)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
@@ -8,9 +9,14 @@ import ShepherdUI
 struct MobileCommandTarget {
     let app: MobileApp
     let navigator: MobileNavigator
+    /// The device's kind; nil asks UIKit (a fixture says it for both).
+    var idiom: UIUserInterfaceIdiom? = nil
+
+    /// Whether this window has the commands: the split view, or an iPad window as narrow as a phone, which keeps its keyboard.
+    var offersCommands: Bool { navigator.layout == .pad || (idiom ?? UIDevice.current.userInterfaceIdiom) == .pad }
 
     var available: Bool {
-        guard navigator.layout == .pad, navigator.presented == nil else { return false }
+        guard offersCommands, navigator.presented == nil else { return false }
         guard let ref = visibleThread else { return true }
         let presentation = navigator.composerPresentation.state(for: ref)
         return !presentation.choosingModel && !presentation.showingContext
@@ -19,7 +25,11 @@ struct MobileCommandTarget {
     var canStart: Bool { available && !app.hosts.hosts.isEmpty }
 
     var visibleThread: AgentRef? {
-        switch navigator.padPath.last {
+        if navigator.layout == .phone {
+            if case .thread(let ref)? = navigator[path: navigator.tab].last { return ref }
+            return nil
+        }
+        return switch navigator.padPath.last {
         case nil: navigator.padSelection
         case .thread(let ref)?: ref
         default: nil
@@ -27,10 +37,14 @@ struct MobileCommandTarget {
     }
 
     var canToggleSidebar: Bool {
-        available && !navigator.padShowsDesign && !navigator.padShowsForgeWide
+        available && navigator.layout == .pad && !navigator.padShowsDesign && !navigator.padShowsForgeWide
     }
 
     var canToggleThreadPanes: Bool {
+        available && navigator.layout == .pad && visibleThread != nil
+    }
+
+    var canFocusComposer: Bool {
         available && visibleThread != nil
     }
 
@@ -59,8 +73,8 @@ struct MobileCommandTarget {
         guard navigator.presented == nil, let ref = visibleThread, liveThread?.supports("setModel") == true else { return false }
         // Full Changes replaces the thread, including the composer's sheet presenter.
         let pane = navigator.sidePane
-        return !(pane.arranged == nil && pane.isOpen && pane.tab == .changes
-            && ReviewStores.shared.store(for: ref).padLayout == .full)
+        return !(navigator.layout == .pad && pane.arranged == nil && pane.isOpen && pane.tab == .changes
+            && navigator.reviewPresentation.state(for: ref).padLayout == .full)
     }
 
     private var liveThread: NativeThreadStore? {
@@ -105,11 +119,15 @@ struct MobileCommandTarget {
         let index = navigator.selectedThread.flatMap { rows.firstIndex(of: $0.fleetRef) }
         let current = index ?? (forward ? rows.count - 1 : 0)
         let next = (current + (forward ? 1 : -1) + rows.count) % rows.count
+        // A narrow window's stack swaps the thread on top, so Back leaves it rather than stepping through every thread walked.
+        if navigator.layout == .phone, navigator.tab != .settings, case .thread(_)? = navigator[path: navigator.tab].last {
+            navigator[path: navigator.tab].removeLast()
+        }
         navigator.open(.thread(rows[next].agentRef))
     }
 
     func focusComposer() {
-        guard canToggleThreadPanes, let ref = visibleThread else { return }
+        guard canFocusComposer, let ref = visibleThread else { return }
         navigator.composerPresentation.state(for: ref).focusComposer()
     }
 
@@ -118,7 +136,7 @@ struct MobileCommandTarget {
         withSHAnimation(.pane) {
             // The laptop arrangement has no split view; leave it as Back would.
             let show = navigator.sidePane.arranged != nil || navigator.padColumns == .detailOnly
-            navigator.sidePane.arranged = nil
+            navigator.leaveArrangement()
             navigator.padColumns = show ? .all : .detailOnly
         }
     }
@@ -128,17 +146,17 @@ struct MobileCommandTarget {
         let pane = navigator.sidePane
         withSHAnimation(.pane) {
             let show = pane.arranged != nil || !pane.isOpen
-            pane.arranged = nil
+            navigator.leaveArrangement(showingPane: show)
             pane.isOpen = show
         }
     }
 
     func toggleTerminal() {
-        guard available, let ref = visibleThread else { return }
+        guard canToggleThreadPanes, let ref = visibleThread else { return }
         let pane = navigator.sidePane
         withSHAnimation(.pane) {
             if pane.arranged == ref {
-                pane.arrangedTerminal.toggle()
+                pane.arrangedTab = pane.arrangedTab == .terminal ? .transcript : .terminal
             } else if pane.isOpen && pane.tab == .terminal {
                 pane.isOpen = false
             } else {
@@ -174,21 +192,22 @@ struct MobileCommandFocus: ViewModifier {
         let canWalkNeedingYou: Bool
         let canToggleSidebar: Bool
         let canToggleThreadPanes: Bool
+        let canFocusComposer: Bool
         let canStopAll: Bool
     }
 }
 
 extension MobileCommandTarget {
     func menu(supportsMultipleWindows: Bool) -> MobileCommandFocus.MenuState? {
-        guard navigator.layout == .pad else { return nil }
+        guard offersCommands else { return nil }
         let canOpenWindows = WindowAvailability.canOpenWindows(supportsMultipleWindows: supportsMultipleWindows,
                                                                hinge: navigator.hingeClosed != nil,
-                                                               regularWidth: true,
-                                                               tallWindow: navigator.padSidebarOverlays)
+                                                               regularWidth: navigator.layout == .pad,
+                                                               tallWindow: navigator.padWindowTall)
         return .init(canStart: canStart, canStop: stoppableThread != nil,
                      canRename: canRename, canChooseModel: canChooseModel, canOpenWindows: canOpenWindows,
                      canWalk: canWalk, canWalkNeedingYou: canWalkNeedingYou, canToggleSidebar: canToggleSidebar, canToggleThreadPanes: canToggleThreadPanes,
-                     canStopAll: !stopAllTargets.isEmpty)
+                     canFocusComposer: canFocusComposer, canStopAll: !stopAllTargets.isEmpty)
     }
 }
 
@@ -248,7 +267,7 @@ struct MobileCommands: Commands {
                 Divider()
                 Button("Focus Composer") { target.focusComposer() }
                     .keyboardShortcut(MobileShortcut.focusComposer.shortcut)
-                    .disabled(!menu.canToggleThreadPanes)
+                    .disabled(!menu.canFocusComposer)
             }
             CommandGroup(replacing: .sidebar) {
                 Button("Show or Hide Sidebar") { target.toggleSidebar() }

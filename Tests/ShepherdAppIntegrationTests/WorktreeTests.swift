@@ -6,9 +6,6 @@ import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
 
-/// A repository at `<root>/proj` with one commit on `main`. Worktrees `GitWorktree.add`
-/// creates land in the scratch support folder. With `origin`, a
-/// local bare repository stands in for the remote (no network).
 /// `state` with no agent's checkout read, which the host refreshes on its own.
 func withoutCheckouts(_ state: ShepherdState) -> ShepherdState {
     var state = state
@@ -16,6 +13,9 @@ func withoutCheckouts(_ state: ShepherdState) -> ShepherdState {
     return state
 }
 
+/// A repository at `<root>/proj` with one commit on `main`. Worktrees `GitWorktree.add`
+/// creates land in the scratch support folder. With `origin`, a
+/// local bare repository stands in for the remote (no network).
 struct WorktreeSandbox {
     let root: URL
     let repo: URL
@@ -217,6 +217,34 @@ struct GitWorktreeTests {
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    /// A submodule nobody checked out in the worktree holds nothing to lose. A checked-out one, its
+    /// git folder left by `deinit`, or a file put in its folder keeps the worktree.
+    @Test func aWorktreeWithAnUntouchedSubmoduleCanBeDeletedAndAUsedOneIsKept() throws {
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let library = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", library.path, "lib"], in: sandbox.repo)
+        try git(["commit", "-qm", "add lib"], in: sandbox.repo)
+        let path = try GitWorktree.add(repo: sandbox.repo.path, branch: "agent/submodule")
+        let worktree = URL(fileURLWithPath: path)
+        _ = try GitWorktree.deletionFingerprint(worktree: path)
+
+        try "draft".write(toFile: path + "/lib/notes.txt", atomically: true, encoding: .utf8)
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.deletionFingerprint(worktree: path) }
+        try FileManager.default.removeItem(atPath: path + "/lib/notes.txt")
+
+        try git(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q"], in: worktree)
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.deletionFingerprint(worktree: path) }
+        try git(["submodule", "deinit", "-q", "-f", "lib"], in: worktree)
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.deletionFingerprint(worktree: path) }
+
+        let fresh = try GitWorktree.add(repo: sandbox.repo.path, branch: "agent/untouched")
+        let fingerprint = try GitWorktree.deletionFingerprint(worktree: fresh)
+        try GitWorktree.remove(repo: sandbox.repo.path, branch: "agent/untouched", worktree: fresh, fingerprint: fingerprint)
+        #expect(!FileManager.default.fileExists(atPath: fresh))
+    }
+
     /// The primary checkout wandered onto a feature branch; a worktree based on
     /// `origin/<default>` carries none of that work and does not track the default branch.
     @Test func aWorktreeFromTheRemoteDefaultCarriesNoCheckoutWorkAndTracksNothing() throws {
@@ -303,6 +331,8 @@ struct WorktreeAgentTests {
 
         #expect(await vm.importExistingCheckout(at: foreign, into: spaceID) == nil)
 
+        let name = try #require(vm.state.spaces.first { $0.id == spaceID }?.name)
+        #expect(vm.actionError?.message == "That worktree belongs to another repository than \(name).")
         #expect(app.server.state.agents.isEmpty)
         #expect(app.server.state.spaces.count == 1)
     }

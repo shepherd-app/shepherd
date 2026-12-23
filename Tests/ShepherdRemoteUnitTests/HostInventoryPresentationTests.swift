@@ -34,7 +34,7 @@ struct HostInventoryPresentationTests {
         #expect(page.groups["API key"] == [saved] && page.groups["Subscription"] == [account])
     }
 
-    @Test func mcpRowsAndValue() {
+    @Test func mcpRowsAndGuidance() {
         let github = HostMCPServer(name: "github", kind: .remote, endpoint: "https://api.githubcopilot.com/mcp/", status: .connected, tools: 12)
         let postgres = HostMCPServer(name: "postgres", kind: .local, endpoint: "npx server-postgres", status: .error, note: "connection refused", tools: nil)
         let off = HostMCPServer(name: "old", kind: .remote, endpoint: "https://example.invalid", status: .off, enabled: false)
@@ -44,11 +44,6 @@ struct HostInventoryPresentationTests {
         #expect(single.contains("cmd") && single.contains("1 tool") && !single.contains("1 tools"))
         #expect(P.tone(.connected) == .done && P.tone(.needsYou) == .attention && P.tone(.error) == .failed && P.tone(.off) == .idle)
         #expect(P.statusWord(.idle) == "Not checked yet")
-        let value = P.mcpValue(HostMCPInventory(servers: [github, postgres, off], configPath: "~/mcp.json"))
-        #expect(value.hasPrefix("2") && value.contains("1 needs you"), "two on, one of them needs you")
-        #expect(P.mcpValue(HostMCPInventory(servers: [github, off], configPath: "~/mcp.json")) == "1")
-        #expect(P.mcpValue(HostMCPInventory(servers: [off], configPath: "~/mcp.json")) == "Off")
-        #expect(P.mcpValue(HostMCPInventory(servers: [], configPath: "~/mcp.json")) == "None")
         #expect(P.mcpGuidance(host: "studio", configPath: "~/mcp.json").contains("Settings ▸ MCP on studio"))
     }
 
@@ -83,8 +78,6 @@ struct HostInventoryPresentationTests {
         signedOut.auth = .notSignedIn
         #expect(P.providerLine(signedOut) == "Not signed in · $OPENAI_API_KEY", "an old reading isn’t shown once signed out")
         #expect(P.tone(.expired) == .attention && P.tone(.apiKey) == .done && P.tone(.notSignedIn) == .idle)
-        #expect(P.providersValue([expired, key, none]) == "1 expired")
-        #expect(P.providersValue([key, none]) == "1" && P.providersValue([none]) == "None")
         #expect(P.providersGuidance(host: "studio").contains("Settings ▸ Sign-in on studio"))
     }
 

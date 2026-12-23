@@ -266,6 +266,33 @@ struct NativeThreadImagesTests {
         #expect(host.asked.allSatisfy { $0.id == "a" })
     }
 
+    /// Views ask again after a new run or session, and never for the snapshots in between.
+    @Test func aStoreSaysWhenItsPicturesCanBeAskedForAgain() async throws {
+        let host = Host(["a": Self.png])
+        let snapshot = NativeThreadSnapshot(piSessionID: "session-1", generation: "g", revision: 1, running: false,
+                                            supportedActions: ["send", "images"], dialogsSupported: true, dialogs: [],
+                                            messages: [], provisional: [], clipped: false)
+        let (firstPull, pulled) = AsyncStream<Void>.makeStream()
+        let store = manualStore(onPause: { pulled.finish() })
+        let request: NativeThreadStore.Request = { request in
+            if case .snapshot = request { return .snapshot(value: snapshot) }
+            return try await host.answer(request)
+        }
+        let first = Task { await store.run(request: request) }
+        defer { first.cancel() }
+        for await _ in firstPull {}
+        let runs = store.images.runs.count
+        store.images.configure(sessionID: "session-1", fetch: request)
+        #expect(store.images.runs.count == runs, "the same session again, as each snapshot gives, is not a new run")
+
+        store.suspend()
+        #expect(store.images.runs.count == runs)
+        let second = Task { await store.run(request: request) }
+        defer { second.cancel() }
+        try await Self.registered("the second run has said pictures can be asked for") { store.images.runs.count > runs }
+        #expect(await store.images.image(Self.ref("a")) == .image(Self.png))
+    }
+
     // MARK: Hostile or wrong metadata
 
     /// A ref the snapshot could never have honestly made is refused before one piece is asked for.

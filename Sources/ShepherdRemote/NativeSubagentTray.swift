@@ -306,7 +306,7 @@ public struct NativeSubagentRecord: Hashable, Sendable {
         let first = ordered.compactMap(\.startedAt).min()
         let last = ordered.compactMap(\.endedAt).max()
         var meta: [String] = []
-        if let first, let last { meta.append(nativeRunDurationShort(max(0, last - first) / 1000)) }
+        if let first, let last { meta.append(nativeSubagentShortDuration(max(0, last - first) / 1000)) }
         let failed = ordered.count { nativeRunPhase($0) == .failed }
         if failed > 0 { meta.append("\(failed) failed") }
         // Paths a run names count once across runs; a run that names none counts its own total.

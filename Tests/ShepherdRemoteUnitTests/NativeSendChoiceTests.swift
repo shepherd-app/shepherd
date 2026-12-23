@@ -27,6 +27,30 @@ struct NativeSendChoiceTests {
         #expect(NativeSendChoice.stopsInPlaceOfSend(running: running, hasInput: hasInput) == stops)
     }
 
+    /// An accepted send puts only the on-screen keyboard away, and only with nothing typed or attached since.
+    @Test(arguments: [(false, false, true), (false, true, false), (true, false, false), (true, true, false)])
+    func anAcceptedSendKeepsTheFocusForAHardwareKeyboardOrTheNextMessage(hardware: Bool, typing: Bool, dropped: Bool) {
+        #expect(NativeSendChoice.putsKeyboardAwayAfterSend(hardwareKeyboard: hardware, hasNextInput: typing) == dropped)
+    }
+
+    @Test(arguments: [
+        // regular width, Duo, side bars, running, question waiting, shows
+        (true, false, false, true, false, false),  // iPad, running: the composer's Stop
+        (true, false, false, false, true, true),   // iPad, a question (iPadQuestion)
+        (true, false, false, false, false, false),
+        (true, true, true, true, false, true),     // open Duo, running (DuoOpenThread)
+        (true, true, false, true, false, true),    // open Duo held upright
+        (true, true, true, false, true, true),
+        (true, true, true, false, false, false),
+        (false, true, true, false, true, true),    // closed Duo, a question
+        (false, true, true, true, false, false),
+        (false, false, false, true, true, false),  // a phone: its menu has Stop agent
+    ])
+    func theBarKeepsAStop(regular: Bool, duo: Bool, sideBars: Bool, running: Bool, waiting: Bool, shows: Bool) {
+        #expect(NativeSendChoice.barShowsStop(regularWidth: regular, foldable: duo, sideBars: sideBars,
+                                              running: running, questionWaiting: waiting) == shows)
+    }
+
     @Test func eachChoiceSaysWhatItDoes() {
         #expect(NativeSendChoice.allCases.map(\.title) == ["Wait for the turn to end", "Steer now"])
         #expect(NativeSendChoice.allCases.allSatisfy { !$0.detail.isEmpty })

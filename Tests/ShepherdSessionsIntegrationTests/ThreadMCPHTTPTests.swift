@@ -5,7 +5,7 @@ import ShepherdTestSupport
 
 @Suite("Persistent native MCP over HTTP", .integrationTimeLimit)
 struct ThreadMCPHTTPTests {
-    private struct Request {
+    struct Request {
         let head: String
         let body: Data
         let message: [String: Any]

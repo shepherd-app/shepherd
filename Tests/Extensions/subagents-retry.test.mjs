@@ -7,7 +7,7 @@ import install from "../../Extensions/shepherd-subagents.ts";
 function fixture(t) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const events = new EventEmitter(), pi = Object.assign(new EventEmitter(), { events });
-  const sockets = [], writes = [];
+  const sockets = [], writes = [], flags = [];
   const saved = process.env;
   process.env = { ...saved, SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: "fake" };
   delete process.env.SHEPHERD_CHILD;
@@ -15,7 +15,7 @@ function fixture(t) {
   install(pi, undefined, (_path, connected) => {
     const socket = Object.assign(new EventEmitter(), {
       connected, setTimeout() {}, unref() {},
-      end(line) { writes.push(JSON.parse(line).children); this.writableFinished = true; },
+      end(line) { const sent = JSON.parse(line); writes.push(sent.children); flags.push(sent.resultPending === true); this.writableFinished = true; },
       close() { this.emit("close", false); },
       fail() { this.emit("error", new Error("offline")); this.emit("close", true); },
     });
@@ -23,8 +23,8 @@ function fixture(t) {
     return socket;
   });
   pi.emit("session_start", {}, { sessionManager: { getSessionId: () => "parent" } });
-  return { pi, sockets, writes, emit: (children) => {
-    events.emit("shepherd:children:v1", { owner: "parent", children });
+  return { pi, sockets, writes, flags, emit: (children, noticePending) => {
+    events.emit("shepherd:children:v1", { owner: "parent", children, noticePending });
     t.mock.timers.tick(400);
   } };
 }
@@ -52,4 +52,13 @@ test("newer snapshots supersede failed ones and shutdown cancels retries", (t) =
   t.mock.timers.tick(60000);
   assert.equal(sockets.length, 3);
   assert.deepEqual(writes, [[], []]);
+});
+
+test("a result the parent hasn't taken is said, and taking it is published on its own", (t) => {
+  const { emit, sockets, flags } = fixture(t);
+  emit(terminal, true);
+  sockets[0].connected(); sockets[0].close();
+  emit(terminal, false);
+  sockets[1].connected(); sockets[1].close();
+  assert.deepEqual(flags, [true, false]);
 });

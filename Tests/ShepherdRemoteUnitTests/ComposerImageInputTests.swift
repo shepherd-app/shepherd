@@ -87,4 +87,16 @@ struct ComposerImageInputTests {
         #expect(taken.message == nil)
         #expect(ComposerImageInput.plan([.init(fileURL: report)], room: 4).message == "Q3 report.pdf isn't an image. Only images can be attached here.")
     }
+
+    @Test(arguments: [
+        ([UTType.utf8PlainText], nil as String?, true),
+        ([UTType.html, .utf8PlainText], nil, true),
+        ([UTType.plainText], "notes.txt", false),
+        ([UTType.fileURL, .utf8PlainText], nil, false),
+        ([UTType.png, .utf8PlainText], nil, false),
+        ([UTType.pdf], nil, false),
+    ])
+    func onlyPlainWordsDroppedJoinTheDraft(types: [UTType], name: String?, isText: Bool) {
+        #expect(ComposerImageInput.isText(Self.item(types, name)) == isText)
+    }
 }

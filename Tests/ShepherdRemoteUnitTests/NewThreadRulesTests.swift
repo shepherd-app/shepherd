@@ -197,7 +197,7 @@ struct NewThreadRulesTests {
         #expect(creation == NewThreadCreation(spaceID: Self.shepherd.id, cwd: "/Users/dev/code/shepherd", model: "anthropic/claude-opus",
                                               thinking: .medium, initialPrompt: "Fix the tool rows",
                                               worktreeBranch: "worktree/calm-otter-1234", worktreeBase: "origin/main",
-                                              worktreeFetchFirst: true, firstSend: nil))
+                                              worktreeFetchFirst: true))
     }
 
     @Test func withoutAWorktreeOrAPromptTheRequestLeavesThemOut() throws {
@@ -214,7 +214,6 @@ struct NewThreadRulesTests {
     @Test func imagesKeepThePromptInTheAtomicCreationRequest() throws {
         let creation = try #require(NewThreadRules.creation(Self.draft(attachments: 2)))
         #expect(creation.initialPrompt == "Fix the tool rows")
-        #expect(creation.firstSend == nil)
     }
 
     @Test func nativeImageSupportAloneCannotStartAThreadWithImages() {
@@ -302,19 +301,6 @@ struct NewThreadRulesTests {
     ])
     func theWorktreeCaptionNamesTheBaseBranch(base: String, caption: String) {
         #expect(NewThreadRules.worktreeCaption(base: base) == caption)
-    }
-
-    @Test func modelSearchRanksPrefixThenSubstringThenScattered() {
-        let options = ["openai/gpt-5", "anthropic/claude-sonnet", "anthropic/claude-opus", "google/gemini-pro", "meta/opus-like"]
-        #expect(NewThreadRules.rankModels("opus", in: options) == ["meta/opus-like", "anthropic/claude-opus", "anthropic/claude-sonnet"])
-        #expect(NewThreadRules.rankModels("cls", in: options) == ["anthropic/claude-sonnet", "anthropic/claude-opus"])
-        #expect(NewThreadRules.rankModels("", in: options, limit: 2) == ["openai/gpt-5", "anthropic/claude-sonnet"])
-        #expect(NewThreadRules.rankModels("zzz", in: options).isEmpty)
-        let groups = NewThreadRules.groupModels(["anthropic/claude-opus", "openai/gpt-5", "anthropic/claude-sonnet", "openrouter/deepseek/r2", "local"])
-        #expect(groups.map(\.provider) == ["anthropic", "openai", "openrouter", ""])
-        #expect(groups[0].models.map(\.name) == ["claude-opus", "claude-sonnet"])
-        #expect(groups[2].models.map(\.name) == ["deepseek/r2"])
-        #expect(groups[3].models.map(\.id) == ["local"])
     }
 
     @Test func aGeneratedBranchIsAReadableWorktreeName() {

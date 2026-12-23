@@ -312,4 +312,20 @@ extension NativeCaptureCard {
         guard let card = parse(text) else { return text }
         return card.note.isEmpty ? "Capture \(card.duration)" : "Capture \(card.duration) · \(card.note)"
     }
+
+    /// What a queued message's editor opens on: a capture's note, never its block; anything else whole.
+    public static func queueEditText(_ text: String) -> String {
+        guard parse(text) != nil else { return text }
+        return text.range(of: "\n\n").map { String(text[$0.upperBound...]) } ?? ""
+    }
+
+    /// The message to save for what the editor holds: a capture keeps its block ahead of the new note, which may be
+    /// blank. A note that only differs in the space around it leaves the message as it was.
+    public static func queueEdited(_ edited: String, original: String) -> String {
+        guard parse(original) != nil else { return edited }
+        let note = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+        if note == queueEditText(original).trimmingCharacters(in: .whitespacesAndNewlines) { return original }
+        let block = original.range(of: "\n\n").map { String(original[..<$0.lowerBound]) } ?? original
+        return note.isEmpty ? block : block + "\n\n" + edited
+    }
 }

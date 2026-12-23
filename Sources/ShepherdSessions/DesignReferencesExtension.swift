@@ -11,10 +11,7 @@ public enum DesignReferencesExtension {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: directory.appendingPathComponent("shepherd-lines.mjs"))
         let url = directory.appendingPathComponent("shepherd-design-refs.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
+        try DesignExtension.writeIfChanged(extensionSource, to: url)
         return url.path
     }
     public static var extensionSource: String { EmbeddedExtensions.source("shepherd-design-refs.ts") }

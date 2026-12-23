@@ -71,9 +71,6 @@ struct WorkspaceView: View {
         // parking bookkeeping current.
         .onChange(of: vm.activeTabID, initial: true) { vm.noteActiveTabVisited() }
         .background(Color.sh.bgWindow)
-        // Window-level file/image drop routing for terminal panes; per-pane
-        // SwiftUI .onDrop cannot coexist with permanently mounted hidden
-        // layouts (see TerminalDropOverlay.swift).
     }
 }
 
@@ -619,8 +616,10 @@ struct PaneLeafView: View, Equatable {
                         },
                         providerKnown: { [vm] id in vm.piAuth.providers?.contains { $0.id == id } ?? ThreadAuthNotice.known(id) }),
                     slashLogin: vm.slashLoginActions,
-                    slashBtw: { [vm] in vm.startSideChat(from: .local(agentID), question: $0) }
+                    // Antigravity has no side chats.
+                    slashBtw: model.engine == .antigravity ? nil : { [vm] (question: String) in vm.startSideChat(from: .local(agentID), question: question) }
                 )
+                .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
                 // Design references reach an ordinary thread only.
                 .environment(\.designReferences, vm.designReferenceChips(for: agentID))
                 // Thread links in its prose and its # picker (ThreadLinkA).
@@ -1202,7 +1201,8 @@ private struct RemotePaneLeafView: View {
                                       inspectingRunID: model.inspectingRunID, supportsChanges: model.supportsChanges,
                                       designReferences: model.designReferences, fleet: thread.fleet, workStopped: thread.workStopped,
                                       branch: thread.branch, hostName: model.hostName,
-                                      slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) }, engine: thread.engine)
+                                      slashBtw: thread.engine == .antigravity ? nil : { [vm, ref = model.ref] (question: String) in vm.startSideChat(from: .remote(ref), question: question) },
+                                      engine: thread.engine)
             } else if let target = reviewTarget {
                 if let review {
                     ReviewPane(session: review, actions: vm.reviewActions(for: review, remote: true), chrome: .header)
@@ -1319,6 +1319,10 @@ struct RemoteAgentThreadPane: View {
         .environment(\.threadLinkSelf, ref.agentID.rawValue)
         // Its hook rows, proposals and glyph open and count the host's hooks.
         .environment(\.hookPresenter, HookPresenter(model: vm))
+        // A local thread's are `ThreadBanners`'.
+        .modifier(ThreadAnnouncements(store: vm.remoteThreadStores.store(for: ref)) {
+            vm.isWatching(.remote(ref)) && ($0 != .turnFinished || vm.settings.notifyOnTurnFinished)
+        })
         // The branch card's column at the thread's right, naming the Mac it runs on.
         .modifier(BranchCardDock(store: branch.map { _ in vm.remoteBranchCardStore(for: ref) }, branch: branch?.branch,
                                  changedFiles: branch?.changedFiles ?? 0, active: active, runsOn: hostName,
@@ -1380,8 +1384,9 @@ struct RemoteTerminalPane: View {
 }
 
 /// Whether a remote agent's pane says its host is reconnecting (SHStatus): the host was
-/// connected earlier this launch and Shepherd is trying it again. A host that never connected, or
-/// a failure that won't retry (a refused token, another protocol), keeps its own placeholder.
+/// connected earlier this launch and Shepherd is trying it again. A host that never connected, a
+/// failure that won't retry (a refused token, another protocol) or a workspace too large to send
+/// keeps its own placeholder.
 /// The host on this Mac (`thisMac`) is the app's own background service: a drop it comes back from
 /// within `thisMacGrace` (an update's restart) shows nothing.
 enum HostAway {
@@ -1391,7 +1396,7 @@ enum HostAway {
         guard let lastSeen, !thisMac || now.timeIntervalSince(lastSeen) >= thisMacGrace else { return false }
         switch phase {
         case .connecting: return true
-        case .failed(let failure): return failure.retries
+        case .failed(let failure): return failure.readsAsAway
         case .connected, .disconnected: return false
         }
     }

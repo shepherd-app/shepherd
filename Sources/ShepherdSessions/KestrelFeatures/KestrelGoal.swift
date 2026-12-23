@@ -131,10 +131,7 @@ final class KestrelGoal {
         var kept = goal
         kept?.runningSince = nil
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let data = try JSONEncoder().encode(Record(goal: kept))
-            try data.write(to: file, options: .atomic)
+            try Self.write(kept, to: file)
         } catch {
             ShepherdLog.warning("kestrel goal for \(features.agentID) not saved: \(error)")
         }
@@ -146,14 +143,33 @@ final class KestrelGoal {
         var goal: NativeGoal?
     }
 
-    private func transition(_ state: NativeGoalState, reason: String? = nil, summary: String? = nil) {
+    // The store, which a move to another harness reads and writes too (`SessionServer+HarnessSwitch`).
+
+    static func file(stateDirectory: URL, sessionID: String) -> URL {
+        stateDirectory.appendingPathComponent("goals", isDirectory: true).appendingPathComponent(sessionID + ".json")
+    }
+
+    static func read(_ file: URL) -> NativeGoal? {
+        guard let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(Record.self, from: data),
+              let goal = record.goal, goal.isValid else { return nil }
+        return goal
+    }
+
+    static func write(_ goal: NativeGoal?, to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(Record(goal: goal)).write(to: file, options: .atomic)
+    }
+
+    private func transition(_ state: NativeGoalState, reason: String? = nil, summary: String? = nil, deadline kept: Double? = nil) {
         guard var current = goal else { return }
         tick()
         if state != .working { stopClock(); pendingKickoff = false; current = goal! }
         cancelRest()
         idleRuns = 0
         // Leaving Paused or Needs you for Working starts a fresh 24 hours; a rest never outlives a transition.
-        let deadline = state == .working && current.state != .working ? Self.now + Self.limit * 1000 : current.deadline
+        // A move to another harness hands its own window back (`kept`).
+        let deadline = kept ?? (state == .working && current.state != .working ? Self.now + Self.limit * 1000 : current.deadline)
         goal = NativeGoal(id: current.id, revision: current.revision + 1, text: current.text, state: state,
                           elapsedSeconds: current.elapsedSeconds, tokensUsed: current.tokensUsed,
                           reason: state == .paused ? (reason == Self.restartReason ? Self.restartReason : Self.pausedReason) : Self.short(reason?.lowercased()),
@@ -216,11 +232,15 @@ final class KestrelGoal {
     private func scheduleRest() {
         cancelRest()
         guard resting, let until = goal?.restingUntil, let id = goal?.id else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.goal?.id == id, self.resting else { return }
-            self.restTimer = nil
-            // Busy: the run in progress settles into a continuation of its own.
-            self.endRest(start: !self.features.running)
+        let work = DispatchWorkItem { [weak self, weak features] in
+            // Held until the rest has ended (`KestrelFeatures.later`).
+            guard let features else { return }
+            withExtendedLifetime(features) {
+                guard let self, self.goal?.id == id, self.resting else { return }
+                self.restTimer = nil
+                // Busy: the run in progress settles into a continuation of its own.
+                self.endRest(start: !features.running)
+            }
         }
         restTimer = work
         features.queue.asyncAfter(deadline: .now() + max(0, (until - Self.now) / 1000), execute: work)
@@ -362,7 +382,7 @@ final class KestrelGoal {
             transition(.paused)
         case "resume":
             yielding = false
-            transition(.working)
+            transition(.working, deadline: value["deadline"] as? Double)
             kickoff()
         case "edit":
             let restart = active && (pendingKickoff || !features.running)
@@ -382,8 +402,7 @@ final class KestrelGoal {
     func restore() {
         stopClock(); cancelRest(); pendingKickoff = false
         goal = nil; yielding = false; workOwner = nil; assistantTokens = 0; idleRuns = 0; questions.removeAll()
-        if let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(Record.self, from: data),
-           var saved = record.goal, saved.isValid {
+        if var saved = Self.read(file) {
             saved.runningSince = nil
             saved.restingUntil = nil
             saved.waitingFor = nil
@@ -488,7 +507,7 @@ final class KestrelGoal {
             publish()
             if pendingKickoff, enabled, active, !yielding {
                 // The run that held it has settled: the host's running flag clears after this event.
-                features.queue.async { [weak self] in self?.kickoff() }
+                features.later { [weak self] in self?.kickoff() }
             }
         case .toolExecutionStart(let id, let name, _, _):
             toolCalls += 1
@@ -524,9 +543,9 @@ final class KestrelGoal {
         return total.isFinite && total >= 0 ? Int(total.rounded(.up)) : 0
     }
 
-    /// A tool that waits on the person (`ask_user`, a question).
+    /// A tool that waits on the person (`ask_user`, a question). A server's `ask_question` asks its server.
     static func waitsOnUser(_ name: String) -> Bool {
-        name.range(of: #"(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        !name.hasPrefix("mcp__") && name.range(of: #"(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// A message another agent sent (`AgentMessageFraming`): it neither becomes the goal nor carries a stopped one on.

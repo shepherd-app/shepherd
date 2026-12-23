@@ -44,7 +44,7 @@ struct BrowserPane: View {
             toolbar(page)
             ZStack(alignment: .topTrailing) {
                 if page.hasPage {
-                    BrowserPageArea(vm: vm, session: page)
+                    BrowserPageArea(vm: vm, session: page, active: active)
                         .id(page.tabID)
                         // The page is a card 8pt in from the pane's sides (GXPaneBrowser's `.web`).
                         .clipShape(RoundedRectangle(cornerRadius: SHBrowserMetrics.pageRadius))
@@ -98,7 +98,12 @@ struct BrowserPane: View {
                         find: { page.openFind() },
                         findNext: { Task { await page.stepFind(forward: true) } },
                         findPrevious: { Task { await page.stepFind(forward: false) } },
-                        findIsOpen: { page.find.isOpen })
+                        findIsOpen: { page.find.isOpen },
+                        hasPage: { page.hasPage },
+                        // Never Stop: a load under way is already fetching the page.
+                        reload: { if !page.isLoading { page.reload() } },
+                        closeTab: { tabs.close(page.tabID) },
+                        webView: { page.webView })
         }
         // A remote thread's dev servers come from its host, so they are asked for again when it connects.
         .task(id: TabLoad(tab: page.tabID, connected: session.remote?.isConnected)) { vm.loadDevServers(page) }
@@ -311,6 +316,7 @@ enum BrowserEmptyWords {
 private struct BrowserPageArea: View {
     var vm: ShepherdViewModel
     let session: BrowserSession
+    let active: Bool
     @State private var popoverSize = CGSize(width: SHBrowserMetrics.popoverWidth, height: 90)
 
     var body: some View {
@@ -321,7 +327,7 @@ private struct BrowserPageArea: View {
             let origin = CGPoint(x: (geo.size.width - layout.width) / 2, y: top)
             ZStack(alignment: .topLeading) {
                 if layout.framed { Color.sh.bgSunken }
-                BrowserPageView(session: session)
+                BrowserPageView(session: session, active: active)
                     .frame(width: layout.width, height: max(0, geo.size.height - top))
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: layout.framed ? SHBrowserMetrics.frameRadius : 0,
                                                       topTrailingRadius: layout.framed ? SHBrowserMetrics.frameRadius : 0))
@@ -383,7 +389,7 @@ struct BrowserConsoleDrawer: View {
             SHConsoleBar(network: console.network, warnings: console.warnings, open: open, toggle: toggle)
             if open {
                 BrowserConsoleLines(lines: console.lines)
-                    .frame(height: min(CGFloat(console.lines.count) * SHBrowserMetrics.consoleLineHeight + SH.Space.m,
+                    .frame(height: min(CGFloat(max(1, console.lines.count)) * SHBrowserMetrics.consoleLineHeight + SH.Space.m,
                                        SHBrowserMetrics.consoleListHeight))
             }
         }
@@ -400,6 +406,7 @@ struct BrowserConsoleLines: View, Equatable {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
+                if lines.isEmpty { SHConsoleEmpty() }
                 ForEach(lines) { line in
                     SHConsoleRow(line).equatable()
                 }
@@ -411,10 +418,12 @@ struct BrowserConsoleLines: View, Equatable {
     }
 }
 
-/// ⌘L, ⇧⌘C, ⌘T and the find chords while the Browser shows on screen, whatever has the keyboard
+/// ⌘L, ⇧⌘C, ⌘T, ⌘R, ⌘W and the find chords while the Browser shows on screen, whatever has the keyboard
 /// in the window (the composer, the page, a terminal): the Browser's scope in `KeybindingsStore`.
 /// Find is the exception in one way only: ⌘F (and ⌘G/⇧⌘G) are the page's solely while the page
 /// has the keyboard or its find bar is open — from the composer they stay the thread's.
+/// ⌘R reloads with the pointer over the pane or the keyboard in the page; ⌘W closes the tab only
+/// with the keyboard in the page.
 struct BrowserKeys: NSViewRepresentable {
     let active: Bool
     let focusAddress: () -> Void
@@ -424,6 +433,10 @@ struct BrowserKeys: NSViewRepresentable {
     let findNext: () -> Void
     let findPrevious: () -> Void
     let findIsOpen: () -> Bool
+    let hasPage: () -> Bool
+    let reload: () -> Void
+    let closeTab: () -> Void
+    let webView: () -> WKWebView?
 
     func makeNSView(context: Context) -> Watcher { Watcher() }
 
@@ -436,6 +449,10 @@ struct BrowserKeys: NSViewRepresentable {
         view.findNext = findNext
         view.findPrevious = findPrevious
         view.findIsOpen = findIsOpen
+        view.hasPage = hasPage
+        view.reload = reload
+        view.closeTab = closeTab
+        view.webView = webView
     }
 
     static func dismantleNSView(_ view: Watcher, coordinator: ()) {
@@ -451,6 +468,12 @@ struct BrowserKeys: NSViewRepresentable {
         var findNext: () -> Void = {}
         var findPrevious: () -> Void = {}
         var findIsOpen: () -> Bool = { false }
+        var hasPage: () -> Bool = { false }
+        var reload: () -> Void = {}
+        var closeTab: () -> Void = {}
+        var webView: () -> WKWebView? = { nil }
+        /// Where the pointer is, in the window's coordinates (tests place it).
+        var pointerLocation: (NSWindow) -> NSPoint = { $0.mouseLocationOutsideOfEventStream }
         private var monitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -488,6 +511,14 @@ struct BrowserKeys: NSViewRepresentable {
                 newTab()
                 return true
             }
+            if keys.chord(for: .browserReload).matches(event), hasPage(), pointerIsOverPane() || thisPageHasKeyboard() {
+                reload()
+                return true
+            }
+            if keys.chord(for: .browserCloseTab).matches(event), thisPageHasKeyboard() {
+                closeTab()
+                return true
+            }
             // Find in page: ⌘F from the focused page (or the open bar), ⌘G/⇧⌘G to step — the
             // registry's fixed chords (`findNextInBrowser`/`findPreviousInBrowser`).
             if keys.chord(for: .findInBrowser).matches(event) {
@@ -506,18 +537,30 @@ struct BrowserKeys: NSViewRepresentable {
         static let findNextChord = KeyChord(key: "g", command: true)
         static let findPreviousChord = KeyChord(key: "g", command: true, shift: true)
 
+        private func pointerIsOverPane() -> Bool {
+            guard let window else { return false }
+            return bounds.contains(convert(pointerLocation(window), from: nil))
+        }
+
+        private func thisPageHasKeyboard() -> Bool {
+            guard let page = webView() else { return false }
+            return keyboardWebView() === page
+        }
+
         /// Whether the keyboard is in this pane's page: the first responder is the page's web
         /// view, or a field editor standing in for it.
-        private func pageHasKeyboard() -> Bool {
+        private func pageHasKeyboard() -> Bool { keyboardWebView() != nil }
+
+        private func keyboardWebView() -> WKWebView? {
             var view = window?.firstResponder as? NSView
             if let editor = view as? NSTextView, editor.isFieldEditor {
                 view = editor.delegate as? NSView
             }
             while let current = view {
-                if current is WKWebView { return true }
+                if let web = current as? WKWebView { return web }
                 view = current.superview
             }
-            return false
+            return nil
         }
     }
 }

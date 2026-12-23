@@ -69,14 +69,14 @@ struct RemoteDesignPresentationTests {
         }
     }
 
-    @Test func aTileSaysItsSystemBoardsAndAgeOrThatItIsDrawing() {
+    @Test func aTileSaysItsBoardsAndAgeOrThatItIsDrawing() {
         let edited = Self.ms(120)
-        #expect(RemoteDesignPresentation.tileDetail(system: "acme-web", boards: 4, drawing: false, edited: edited, now: Self.now)
-            .hasPrefix("acme-web · 4 boards · "))
-        #expect(RemoteDesignPresentation.tileDetail(system: nil, boards: 1, drawing: false, edited: edited, now: Self.now)
+        #expect(RemoteDesignPresentation.tileDetail(boards: 4, drawing: false, edited: edited, now: Self.now)
+            .hasPrefix("4 boards · "))
+        #expect(RemoteDesignPresentation.tileDetail(boards: 1, drawing: false, edited: edited, now: Self.now)
             .hasPrefix("1 board · "))
-        let drawing = RemoteDesignPresentation.tileDetail(system: "acme-web", boards: 2, drawing: true, edited: edited, now: Self.now)
-        #expect(drawing.hasPrefix("Drawing") && drawing.contains("2 boards") && !drawing.contains("acme-web") && !drawing.contains("2m"), "drawing replaces the age")
+        let drawing = RemoteDesignPresentation.tileDetail(boards: 2, drawing: true, edited: edited, now: Self.now)
+        #expect(drawing.hasPrefix("Drawing") && drawing.contains("2 boards") && !drawing.contains("2m"), "drawing replaces the age")
         #expect(RemoteDesignPresentation.recentsDetail(boards: 4).contains("4 boards"))
         #expect(!RemoteDesignPresentation.recentsDetail(boards: nil).contains("board"))
         let found = RemoteDesignPresentation.searchDetail(system: "acme-web", boards: 4)
@@ -275,5 +275,37 @@ struct RemoteDesignPresentationTests {
         #expect(picked.selected == [element])
         #expect(picked.selection.first?.label == "Steps")
         #expect(picked.isValid)
+    }
+
+    @Test func aChangeOnTheHostReloadsOrReopensTheBoardOnScreen() throws {
+        let board = DesignIndex.Board(x: 0, y: 0, w: 390, h: 844)
+        let index = DesignIndex(title: "t", boards: [Self.phone: board])
+        let snapshot = DesignSnapshot(designID: DesignID(rawValue: "d"), revision: 1, index: index, boards: [Self.phone: "a"])
+        let drawn = try #require(RemoteDrawnBoard(Self.phone, in: snapshot, dependencies: [Self.phone: ""]))
+        #expect(drawn.update(to: drawn, booted: true, failed: false) == .keep)
+        #expect(drawn.update(to: drawn, booted: false, failed: true) == .reopen)
+
+        var edited = snapshot
+        edited.boards[Self.phone] = "b"
+        let rewritten = try #require(RemoteDrawnBoard(Self.phone, in: edited, dependencies: [Self.phone: ""]))
+        #expect(drawn.update(to: rewritten, booted: true, failed: false) == .reload)
+        #expect(drawn.update(to: rewritten, booted: false, failed: false) == .reopen)
+
+        var tweaked = snapshot
+        tweaked.index = try index.merging(DesignIndex.tweakPatch(Self.phone, ["rows": .number(7)]))
+        let props = try #require(RemoteDrawnBoard(Self.phone, in: tweaked, dependencies: [Self.phone: ""]))
+        #expect(drawn.update(to: props, booted: true, failed: false) == .reload)
+
+        var taller = snapshot
+        taller.index.boards[Self.phone]?.h = 900
+        let resized = try #require(RemoteDrawnBoard(Self.phone, in: taller, dependencies: [Self.phone: ""]))
+        #expect(drawn.update(to: resized, booted: true, failed: false) == .reopen)
+
+        let restyled = try #require(RemoteDrawnBoard(Self.phone, in: snapshot, dependencies: [Self.phone: "css2"]))
+        #expect(drawn.update(to: restyled, booted: true, failed: false) == .reopen)
+
+        let unread = try #require(RemoteDrawnBoard(Self.phone, in: snapshot, dependencies: nil))
+        #expect(drawn.update(to: unread, booted: true, failed: false) == .keep)
+        #expect(unread.update(to: restyled, booted: true, failed: false) == .keep)
     }
 }

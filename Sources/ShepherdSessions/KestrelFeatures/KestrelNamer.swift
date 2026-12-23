@@ -118,9 +118,12 @@ final class KestrelNamer {
 
     func observe(_ event: RPCEvent) {
         switch event {
+        // An adapter has no input gate. It reports every prompt it accepted, images and long ones included.
+        case .messageEnd(let message) where message.role == "user" && features.adapterWithoutGates:
+            opening(message.texts.joined(separator: "\n"))
         case .messageEnd(let message) where message.role == "assistant":
             lastFailed = message.stopReason == "error"
-            let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+            let text = message.texts.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { reply = text }
             for case .toolCall(_, let name, let arguments) in message.content {
@@ -165,8 +168,10 @@ final class KestrelNamer {
         if let reply { text += "\n\nThe agent's reply:\n<reply>\n\(reply.suffix(Self.replyBudget))\n</reply>" }
         let siblings = Array((features.siblingNames?() ?? []).prefix(Self.maxSiblings))
         if !siblings.isEmpty { text += "\n\nOther threads' titles (do not reuse):\n<titles>\n\(siblings.joined(separator: "\n"))\n</titles>" }
-        func finish(_ title: String?) {
-            completion(title.map { Self.distinguish($0, prompt: prompt, siblings: siblings) })
+        let finish: (String?) -> Void = { [weak features] title in
+            // Held while the title is taken up (`KestrelFeatures.later`).
+            guard let features else { return }
+            withExtendedLifetime(features) { completion(title.map { Self.distinguish($0, prompt: prompt, siblings: siblings) }) }
         }
         if let external {
             guard let generateExternal else { completion(nil); return }

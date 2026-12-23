@@ -32,27 +32,6 @@ extension ShepherdViewModel {
         return design(drawnBy: selectedAgent)
     }
 
-    /// The system a design's chip names; nil while it is drawn in none. A design belongs to no
-    /// project, so nothing else stands in.
-    func designSystemName(_ design: Design) -> String? {
-        design.systemNamespace
-    }
-
-    /// The folder a design's agent works in: a system build's project, else the design's own
-    /// folder under the support directory (it has no repository). An agent that already draws
-    /// it keeps the folder it was started in (an older design's project).
-    func designWorkingFolder(_ design: Design) -> URL? {
-        if let agentID = design.agentID, let agent = state.agents.first(where: { $0.id == agentID }),
-           let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd {
-            return URL(fileURLWithPath: (cwd as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        if design.buildsSystem {
-            return design.sourceSpaceID.flatMap { id in state.spaces.first { $0.id == id } }
-                .map { URL(fileURLWithPath: ($0.path as NSString).expandingTildeInPath, isDirectory: true) }
-        }
-        return designStore.folder(for: design.id)
-    }
-
     // MARK: Pages
 
     /// The Designs page as its view draws it, derived again only when what it reads changed.
@@ -242,7 +221,7 @@ extension ShepherdViewModel {
                                        snapshot: { _ in try await source.sync().snapshot },
                                        source: { _, path in try await source.source(path) },
                                        comments: remoteDesignCommentActions(library), tweak: tweak, actions: actions)
-        if let design = design(id), let system = designSystemName(design) { screen.tweak?.systemName = system }
+        if let system = design(id)?.systemNamespace { screen.tweak?.systemName = system }
         screen.referenceActions = designReferenceCanvasActions()
         if keep { designScreens[id] = screen }
         return screen
@@ -493,7 +472,7 @@ final class NewDesignState {
     /// What the line under the card says: a failed start, an upload under way, or an image left out.
     var notice: String? {
         if let uploading { return "Sending the project to the host… \(Int(uploading * 100))%" }
-        return error ?? attachments.error ?? NewThreadPlaces.imagesRefusal(attachments.images, host: nil)
+        return error ?? attachments.error ?? NewThreadPlaces.designImagesRefusal(attachments.images)
     }
 
     /// Import a project with a host chosen: a Claude Design ZIP, uploaded and imported there
@@ -529,7 +508,7 @@ final class NewDesignState {
             if !attachments.images.isEmpty { return "Images go only to a design made on This Mac for now." }
             if RemoteDesignCreate.brief(brief) == nil { return "A brief is at most \(RemoteDesignCreate.maxBriefBytes / 1024) KB." }
         }
-        return NewThreadPlaces.imagesRefusal(attachments.images, host: nil)
+        return NewThreadPlaces.designImagesRefusal(attachments.images)
     }
 
     /// Send: makes the design, starts its agent with the brief, and opens the canvas. The draft

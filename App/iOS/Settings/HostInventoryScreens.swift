@@ -8,16 +8,21 @@ import ShepherdRemote
 // (a page of Agents) and Sign-in (at the top of Models), as the host reads them (`hostInventory.v1`).
 // A host with `hostConfig.v1` takes changes from here (`ClientHostConfig`): servers added,
 // edited, switched, signed in or removed; profiles edited, deleted or restored; keys saved and
-// accounts signed in. A secret typed here goes to the host in one request and is never kept.
+// accounts signed in. A secret typed here goes to the host in one request and is kept only while
+// its page shows.
 
 /// Settings ▸ Tools, first: the host's MCP servers, each with its last known status and sign-in column.
 struct MCPSections: View {
     let store: SettingsStore
+    /// The editor's secret, held here: the editor's view goes while its Mac is offline.
+    @State private var secretName = ""
+    @State private var secretValue = ""
 
     var body: some View {
         let config = store.hostConfig
         let editor = store.mcpEditor
-        HostConfigBody(store: store, configPage: .mcp, explanation: nil) { host in
+        let editorHost = editor?.host(in: store.hosts)
+        HostConfigBody(store: store, target: editorHost, configPage: .mcp, explanation: nil) { host in
             if let inventory = config.mcp[host.id] {
                 let editable = config.canEdit(host)
                 if let problem = inventory.problem {
@@ -26,13 +31,20 @@ struct MCPSections: View {
                 HostSignInPanel(config: config, host: host, page: .mcp,
                                 codePrompt: "After approving, paste the address your browser ended on (it starts http://127.0.0.1).")
                 if let editor {
-                    MCPServerEditor(editor: editor, busy: config.busy.contains(host.id)) { json, secrets in
+                    MCPServerEditor(editor: editor, busy: config.busy.contains(host.id),
+                                    json: Binding(get: { store.mcpEditor?.json ?? "" }, set: { store.mcpEditor?.json = $0 }),
+                                    secretName: $secretName, secretValue: $secretValue) { secrets in
+                        guard let draft = store.mcpEditor else { return }
                         Task {
-                            if await config.perform(.mcpSave(json: json, secrets: secrets, replacing: editor.replacing), on: host) != nil {
-                                store.mcpEditor = nil
+                            switch await config.save(draft, secrets: secrets, on: host) {
+                            case .saved: closeEditor()
+                            case .changed(let current): store.mcpEditor?.opened = current
+                            case .failed: break
                             }
                         }
-                    } cancel: { store.mcpEditor = nil }
+                    } cancel: { closeEditor() }
+                    // Another server's editor is another view: it starts from that server's JSON.
+                    .id(editor.replacing ?? "")
                 }
                 if inventory.servers.isEmpty {
                     SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
@@ -43,10 +55,12 @@ struct MCPSections: View {
                             HStack(spacing: SH.Space.s) {
                                 MCPServerLine(server: server)
                                 if editable {
-                                    MCPServerControls(server: server, config: config, host: host) {
+                                    MCPServerControls(server: server, config: config, host: host, editing: editor != nil) {
                                         Task {
-                                            if case .mcpEntry(let json)? = await config.perform(.mcpEntry(name: server.name), on: host) {
-                                                store.mcpEditor = MCPEditor(replacing: server.name, json: json)
+                                            // An editor opened while the host was answering keeps what's typed in it.
+                                            if case .mcpEntry(let json)? = await config.perform(.mcpEntry(name: server.name), on: host),
+                                               store.mcpEditor == nil {
+                                                openEditor(MCPEditor(hostID: host.id, replacing: server.name, json: json))
                                             }
                                         }
                                     }
@@ -59,7 +73,7 @@ struct MCPSections: View {
                 }
                 if editable {
                     HStack(spacing: SH.Space.xl) {
-                        Button("Add server") { store.mcpEditor = MCPEditor(replacing: nil, json: MCPEditor.template) }
+                        Button("Add server") { openEditor(MCPEditor(hostID: host.id, replacing: nil, json: MCPEditor.template)) }
                             .buttonStyle(.settingsLink)
                             .disabled(editor != nil)
                         Button("Check again") { Task { await config.perform(.mcpRefresh, on: host) } }
@@ -76,14 +90,23 @@ struct MCPSections: View {
                 }
             }
         }
+        // Its Mac being offline hides the editor: it can still be given up.
+        if editorHost?.isConnected == false {
+            Button("Cancel", action: closeEditor).buttonStyle(.shTouchPill)
+        }
     }
-}
 
-/// A server being added (`replacing` nil) or edited, as `{"mcpServers": …}` JSON.
-struct MCPEditor: Equatable {
-    var replacing: String?
-    var json: String
-    static let template = "{\n  \"mcpServers\": {\n    \"name\": { \"type\": \"http\", \"url\": \"https://\" }\n  }\n}"
+    private func openEditor(_ editor: MCPEditor) {
+        secretName = ""
+        secretValue = ""
+        store.mcpEditor = editor
+    }
+
+    private func closeEditor() {
+        secretName = ""
+        secretValue = ""
+        store.mcpEditor = nil
+    }
 }
 
 /// The server's JSON, and its secrets: each a variable or header name with the value the host
@@ -91,11 +114,11 @@ struct MCPEditor: Equatable {
 private struct MCPServerEditor: View {
     let editor: MCPEditor
     let busy: Bool
-    let save: (String, [String: String]) -> Void
+    @Binding var json: String
+    @Binding var secretName: String
+    @Binding var secretValue: String
+    let save: ([String: String]) -> Void
     let cancel: () -> Void
-    @State private var json = ""
-    @State private var secretName = ""
-    @State private var secretValue = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -122,7 +145,7 @@ private struct MCPServerEditor: View {
             HStack(spacing: SH.Space.l) {
                 Button("Save") {
                     let name = secretName.trimmingCharacters(in: .whitespaces)
-                    save(json, name.isEmpty || secretValue.isEmpty ? [:] : [name: secretValue])
+                    save(name.isEmpty || secretValue.isEmpty ? [:] : [name: secretValue])
                 }
                 .buttonStyle(.shTouchPill(.primary))
                 .disabled(busy || json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -132,7 +155,6 @@ private struct MCPServerEditor: View {
         .padding(SH.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .shCard(radius: SHListMetrics.cardRadius)
-        .onAppear { json = editor.json }
     }
 }
 
@@ -141,6 +163,8 @@ private struct MCPServerControls: View {
     let server: HostMCPServer
     let config: ClientHostConfig
     let host: SettingsHost
+    /// An editor is open: no other starts until it closes.
+    let editing: Bool
     let edit: () -> Void
     @State private var removing = false
 
@@ -152,6 +176,7 @@ private struct MCPServerControls: View {
                 .labelsHidden()
             Menu {
                 Button("Edit…", action: edit)
+                    .disabled(editing)
                 if server.oauth == true {
                     if server.signedIn == true {
                         Button("Sign out") { run(.mcpSignOut(name: server.name)) }
@@ -273,14 +298,14 @@ struct ProfileModelRow: View {
     @State private var models = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
-        SettingsControlRow("Model") {
+        SettingsControlRow("Model", wrappingValue: true) {
             HarnessModelField(title: "Subagent model", selection: Binding(get: {
                 SubagentProfileText(text).scalar("model") ?? ""
             }, set: { value in
                 var profile = SubagentProfileText(text)
                 profile.set("model", scalar: value.isEmpty ? nil : value)
                 text = profile.text
-            }), resetTitle: resetTitle, listing: models)
+            }), resetTitle: resetTitle, listing: models, forHelpers: true)
         }
         .task(id: host?.modelCatalogID) {
             models = ModelListing(models: [], defaultModel: nil)
@@ -372,8 +397,9 @@ struct SubagentProfileScreen: View {
                     if isNew {
                         if text.isEmpty { text = "---\nname: \ndescription: \ntools: [read, grep, find, ls]\n---\n" }
                     } else if let read = await config.profile(file, on: host) {
-                        loaded = read
-                        text = read.text
+                        let kept = ClientHostConfig.reread(read, loaded: loaded, draft: text)
+                        loaded = kept.loaded
+                        text = kept.draft
                     }
                 }
         }
@@ -613,7 +639,10 @@ struct HostSignInPanel: View {
                             .textSelection(.enabled)
                         SettingsFootnote("Enter this code on the page.")
                     }
-                    if let address = progress.authorizationURL.flatMap(URL.init(string:)) {
+                    if page == .codex, progress.deviceCode != nil { SettingsFootnote(CodexAccount.deviceHelp) }
+                    // A paired host names the address: Codex's opens only on OpenAI's own sites.
+                    if let address = page == .codex ? CodexAccount.verificationURL(progress.authorizationURL)
+                        : progress.authorizationURL.flatMap(URL.init(string:)) {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
                             .buttonStyle(.shTouchPill(.primary))
                     }

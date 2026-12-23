@@ -598,6 +598,14 @@ enum RemoteSamples {
 
 @Suite("Remote requests")
 struct RemoteRequestTests {
+    /// Codex's browser sign-in is a new case: the earlier three keep their encodings.
+    @Test(arguments: [(HarnessAccountAction.signIn, #"{"signIn":{}}"#), (.signOut, #"{"signOut":{}}"#),
+                      (.saveKey("k"), #"{"saveKey":{"_0":"k"}}"#), (.signInInBrowser, #"{"signInInBrowser":{}}"#)])
+    func harnessAccountActionsKeepTheirEncodings(action: HarnessAccountAction, json: String) throws {
+        #expect(String(decoding: try JSONEncoder().encode(action), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(HarnessAccountAction.self, from: Data(json.utf8)) == action)
+    }
+
     @Test func legacyFleetBranchFactsDecodeWithoutCheckoutStatus() throws {
         let json = #"{"branch":"fleet/checkout-notes","head":"abc","ahead":1,"pushed":true,"filesChanged":2,"insertions":3,"deletions":4}"#
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: Data(json.utf8))
@@ -606,23 +614,6 @@ struct RemoteRequestTests {
     }
 
     typealias S = RemoteSamples
-
-    /// Exhaustive on purpose: a new case fails to compile here until it is named, then
-    /// `samplesCoverEveryCase` fails until it has a sample.
-    static func caseName(_ request: RemoteRequest) -> String {
-        switch request {
-        case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
-             .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
-             .logicalProjectRuntime, .orchestrators, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
-             .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
-             .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
-             .fleetDispatchCreate, .fleetDispatchControl, .fleetDispatchChanged, .fleetDispatchResult, .fleetRoutes, .fleetPeerAnswer,
-             .fleetPairDevice, .fleetSyncDevices:
-            return Wire.caseName(request)
-        }
-    }
-    static let caseCount = 80
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -771,6 +762,7 @@ struct RemoteRequestTests {
         .resizePaneSplit(id: 16, agentID: S.agent, split: S.split, ratio: 0.7),
         .listDir(id: 8, path: ""),
         .listModels(id: 10),
+        .listModels(id: 13, retryFailed: true),
         .drain(id: 10),
         .hostUpdateGate(id: 11, step: .reserve),
         .hostUpdateGate(id: 12, step: .canTerminate),
@@ -870,7 +862,7 @@ struct RemoteRequestTests {
     ]
 
     @Test func samplesCoverEveryCase() {
-        #expect(Set(Self.samples.map(Self.caseName)).count == Self.caseCount)
+        #expect(Set(Self.samples.map(\.kind)) == Set(RemoteRequest.Kind.allCases))
     }
 
     /// What the host writes to a relay's job file.
@@ -911,7 +903,7 @@ struct RemoteRequestTests {
 
     @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ request: RemoteRequest) throws {
-        #expect(try Wire.object(request)["type"] as? String == Self.caseName(request))
+        #expect(try Wire.object(request)["type"] as? String == Wire.caseName(request))
     }
 
     static let agentActions: [RemoteAgentAction] = [
@@ -992,6 +984,13 @@ struct RemoteRequestTests {
         #expect(object["type"] as? String == "automation")
     }
 
+    /// Try again is a key an older host skips: it answers as it would any `listModels`.
+    @Test func aModelListingAsksForARetryOnlyWhenToldTo() throws {
+        #expect(!String(decoding: try NDJSON.encode(RemoteRequest.listModels(id: 1)), as: UTF8.self).contains("retryFailed"))
+        #expect(String(decoding: try NDJSON.encode(RemoteRequest.listModels(id: 1, retryFailed: true)), as: UTF8.self).contains(#""retryFailed":true"#))
+        #expect(try JSONDecoder().decode(RemoteRequest.self, from: Data(#"{"type":"listModels","id":1}"#.utf8)) == .listModels(id: 1))
+    }
+
     /// An older host decodes a createAgent with images as one without them, so a client asks
     /// for `createAgentImagesCapability` first; the images travel as base64 under their own key.
     @Test func aCreateAgentsImagesTravelUnderTheirOwnKey() throws {
@@ -1048,11 +1047,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 70
+    static let caseCount = 71
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1122,6 +1121,8 @@ struct RemoteReplyTests {
         .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
                 newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"],
                 names: ["kestrel:anthropic/claude-4": "Claude 4"]),
+        .models(id: 14, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4", newThreadModels: ["anthropic/claude-4"],
+                enabledHarnesses: ["pi", "antigravity"], failedHarnesses: ["antigravity"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
@@ -1156,6 +1157,7 @@ struct RemoteReplyTests {
                              run: RemoteAppRun(status: .running, port: 3000, command: "npm run dev", directory: "/tmp/acme-web", revision: 7)),
         ], lines: ["ready on localhost:3000"])),
         .appsChanged(processes: [RemoteAppProcess(spaceID: nil, name: "Postgres", run: RemoteAppRun(status: .starting))]),
+        .agentChildrenChanged(agentID: S.agent, children: []),
         .pullRequestLinks(links: [S.agent: ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 31), state: .open)],
                           notes: [S.agent: "2 uncommitted changes"]),
         .pullRequestLinks(links: [:], notes: [:]),
@@ -1319,6 +1321,14 @@ struct RemoteReplyTests {
         #expect(String(decoding: try NDJSON.encode(RemoteReply.automationsChanged()), as: UTF8.self) == #"{"type":"automationsChanged"}"# + "\n")
         #expect(String(decoding: try NDJSON.encode(RemoteReply.automationNotify(title: "Watch CI", body: "b")), as: UTF8.self)
             == #"{"body":"b","title":"Watch CI","type":"automationNotify"}"# + "\n")
+    }
+
+    /// A host that doesn't say which lists failed, and one with none, read the same: nothing failed.
+    @Test func anOlderHostsModelsNameNoFailedHarness() throws {
+        let old = Data(#"{"type":"models","id":1,"models":["a/b"],"newThreadModels":["a/b"],"enabledHarnesses":["pi","antigravity"]}"#.utf8)
+        let reply = RemoteReply.models(id: 1, models: ["a/b"], defaultModel: nil, newThreadModels: ["a/b"], enabledHarnesses: ["pi", "antigravity"])
+        #expect(try JSONDecoder().decode(RemoteReply.self, from: old) == reply)
+        #expect(!String(decoding: try NDJSON.encode(reply), as: UTF8.self).contains("failedHarnesses"))
     }
 
     /// A banner kind a newer host sends reads as an ordinary banner, not a dropped message.
@@ -1695,7 +1705,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeThreadStalledCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,
             RemoteProtocol.pasteCapability, RemoteProtocol.paneControlCapability,
-            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability,
+            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability, RemoteProtocol.agentChildrenCapability,
             RemoteProtocol.worktreeActionsCapability, RemoteProtocol.worktreeRecordCapability, RemoteProtocol.worktreeMoveCapability,
             RemoteProtocol.uploadCapability, RemoteProtocol.creationOptionsCapability, RemoteProtocol.creationBranchesCapability,
             RemoteProtocol.automationsCapability,

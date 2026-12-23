@@ -8,6 +8,10 @@ import ShepherdTestIsolation
 public enum TestProcess {
     public static let root = URL(fileURLWithPath: String(cString: shepherd_test_isolation_root()), isDirectory: true)
 
+    /// Like `root`, but on the system disk whatever `TMPDIR` is (`ScratchDisk.system`): `root` itself when it is there,
+    /// otherwise a folder in the per-user temporary directory, removed when the process exits. `nil` if it can't be made.
+    static let systemRoot: URL? = shepherd_test_isolation_system_root().map { URL(fileURLWithPath: String(cString: $0), isDirectory: true) }
+
     /// `SHEPHERD_SUPPORT_DIR`: where the app installs extensions, themes, and shell integration.
     public static var supportDirectory: URL { root.appendingPathComponent("support", isDirectory: true) }
 

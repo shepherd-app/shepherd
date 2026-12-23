@@ -150,6 +150,41 @@ struct QuestionDockIntegrationTests {
         #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[1], "the tab on screen, as offered")
     }
 
+    /// VoiceOver lands on a card's button, so the button says which option is picked.
+    @Test func aPictureCardsButtonSaysWhetherItIsPicked() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.cardsSayThePick() }
+        }
+    }
+
+    static func cardsSayThePick() async throws {
+        AccessibilityNode.enable()
+        let thread = try await QuestionThread()
+        defer { thread.close() }
+        _ = try await thread.askWithPictures()
+        let window = thread.window
+        let first = "Words in the box"
+        func buttons(_ label: String) -> [Control] {
+            window.controls().filter { $0.role == ControlRole.button && $0.label == label }
+        }
+        func holdsLookCloser(_ node: AccessibilityNode) -> Bool {
+            node.label?.hasPrefix("Look closer") == true || node.children.contains { holdsLookCloser($0) }
+        }
+        try await eventuallyOnMain("the cards") { window.layout(); return !buttons("Floating pill").isEmpty }
+        #expect(buttons(first).count == 1)
+        #expect(buttons(first).allSatisfy { !holdsLookCloser($0.node) }, "the button itself, not the card around it")
+        #expect(!window.elements().contains { $0.role == ControlRole.group && $0.label == first }, "said once")
+        #expect(buttons(first).first?.isSelected == true, "the recommended option is picked as it opens")
+        #expect(buttons("Floating pill").first?.isSelected == false)
+
+        _ = try ControlPress.press("Floating pill", under: window.host)
+        try await eventuallyOnMain("the pick to move") { window.layout(); return buttons("Floating pill").first?.isSelected == true }
+        #expect(buttons(first).first?.isSelected == false)
+
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look") { window.element("Picture of Floating pill") != nil }
+    }
+
     private static func responsesAreEmpty(_ thread: QuestionThread) -> Bool { thread.responses.isEmpty }
 
     /// The dock's keys are plain: ⌘1 still selects an agent, and a key pressed while another

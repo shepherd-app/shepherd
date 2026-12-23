@@ -11,13 +11,7 @@ import ShepherdProtocol
 public enum ContextExtension {
     public static func installedPath() throws -> String {
         let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("shepherd-context.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-context.ts", at: directory.appendingPathComponent("shepherd-context.ts")).path
     }
     public static var extensionSource: String { EmbeddedExtensions.source("shepherd-context.ts") }
 }

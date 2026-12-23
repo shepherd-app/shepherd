@@ -62,10 +62,7 @@ struct LocalHostRuntimeTests {
     /// What `ShepherdHost.main` serves: threads, worktrees and the runtime, with the host's own settings.
     static func serve(_ server: SessionServer, settings: AppSettings)
         -> (coordinator: ProjectCoordinatorController, execution: ProjectExecutionController) {
-        server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        server.serveStubThreads()
         let worktrees = server.serveAgentQueries(WorktreeHosting(defaults: { .init(generateDescription: false) },
                                                                  deleteAgent: { id, _ in try await server.deleteAgent(id) }))
         server.setProjectsEnabled(settings.projectsEnabled)

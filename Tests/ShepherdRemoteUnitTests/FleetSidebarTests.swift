@@ -56,6 +56,42 @@ struct FleetSidebarTests {
         #expect(seen.supervisionQueues(model).review.isEmpty)
     }
 
+    /// A failed turn stays on the glance surfaces until it was seen: opened here, or on another device.
+    @Test func aFailureIsSeenByOpeningItsThreadOrFromAnotherDevice() {
+        var failed = Self.agent("failed", .done, active: 1_000)
+        failed.completedAt = 1_000
+        failed.seenCompletedAt = nil
+        var state = Self.observed([failed])
+        #expect(!state.failureSeen(F.ref("failed")))
+        state.select(F.ref("failed"))
+        state.select(nil)
+        #expect(state.failureSeen(F.ref("failed")), "read, and left for Home")
+
+        var crashed = failed
+        crashed.lastActiveAt = 2_000
+        state.reconcile(Self.hosts([crashed]), sessions: [F.studio: Self.session])
+        #expect(!state.failureSeen(F.ref("failed")), "it failed again after it was left")
+        state.select(F.ref("failed"))
+        state.select(nil)
+        #expect(state.failureSeen(F.ref("failed")), "that failure was read too")
+
+        // A failed start moves the thread at the send, which may be read before the failure lands.
+        crashed.lastFailure = "pi couldn't start"
+        state.reconcile(Self.hosts([crashed]), sessions: [F.studio: Self.session])
+        #expect(!state.failureSeen(F.ref("failed")))
+
+        var elsewhere = failed
+        elsewhere.status = .idle
+        elsewhere.seenCompletedAt = 1_000
+        var relaunched = FleetSidebarState()
+        relaunched.reconcile(Self.hosts([elsewhere]), sessions: [F.studio: Self.session])
+        #expect(relaunched.failureSeen(F.ref("failed")))
+
+        elsewhere.lastActiveAt = 2_000
+        relaunched.reconcile(Self.hosts([elsewhere]), sessions: [F.studio: Self.session])
+        #expect(!relaunched.failureSeen(F.ref("failed")), "it moved since, as a crash does")
+    }
+
     // MARK: Groups
 
     @Test func theBadgeCountsAPinnedThreadThatAsks() {
@@ -175,6 +211,44 @@ struct FleetSidebarTests {
         // Negative control: an older host's thread is this device's alone; nothing to tell.
         var older = Self.observed([Self.agent("old", .done, active: 1)])
         #expect(older.markSeen([F.ref("old")]).isEmpty)
+    }
+
+    @Test func aSeenMarkIsOwedToItsHostUntilTheHostSaysSeen() {
+        var agents = [Self.agent("a", .done, active: 1)]
+        agents[0].completedAt = 1_000
+        var state = Self.observed(agents)
+        #expect(state.unreportedMarks(host: F.studio).isEmpty, "nothing seen yet")
+        state.markSeen([F.ref("a")])
+        #expect(state.unreportedMarks(host: F.studio).map(\.0) == [F.ref("a")])
+        #expect(state.unreportedMarks(host: F.studio).map(\.1) == [1_000])
+        #expect(state.unreportedMarks(host: F.build).isEmpty)
+        agents[0].seenCompletedAt = 1_000
+        state.reconcile(Self.hosts(agents), sessions: [F.studio: Self.next])
+        #expect(state.unreportedMarks(host: F.studio).isEmpty)
+    }
+
+    @Test func anUndoneMoveGivesTheThreadItsPinBack() {
+        let first = Self.agent("first", .idle), moving = Self.agent("moving", .idle)
+        var state = FleetSidebarState(pins: [F.ref("moving"), F.ref("first")])
+        state.reconcile(Self.hosts([first]), sessions: [:])
+        #expect(state.pins == [F.ref("first")])
+        state.reconcile(Self.hosts([first, moving]), sessions: [:])
+        #expect(state.pins == [F.ref("moving"), F.ref("first")])
+    }
+
+    @Test func aMovedThreadKeepsItsPinAndItsPlace() {
+        func hosts(studio: [Agent], build: [Agent]) -> [FleetHost] {
+            [F.host(F.studio, "Studio", .connected, agents: studio), F.host(F.build, "Build", .connected, agents: build)]
+        }
+        let first = Self.agent("first", .idle), moving = Self.agent("moving", .idle), last = Self.agent("last", .idle)
+        var state = FleetSidebarState(pins: [F.ref("first"), F.ref("moving"), F.ref("last")])
+        state.reconcile(hosts(studio: [first, moving, last], build: []), sessions: [:])
+        state.reconcile(hosts(studio: [first, last], build: []), sessions: [:])
+        #expect(state.pins == [F.ref("first"), F.ref("last")])
+        var arrived = moving
+        arrived.movedFrom = MovedFrom(hostID: F.studio, hostName: "Studio", at: 1, moveID: UUID())
+        state.reconcile(hosts(studio: [first, last], build: [arrived]), sessions: [:])
+        #expect(state.pins == [F.ref("first"), F.ref("moving", on: F.build), F.ref("last")])
     }
 
     @Test func markAllSeenClearsDoneWithoutTouchingOtherGroups() {

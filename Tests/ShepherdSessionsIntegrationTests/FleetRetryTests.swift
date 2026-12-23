@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
@@ -58,5 +59,174 @@ struct FleetRetryTests {
         queue.sync { sync.localChanged() }
         #expect(source.current == "\"b\"")
         queue.sync { sync.stop() }
+    }
+}
+
+@Suite("Fleet link retries", .integrationTimeLimit)
+struct FleetLinkRetryTests {
+    /// What the scripted peer does with one push.
+    enum Answer { case take, refuse, takeNothing, refuseAfterAskingForAPass }
+
+    /// A sync with one scripted peer on a live link. Retries are held until a test runs them.
+    final class Link: @unchecked Sendable {
+        let queue = DispatchQueue(label: "fleet-link-retry-test")
+        let peer = UUID()
+        let sync: FleetSync
+        let timers = Locked<[(delay: TimeInterval, run: @Sendable () -> Void)]>([])
+        let pushes = Locked(0)
+        let answer: Locked<Answer>
+        private let dir: URL
+        private let client = RemoteHostClient()
+        private var server: LoopbackServer?
+
+        init(_ first: Answer, retryLimit: Int = FleetSync.retryLimit) async throws {
+            answer = Locked(first)
+            dir = try makeScratchDirectory("retry")
+            let timers = timers
+            sync = try FleetSync(queue: queue, directory: dir, mac: UUID(), name: { "A" }, retryDelay: 1, retryLimit: retryLimit,
+                                 linkRetryTimer: { delay, run in timers.withValue { $0.append((delay, run)) } })
+            append("1")
+            let (queue, sync, peer, pushes, answer) = (queue, sync, peer, pushes, answer)
+            let server = try LoopbackServer { fd in
+                func reply(_ reply: RemoteReply) { LoopbackServer.writeAll(fd, (try? NDJSON.encode(reply)) ?? Data()) }
+                var held = FleetVersionVector()
+                while let line = FleetPairingTests.readLine(fd) {
+                    guard let request = try? NDJSON.decode(RemoteRequest.self, from: line) else { continue }
+                    switch request {
+                    case .hello(let id, _, _, _, _):
+                        reply(.helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                       capabilities: [RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability]))
+                    case .fleetSync(let id, .hello):
+                        reply(.fleetSyncReply(id: id, reply: .state(vector: held)))
+                    case .fleetSync(let id, let push):
+                        pushes.withValue { $0 += 1 }
+                        let ops: [FleetOp] = switch push {
+                        case .op(let op): [op]
+                        case .ops(let ops): ops
+                        default: []
+                        }
+                        switch answer.current {
+                        case .take:
+                            for op in ops { held[op.mac] = max(held[op.mac], op.seq) }
+                            reply(.fleetSyncReply(id: id, reply: .state(vector: held)))
+                        case .takeNothing:
+                            reply(.fleetSyncReply(id: id, reply: .state(vector: held)))
+                        case .refuse:
+                            reply(.error(id: id, code: "busy", message: "later"))
+                        case .refuseAfterAskingForAPass:
+                            answer.withValue { $0 = .take }
+                            queue.sync { _ = sync.serve(.hello(vector: FleetVersionVector(), fresh: false), from: peer) }
+                            reply(.error(id: id, code: "busy", message: "later"))
+                        }
+                    default: break
+                    }
+                }
+            }
+            self.server = server
+            _ = try await client.connect(host: "127.0.0.1", port: server.port, token: "scripted", clientName: "A", fetchesState: false)
+            queue.sync { sync.linkUp(peer: peer, client: client) }
+        }
+
+        func close() {
+            queue.sync { sync.stop() }
+            client.disconnect()
+            server?.stop()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        func append(_ value: String) {
+            queue.sync { _ = sync.store.appendLocal(unit: "setting:test.link", change: .value(value), seed: false, name: "A") }
+        }
+
+        /// The peer says it holds nothing new, which asks for a pass while this Mac holds something it lacks.
+        func ask() { queue.sync { _ = sync.serve(.hello(vector: FleetVersionVector(), fresh: false), from: peer) } }
+
+        func fire(_ index: Int) {
+            let run = timers.current[index].run
+            queue.sync { run() }
+        }
+
+        var delays: [TimeInterval] { timers.current.map(\.delay) }
+
+        var inSync: Bool {
+            queue.sync { sync.status(peers: [(hostID: peer, name: "B", connected: true)]).peers.first?.state == .inSync }
+        }
+
+        /// The pass that sent push number `count` is over.
+        func settled(_ count: Int) async throws {
+            try await eventually("push \(count) to be dealt with") {
+                self.pushes.current == count && self.queue.sync { self.sync.sessionDiagnostics().contains("running false") }
+            }
+        }
+    }
+
+    @Test(arguments: [Answer.refuse, .takeNothing])
+    func aPushThatDoesNotLandIsSentAgain(_ first: Answer) async throws {
+        let link = try await Link(first)
+        defer { link.close() }
+        try await link.settled(1)
+        #expect(link.delays == [1])
+        #expect(!link.inSync)
+
+        link.answer.withValue { $0 = .take }
+        link.fire(0)
+        try await eventually("the peer to be in sync") { link.inSync }
+        #expect(link.pushes.current == 2)
+    }
+
+    @Test func retriesBackOffStopAtTheLimitAndStartOverAfterASuccess() async throws {
+        let link = try await Link(.refuse, retryLimit: 8)
+        defer { link.close() }
+        for retry in 0..<8 {
+            try await link.settled(retry + 1)
+            link.fire(retry)
+        }
+        try await link.settled(9)
+        #expect(link.delays == [1, 2, 4, 8, 16, 32, 64, 64])
+
+        link.ask()
+        try await link.settled(10)
+        #expect(link.delays.count == 8, "given up: the next change tries once and times nothing")
+
+        link.answer.withValue { $0 = .take }
+        link.ask()
+        try await link.settled(11)
+        #expect(link.inSync)
+
+        link.answer.withValue { $0 = .refuse }
+        link.append("2")
+        link.ask()
+        try await link.settled(12)
+        #expect(link.delays.last == 1)
+    }
+
+    @Test func aRetryStillTimedAfterASuccessDoesNothing() async throws {
+        let link = try await Link(.refuse)
+        defer { link.close() }
+        try await link.settled(1)
+        link.answer.withValue { $0 = .take }
+        link.ask()
+        try await link.settled(2)
+        #expect(link.inSync)
+
+        link.fire(0)
+        #expect(link.inSync, "no pass was started")
+    }
+
+    @Test func aRetryAfterTheLinkDroppedDoesNothing() async throws {
+        let link = try await Link(.refuse)
+        defer { link.close() }
+        try await link.settled(1)
+        link.queue.sync { link.sync.linkDown(peer: link.peer) }
+        link.fire(0)
+        #expect(link.queue.sync { link.sync.sessionDiagnostics().contains("running") } == false)
+        #expect(link.delays.count == 1)
+    }
+
+    @Test func aPassAskedForDuringAFailingOneStillRuns() async throws {
+        let link = try await Link(.refuseAfterAskingForAPass)
+        defer { link.close() }
+        try await eventually("the peer to be in sync without a timed retry") { link.inSync }
+        #expect(link.pushes.current == 2)
     }
 }

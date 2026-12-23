@@ -22,8 +22,7 @@ public enum DesignExtension {
     public static func installedSkillDirectory() throws -> String {
         let directory = ShepherdPaths.supportDirectory().appendingPathComponent("design-skill", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try writeIfChanged(skillSource, to: directory.appendingPathComponent("SKILL.md"))
-        try writeIfChanged(formatSource, to: directory.appendingPathComponent("format.md"))
+        try writeSkill(into: directory)
         return directory.path
     }
 
@@ -33,8 +32,7 @@ public enum DesignExtension {
         let folder = skillFolder
         let directory = folder.appendingPathComponent(skillName, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try writeIfChanged(skillSource, to: directory.appendingPathComponent("SKILL.md"))
-        try writeIfChanged(formatSource, to: directory.appendingPathComponent("format.md"))
+        try writeSkill(into: directory)
         return folder
     }
 
@@ -43,7 +41,12 @@ public enum DesignExtension {
     /// The skill's name, as its `SKILL.md` names it.
     static let skillName = "shepherd-design"
 
-    private static func writeIfChanged(_ text: String, to url: URL) throws {
+    private static func writeSkill(into directory: URL) throws {
+        try writeIfChanged(skillSource, to: directory.appendingPathComponent("SKILL.md"))
+        try writeIfChanged(formatSource, to: directory.appendingPathComponent("format.md"))
+    }
+
+    static func writeIfChanged(_ text: String, to url: URL) throws {
         let data = Data(text.utf8)
         if (try? Data(contentsOf: url)) != data {
             try data.write(to: url, options: .atomic)

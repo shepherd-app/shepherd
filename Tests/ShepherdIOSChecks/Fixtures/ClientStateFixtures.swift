@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 import ShepherdCore
 import ShepherdProtocol
@@ -42,10 +43,14 @@ enum ClientStateChecks {
               && MobileRoute.thread(ref).diagnosticScreen == "thread",
               "diagnostic screen labels discard paths, queries and thread identifiers")
         sceneOwnershipAndForget(app)
+        lookingBelongsToItsWindow(app)
+        windowsInFront()
+        reviewBelongsToItsWindow()
         await selectedHostSummaries(app)
         await sentImagesKeepTheNextAttachment()
         await commitAndQueueOwnership()
         await creation(app)
+        await heldStartAcrossBackground(app)
         await review(app)
         await reviewColors(app)
         await reviewCancellation(app)
@@ -97,8 +102,14 @@ enum ClientStateChecks {
 
         nav.hingeClosed = false
         check(menu()?.canOpenWindows == true, "Duo held upright offers New Window")
+        await narrowWindowCommands(app, ref: ref)
+        // An open pane leaves a wide Duo no room for a docked sidebar, but the window is no taller for it.
+        nav.padWindow = CGSize(width: 951, height: 669)
+        nav.sidePane.isOpen = true
+        check(nav.padSidebarOverlays && menu()?.canOpenWindows == true, "Duo upright with a side pane still offers New Window")
+        nav.sidePane.isOpen = false
         let rotated = observeMenu()
-        nav.padSidebarOverlays = true
+        nav.padWindow = CGSize(width: 669, height: 951)
         check(rotated.raised && menu()?.canOpenWindows == false, "turning Duo sideways invalidates and hides New Window")
 
         let disconnected = observeMenu()
@@ -112,6 +123,64 @@ enum ClientStateChecks {
         nav.padForgeDiff = true
         check(wideForge.raised && menu()?.canToggleSidebar == false,
               "a diff beside Issues & PRs invalidates and disables the sidebar command")
+    }
+
+    /// A compact-width window keeps the commands on iPad alone, on the current tab's thread; the sidebar and pane commands stay off.
+    static func narrowWindowCommands(_ app: MobileApp, ref: AgentRef) async {
+        let nav = MobileNavigator()
+        nav.hingeClosed = nil
+        nav.open(.thread(ref))
+        let target = MobileCommandTarget(app: app, navigator: nav, idiom: .pad)
+        let menu = target.menu(supportsMultipleWindows: true)
+        check(target.visibleThread == ref && menu?.canFocusComposer == true && menu?.canRename == true,
+              "a narrow iPad window has the thread's commands")
+        check(menu?.canToggleSidebar == false && menu?.canToggleThreadPanes == false,
+              "a narrow iPad window has no sidebar or pane commands")
+        check(MobileCommandTarget(app: app, navigator: nav, idiom: .phone).menu(supportsMultipleWindows: true) == nil,
+              "iPhone publishes no commands")
+        nav.hingeClosed = true
+        check(target.menu(supportsMultipleWindows: true)?.canOpenWindows == false, "a narrow window with a shut hinge offers no New Window")
+        nav.hingeClosed = nil
+
+        await HomeFeed.of(app.hosts).refresh()
+        check(target.canWalk, "the narrow window has threads to walk")
+        for _ in 0..<2 {
+            let before = nav.selectedThread
+            target.walkThreads(forward: true)
+            check(nav[path: nav.tab].count == 1 && nav.selectedThread != before, "a walk swaps the thread on top of the stack")
+        }
+    }
+
+    /// What dictation asks as a window goes to the background.
+    static func windowsInFront() {
+        // Hosts of its own: the last window leaving the foreground disconnects them.
+        let hosts = MobileHosts(defaults: UserDefaults(suiteName: "shepherd-windows-check")!, tokens: .memory())
+        let windows = MobileWindows()
+        let first = MobileWindowSeed(), second = MobileWindowSeed()
+        windows.register(first, navigator: MobileNavigator())
+        windows.register(second, navigator: MobileNavigator())
+        windows.setPhase(first.id, .active, hosts: hosts)
+        windows.setPhase(second.id, .background, hosts: hosts)
+        check(windows.anyInFront, "one window in the background leaves another in front")
+        windows.setPhase(first.id, .background, hosts: hosts)
+        check(!windows.anyInFront, "no window is in front once all are in the background")
+        windows.setPhase(first.id, .active, hosts: hosts)
+    }
+
+    /// Two windows with one thread's Changes open: full screen and the base picker stay in the window that asked.
+    static func reviewBelongsToItsWindow() {
+        let ref = FixtureData.ref(FixtureData.preview)
+        let first = MobileNavigator(), second = MobileNavigator()
+        for nav in [first, second] {
+            nav.adopt(.pad)
+            nav.open(.thread(ref))
+            nav.open(.review(.changes(ref, file: nil)))
+        }
+        check(first.sidePane.tab == .changes && second.sidePane.isOpen, "both windows show the thread's Changes")
+        first.reviewPresentation.state(for: ref).padLayout = .full
+        first.reviewPresentation.state(for: ref).pickingBase = true
+        check(first.padShowsFullReview && !second.padShowsFullReview, "full screen stays in its window")
+        check(!second.reviewPresentation.state(for: ref).pickingBase, "the base picker stays in its window")
     }
 
     static func sentImagesKeepTheNextAttachment() async {
@@ -230,6 +299,10 @@ enum ClientStateChecks {
 
     static func selectedHostSummaries(_ app: MobileApp) async {
         let settings = SettingsStore.of(app.hosts)
+        // Home's footer made the store before the hosts connected; it takes a connection a turn after the host shows it.
+        await FixtureWindows.wait("Settings to take the hosts' connections", seconds: 5) {
+            app.hosts.hosts.allSatisfy { host in settings.hosts.first { $0.id == host.id }?.isConnected == host.phase.isConnected }
+        }
         await settings.refresh()
         guard let host = settings.settingsHost, host.isConnected, let value = settings.hostSettings.settings(of: host) else {
             check(false, "summary host loaded")
@@ -348,18 +421,19 @@ enum ClientStateChecks {
         guard let gone = app.hosts.hosts.first(where: { !$0.state.automations.isEmpty }),
               let automation = gone.state.automations.first else { check(false, "automation fixture has a host"); return }
         let key = AutomationKey(host: gone.id, automation: automation.id)
-        store.chosen = key
-        store.confirming = .init(key: key, kind: .stop)
+        let window = app.navigator.loopWindow
+        window.chosen = key
+        window.confirming = .init(key: key, kind: .stop)
         let task = Task { await store.refreshRuns() }
         await FixtureWindows.wait(seconds: 5) { gate.isWaiting }
         guard gate.isWaiting else { check(false, "automation read reached gate"); return }
         AutomationsStore.forget(host: gone.id, in: app.hosts)
         gate.finish(.success([]))
         await task.value
-        AutomationsStore.choose(key)
-        store.chosen = key
-        store.confirming = .init(key: key, kind: .stop)
-        check(store.chosen == nil && store.confirming == nil && store.details.keys.allSatisfy { $0.host != gone.id },
+        window.forget(host: gone.id)
+        window.chosen = key
+        window.confirming = .init(key: key, kind: .stop)
+        check(window.chosen == nil && window.confirming == nil && store.details.keys.allSatisfy { $0.host != gone.id },
               "forgotten automation replies and selection cannot recreate host state")
         check(store.model.rows.allSatisfy { $0.key.host != gone.id } && !store.model.rows.isEmpty,
               "forget removes only one host's automations")
@@ -395,6 +469,36 @@ enum ClientStateChecks {
               "forget keeps other hosts' drafts and reviews")
         ComposerStates.shared.forget(host: kept.host)
         ReviewStores.shared.forget(host: kept.host)
+    }
+
+    /// Two windows over one set of hosts choose, open and ask on their own.
+    static func lookingBelongsToItsWindow(_ app: MobileApp) {
+        let a = MobileNavigator(), b = MobileNavigator()
+        let store = ForgeStore(hosts: app.hosts)
+        let item = ForgeItemKey(host: FixtureData.studio, ref: ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31))
+        let loop = AutomationKey(host: FixtureData.studio, automation: AutomationID(rawValue: "acme-loop"))
+        let board = DesignBoardKey(ref: DesignsFixtures.ref(DesignsFixtures.checkout), route: DesignsFixtures.phone)
+        a.forgeWindow.choose(item, in: store)
+        a.forgeWindow.sheet = ForgeSheet(key: item, kind: .merge)
+        a.forgeWindow.mergeDraft.deleteBranch = false
+        b.forgeWindow.sheet = ForgeSheet(key: item, kind: .merge)
+        check(b.forgeWindow.mergeDraft == ForgeMergeDraft(), "merge choices are made in one window only")
+        b.forgeWindow.sheet = nil
+        check(a.forgeWindow.mergeDraft.deleteBranch == false, "closing another window's sheet keeps this one's choices")
+        a.forgeWindow.padFile = "ledger/outbox.go"
+        a.loopWindow.chosen = loop
+        a.loopWindow.confirming = .init(key: loop, kind: .stop)
+        let work = a.boardWindow.work(board)
+        work.board = DesignsFixtures.trend
+        work.text = "Label the drop-off"
+        check(b.forgeWindow.chosen == nil && b.forgeWindow.sheet == nil && b.forgeWindow.padFile == nil,
+              "an item, its sheet and its file open in one window only")
+        check(b.loopWindow.chosen == nil && b.loopWindow.confirming == nil, "a loop is chosen and asked about in one window only")
+        check(a.boardWindow.work(board) === work && b.boardWindow.work(board).board == nil && b.boardWindow.work(board).text.isEmpty,
+              "a board is swiped to and commented on in one window only")
+        a.forget(host: FixtureData.studio)
+        check(a.forgeWindow.chosen == nil && a.forgeWindow.sheet == nil && a.forgeWindow.padFile == nil
+              && a.loopWindow.chosen == nil && a.loopWindow.confirming == nil && a.boardWindow.work(board) !== work, "forget clears what the window was looking at")
     }
 
     static func navigation() {
@@ -447,12 +551,260 @@ enum ClientStateChecks {
         check(nav.padPath == [.settings(.root)], "the empty Settings stack is Settings, not Home")
         nav.adopt(.phone)
         check(nav.tab == .settings && nav.settingsPath.isEmpty, "Settings root round trips")
+        nav.adopt(.pad)
+        nav.settingsSelection.page = .instructions
+        nav.listDrawn(.settings(.root), beside: true)
+        nav.adopt(.phone)
+        check(nav.settingsPath == [.settings(.instructions)], "a page chosen beside the Settings list stays as the window narrows")
+        nav.settingsPath = []
         nav.tab = .home
         nav.homePath = [.home(.needsYou)]
         nav.adopt(.pad)
         nav.adopt(.phone)
         check(nav.tab == .home && nav.homePath == [.home(.needsYou)], "a non-thread destination round trips")
         tabs()
+        poses()
+    }
+
+    /// Where a thread's tools go in each of the windows that draw them.
+    private enum Pose: String, CaseIterable {
+        case closed, flat, book, bookBesidePane, laptop, laptopOnAnother
+    }
+
+    /// Every row of the thread menu (and a changed file's diff) shows something in every pose.
+    static func poses() {
+        let a = FixtureData.ref(FixtureData.preview)
+        let tools = PadSidePaneTab.allCases.map { (MobileRoute.paneScreen($0, thread: a), $0) }
+            + [(MobileRoute.review(.diff(a, path: "file.swift")), PadSidePaneTab.changes)]
+        for pose in Pose.allCases {
+            for (route, tool) in tools {
+                let nav = posed(pose, on: a)
+                nav.open(route)
+                let pushed = nav.padPath == [route] && !nav.sidePane.isOpen && nav.presented == nil
+                let sheet = nav.presented?.route == route && !nav.sidePane.isOpen && nav.padPath.isEmpty
+                let visible: Bool = switch pose {
+                case .closed: tool == .sideChat ? nav.presented?.route == route : nav.homePath == [.thread(a), route]
+                case .flat: nav.sidePane.isOpen && nav.sidePane.tab == tool && nav.padPath.isEmpty && nav.presented == nil
+                case .book: tool == .sideChat ? sheet : pushed
+                case .bookBesidePane:
+                    tool == .sideChat ? nav.presented?.route == route && nav.padPath.isEmpty
+                        : nav.sidePane.isOpen && nav.sidePane.tab == tool && nav.padPath.isEmpty && nav.presented == nil
+                case .laptop, .laptopOnAnother:
+                    switch tool {
+                    case .sideChat: sheet
+                    case .terminal, .changes:
+                        nav.sidePane.arrangedTab == (tool == .terminal ? .terminal : .changes)
+                            && nav.padPath.isEmpty && !nav.sidePane.isOpen && nav.presented == nil
+                    default: pushed
+                    }
+                }
+                let arranged = (pose != .laptop && pose != .laptopOnAnother) || nav.sidePane.arranged == a
+                check(visible && arranged && nav.selectedThread == a, "\(pose.rawValue): \(tool.title) is on screen")
+            }
+        }
+        let terminal = posed(.laptop, on: a)
+        terminal.open(.paneScreen(.changes, thread: a))
+        terminal.open(.paneScreen(.terminal, thread: a))
+        check(terminal.padPath.isEmpty && terminal.sidePane.arrangedTab == .terminal, "laptop: Terminal returns to the arrangement's own")
+        let folded = posed(.flat, on: a)
+        folded.open(.paneScreen(.terminal, thread: a))
+        folded.poseLaptop(true)
+        check(folded.sidePane.arrangedTab == .terminal, "folding with the pane on Terminal keeps the terminal")
+        let comparing = posed(.flat, on: a)
+        comparing.open(.paneScreen(.changes, thread: a))
+        comparing.poseLaptop(true)
+        check(comparing.sidePane.arrangedTab == .changes, "folding with the pane on Changes keeps the changes")
+        let reading = posed(.flat, on: a)
+        reading.open(.paneScreen(.files, thread: a))
+        reading.poseLaptop(true)
+        check(reading.sidePane.arrangedTab == .transcript, "folding with the pane elsewhere shows the transcript")
+        folded.poseLaptop(false)
+        folded.sidePane.arranged = nil
+        folded.sidePane.isOpen = false
+        folded.poseLaptop(true)
+        check(folded.sidePane.arrangedTab == .transcript && folded.sidePane.arranged == a,
+              "folding again with the pane closed shows the transcript")
+        let b = FixtureData.ref(FixtureData.deletion)
+        let chose = posed(.flat, on: a)
+        chose.open(.paneScreen(.terminal, thread: a))
+        chose.poseLaptop(true)
+        chose.sidePane.arrangedTab = .transcript
+        chose.open(.thread(b))
+        chose.arrangeLaptop()
+        check(chose.sidePane.arrangedTab == .transcript && chose.sidePane.arranged == b, "laptop: another thread keeps the Transcript chosen")
+        let shut = posed(.laptop, on: a)
+        let files = MobileRoute.paneScreen(.files, thread: a)
+        shut.open(files)
+        shut.adopt(.phone)
+        check(shut.homePath == [.thread(a), files], "laptop: closing keeps the pushed screen")
+        shut.adopt(.pad)
+        check(shut.padPath == [files] && !shut.sidePane.isOpen, "laptop: opening again keeps it over the arrangement")
+        shut.sidePane.arranged = nil
+        check(shut.padPath.isEmpty && shut.sidePane.isOpen && shut.sidePane.tab == .files,
+              "the arrangement's end moves the pushed screen into the pane")
+        changesAboveTheFold(a, b)
+        bookTurns(a, b)
+    }
+
+    /// Changes in the laptop pose's switch (DuoLaptopChanges): its list, a file's diff over it, and the outer display.
+    private static func changesAboveTheFold(_ a: AgentRef, _ b: AgentRef) {
+        let diff = MobileRoute.review(.diff(a, path: "file.swift"))
+        let nav = posed(.laptop, on: a)
+        nav.open(diff)
+        check(nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == "file.swift" && nav.padPath.isEmpty,
+              "laptop: a file's diff opens above the fold")
+        nav.arrangedBack()
+        check(nav.sidePane.arranged == a && nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == nil,
+              "laptop: Back from a diff returns to the list")
+        ReviewHooks.open(thread: a, file: "file.swift", navigator: nav)
+        check(nav.showsArrangedChanges(a) && nav.sidePane.arrangedDiff == "file.swift" && nav.padPath.isEmpty,
+              "laptop: a changes card's file opens its diff over the list")
+        nav.open(.thread(b))
+        nav.arrangeLaptop()
+        check(nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == nil,
+              "laptop: another thread shows its own list")
+        nav.queuedReview = b
+        nav.sidePane.arrangedTab = .transcript
+        check(nav.queuedReview == nil, "laptop: leaving Changes in the switch leaves the review queue")
+        nav.open(.paneScreen(.changes, thread: b))
+        nav.queuedReview = b
+        nav.arrangedBack()
+        check(nav.queuedReview == nil && nav.sidePane.arranged == nil, "laptop: Back from the list leaves the arrangement and the queue")
+        let beside = posed(.flat, on: a)
+        beside.open(.paneScreen(.changes, thread: a))
+        beside.poseLaptop(true)
+        beside.queuedReview = a
+        beside.arrangedBack()
+        check(beside.queuedReview == a && beside.sidePane.isOpen && beside.sidePane.tab == .changes,
+              "laptop: Back to a pane on Changes keeps the review queue")
+        let shown = posed(.laptop, on: a)
+        shown.open(.paneScreen(.changes, thread: a))
+        shown.queuedReview = a
+        shown.leaveArrangement(showingPane: true)
+        check(shown.queuedReview == a, "laptop: showing the side pane on Changes keeps the review queue")
+
+        let shut = posed(.laptop, on: a)
+        shut.open(.paneScreen(.changes, thread: a))
+        shut.adopt(.phone)
+        check(shut.homePath == [.thread(a)] && shut.sidePane.arranged == a && shut.sidePane.arrangedTab == .changes,
+              "laptop: closing keeps Changes above the composer")
+        shut.open(.paneScreen(.changes, thread: a))
+        check(shut.homePath == [.thread(a)], "laptop: closed, the menu's Changes pushes no second screen of them")
+        let reading = posed(.laptop, on: a)
+        reading.open(diff)
+        reading.adopt(.phone)
+        check(reading.homePath == [.thread(a), diff], "laptop: closing pushes the open diff over the thread")
+        reading.adopt(.pad)
+        check(reading.padPath.isEmpty && reading.sidePane.arrangedDiff == "file.swift", "laptop: opening again puts the diff back above the fold")
+        let covered = posed(.laptop, on: a)
+        let runs = MobileRoute.paneScreen(.subagents, thread: a)
+        covered.open(diff)
+        covered.open(runs)
+        covered.adopt(.phone)
+        check(covered.homePath == [.thread(a), diff, runs] && covered.sidePane.arrangedDiff == nil,
+              "laptop: closing puts the open diff under the tool over the thread")
+        covered.adopt(.pad)
+        check(covered.padPath == [runs] && covered.sidePane.arrangedDiff == "file.swift",
+              "laptop: opening again keeps the tool over the diff above the fold")
+    }
+
+    /// Laptop, book and laptop again brings back what was above the fold, whichever of `PadShell`'s handlers runs first.
+    private static func bookTurns(_ a: AgentRef, _ b: AgentRef) {
+        func toBook(_ nav: MobileNavigator, endsFirst: Bool) {
+            nav.poseLaptop(false)
+            if endsFirst { nav.endArrangementForBook() }
+            nav.padFolded = true
+            nav.padFoldChanged(true)
+            if !endsFirst { nav.endArrangementForBook() }
+        }
+        func toLaptop(_ nav: MobileNavigator, posesFirst: Bool) {
+            if posesFirst { nav.poseLaptop(true) }
+            nav.padFolded = false
+            nav.padFoldChanged(false)
+            nav.takePaneScreens()
+            if !posesFirst { nav.poseLaptop(true) }
+        }
+        for endsFirst in [true, false] {
+            for posesFirst in [true, false] {
+                let order = "\(endsFirst ? "ends" : "folds") first, \(posesFirst ? "poses" : "folds") first back"
+                let changed = posed(.laptop, on: a)
+                changed.open(.review(.diff(a, path: "file.swift")))
+                toBook(changed, endsFirst: endsFirst)
+                toLaptop(changed, posesFirst: posesFirst)
+                check(changed.sidePane.arranged == a && changed.sidePane.arrangedTab == .changes && changed.sidePane.arrangedDiff == "file.swift"
+                      && changed.padPath.isEmpty, "\(order): the diff is above the fold again")
+                let later = posed(.laptop, on: a)
+                toBook(later, endsFirst: endsFirst)
+                later.open(.review(.diff(a, path: "file.swift")))
+                toLaptop(later, posesFirst: posesFirst)
+                check(later.showsArrangedChanges(a) && later.sidePane.arrangedDiff == "file.swift" && later.padPath.isEmpty,
+                      "\(order): a diff opened in the book pose is above the fold")
+                for tool in [PadSidePaneTab.files, .subagents, .browser] {
+                    let route = MobileRoute.paneScreen(tool, thread: a)
+                    let nav = posed(.laptop, on: a)
+                    nav.open(route)
+                    toBook(nav, endsFirst: endsFirst)
+                    check(nav.sidePane.arranged == nil, "\(order): the book pose ends the arrangement")
+                    toLaptop(nav, posesFirst: posesFirst)
+                    check(nav.sidePane.arranged == a && nav.padPath == [route], "\(order): \(tool.title) is over the thread again")
+                }
+                let terminal = posed(.laptop, on: a)
+                terminal.open(.paneScreen(.terminal, thread: a))
+                toBook(terminal, endsFirst: endsFirst)
+                toLaptop(terminal, posesFirst: posesFirst)
+                check(terminal.sidePane.arranged == a && terminal.sidePane.arrangedTab == .terminal, "\(order): the terminal is above the fold again")
+                let reading = posed(.flat, on: a)
+                reading.open(.paneScreen(.terminal, thread: a))
+                reading.poseLaptop(true)
+                reading.sidePane.arrangedTab = .transcript
+                toBook(reading, endsFirst: endsFirst)
+                toLaptop(reading, posesFirst: posesFirst)
+                check(reading.sidePane.arranged == a && reading.sidePane.arrangedTab == .transcript, "\(order): the transcript chosen stays")
+                // Changes chosen in the switch, or carried from the pane it was folded with.
+                for start in [Pose.laptop, .flat] {
+                    let switched = posed(start, on: a)
+                    switched.open(.paneScreen(.changes, thread: a))
+                    switched.poseLaptop(true)
+                    toBook(switched, endsFirst: endsFirst)
+                    switched.open(.paneScreen(.terminal, thread: a))
+                    toLaptop(switched, posesFirst: posesFirst)
+                    check(switched.sidePane.arranged == a && switched.sidePane.arrangedTab == .terminal && switched.padPath.isEmpty,
+                          "\(order), from \(start.rawValue): a Terminal opened in the book pose is above the fold")
+                }
+            }
+        }
+        let closed = posed(.laptop, on: a)
+        closed.open(.paneScreen(.files, thread: a))
+        toBook(closed, endsFirst: true)
+        closed.sidePane.isOpen = false
+        toLaptop(closed, posesFirst: true)
+        check(closed.sidePane.arranged == a && closed.padPath.isEmpty, "a tool closed in the book pose stays closed")
+        let other = posed(.laptop, on: a)
+        other.open(.paneScreen(.terminal, thread: a))
+        toBook(other, endsFirst: true)
+        other.open(.thread(b))
+        other.open(.thread(a))
+        toLaptop(other, posesFirst: true)
+        check(other.sidePane.arrangedTab != .terminal, "another thread chosen in the book pose forgets the arrangement")
+        let flat = posed(.laptop, on: a)
+        flat.open(.paneScreen(.terminal, thread: a))
+        toBook(flat, endsFirst: true)
+        flat.forgetBookReturn()
+        toLaptop(flat, posesFirst: true)
+        check(flat.sidePane.arrangedTab != .terminal, "laid flat, the next fold reads the pane")
+    }
+
+    private static func posed(_ pose: Pose, on thread: AgentRef) -> MobileNavigator {
+        let nav = MobileNavigator()
+        if pose != .closed { nav.adopt(.pad) }
+        nav.open(.thread(pose == .laptopOnAnother ? FixtureData.ref(FixtureData.deletion) : thread))
+        if pose == .book { nav.padFolded = true }
+        if pose == .bookBesidePane {
+            nav.open(.paneScreen(.changes, thread: thread))
+            nav.padFolded = true
+        }
+        if pose == .laptop || pose == .laptopOnAnother { nav.poseLaptop(true) }
+        return nav
     }
 
     /// Which tab a route lands in on iPhone (DuoClosedHome's five tabs).
@@ -505,6 +857,59 @@ enum ClientStateChecks {
         restored.restore(MobileNavigator.Restoration(pad: false, tab: .home, homePath: [.home(.more), .thread(a)], settingsPath: [],
                                                      padSelection: nil, padPath: []), hosts: [a.host])
         check(restored.homePath == [.thread(a)], "a saved More on Home's stack is dropped")
+    }
+
+    /// The phone locks while a new thread's start is held: the answer is lost, and the host's state after it is back decides.
+    static func heldStartAcrossBackground(_ app: MobileApp) async {
+        let route = MobileRoute.newThread(.compose(host: nil))
+        let original = FixtureData.ref(FixtureData.preview)
+        guard app.hosts.host(original.host)?.supports(RemoteProtocol.createAgentIDCapability) == true,
+              let fixture = FixtureHost.running(original.host) else { check(false, "held start fixture prepared"); return }
+        await FixtureWindows.wait(seconds: 5) { app.hosts.host(original.host)?.phase == .connected }
+        for started in [true, false] {
+            let nav = MobileNavigator()
+            nav.open(.thread(original))
+            nav.present(route)
+            let gate = ClientStateGate<AgentID>()
+            var chosen: AgentID?
+            let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
+                                       context: original, create: { _, _, _, id in
+                chosen = id
+                return try await gate.wait()
+            })
+            model.begin()
+            model.setWorktree(false)
+            model.prompt = "Start across a lock"
+            await FixtureWindows.wait(seconds: 5) { model.blocker == nil }
+            let starting = model.start()
+            await FixtureWindows.wait(seconds: 5) { gate.isWaiting }
+            guard gate.isWaiting, let chosen, let spaceID = model.spaceID else { check(false, "held start reached the gate"); return }
+            app.hosts.setForeground(false)
+            gate.finish(.failure(RemoteHostClientError.disconnected))
+            try? await Task.sleep(for: .milliseconds(500))
+            check(model.starting && model.errorText == nil, "a start whose answer is lost in the background is not yet a failure")
+            if started {
+                var state = fixture.data.state
+                let tabID = TabID(rawValue: "tab-held")
+                let pane = LeafPane(sessionID: SessionID(), cwd: "/tmp", agentID: chosen)
+                state.tabs.append(ShepherdCore.Tab(id: tabID, spaceID: spaceID, order: 99, layout: .leaf(pane)))
+                state.agents.append(Agent(id: chosen, name: "Held start", spaceID: spaceID, tabID: tabID, paneID: pane.id, nameIsFinal: true))
+                fixture.serveState(state)
+            }
+            app.hosts.setForeground(true)
+            await starting?.value
+            if started {
+                check(model.errorText == nil && !model.starting && nav.presented == nil && nav.selectedThread?.agent == chosen,
+                      "a thread the host started opens with no error")
+            } else {
+                check(model.errorText != nil && !model.starting && model.prompt == "Start across a lock" && nav.selectedThread == original,
+                      "a thread the host never started keeps the draft and says why")
+            }
+            fixture.serveState(nil)
+            app.hosts.retry(original.host)
+            // The next round, and the checks after this one, use this host.
+            await FixtureWindows.wait("the held start's host to be back", seconds: 5) { app.hosts.host(original.host)?.phase == .connected }
+        }
     }
 
     static func creation(_ app: MobileApp) async {

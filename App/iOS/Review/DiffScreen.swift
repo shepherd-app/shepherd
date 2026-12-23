@@ -11,17 +11,29 @@ import ShepherdRemote
 struct DiffScreen: View {
     let ref: AgentRef
     let path: String
+    /// Above the fold in iPhone Duo's laptop pose (DuoLaptopChangesDiff): its title and buttons take the thread's bar.
+    var embedded = false
     @Environment(MobileHosts.self) private var hosts
-    /// The file on screen: Next file moves through the review without stacking screens.
-    @State private var shown: String?
+    @Environment(MobileNavigator.self) private var navigator
     @FocusState private var commentFocused: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
+    }
+
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
         let store = ReviewStores.shared.store(for: ref)
         // Not from the scope being left behind, which can hold a file whose path only ends the same.
         let waits = store.awaitsScope && store.loaded
-        let entry = waits ? nil : store.entry(shown) ?? store.entry(matching: path)
+        // Next file moves through the review without stacking screens.
+        let presentation = navigator.reviewPresentation.state(for: ref)
+        let stepped = presentation.step.flatMap { $0.path == path ? $0.fileID : nil }
+        let entry = waits ? nil : store.entry(stepped) ?? store.entry(matching: path)
         let summary = store.summaries.first { $0.id == entry?.id }
+        let position = entry.flatMap { store.index(of: $0.id) }
+        // Where the bars run down the side (iPhone Duo) the file's name heads the diff's own column.
+        let leading = verticalBars && sizeClass == .regular
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
@@ -59,13 +71,19 @@ struct DiffScreen: View {
                     .background(LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .center))
             }
         }
-        .toolbar(.hidden, for: .tabBar)
+        .modifier(DuoColumnHead(shown: verticalBars, leading: leading) {
+            DiffTitle(summary: summary, position: position, count: store.entries.count, alignment: leading ? .leading : .center)
+        })
+        .toolbar(verticalBars || embedded ? .automatic : .hidden, for: .tabBar)
         .navigationTitle(summary?.name ?? reviewPathParts(path).name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
-            ToolbarItem(placement: .principal) { Group {
-                DiffTitle(summary: summary, position: entry.flatMap { store.index(of: $0.id) }, count: store.entries.count)
-            }.shBarTitleType() }
+            if !verticalBars {
+                ToolbarItem(placement: .principal) { Group {
+                    DiffTitle(summary: summary, position: position, count: store.entries.count)
+                }.shBarTitleType() }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let entry {
                     let viewed = store.viewed.contains(entry.id)
@@ -76,7 +94,7 @@ struct DiffScreen: View {
                     if let next = store.entry(after: entry.id) {
                         Button("Next file", systemImage: "chevron.down") {
                             store.leaveFile()
-                            shown = next.id
+                            presentation.step = .init(path: path, fileID: next.id)
                         }
                         .tint(Color.sh.textPrimary)
                         .accessibilityHint("Shows \(reviewPathParts(next.path).name)")
@@ -107,9 +125,10 @@ private struct DiffTitle: View {
     let summary: ReviewFileSummary?
     let position: Int?
     let count: Int
+    var alignment: HorizontalAlignment = .center
 
     var body: some View {
-        VStack(spacing: SH.Space.xxs) {
+        VStack(alignment: alignment, spacing: SH.Space.xxs) {
             Text(summary?.name ?? "Diff")
                 .font(.shBarMono(MobileLayout.touchBodyFont - 1, .semibold))
                 .foregroundStyle(Color.sh.textPrimary)

@@ -2,7 +2,6 @@ import SwiftUI
 
 extension SHSidebarMetrics {
     public static let sectionChevron: CGFloat = 9
-    public static let sectionChevronStroke: CGFloat = sectionChevron / 8
     public static let sectionTop: CGFloat = 6
     /// A header's trailing plus: the boards' 20pt `.grp .r .ib`.
     public static let sectionAction: CGFloat = 20
@@ -11,30 +10,8 @@ extension SHSidebarMetrics {
     public static let touchHeaderLift: CGFloat = 1.5
     public static let sectionPulse: CGFloat = 5
     public static let markSeenHeight: CGFloat = 20
-    public static let activityWidth: CGFloat = 28
-    public static let activityHeight: CGFloat = 12
-    public static let accessoryFont: CGFloat = 10
-    public static let sectionTitleFont: CGFloat = 11.5
     public static let sectionCountFont: CGFloat = 10.5
     public static let sectionActionFont: CGFloat = 10.5
-}
-
-/// Ten measured rates, padded with inactivity before the first sample.
-struct SHSidebarActivityLine: Shape {
-    var samples: [Double]
-
-    func path(in rect: CGRect) -> Path {
-        let values = Array(repeating: 0.0, count: max(0, 10 - samples.count)) + samples.suffix(10)
-        let ceiling = max(values.max() ?? 1, 1)
-        let bounds = rect.insetBy(dx: 0, dy: 1)
-        return Path { path in
-            for (index, value) in values.enumerated() {
-                let point = CGPoint(x: bounds.minX + bounds.width * CGFloat(index) / CGFloat(values.count - 1),
-                                    y: bounds.maxY - bounds.height * CGFloat(max(0, min(value / ceiling, 1))))
-                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-            }
-        }
-    }
 }
 
 /// A list's header (the boards' `.grp`): the title in `caption` medium and its count in `caption`,

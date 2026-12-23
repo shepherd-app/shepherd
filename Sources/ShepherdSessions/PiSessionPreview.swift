@@ -40,13 +40,16 @@ public enum PiSessionPreview {
     }
 
     /// `snapshot(file:sessionID:)` reading windows of these sizes (tests make them small).
-    static func snapshot(file: URL, sessionID: String, initialWindow: Int, maxWindow: Int, origins: URL? = nil) -> NativeThreadSnapshot? {
+    static func snapshot(file: URL, sessionID: String, initialWindow: Int, maxWindow: Int, origins: URL? = nil,
+                         findsLevel: Bool = true) -> NativeThreadSnapshot? {
         snapshot(file: file, sessionID: sessionID, initialWindow: initialWindow, maxWindow: maxWindow,
-                 originStore: origins.map { ThreadOriginStore(directory: $0) })
+                 originStore: origins.map { ThreadOriginStore(directory: $0) }, findsLevel: findsLevel)
     }
 
+    /// `findsLevel` false is for a reader that draws no thinking level (a fleet digest): a level set before the page is
+    /// neither searched for, which can mean reading a long session to its start, nor reported.
     static func snapshot(file: URL, sessionID: String, initialWindow: Int = initialWindow, maxWindow: Int = maxWindow,
-                         originStore: ThreadOriginStore?) -> NativeThreadSnapshot? {
+                         originStore: ThreadOriginStore?, findsLevel: Bool = true) -> NativeThreadSnapshot? {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > 0 else { return nil }
@@ -78,9 +81,13 @@ public enum PiSessionPreview {
             var settings = settings(walk.path, head: headLines)
             // A level set before the page (the walk stops once it has one) is still the level pi
             // resumes with: the newest change before the walk's oldest entry.
-            if !walk.path.contains(where: { $0.type == "thinking_level_change" }), let oldest = walk.oldestOffset,
-               let level = newestThinkingLevel(in: handle, before: oldest) {
-                settings.thinking = level
+            if !walk.path.contains(where: { $0.type == "thinking_level_change" }) {
+                if !findsLevel {
+                    // What the head has may have been changed since.
+                    settings.thinking = nil
+                } else if let oldest = walk.oldestOffset, let level = newestThinkingLevel(in: handle, before: oldest) {
+                    settings.thinking = level
+                }
             }
             return page(messages(walk.path), model: settings.model, thinking: settings.thinking, sessionID: sessionID,
                         moreBefore: !walk.reachedStart, originStore: originStore)

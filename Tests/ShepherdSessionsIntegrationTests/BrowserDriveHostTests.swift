@@ -565,25 +565,6 @@ struct BrowserDriveHostTests {
         #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: "[from: worker] CI is green", delivery: .report))
         #expect(try await viewer.nextDriveOrNil(timeout: .milliseconds(500)) == nil)
     }
-
-    // MARK: The host stops serving
-
-    @Test func aHostThatStopsServingBrowsersEndsEveryOwnership() async throws {
-        let s = try await setup()
-        defer { s.stop() }
-        let viewer = try await s.viewer()
-        try await claim(viewer, s.a)
-        s.server.setBrowserTunnelsServed(false)
-        guard case .ended(_, let reason) = try await viewer.nextDrive() else { Issue.record("the owner was not told"); return }
-        #expect(reason == BrowserDriveEnd.unsupported)
-        #expect(s.server.browserOwnerFD(of: s.a.id) == nil)
-
-        // A client that connects now is not offered the drive (it goes with the tunnels it loads through).
-        let late = try await s.host.raw(authenticated: false)
-        let offered = try await late.hello(token: s.host.token, capabilities: RemoteProtocol.clientCapabilities)
-        #expect(!offered.contains(RemoteProtocol.browserDriveCapability) && !offered.contains(RemoteProtocol.browserTunnelCapability))
-        guard case .error(7, "unsupported", _) = try await claim(late, s.a) else { Issue.record("a claim was taken while browsers are off"); return }
-    }
 }
 
 // MARK: Reading a viewer's frames

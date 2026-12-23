@@ -274,8 +274,6 @@ public enum SHSettingsNavMetrics {
     public static let groupHeaderHeight: CGFloat = 30
     public static let groupHeaderBottom: CGFloat = SH.Space.s
     public static let groupGap: CGFloat = SH.Space.m
-    /// The point size Settings' bundled symbols are drawn at.
-    public static let glyphSize: CGFloat = 13
     /// The page names (`ui`).
     public static let textSize: CGFloat = SHTextStyle.ui.size
     /// Small Settings text in sheets and tables: Geist 12.5.

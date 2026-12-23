@@ -18,6 +18,8 @@ struct HostStores {
     var kestrel = KestrelAccountStore.app()
     var muse = MuseAccountStore.app()
     var claude = ClaudeAccountStore.app()
+    var codex = CodexAccountStore.app()
+    var antigravity = AntigravityAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
 
@@ -29,12 +31,24 @@ struct HostStores {
             server?.invalidateHarnessModels(.kestrel)
             server?.settingsChanged(.harnessAccounts)
         }
+        // A Kestrel engine holds its key while it runs. Claude Code reads its own at each turn's start, so nothing restarts.
+        kestrel.keyChanged = { [weak server] provider in
+            MainActor.assumeIsolated { server?.kestrelKeyChanged(provider: provider) }
+        }
         claude.didChange = { [weak server] in
             server?.invalidateHarnessModels(.claude)
             server?.settingsChanged(.harnessAccounts)
         }
         muse.didChange = { [weak server] in
             server?.invalidateHarnessModels(.muse)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        codex.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.codex)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        antigravity.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.antigravity)
             server?.settingsChanged(.harnessAccounts)
         }
         server.onRemoteHostInventory = { request, completion in
@@ -74,11 +88,14 @@ struct HostStores {
             let provider = model.flatMap { m in m.firstIndex(of: "/").flatMap { $0 == m.startIndex ? nil : String(m[..<$0]) } }
             // Each harness's sign-in page hears of its own threads' refused sign-ins: Settings ▸ Kestrel of a Kestrel thread's.
             if agent?.engine == .kestrel {
-                MainActor.assumeIsolated { kestrel.noteTurnError(message, provider: provider.map(KestrelLaunch.kestrelProvider)) }
+                MainActor.assumeIsolated {
+                    guard server?.holdsReplacedKey(id) != true else { return }
+                    kestrel.noteTurnError(message, provider: provider.map(KestrelLaunch.kestrelProvider))
+                }
                 return
             }
             guard agent?.runsOnPi != false else { return }
-            guard agent?.engine != .muse else { return }
+            guard agent?.engine != .muse, agent?.engine != .codex else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }
@@ -103,6 +120,8 @@ struct HostStores {
         case .harnessAccounts(let harness):
             if harness == "claude" { return .providers(await claude.inventory()) }
             if harness == "muse" { return .providers(await muse.inventory()) }
+            if harness == "codex" { return .providers(await codex.inventory()) }
+            if harness == "antigravity" { return .providers(await antigravity.inventory()) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return .providers(await kestrel.inventory())
         case .providers:
@@ -127,6 +146,7 @@ struct HostStores {
     /// Settings ▸ Sign-in's rows, read afresh, as a client sees them.
     func hostProviders() async -> [HostProviderStatus] {
         await piAuth.landing?.value
+        await piAuth.forgetReplacedCredentials()
         await yourPi.refresh()
         await piAuth.refreshAccounts()
         await piAuth.refreshProviders()

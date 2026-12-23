@@ -30,6 +30,8 @@ final class PTYSession: @unchecked Sendable {
     /// Invoked on `queue` after the child is reaped and buffered PTY output is
     /// drained. nil = killed by signal.
     var onExit: ((Int32?) -> Void)?
+    /// Shepherd asked for this process's end, so its exit is not the shell's own.
+    var killRequested = false
 
     private let queue: DispatchQueue
     private let masterFD: Int32
@@ -48,13 +50,6 @@ final class PTYSession: @unchecked Sendable {
     private var reaped = false
     private var exitDelivered = false
     private var masterClosed = false
-
-    private enum DrainResult {
-        case wouldBlock
-        case limitReached
-        case suspended
-        case closed
-    }
 
     /// A terminal paste can be large, but an unbounded queue would let a
     /// wedged child consume the app's memory. Rejected writes are all-or-none.
@@ -426,6 +421,23 @@ final class PTYSession: @unchecked Sendable {
                 ShepherdLog.warning("session \(id) terminal job group \(group) signal \(sig) failed: errno \(errno)")
             }
         }
+    }
+
+    /// The child has ended, reaped or not; asking leaves it to be reaped. Must run under the
+    /// session's queue hierarchy.
+    var childHasExited: Bool {
+        guard !reaped else { return true }
+        var info = siginfo_t()
+        return waitid(P_PID, id_t(childPID), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == childPID
+    }
+
+    /// For a stop that waits on the child: reads and drops what it has written, a bounded amount
+    /// per call. Must run under the session's queue hierarchy.
+    func discardPendingOutput() {
+        guard !masterClosed else { return }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        var reads = 0
+        while reads < 64, read(masterFD, &buffer, buffer.count) > 0 { reads += 1 }
     }
 
     /// Hard shutdown for app/server stop: signal the whole group and then

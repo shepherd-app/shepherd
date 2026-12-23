@@ -44,10 +44,6 @@ struct SuggestionsModelTests {
         #expect(instructions.saved(.agents) == "- Ask for join keys first.\n")
         #expect(model.snapshot.waiting.isEmpty)
         #expect(model.snapshot.added.map(\.line) == ["- Ask for join keys first."])
-
-        await model.undo(try #require(model.snapshot.added.first))
-        #expect(instructionsStore.snapshot().agents.isEmpty)
-        #expect(instructions.saved(.agents) == "")
     }
 
     @Test func aLineGoesInAsEditedAndRetargeted() async throws {

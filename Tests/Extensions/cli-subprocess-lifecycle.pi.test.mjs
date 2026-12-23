@@ -13,12 +13,7 @@ for (const scenario of ["missing", "timeout", "blocked", "child-blocked", "ordin
   const socket = path.join(dir, "s"), connections = new Set();
   const server = net.createServer(c => {
     connections.add(c); c.on("error", () => {});
-    c.on("data", chunk => {
-      for (const line of String(chunk).trim().split("\n")) {
-        const frame = JSON.parse(line);
-        if (frame.type === "prepareProjectConfiguration") c.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
-      }
-    });
+    c.resume();
   });
   await new Promise(resolve => server.listen(socket, resolve));
   t.after(async () => { for (const c of connections) c.destroy(); await new Promise(resolve => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); });

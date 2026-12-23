@@ -250,38 +250,6 @@ struct BrowserTunnelHostTests {
         #expect(state.agents.count == 1)
     }
 
-    /// The host can switch tunnels off while clients are connected: they are told what it offers
-    /// now, and the open tunnels end.
-    @Test func switchingTunnelsOffTellsClientsAndEndsTheOpenOnes() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let open = Locked(0)
-        let deaf = try LoopbackServer.deaf(open: open)
-        defer { deaf.stop() }
-        let client = try await host.raw()
-        defer { client.closeConnection() }
-        #expect(try await client.open(1, agent: host.agent, port: deaf.port) == .opened(tunnel: 1))
-
-        host.server.setBrowserTunnelsServed(false)
-        var sawClose = false
-        var sawCapabilities: [String]?
-        while !(sawClose && sawCapabilities != nil) {
-            switch try await client.next() {
-            case .tunnel(.close(1, let code)): sawClose = code == BrowserTunnelCode.unsupported
-            case .capabilitiesChanged(let list): sawCapabilities = list
-            default: break
-            }
-        }
-        #expect(sawCapabilities?.contains(RemoteProtocol.browserTunnelCapability) == false)
-        try await eventually("the socket to close") { open.current == 0 }
-        #expect(try await client.open(2, agent: host.agent, port: deaf.port) == .close(tunnel: 2, code: BrowserTunnelCode.unsupported))
-        // And back on: offered again.
-        host.server.setBrowserTunnelsServed(true)
-        var offered = false
-        while !offered { if case .capabilitiesChanged(let list) = try await client.next() { offered = list.contains(RemoteProtocol.browserTunnelCapability) } }
-        #expect(try await client.open(3, agent: host.agent, port: deaf.port) == .opened(tunnel: 3))
-    }
-
     // MARK: Dev servers and the terminal
 
     @Test func theHostReadsItsThreadsFolderForDevServers() async throws {

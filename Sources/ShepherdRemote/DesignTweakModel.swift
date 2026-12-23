@@ -207,7 +207,7 @@ public final class DesignTweakModel {
     private func loadNamed(_ name: String) async throws {
         guard let snapshot else { return }
         var found: [DesignPath: [Int]] = [:]
-        for path in Self.canvasOrder(snapshot.index) {
+        for path in DesignReferenceReading.canvasOrder(snapshot.index) {
             let tids = DesignStyleEdit.elements(named: name, in: try await source(path).source)
             if !tids.isEmpty { found[path] = tids }
         }
@@ -242,7 +242,7 @@ public final class DesignTweakModel {
             }
             if let name = elementName(target, in: source) {
                 out.scopeName = name
-                let reach = Self.canvasOrder(snapshot?.index ?? DesignIndex(title: nil)).filter { named[$0] != nil }
+                let reach = DesignReferenceReading.canvasOrder(snapshot?.index ?? DesignIndex(title: nil)).filter { named[$0] != nil }
                 let fromTokens = DesignTokens.Role.allCases.allSatisfy { !tokens.scale($0).isEmpty }
                 out.scopeNote = DesignTweakControls.scopeNote(name: name, boards: scope == .every ? reach.map(boardTitle) : [],
                                                               system: systemName, fromTokens: fromTokens)
@@ -680,12 +680,6 @@ public final class DesignTweakModel {
         return String(describing: error)
     }
 
-    /// The boards back to front: canvas.json's `order`, then any it doesn't list by path.
-    static func canvasOrder(_ index: DesignIndex) -> [DesignPath] {
-        let listed = index.order.filter { index.boards[$0] != nil }
-        let rest = index.boards.keys.filter { !listed.contains($0) }.sorted()
-        return listed + rest
-    }
 }
 
 public enum DesignTweakProblem: Error, CustomStringConvertible {

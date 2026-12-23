@@ -63,7 +63,7 @@ final class TerminalSurfaceCoordinator {
     var onPostRender: (() -> Void)?
 
     private var lastMetrics: TerminalViewportMetrics?
-    private var isDisplayVisible = true
+    private(set) var isDisplayVisible = true
     /// The last visibility the SwiftUI host declared through
     /// `TerminalViewState.isSurfaceVisible`. The representable forwards only
     /// changes to this value, so an imperative `setSurfaceVisible` call made

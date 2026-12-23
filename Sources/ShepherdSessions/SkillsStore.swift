@@ -76,6 +76,7 @@ public final class SkillsStore: @unchecked Sendable {
     public let directory: URL
     public let stateDirectory: URL
     private let now: () -> Date
+    private let trash: ChangesService.Trash
     private let lock = NSLock()
     private let gitLock = NSLock()
     private let piLock = NSLock()
@@ -85,14 +86,17 @@ public final class SkillsStore: @unchecked Sendable {
     private var loggedRecordsDamage = false
 
     /// `copiedFrom` names the skills Shepherd copied from the user's own pi, with where each came
-    /// from (`YourPiImport.copiedSkills`).
+    /// from (`YourPiImport.copiedSkills`). `trash` is where an update moves a folder that was edited
+    /// here; tests pass their own.
     public init(directory: URL, stateDirectory: URL, now: @escaping () -> Date = Date.init, piSkills: PiSkillsReader? = nil,
-                copiedFrom: @escaping @Sendable () -> [String: String] = { [:] }) {
+                copiedFrom: @escaping @Sendable () -> [String: String] = { [:] },
+                trash: @escaping ChangesService.Trash = ChangesService.systemTrash) {
         self.directory = directory
         self.stateDirectory = stateDirectory
         self.now = now
         reader = piSkills
         copied = copiedFrom
+        self.trash = trash
     }
 
     /// The skills Shepherd copied from the user's own pi, with where each came from.
@@ -100,6 +104,9 @@ public final class SkillsStore: @unchecked Sendable {
         get { piLock.withLock { copied } }
         set { piLock.withLock { copied = newValue } }
     }
+
+    /// Runs between an install's download and its change to the skills; a test's seam.
+    var onStaged: (() -> Void)?
 
     /// Reads the skills pi loads from elsewhere into every answer (`SkillsSnapshot.pi`); nil
     /// leaves them out.
@@ -111,13 +118,14 @@ public final class SkillsStore: @unchecked Sendable {
     // MARK: Requests
 
     /// A remote client's request (`RemoteRequest.skills`), or the Mac's own page's. Every answer
-    /// with the host's skills carries pi's own beside them, read outside the store's lock.
-    public func perform(_ request: RemoteSkillsRequest) throws -> RemoteSkillsResult {
+    /// with the host's skills carries pi's own beside them, read outside the store's lock. An install
+    /// that had to wait takes `present`, the skills here when it was asked for.
+    public func perform(_ request: RemoteSkillsRequest, present: Set<String>? = nil) throws -> RemoteSkillsResult {
         switch request {
         case .fetch: .skills(withPi(snapshot()))
         case .lookUp(let repo): .repo(try lookUp(repo))
         case .install(let repo, let paths, let commit, let invocation):
-            .skills(withPi(try install(repo: repo, paths: paths, commit: commit, invocation: invocation)))
+            .skills(withPi(try install(repo: repo, paths: paths, commit: commit, invocation: invocation, present: present)))
         case .installFiles(let name, let files, let invocation):
             .skills(withPi(try installFiles(name: name, files: files, invocation: invocation)))
         case .setOn(let name, let on): .skills(withPi(try setOn(name, on: on)))
@@ -140,6 +148,11 @@ public final class SkillsStore: @unchecked Sendable {
     /// The skills as they are now, by name.
     public func snapshot() -> SkillsSnapshot {
         lock.withLock { unlockedSnapshot() }
+    }
+
+    /// The names of the skills here, on and off.
+    func installedNames() -> Set<String> {
+        lock.withLock { Set(skillNames(in: directory) + skillNames(in: offDirectory)) }
     }
 
     // MARK: Changes
@@ -223,7 +236,8 @@ public final class SkillsStore: @unchecked Sendable {
         }
     }
 
-    /// Update automatically: a check that finds a newer commit installs it.
+    /// Update automatically: a check that finds a newer commit installs it, unless the skill was
+    /// edited here.
     @discardableResult
     public func configure(autoUpdate: Bool) throws -> SkillsSnapshot {
         try lock.withLock {
@@ -266,23 +280,53 @@ public final class SkillsStore: @unchecked Sendable {
     /// Installs the skills at `paths` in a repository, at `commit` (nil: the newest on its default
     /// branch). One already here by the same name is replaced where it is, on or off, keeping how
     /// it's used unless `invocation` says otherwise; a new one is on and automatic unless it says.
+    /// One in `present` (nil: here now) that is removed before the download lands stays removed.
+    /// One whose files were edited here goes to the Trash rather than being deleted.
     @discardableResult
-    public func install(repo: String, paths: [String], commit: String?, invocation: SkillInvocation?) throws -> SkillsSnapshot {
+    public func install(repo: String, paths: [String], commit: String?, invocation: SkillInvocation?,
+                        present: Set<String>? = nil) throws -> SkillsSnapshot {
+        try install(repo: repo, paths: paths, commit: commit, invocation: invocation, present: present, automatically: false)
+    }
+
+    /// `automatically` leaves an edited skill as it is, its update still offered.
+    private func install(repo: String, paths: [String], commit: String?, invocation: SkillInvocation?,
+                         present: Set<String>?, automatically: Bool) throws -> SkillsSnapshot {
         // Refused before the fetch, not after it.
-        _ = try lock.withLock { try loadRecords() }
+        let before = try lock.withLock { try loadRecords() }
+        let present = present ?? installedNames()
         let staging = stagingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         let staged = try stage(repo: repo, paths: paths, commit: commit, into: staging)
+        // What each replaced skill was installed from, to tell whether it was edited since. Outside
+        // `lock`: it may fetch.
+        var originals: [String: (source: SkillSource, folder: URL)] = [:]
+        for skill in staged {
+            guard let source = before.skills[skill.name]?.source else { continue }
+            let target = staging.appendingPathComponent(".installed", isDirectory: true)
+                .appendingPathComponent(skill.name, isDirectory: true)
+            guard let original = try? stage(repo: source.repo, paths: [source.path], commit: source.commit, into: target).first
+            else { continue }
+            originals[skill.name] = (source, original.folder)
+        }
+        onStaged?()
         return try lock.withLock {
             var records = try loadRecords()
             let date = now().timeIntervalSince1970
             try writing {
                 for skill in staged {
                     let existing = locate(skill.name)
+                    if existing == nil, present.contains(skill.name) { continue }
+                    // A skill whose installed commit can't be read counts as edited.
+                    var edited = false
+                    if let existing, let source = records.skills[skill.name]?.source {
+                        let original = originals[skill.name]
+                        edited = original?.source != source || original.map { !Self.holds(existing.folder, $0.folder) } ?? true
+                    }
+                    if edited, automatically { continue }
                     let current = existing.map { SkillsText.invocation(Self.skillText(in: $0.folder)) }
                     try Self.apply(invocation ?? current ?? SkillsText.invocation(Self.skillText(in: skill.folder)), to: skill.folder)
                     let destination = existing?.folder ?? directory.appendingPathComponent(skill.name, isDirectory: true)
-                    try swap(skill.folder, into: destination)
+                    try swap(skill.folder, into: destination, trashingOld: edited)
                     records.skills[skill.name] = Record(source: skill.source, installedAt: date)
                     records.removed[skill.name] = nil
                 }
@@ -388,17 +432,20 @@ public final class SkillsStore: @unchecked Sendable {
 
     /// Looks for a newer commit of every installed skill's folder in its repository, and with
     /// Update automatically on installs what it finds. A repository that can't be reached keeps
-    /// what the last check found.
+    /// what the last check found, and a check that reaches none leaves the last check's time, so
+    /// the next pass tries again.
     @discardableResult
     public func checkUpdates() throws -> SkillsSnapshot {
         let records = try lock.withLock { try loadRecords() }
         var found: [String: SkillUpdate?] = [:]
+        var reached = false
         let byRepo = Dictionary(grouping: records.skills, by: { $0.value.source.repo })
         gitLock.withLock {
             for (repo, skills) in byRepo.sorted(by: { $0.key < $1.key }) {
                 guard let reference = SkillsText.reference(repo) else { continue }
                 let git = repository(for: reference)
                 guard let tip = try? git.refresh(), let entries = try? git.tree(tip.commit) else { continue }
+                reached = true
                 let folders = Self.skillFolders(in: entries)
                 for (name, record) in skills {
                     let source = record.source
@@ -422,7 +469,7 @@ public final class SkillsStore: @unchecked Sendable {
             for (name, update) in found where records.skills[name] != nil {
                 records.skills[name]?.update = update
             }
-            records.checkedAt = now().timeIntervalSince1970
+            if reached || byRepo.isEmpty { records.checkedAt = now().timeIntervalSince1970 }
             try writing { try save(records) }
             return (unlockedSnapshot(), records.autoUpdate)
         }
@@ -430,7 +477,8 @@ public final class SkillsStore: @unchecked Sendable {
         var updated = snapshot
         for skill in snapshot.skills {
             guard let source = skill.source, let update = skill.update else { continue }
-            if let installed = try? install(repo: source.repo, paths: [source.path], commit: update.commit, invocation: nil) {
+            if let installed = try? install(repo: source.repo, paths: [source.path], commit: update.commit, invocation: nil,
+                                            present: [skill.name], automatically: true) {
                 updated = installed
             }
         }
@@ -468,11 +516,6 @@ public final class SkillsStore: @unchecked Sendable {
             }
             return skills.values.sorted { $0.name < $1.name }
         }
-    }
-
-    /// The folder of a skill here, on or off.
-    func syncedFolder(_ name: String) -> URL? {
-        lock.withLock { locate(name)?.folder }
     }
 
     func syncedAutoUpdate() throws -> Bool {
@@ -812,16 +855,18 @@ public final class SkillsStore: @unchecked Sendable {
     }
 
     /// Puts `staged` where `destination` is, replacing what's there only once the new folder is
-    /// in place.
-    private func swap(_ staged: URL, into destination: URL) throws {
+    /// in place. What was there is deleted, or with `trashingOld` moved to the Trash.
+    private func swap(_ staged: URL, into destination: URL, trashingOld: Bool = false) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard exists(destination) else {
             try fileManager.moveItem(at: staged, to: destination)
             return
         }
-        let old = stagingDirectory.appendingPathComponent("replaced-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        // Under its own name, which is what the Trash shows.
+        let holder = stagingDirectory.appendingPathComponent("replaced-\(UUID().uuidString)", isDirectory: true)
+        let old = holder.appendingPathComponent(destination.lastPathComponent, isDirectory: true)
+        try fileManager.createDirectory(at: holder, withIntermediateDirectories: true)
         try fileManager.moveItem(at: destination, to: old)
         do {
             try fileManager.moveItem(at: staged, to: destination)
@@ -829,7 +874,14 @@ public final class SkillsStore: @unchecked Sendable {
             try? fileManager.moveItem(at: old, to: destination)
             throw error
         }
-        try? fileManager.removeItem(at: old)
+        if trashingOld {
+            do { try trash(old) } catch {
+                try? fileManager.moveItem(at: destination, to: staged)
+                try? fileManager.moveItem(at: old, to: destination)
+                throw error
+            }
+        }
+        try? fileManager.removeItem(at: holder)
     }
 
     private func repository(for reference: SkillRepoReference) -> SkillsGit {
@@ -906,31 +958,12 @@ public final class SkillsStore: @unchecked Sendable {
             }
             entries.append(SkillFileEntry(name: name, isDirectory: true, fileCount: count))
         }
-        return sorted(entries)
+        return SkillsText.sorted(entries)
     }
 
     /// The same for a folder in a repository.
     static func entries(_ files: [SkillsGit.Entry], under path: String) -> [SkillFileEntry] {
-        var top: [String: SkillFileEntry] = [:]
-        for file in files {
-            let relative = path.isEmpty ? file.path : String(file.path.dropFirst(path.count + 1))
-            let parts = relative.split(separator: "/", maxSplits: 1).map(String.init)
-            guard let first = parts.first, !first.hasPrefix(".") else { continue }
-            if parts.count == 1 {
-                top[first] = SkillFileEntry(name: first)
-            } else {
-                top[first, default: SkillFileEntry(name: first, isDirectory: true, fileCount: 0)].fileCount += 1
-            }
-        }
-        return sorted(Array(top.values))
-    }
-
-    private static func sorted(_ entries: [SkillFileEntry]) -> [SkillFileEntry] {
-        entries.sorted { a, b in
-            if (a.name == "SKILL.md") != (b.name == "SKILL.md") { return a.name == "SKILL.md" }
-            if a.isDirectory != b.isDirectory { return !a.isDirectory }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        SkillsText.entries(paths: files.map { path.isEmpty ? $0.path : String($0.path.dropFirst(path.count + 1)) })
     }
 
     static func skillText(in folder: URL) -> String {
@@ -950,6 +983,38 @@ public final class SkillsStore: @unchecked Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: executable ? 0o755 : 0o644], ofItemAtPath: url.path)
+    }
+
+    /// Whether `folder` still holds what `original` was installed as: the same files and bytes,
+    /// whatever each says about how it's used. Modes don't count: Fleet carries content only, so
+    /// another Mac's copy has its own executable bits (`FleetFileTree.write`).
+    private static func holds(_ folder: URL, _ original: URL) -> Bool {
+        let invocation = SkillsText.invocation(skillText(in: folder))
+        guard let installed = contents(of: folder, as: invocation) else { return false }
+        return installed == contents(of: original, as: invocation)
+    }
+
+    /// Every file under `folder` by its path, nil when one can't be read or is a link. Git's and
+    /// Finder's own files and what running a skill leaves behind don't count; other hidden files
+    /// (a `.env` holding a key) do.
+    private static func contents(of folder: URL, as invocation: SkillInvocation) -> [String: Data]? {
+        guard let walk = FileManager.default.enumerator(atPath: folder.path) else { return nil }
+        var found: [String: Data] = [:]
+        for case let path as String in walk {
+            let parts = path.split(separator: "/")
+            if parts.contains(where: { FleetFileTree.isNoise(String($0)) || $0 == "__pycache__" || $0 == "node_modules" }) { continue }
+            let attributes = walk.fileAttributes
+            let type = attributes?[.type] as? FileAttributeType
+            if type == .typeDirectory { continue }
+            guard type == .typeRegular, var data = FileManager.default.contents(atPath: folder.appendingPathComponent(path).path)
+            else { return nil }
+            if path == "SKILL.md", let text = String(data: data, encoding: .utf8) {
+                // The line Shepherd writes, taken out of both sides wherever it sits.
+                data = Data(SkillsText.setting(.automatic, in: SkillsText.setting(invocation, in: text)).utf8)
+            }
+            found[path] = data
+        }
+        return found
     }
 
     /// A name that stays one folder inside the skills directory.

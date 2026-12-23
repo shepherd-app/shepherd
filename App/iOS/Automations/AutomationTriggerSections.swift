@@ -239,7 +239,7 @@ struct AutomationTriggerSections: View {
             Text("Limits")
         } footer: {
             Text(form.maxConcurrent == 0 ? AutomationTriggerText.unlimitedConcurrencyWarning
-                 : "More events wait in the automation's inbox until a run ends or the day turns. No daily limit does not change the runs-at-once limit.")
+                 : "More events wait in the loop's inbox until a run ends or the day turns. No daily limit does not change the runs-at-once limit.")
         }
     }
 

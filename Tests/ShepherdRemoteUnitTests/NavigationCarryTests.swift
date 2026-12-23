@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdRemote
 import Testing
 
@@ -75,6 +76,52 @@ import Testing
         let phone = NavigationCarry.narrow(selection: pad.selection, path: pad.path, presented: nil)
         #expect(phone.tab == screen.tab)
         #expect(phone.path == path)
+    }
+
+    struct ListDetail: Sendable {
+        let tab: MobileTab
+        let root: MobileRoute
+        let detail: MobileRoute
+        /// What the phone's stack holds once the detail is pushed.
+        let narrowed: [MobileRoute]
+    }
+
+    private static let pull = ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31)
+    private static let pullRoute = MobileRoute.forge(.pullRequest(host: host, ref: pull))
+    private static let loop = MobileRoute.automations(.detail(host: host, automation: .init(rawValue: "acme")))
+
+    private static let listDetails: [ListDetail] = [
+        .init(tab: .home, root: .forge(.list), detail: pullRoute, narrowed: [.forge(.list), pullRoute]),
+        .init(tab: .automations, root: .home(.automations), detail: loop, narrowed: [loop]),
+        .init(tab: .settings, root: .settings(.root), detail: .settings(.instructions), narrowed: [.settings(.instructions)]),
+    ]
+
+    @Test(arguments: listDetails)
+    func whatTheListShowedBesideItIsPushedOverIt(_ list: ListDetail) {
+        let phone = NavigationCarry.narrow(selection: nil, path: [list.root], presented: nil, detail: [list.detail])
+        #expect(phone.tab == list.tab)
+        #expect(phone.path == list.narrowed)
+        #expect(NavigationCarry.widen(tab: phone.tab, path: phone.path).path == [list.root, list.detail])
+
+        let bare = NavigationCarry.narrow(selection: nil, path: [list.root], presented: nil)
+        #expect(bare.path == (list.root.isTabRoot ? [] : [list.root]))
+    }
+
+    @Test(arguments: listDetails)
+    func aDetailIsPushedOnlyOverItsOwnList(_ list: ListDetail) {
+        let covered = [list.root, .search(.search(query: "acme"))]
+        #expect(NavigationCarry.narrow(selection: nil, path: covered, presented: nil, detail: [list.detail]).path
+                == NavigationCarry.narrow(selection: nil, path: covered, presented: nil).path)
+        for other in Self.listDetails where other.root != list.root {
+            #expect(NavigationCarry.narrow(selection: nil, path: [list.root], presented: nil, detail: [other.detail]).path
+                    == NavigationCarry.narrow(selection: nil, path: [list.root], presented: nil).path)
+        }
+    }
+
+    @Test func aFileBesideItsPullRequestIsPushedOverIt() {
+        let file = MobileRoute.forge(.file(host: Self.host, ref: Self.pull, path: "README.md"))
+        let phone = NavigationCarry.narrow(selection: nil, path: [.forge(.list)], presented: nil, detail: [Self.pullRoute, file])
+        #expect(phone.path == [.forge(.list), Self.pullRoute, file])
     }
 
     @Test func aThreadAloneBecomesThePadSelectionAndBack() {

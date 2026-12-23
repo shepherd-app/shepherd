@@ -27,7 +27,6 @@ extension FixtureCatalog {
             // Threads muted from their long-press menus, found again here with Unmute.
             FixtureScreen(name: "notifications-muted", hosts: FixtureData.mutedThreads(), routes: [.settings(.notifications)], tab: .settings),
             FixtureScreen(name: "diagnostics", routes: [.settings(.diagnostics)], tab: .settings),
-            // Hosts became Fleet (`fleet`, `fleet-off`, `fleet-forget`): a paired host's form is no longer reachable.
             // Add a Mac: the Macs Bonjour found, the code half entered, and the ways it can go wrong.
             FixtureScreen(name: "addhost", routes: [.settings(.fleet), .settings(.host(nil))], tab: .settings,
                           setup: { FixtureData.pairing(code: "4829") }),
@@ -36,13 +35,16 @@ extension FixtureCatalog {
                           setup: { FixtureData.pairing(code: "482913", failure: "That code isn't right. 4 tries left.") }),
             FixtureScreen(name: "addhost-none", routes: [.settings(.fleet), .settings(.host(nil))], tab: .settings,
                           setup: { FixtureData.pairing(found: [], code: "") }),
-            // Each host's own settings (hostSettings.v1).
-            FixtureScreen(name: "settings-models", routes: [.settings(.models)], tab: .settings),
-            FixtureScreen(name: "settings-agents", routes: [.settings(.agents)], tab: .settings),
-            FixtureScreen(name: "settings-worktrees", routes: [.settings(.worktrees)], tab: .settings),
-            // Its lower half: Deleting, with Close threads when their pull request merges.
-            FixtureScreen(name: "settings-worktrees-lower", routes: [.settings(.worktrees)], tab: .settings,
+            // Each host's own settings (hostSettings.v1), on Macs of one fleet: the page says which Mac it changes.
+            FixtureScreen(name: "settings-models", hosts: FixtureData.inFleet(), routes: [.settings(.models)], tab: .settings),
+            FixtureScreen(name: "settings-agents", hosts: FixtureData.inFleet(), routes: [.settings(.agents)], tab: .settings),
+            FixtureScreen(name: "settings-worktrees", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings),
+            // Its lower half: When work is done and Deleting a worktree agent.
+            FixtureScreen(name: "settings-worktrees-lower", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
+            // Its Worktree storage page, the view the Mac draws too (`WorktreeStorageList`).
+            FixtureScreen(name: "settings-worktree-storage", hosts: FixtureData.inFleet(),
+                          routes: [.settings(.worktrees), .settings(.worktreeStorage)], tab: .settings),
             FixtureScreen(name: "settings-tools", routes: [.settings(.tools)], tab: .settings),
             // Root instructions, the fleet's (instructions.v1): one copy, no host to pick.
             FixtureScreen(name: "settings-instructions", routes: [.settings(.instructions)], tab: .settings),
@@ -102,7 +104,7 @@ extension FixtureCatalog {
                               await HomeFeed.of(app.hosts).refresh()
                               let selection = app.navigator.settingsSelection
                               selection.searchQuery = "model"
-                              selection.select(.models, row: "Image reading model")
+                              selection.select(.models, row: "Model")
                           },
                           verify: { app in
                               let aliases: [(String, SettingsPage, String)] = [
@@ -119,7 +121,7 @@ extension FixtureCatalog {
                               let hits = SettingsSearch.hits(for: "model", showsHooks: true)
                               let selection = app.navigator.settingsSelection
                               let selected = hits.flatMap { page, rows in rows.filter { selection.isSelected(page, row: $0) } }
-                              FixtureCheck.report(selected == ["Image reading model"]
+                              FixtureCheck.report(selected == ["Model"]
                                   ? "FIXTURE CHECK ok: settings search selects one matching Models row"
                                   : "FIXTURE CHECK FAILED: settings search selected \(selected)")
                           }),
@@ -152,20 +154,11 @@ extension FixtureData {
         }
     }
 
-    /// The usual hosts, with the studio's background service turned off in Login Items.
     /// Two of the studio's threads muted on the host (`Agent.pushMuted`).
     static func mutedThreads() -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             if host.id == studio { for index in host.state.agents.indices.prefix(2) { host.state.agents[index].pushMuted = true } }
-            return host
-        }
-    }
-
-    static func serviceOff() -> [FixtureHostData] {
-        hosts().map { host in
-            var host = host
-            if host.id == studio { host.hostSettings?.backgroundService = false }
             return host
         }
     }
@@ -178,6 +171,27 @@ extension FixtureData {
                 host.online = true
                 host.refusesToken = true
             }
+            return host
+        }
+    }
+
+    /// What a scan of a host's linked worktrees answers: one with build output to clear, one to remove, one in use.
+    static let worktreeStorage: [WorktreeStorageRow] = [
+        WorktreeStorageRow(repository: "acme-web", path: "/Users/robin/worktrees/acme-web/login-form", branch: "feat/login-form", ownership: "Shepherd",
+                           status: "Clean", bytes: 2_400_000_000,
+                           actions: [.init(id: UUID(uuidString: "00000000-0000-0000-0000-0000000005A1")!, output: "node_modules", bytes: 1_900_000_000)]),
+        WorktreeStorageRow(repository: "acme-web", path: "/Users/robin/worktrees/acme-web/old-nav", branch: "fix/old-nav", ownership: "Shepherd",
+                           status: "Merged", bytes: 310_000_000,
+                           actions: [.init(id: UUID(uuidString: "00000000-0000-0000-0000-0000000005A2")!, output: nil, bytes: 310_000_000)]),
+        WorktreeStorageRow(repository: "payments-api", path: "/Users/robin/src/payments-retry", branch: "feat/retry", ownership: "External",
+                           status: "In use", bytes: nil, actions: []),
+    ]
+
+    /// The given hosts (the usual ones by default) as Macs of one fleet, so what a fleet keeps the same changes every Mac.
+    static func inFleet(_ hosts: [FixtureHostData] = hosts()) -> [FixtureHostData] {
+        hosts.map { host in
+            var host = host
+            if host.online { host.fleet = FleetFixtureData.snapshot() }
             return host
         }
     }

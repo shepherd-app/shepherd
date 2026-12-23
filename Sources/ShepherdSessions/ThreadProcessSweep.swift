@@ -7,6 +7,10 @@ struct ThreadProcessSweep: Sendable {
     static let threadKey = "SHEPHERD_OWNED_THREAD"
     static let bashKey = "SHEPHERD_OWNED_BASH"
 
+    /// `bashKey` for a harness that runs its own commands. They inherit it; so does the harness, told apart as the child of
+    /// `adapter`. A process with an empty `bashKey` is no command.
+    static func harnessScope(adapter: pid_t) -> String { "harness:\(adapter)" }
+
     let markers: Set<String>
     var bashScopes: Set<UUID>? = nil
     var tracked: Set<OwnedProcessTree.Birth> = []
@@ -46,7 +50,10 @@ struct ThreadProcessSweep: Sendable {
             guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
             var data = Data(count: size)
             guard data.withUnsafeMutableBytes({ sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) }) == 0 else { return false }
-            return data.range(of: command) != nil && wanted.contains { data.range(of: $0) != nil }
+            guard let scope = data.range(of: command).map({ data[$0.upperBound...].prefix(while: { $0 != 0 }) }), !scope.isEmpty,
+                  wanted.contains(where: { data.range(of: $0) != nil }) else { return false }
+            guard let parent = info(pid)?.pbi_ppid else { return true }
+            return !scope.elementsEqual(harnessScope(adapter: pid_t(parent)).utf8)
         }
     }
 

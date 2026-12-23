@@ -168,6 +168,28 @@ struct StatePersistenceTests {
         try await eventually("latest failure durable") { try h.persisted().agents.first?.lastFailure == "latest failure" }
     }
 
+    @Test func aBurstOfBackgroundRecordsLeavesRoomForAPersonsSave() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space()
+        let agents = (0..<SessionServer.maximumStateWrites + 4).map { _ in Fixture.agent(in: space) }
+        try await h.seed(Fixture.workspace(agents, space: space))
+        let gate = holdProjectFiles(h)
+        defer { gate.signal() }
+        try await h.server.enqueue {
+            for agent in agents { h.server.recordAgentFailure(agentID: agent.agent.id, "provider down") }
+        }
+        let renamed = agents[0].agent.id
+        let rename = Task { try await h.server.renameAgent(renamed, to: "Mine") }
+        try await eventually("the rename takes a slot beside the records") {
+            try await h.server.enqueue { h.server.stateWritesInFlight == SessionServer.maximumStateWrites / 2 + 1 }
+        }
+        gate.signal()
+        try await rename.value
+        try await eventually("every record durable") { try h.persisted().agents.allSatisfy { $0.lastFailure == "provider down" } }
+        #expect(try h.persisted().agents.first { $0.id == renamed }?.name == "Mine")
+    }
+
     @Test func cancelledStagedWriteNeverPublishes() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

@@ -65,8 +65,8 @@ final class FleetIndexService: @unchecked Sendable {
     var onChange: (() -> Void)?
     /// Server queue: the spaces this host indexes were looked at again (the spares of their repositories follow them).
     var onSpaces: (([Space]) -> Void)?
-    /// Tests: how each index classifies files, how often it checks itself, and how long changes wait to be sent.
-    var classifier: FleetGitClassifier = .git
+    /// Tests: what each index takes for a checkout, how often it checks itself, and how long changes wait to be sent.
+    var isCheckout: @Sendable (String) -> Bool = FleetContentIndex.isCheckout
     var verifyInterval: TimeInterval = 300
     var pushDelay: TimeInterval = 0.1
     var eventLatency: TimeInterval = 0.05
@@ -80,6 +80,10 @@ final class FleetIndexService: @unchecked Sendable {
     private var saveScheduled = false
     private var notifyScheduled = false
     private var timer: DispatchSourceTimer?
+    /// Indexes this round of checks has yet to look at, and how many are being looked at now.
+    private var checksDue: [FleetContentIndex] = []
+    private var checksRunning = 0
+    private static let checksAtOnce = 2
 
     private var rootsDirectory: URL { directory.appendingPathComponent("roots", isDirectory: true) }
     private var peersDirectory: URL { directory.appendingPathComponent("peers", isDirectory: true) }
@@ -108,6 +112,7 @@ final class FleetIndexService: @unchecked Sendable {
         } else {
             timer?.cancel()
             timer = nil
+            checksDue = []
             // Each index saves where it got to before this returns (a scan in progress ends at its next directory), so what
             // the next start replays from is on disk.
             for root in roots.values {
@@ -129,19 +134,7 @@ final class FleetIndexService: @unchecked Sendable {
     /// The spaces changed (or the service started): index the checkouts that need it, drop the rest.
     func reconcile() {
         guard isActive, let host = host?.spaces() else { return }
-        var wanted: [String: (space: Space, repo: String)] = [:]
-        let bySpace = Dictionary(host.map { ($0.id, $0) }) { first, _ in first }
-        var folders: [(space: Space, path: String)] = host.filter(FleetSpacesSource.syncs).map { ($0, $0.path) }
-        for worktree in self.host?.worktrees() ?? [] {
-            if let space = bySpace[worktree.space], FleetSpacesSource.syncs(space) { folders.append((space, worktree.path)) }
-        }
-        for (space, path) in folders {
-            let expanded = (path as NSString).expandingTildeInPath
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
-            let real = FleetContentIndex.realPath(expanded)
-            if wanted[real] == nil { wanted[real] = (space, FleetSnapshotProtocol.repoName(key: space.repoKey, space: space.id.rawValue)) }
-        }
+        let wanted = wantedRoots(host)
         onSpaces?(host.filter(FleetSpacesSource.syncs))
         for (path, root) in roots where wanted[path] == nil && !root.removing { erase(root, at: path) }
         for (path, entry) in wanted {
@@ -153,6 +146,7 @@ final class FleetIndexService: @unchecked Sendable {
                 root.index.queue.async { [index = root.index] in
                     index.checkRoot()
                     index.setExclusions(rules)
+                    index.retryIfDropped()
                 }
             } else {
                 add(path: path, space: entry.space, repo: entry.repo, rules: rules)
@@ -161,10 +155,36 @@ final class FleetIndexService: @unchecked Sendable {
         notify()
     }
 
+    /// The checkouts to index now, by real path.
+    private func wantedRoots(_ spaces: [Space]) -> [String: (space: Space, repo: String)] {
+        var wanted: [String: (space: Space, repo: String)] = [:]
+        let bySpace = Dictionary(spaces.map { ($0.id, $0) }) { first, _ in first }
+        var folders: [(space: Space, path: String)] = spaces.filter(FleetSpacesSource.syncs).map { ($0, $0.path) }
+        for worktree in host?.worktrees() ?? [] {
+            if let space = bySpace[worktree.space], FleetSpacesSource.syncs(space) { folders.append((space, worktree.path)) }
+        }
+        for (space, path) in folders {
+            let expanded = (path as NSString).expandingTildeInPath
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
+            let real = FleetContentIndex.realPath(expanded)
+            if wanted[real] == nil { wanted[real] = (space, FleetSnapshotProtocol.repoName(key: space.repoKey, space: space.id.rawValue)) }
+        }
+        return wanted
+    }
+
+    /// A thread's worktree went away: stops indexing what is no longer wanted, and adds nothing.
+    func dropUnwanted() {
+        guard isActive, let spaces = host?.spaces() else { return }
+        let wanted = wantedRoots(spaces)
+        for (path, root) in roots where wanted[path] == nil && !root.removing { erase(root, at: path) }
+        notify()
+    }
+
     private func add(path: String, space: Space, repo: String, rules: FleetExclusions) {
         let name = SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         let index = FleetContentIndex(root: path, storage: rootsDirectory.appendingPathComponent(name, isDirectory: true), exclusions: rules,
-                                      classifier: classifier, latency: eventLatency, clock: clock)
+                                      isCheckout: isCheckout, latency: eventLatency, clock: clock)
         let root = Root(space: space.id, name: space.name, repo: repo, index: index)
         roots[path] = root
         index.onDelta = { [weak self, weak root, weak index] added, removed in
@@ -210,7 +230,8 @@ final class FleetIndexService: @unchecked Sendable {
                 if self.roots[path] === root { self.roots[path] = nil }
                 self.schedulePush()
                 self.notify()
-                self.reconcile()
+                // A path wanted again while it was being erased is indexed again; nothing else is added here.
+                if let spaces = self.host?.spaces(), self.wantedRoots(spaces)[path] != nil { self.reconcile() }
             }
         }
     }
@@ -231,9 +252,27 @@ final class FleetIndexService: @unchecked Sendable {
         schedulePush()
     }
 
-    private func verifyAll() {
+    /// The periodic check of every index, a few at a time: each reads a whole tree's records. A round that is
+    /// still going is not started again.
+    func verifyAll() {
         if let spaces = host?.spaces() { onSpaces?(spaces.filter(FleetSpacesSource.syncs)) }
-        for root in roots.values { root.index.queue.async { [index = root.index] in index.verify(reclassifying: true) } }
+        guard checksDue.isEmpty, checksRunning == 0 else { return }
+        checksDue = roots.values.map(\.index)
+        startChecks()
+    }
+
+    private func startChecks() {
+        while isActive, checksRunning < Self.checksAtOnce, let index = checksDue.popLast() {
+            checksRunning += 1
+            index.queue.async { [weak self, queue] in
+                index.verify()
+                index.retryIfDropped()
+                queue.async {
+                    self?.checksRunning -= 1
+                    self?.startChecks()
+                }
+            }
+        }
     }
 
     // MARK: Status
@@ -293,16 +332,12 @@ final class FleetIndexService: @unchecked Sendable {
         session.running = true
         Task { [weak self] in
             while let self {
-                guard let step = await self.onQueue({ self.next(for: session) }) else { return }
+                guard let step = await self.queue.run({ self.next(for: session) }) else { return }
                 let ack = try? await session.client.fleetRepoManifest(step)
-                await self.onQueue { self.acked(ack, to: step, in: session) }
+                await self.queue.run { self.acked(ack, to: step, in: session) }
                 if ack == nil { return }
             }
         }
-    }
-
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: body()) } }
     }
 
     /// The next message this peer needs, or nil when it has everything (which ends the pump).

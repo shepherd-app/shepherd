@@ -17,6 +17,8 @@ struct FleetMaterializerTests {
         var written: [(unit: String, value: String?, origin: String)] = []
         var asynchronous = false
         var ready = true
+        /// Units it can't vouch for.
+        var withheld: Set<String> = []
         /// How often a pass asked whether it can read at all.
         var readinessChecks = 0
         /// How often a pass asked it to write, whether it did or not.
@@ -31,6 +33,7 @@ struct FleetMaterializerTests {
         var isReady: Bool { readinessChecks += 1; return ready }
         var writesAsynchronously: Bool { asynchronous }
         func storesBlob(_ unit: String) -> Bool { blobUnits.contains(unit) }
+        func withholds(_ unit: String) -> Bool { withheld.contains(unit) }
         func read() -> [String: Data] { values }
         func isSeedable(_ unit: String, _ value: Data) -> Bool { seedable(unit, value) }
         func write(_ unit: String, _ value: Data?, origin: String) throws {
@@ -223,6 +226,31 @@ struct FleetMaterializerTests {
             _ = b.store.putBlob(try #require(a.store.blob(hash)), named: hash)
             _ = b.apply()
             #expect(b.text(Self.file) == "two")
+        }
+    }
+
+    /// Something too big to sync is left out of what its source holds: that is not a deletion, and it isn't written over.
+    @Test func aWithheldUnitIsNeitherPublishedAsDeletedNorWritten() throws {
+        try withPair(a: [Self.file: "one"], b: [Self.file: "one"]) { a, b in
+            a.scan()
+            b.scan()
+            a.source.withheld = [Self.file]
+            a.source.values[Self.file] = nil
+            #expect(a.scan().isEmpty, "absent and withheld says nothing")
+
+            b.clock.now = b.clock.now.addingTimeInterval(10)
+            b.source.values[Self.file] = Data("two".utf8)
+            b.scan()
+            b.send(to: a)
+            _ = a.apply()
+            #expect(a.source.written.isEmpty && a.text(Self.file) == nil, "and what another Mac wrote waits")
+
+            // Back within the limit, a real deletion is still found.
+            a.source.withheld = []
+            a.source.values[Self.file] = Data("one".utf8)
+            #expect(a.scan().isEmpty, "what was last seen there was kept")
+            a.source.values[Self.file] = nil
+            #expect(a.scan().map(\.change) == [.deletion])
         }
     }
 

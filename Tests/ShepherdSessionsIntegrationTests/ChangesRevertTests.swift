@@ -6,6 +6,10 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+/// Whether the disk the scratch repositories sit on treats `Foo` and `foo` as one name, as a Mac's does by default.
+let scratchDiskIgnoresCase = (try? FileManager.default.temporaryDirectory
+    .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false
+
 /// Revert File from a remote review (`changes.revert.v1`): one file back to HEAD, fenced to the
 /// working-tree version the client displayed, and never the index, HEAD or other files.
 @Suite("Changes revert", .integrationTimeLimit)
@@ -42,6 +46,20 @@ struct ChangesRevertTests {
         #expect(try await h.list(.staged).summary == ["A staged.txt"], "the index still holds staged.txt, as Undo would leave it")
     }
 
+    @Test(.enabled(if: scratchDiskIgnoresCase))
+    func revertingARenameThatOnlyChangedCaseKeepsTheFile() async throws {
+        let repo = try ChangesRepo(files: ["Foo.swift": "struct Foo {}\n"])
+        try repo.git("mv", "Foo.swift", "foo.swift")
+        let h = try ChangesHarness(repo: repo)
+        let list = try await h.list(.uncommitted)
+        #expect(list.summary == ["R Foo.swift→foo.swift"])
+
+        try await h.service.revertFile(agentID: h.agent, revision: list.revision, path: "foo.swift", oldPath: "Foo.swift")
+
+        #expect(try FileManager.default.contentsOfDirectory(atPath: repo.path).filter { $0 != ".git" } == ["Foo.swift"])
+        #expect(repo.read("Foo.swift") == "struct Foo {}\n")
+    }
+
     /// A Revert is Shepherd writing for the person: a turn that was running keeps the file out.
     @Test func aFileRevertedWhileATurnRunsIsNotThatTurns() async throws {
         let repo = try ChangesRepo(files: ["a.txt": "one\n", "b.txt": "bee\n"])
@@ -59,6 +77,23 @@ struct ChangesRevertTests {
         let turn = try #require(h.service.turns(agentID: h.agent).last)
         #expect(repo.read("a.txt") == "one\n")
         #expect(turn.files.map(\.path) == ["b.txt"], "the revert is not the agent's work")
+    }
+
+    @Test(.enabled(if: scratchDiskIgnoresCase), arguments: [("Foo.swift", "foo.swift"), ("foo.swift", "Foo.swift")])
+    func undoingARenameThatOnlyChangedCaseKeepsTheFile(old: String, new: String) async throws {
+        let repo = try ChangesRepo(files: [old: "struct Foo {}\n"])
+        let h = try ChangesHarness(repo: repo)
+        h.service.turnStarted(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+        try repo.git("mv", old, new)
+        h.service.turnSettled(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+        let turn = try #require(h.service.turns(agentID: h.agent).last)
+
+        _ = try await h.service.undoTurn(agentID: h.agent, turnID: turn.id)
+
+        #expect(try FileManager.default.contentsOfDirectory(atPath: repo.path).filter { $0 != ".git" } == [old])
+        #expect(repo.read(old) == "struct Foo {}\n")
     }
 
     @Test func refusesAFileThatChangedSinceItWasShownAndAnyOtherRevision() async throws {

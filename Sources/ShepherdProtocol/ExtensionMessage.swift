@@ -41,7 +41,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     case setAgentSession(agentID: AgentID, piSessionID: String)
     /// Full replacement of an agent's live subagent (child run) projection,
     /// from the subagents extension. Display-only: never persisted.
-    case setAgentChildren(agentID: AgentID, children: [ChildRun])
+    /// `resultPending`: a helper's result has not reached the parent yet. Absent from older extensions.
+    case setAgentChildren(agentID: AgentID, children: [ChildRun], resultPending: Bool = false)
     /// A moment of one model request as the agent's pi saw it (the status extension's provider
     /// hooks): `seq` numbers the requests of that pi process, `at` is ms since the epoch on its
     /// clock (`message` instead carries the assistant-message timestamp for correlation). Display-only and fire-and-forget: the thread's response timing, never persisted, and
@@ -318,7 +319,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     case deleteProject(id: Int, agentID: AgentID, projectID: SpaceID)
 
     private enum CodingKeys: String, CodingKey {
-        case type, id, agentID, status, name, piSessionID, sessionID, children, provisional
+        case type, id, agentID, status, name, piSessionID, sessionID, children, provisional, resultPending
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
         case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
@@ -429,7 +430,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case .setAgentChildren:
             self = .setAgentChildren(
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
-                children: try c.decode([ChildRun].self, forKey: .children)
+                children: try c.decode([ChildRun].self, forKey: .children),
+                resultPending: try c.decodeIfPresent(Bool.self, forKey: .resultPending) ?? false
             )
         case .notify:
             self = .notify(
@@ -915,10 +917,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.setAgentSession, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(piSessionID, forKey: .piSessionID)
-        case .setAgentChildren(let agentID, let children):
+        case .setAgentChildren(let agentID, let children, let resultPending):
             try c.encode(Kind.setAgentChildren, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(children, forKey: .children)
+            if resultPending { try c.encode(true, forKey: .resultPending) }
         case .notify(let agentID, let title, let body):
             try c.encode(Kind.notify, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
@@ -1707,7 +1710,9 @@ public struct PaneInfo: Codable, Hashable, Sendable {
 /// App → extension replies, correlated by request `id`.
 public enum ExtensionReply: Codable, Hashable, Sendable {
     /// Host-queued input interrupts the parent's wait without stopping children. False withdraws that signal.
-    case parentInput(waiting: Bool = true)
+    /// `moving`: the idle thread is about to change harness, so a result that a Stop or that input keeps from waking the
+    /// parent goes into the conversation now, as context. It says nothing new about the input.
+    case parentInput(waiting: Bool = true, moving: Bool = false)
     /// Pushed on an agent's status connection: the host drains for an update, so from now on the status extension asks
     /// `parkForUpdate` before each model request it may hold at. Until then it never asks.
     case drainingForUpdate
@@ -1817,7 +1822,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case requestID, targetAgentID, request, result
         case space, created
         case type, id, code, message, panes, pane, paneID, lines, automations, agents, text, delivery
-        case runID, action, mode, scope, deadline, sweepChildren, waiting
+        case runID, action, mode, scope, deadline, sweepChildren, waiting, moving
         case outcome
         case snapshot, board, replaced, path, designs, notes
         case comments, comment
@@ -1848,7 +1853,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case .projectChildren:
             self = .projectChildren(id: try c.decode(Int.self, forKey: .id), scope: try c.decode(ProjectChildScope.self, forKey: .scope), action: try c.decode(ProjectChildAction.self, forKey: .action), sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
         case .parentInput:
-            self = .parentInput(waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting) ?? true)
+            self = .parentInput(waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting) ?? true,
+                                moving: try c.decodeIfPresent(Bool.self, forKey: .moving) ?? false)
         case .drainingForUpdate:
             self = .drainingForUpdate
         case .stopManagedBash: self = .stopManagedBash(sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
@@ -2063,9 +2069,10 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .parentInput(let waiting):
+        case .parentInput(let waiting, let moving):
             try c.encode(Kind.parentInput, forKey: .type)
             if !waiting { try c.encode(false, forKey: .waiting) }
+            if moving { try c.encode(true, forKey: .moving) }
         case .drainingForUpdate:
             try c.encode(Kind.drainingForUpdate, forKey: .type)
         case .stopManagedBash(let sweepChildren):

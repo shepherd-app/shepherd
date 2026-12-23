@@ -18,18 +18,27 @@ struct ThreadWithSidePane: View {
     var body: some View {
         let pane = navigator.sidePane
         let open = pane.isOpen && active
-        if open, pane.tab == .changes, ReviewStores.shared.store(for: ref).padLayout == .full {
+        if open, pane.tab == .changes, navigator.reviewPresentation.state(for: ref).padLayout == .full {
             PadChangesFull(ref: ref)
         } else {
             GeometryReader { proxy in
                 // iPhone Duo's inner display has two halves, the hinge between them: half open it reports the fold, flat it
-                // reports none, but the halves are there and the board splits at the middle either way (DuoOpenSidePane).
-                let seam = proxy.verticalFold ?? (navigator.hingeClosed == nil ? nil : proxy.seam)
-                let dock = PadSplitLayout.pane(column: proxy.size.width)
+                // reports none, but the halves are there and the board splits at the middle either way (DuoOpenSidePane), where the
+                // column is wide enough for both (`splitsAtMiddle`).
+                let hinged = navigator.hingeClosed != nil
+                let measured = proxy.size.width
+                let column = open && PadSplitLayout.pane(column: measured) == .alone ? navigator.paneColumn(measured: measured) : measured
+                let seam = proxy.verticalFold ?? (hinged && PadSplitLayout.splitsAtMiddle(column: column) ? proxy.seam : nil)
+                let dock = PadSplitLayout.pane(column: column)
                 let alone = open && seam == nil && dock == .alone
-                let threadWidth = seam?.lowerBound ?? dock.width.map { proxy.size.width - $0 - PadSplitLayout.dividerWidth }
+                // Covering the thread on the Duo, the pane is flat under the bar: pulled up as a card it would sit under the
+                // thread's title and buttons, which still span that bar.
+                let floating = seam == nil && !(alone && hinged)
+                let _ = open ? SHRenderProbe.tick(alone ? "sidePane.covers" : "sidePane.beside") : ()
+                let threadWidth = seam?.lowerBound ?? dock.width.map { column - $0 - PadSplitLayout.dividerWidth }
                 HStack(spacing: 0) {
                     ThreadScreen(ref: ref)
+                        .environment(\.composerCovered, alone)
                         .paneWidth(open ? (alone ? 0 : seam?.lowerBound) : nil)
                         .padding(.trailing, open ? seam.map { $0.upperBound - $0.lowerBound } ?? 0 : 0)
                         // The thread takes its final width at once while the pane slides in or out over the freed room, as the Mac's
@@ -41,8 +50,8 @@ struct ThreadWithSidePane: View {
                     if open {
                         // Across the hinge the pane is the screen's flat second half; otherwise a card.
                         if !alone, seam != nil { SHHairline(.vertical, color: Color.sh.lineStrong).ignoresSafeArea(.container, edges: .vertical) }
-                        ThreadSidePane(ref: ref, floating: seam == nil)
-                            .modifier(FloatingPaneEdges(floating: seam == nil, containerTop: proxy.frame(in: .global).minY))
+                        ThreadSidePane(ref: ref, floating: floating)
+                            .modifier(FloatingPaneEdges(floating: floating, containerTop: proxy.frame(in: .global).minY))
                             .paneWidth(seam != nil || alone ? nil : dock.width)
                             .shTransition(.pane, edge: .trailing)
                     }
@@ -85,7 +94,8 @@ struct ThreadDestination: View {
         if navigator.layout == .pad {
             ThreadWithSidePane(ref: ref)
         } else {
-            ThreadScreen(ref: ref)
+            // One screen per thread: a walk that swaps the stack's top (`MobileCommandTarget`) never reuses another's.
+            ThreadScreen(ref: ref).id(ref)
         }
     }
 }
@@ -172,7 +182,7 @@ private struct SidePaneOptions: View {
 /// The pane's tabs and the thread menu's rows: one glyph and name per tab, with what each says of its work.
 @MainActor
 enum SidePaneTabs {
-    static func items(_ tabs: [PadSidePaneTab], review: ReviewStore, thread: NativeThreadStore, terminals: Int) -> [SHPadPaneTab] {
+    static func items(_ tabs: [PadSidePaneTab], review: ReviewStore, thread: NativeThreadStore, terminals: Int) -> [SHSidePaneTab] {
         let subagentsRun = nativeRunTally(thread.subagents).map { AgentState($0.phase) } == .running
         return tabs.map { tab in
             let count: Int? = switch tab {
@@ -184,7 +194,7 @@ enum SidePaneTabs {
             case .subagents: subagentsRun ? .running : nil
             default: nil
             }
-            return SHPadPaneTab(id: tab.rawValue, title: tab.title, systemImage: tab.systemImage, count: count, status: status)
+            return SHSidePaneTab(id: tab.rawValue, title: tab.title, systemImage: tab.systemImage, count: count, status: status)
         }
     }
 }

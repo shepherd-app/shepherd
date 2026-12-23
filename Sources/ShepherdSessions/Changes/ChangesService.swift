@@ -59,6 +59,11 @@ public final class ChangesService: @unchecked Sendable {
     private let indexSources = ChangesLocked<[String: Data]>([:])
     /// `stat` of the user's index when it was last fingerprinted: unchanged means unread.
     private let indexStats = ChangesLocked<[String: (mtime: timespec, size: off_t, inode: ino_t)]>([:])
+    /// When this run last snapshotted through each index file: git may leave one untouched when nothing changed.
+    private let indexUses = ChangesLocked<[String: Date]>([:])
+    private let sweepTimer = ChangesLocked<DispatchSourceTimer?>(nil)
+    /// Per-instance test seam: the sweep is about to take a checkout's lock.
+    var beforeSweepLock: (@Sendable (String) -> Void)?
     private let restoreLocks = ChangesLocked<[String: NSLock]>([:])
     private let emptyTrees = ChangesLocked<[String: String]>([:])
     private let lists = ChangesCache<[ChangesFile]>(capacity: 64)
@@ -67,7 +72,7 @@ public final class ChangesService: @unchecked Sendable {
     private let recents: ChangesRecents
     let turnStore: TurnStore
     let captureQueues = ChangesLocked<[AgentID: DispatchQueue]>([:])
-    let preparedTurns = ChangesLocked<[AgentID: (cwd: String, tree: Result<String, Error>)]>([:])
+    let preparedTurns = ChangesLocked<[AgentID: (cwd: String, snapshot: Result<(tree: String, skipped: [String]), Error>)]>([:])
     /// Who wrote in which working tree and when, in memory (ChangesWriters.swift).
     let writers = ChangesLocked(WriterLog())
     /// Agents with a re-cut of their settled turn already queued.
@@ -124,11 +129,12 @@ public final class ChangesService: @unchecked Sendable {
         return repository
     }
 
-    private func lock(for repository: Repository) -> NSLock {
+    /// Held while anything reads or writes the index file Shepherd keeps under `key` (`Repository.key`).
+    func indexLock(_ key: String) -> NSLock {
         indexLocks.withValue { locks in
-            if let lock = locks[repository.key] { return lock }
+            if let lock = locks[key] { return lock }
             let lock = NSLock()
-            locks[repository.key] = lock
+            locks[key] = lock
             return lock
         }
     }
@@ -150,15 +156,22 @@ public final class ChangesService: @unchecked Sendable {
     /// starts as a copy of the user's and is reseeded when that index changes (so newly tracked
     /// ignored files stay). Between changes git's stat cache avoids rereading unchanged files
     /// and the index lives on in the support
-    /// directory. Untracked files over `ChangesLimits.untrackedFileBytes` stay out.
-    func snapshot(_ repository: Repository) throws -> (tree: String, skipped: [String]) {
-        let lock = lock(for: repository)
+    /// directory. Untracked files over `ChangesLimits.untrackedFileBytes` stay out, as does an
+    /// untracked repository with no commit. A send waits for the snapshot before its prompt, and for anyone else's of the same
+    /// checkout, so `timeout` for the repository's filters stays under the 15 s a remote client waits for its answer.
+    func snapshot(_ repository: Repository, timeout: TimeInterval = 10) throws -> (tree: String, skipped: [String]) {
+        let lock = indexLock(repository.key)
         lock.lock()
         defer { lock.unlock() }
         let index = try snapshotIndex(repository)
         let untracked = try ChangesGit.checked(["ls-files", "-z", "--others", "--exclude-standard"], in: repository.root, index: index)
         let root = URL(fileURLWithPath: repository.root, isDirectory: true)
         let skipped = untracked.stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { path in
+            // git lists an untracked repository as "sub/" and, while it has no commit, fails the whole add over it.
+            if path.hasSuffix("/") {
+                let head = try? ChangesGit.run(["rev-parse", "-q", "--verify", "HEAD"], in: root.appendingPathComponent(path).path)
+                return head?.status != 0
+            }
             let size = (try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(path).path)[.size] as? NSNumber)?.intValue ?? 0
             return size > ChangesLimits.untrackedFileBytes
         }
@@ -166,7 +179,7 @@ public final class ChangesService: @unchecked Sendable {
         let input = Data(pathspecs.joined(separator: "\0").utf8)
         // An incomplete snapshot cannot prove that Undo is safe; never reuse unreadable entries.
         _ = try ChangesGit.checked(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                                   in: repository.root, index: index, input: input)
+                                   in: repository.root, index: index, input: input, timeout: timeout)
         let tree = try ChangesGit.checked(["write-tree"], in: repository.root, index: index).trimmed
         return (tree, skipped)
     }
@@ -175,6 +188,7 @@ public final class ChangesService: @unchecked Sendable {
     private func snapshotIndex(_ repository: Repository) throws -> String {
         let url = indexDirectory.appendingPathComponent(repository.key)
         let fm = FileManager.default
+        indexUses.withValue { $0[repository.key] = Date() }
         // Reading and hashing a large index on every snapshot is paid before each prompt; an index
         // whose mtime, size and inode have not moved is the one already fingerprinted.
         var info = stat()
@@ -203,7 +217,7 @@ public final class ChangesService: @unchecked Sendable {
     /// since write-tree also writes the index file it reads.
     func indexTree(_ repository: Repository) throws -> String {
         guard FileManager.default.fileExists(atPath: repository.index) else { return try emptyTree(repository) }
-        let lock = lock(for: repository)
+        let lock = indexLock(repository.key)
         lock.lock()
         defer { lock.unlock() }
         try FileManager.default.createDirectory(at: indexDirectory, withIntermediateDirectories: true)
@@ -216,6 +230,61 @@ public final class ChangesService: @unchecked Sendable {
             throw ChangesError(ChangesError.unavailable, "The index has unresolved conflicts.")
         }
         return result.trimmed
+    }
+
+    // MARK: Sweep
+
+    /// How long an index file is kept for a checkout nothing has snapshotted, and a scratch file a crash left behind.
+    static let indexLifetime: TimeInterval = 7 * 86_400
+    static let scratchLifetime: TimeInterval = 86_400
+
+    /// Sweeps now and then once a day, on a utility queue.
+    func startSweepingIndexes() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "shepherd.changes.sweep", qos: .utility))
+        timer.schedule(deadline: .now(), repeating: Self.scratchLifetime, leeway: .seconds(60))
+        timer.setEventHandler { [weak self] in self?.sweepIndexes() }
+        sweepTimer.withValue { current in
+            current?.cancel()
+            current = timer
+        }
+        timer.activate()
+    }
+
+    func stopSweepingIndexes() {
+        sweepTimer.withValue { current in
+            current?.cancel()
+            current = nil
+        }
+    }
+
+    /// Every worktree has an index file of its own here, which outlives the worktree. Removes those unused for
+    /// `indexLifetime`: a checkout that is still around copies the person's index again at its next snapshot.
+    /// Their times are never touched, since git compares them with its files'.
+    func sweepIndexes(now: Date = Date()) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: indexDirectory.path) else { return }
+        for name in names {
+            let key = String(name.prefix { $0 != "." })
+            let suffix = name.dropFirst(key.count)
+            let scratch = suffix.hasPrefix(".own-") || suffix.hasPrefix(".restore-") || suffix == ".staged" || suffix.hasSuffix(".lock")
+            guard scratch || suffix.isEmpty else { continue }
+            let path = indexDirectory.appendingPathComponent(name).path
+            let lifetime = scratch ? Self.scratchLifetime : Self.indexLifetime
+            func expired() -> Bool {
+                guard let modified = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return false }
+                if !scratch, let used = indexUses.withValue({ $0[key] }), now.timeIntervalSince(used) <= lifetime { return false }
+                return now.timeIntervalSince(modified) > lifetime
+            }
+            guard expired() else { continue }
+            beforeSweepLock?(key)
+            let lock = indexLock(key)
+            lock.lock()
+            defer { lock.unlock() }
+            // A snapshot may have used it while this waited.
+            guard expired(), (try? fm.removeItem(atPath: path)) != nil, !scratch else { continue }
+            indexStats.withValue { $0[key] = nil }
+            indexSources.withValue { $0[key] = nil }
+        }
     }
 
     func emptyTree(_ repository: Repository) throws -> String {
@@ -366,7 +435,7 @@ public final class ChangesService: @unchecked Sendable {
     // MARK: Diffs
 
     private func diffArguments(_ options: ChangesOptions) -> [String] {
-        var arguments = ["diff", "--no-color", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/"]
+        var arguments = ["diff", "--no-color", "-M"] + GitDiff.patchArguments
         if options.ignoreWhitespace { arguments.append("-w") }
         if options.fullFiles { arguments.append("-U1000000") }
         return arguments
@@ -428,7 +497,7 @@ public final class ChangesService: @unchecked Sendable {
     /// A revision's diff as a patch `git apply` takes (binary files included).
     func patch(_ repository: Repository, _ revision: ChangesRevision, options: ChangesOptions) throws -> String {
         guard revision.isWellFormed else { throw ChangesError(ChangesError.invalid, "Not a revision.") }
-        var arguments = ["diff", "--no-color", "--no-ext-diff", "-M", "--binary", "--src-prefix=a/", "--dst-prefix=b/"]
+        var arguments = ["diff", "--no-color", "-M", "--binary"] + GitDiff.patchArguments
         if options.ignoreWhitespace { arguments.append("-w") }
         return try ChangesGit.checked(arguments + [revision.old, revision.new], in: repository.root).text
     }

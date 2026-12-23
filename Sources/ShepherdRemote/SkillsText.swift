@@ -147,10 +147,6 @@ public enum SkillsText {
 
     // MARK: Tokens
 
-    /// What pi puts before its list of skills in every prompt while at least one skill is
-    /// automatic, in tokens (about four characters a token, as Instructions counts).
-    public static let promptPreambleTokens = estimate(characters: preamble.count)
-
     /// What one automatic skill adds to every prompt: its name, description and SKILL.md's path,
     /// in pi's `<skill>` block. `directory` is where the host keeps skills ("~/.agents/skills").
     public static func promptTokens(name: String, summary: String, directory: String = "~/.agents/skills") -> Int {
@@ -163,18 +159,6 @@ public enum SkillsText {
         let block = "  <skill>\n    <name>\(escaped(name))</name>\n    <description>\(escaped(summary))</description>\n"
             + "    <location>\(escaped(location))</location>\n  </skill>\n"
         return estimate(characters: block.count)
-    }
-
-    /// What every automatic skill that is on costs in every prompt, the preamble included.
-    public static func promptTokens(_ skills: [InstalledSkill], directory: String = "~/.agents/skills") -> Int {
-        promptTokens(skills.filter { $0.isOn && $0.invocation == .automatic }.map { ($0.name, $0.summary, "\(directory)/\($0.name)/SKILL.md") })
-    }
-
-    /// What these automatic skills (a name, a description and a SKILL.md each) cost in every
-    /// prompt, the preamble included.
-    public static func promptTokens(_ automatic: [(name: String, summary: String, location: String)]) -> Int {
-        guard !automatic.isEmpty else { return 0 }
-        return promptPreambleTokens + automatic.reduce(0) { $0 + promptTokens(name: $1.name, summary: $1.summary, location: $1.location) }
     }
 
     /// A whole file when the agent reads it, in tokens.
@@ -280,7 +264,12 @@ public enum SkillsText {
                 top[first, default: SkillFileEntry(name: first, isDirectory: true, fileCount: 0)].fileCount += 1
             }
         }
-        return top.values.sorted { a, b in
+        return sorted(Array(top.values))
+    }
+
+    /// The order of those entries.
+    public static func sorted(_ entries: [SkillFileEntry]) -> [SkillFileEntry] {
+        entries.sorted { a, b in
             if (a.name == "SKILL.md") != (b.name == "SKILL.md") { return a.name == "SKILL.md" }
             if a.isDirectory != b.isDirectory { return !a.isDirectory }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
@@ -288,11 +277,6 @@ public enum SkillsText {
     }
 
     // MARK: Private
-
-    private static let preamble = "The following skills provide specialized instructions for specific tasks.\n"
-        + "Read the full skill file when the task matches its description.\n"
-        + "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / "
-        + "dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n</available_skills>"
 
     private static func estimate(characters: Int) -> Int {
         characters == 0 ? 0 : max(1, (characters + 2) / 4)

@@ -17,7 +17,9 @@ struct ClaudeHarnessTests {
         let root = try makeScratchDirectory("missing-claude")
         defer { try? FileManager.default.removeItem(at: root) }
         let harness = ClaudeHarness(support: root)
-        #expect(harness.models().models.isEmpty)
+        #expect(try harness.models().models.isEmpty)
+        #expect(!harness.continuesInterruptedTurns)
+        #expect(harness.keepsGoals, "a goal moves to and from Claude Code: the host runs it there")
         let row = try #require(AgentHarnesses.rows([harness], switched: ["claude": true]).first { $0.id == "claude" })
         #expect(row.installed == false && !row.on && row.note == "Not installed")
         let old = Data(#"{"id":"pi","name":"Pi","note":"Built in","on":true}"#.utf8)
@@ -96,9 +98,38 @@ struct ClaudeHarnessTests {
         agent.coordinatorFor = nil
         launch.context.readOnly = true
         #expect(try build().keys.sorted() == ["shepherd"])
+        harness.removeLaunchFiles(sessionID: agent.effectivePiSessionID)
+        #expect(!FileManager.default.fileExists(atPath: config.path), "a deleted thread leaves no expanded secrets")
     }
 
-    @Test func portableHistorySurvivesAChangeOfWorkspaceAndHarness() throws {
+    /// The host reads a thread's features from this environment (`KestrelFeatures`).
+    @Test func anOrdinaryThreadGetsTheHostsGoalsAndHooks() throws {
+        let root = try makeScratchDirectory("claude-features")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = ClaudeHarness(support: root)
+        var settings = AgentLaunchSettings()
+        settings.goals = true
+        func environment(_ change: (inout Agent) -> Void = { _ in }) throws -> [String: String] {
+            var agent = Agent(name: "Review", spaceID: SpaceID(), tabID: TabID())
+            change(&agent)
+            var launch = AgentHarnessLaunch(model: "anthropic/sonnet", thinking: nil, userHome: root.path,
+                                            socketPath: "fixture", instructionsDirectory: root)
+            launch.toolEnvironment = AgentHarnessLaunch.tools(for: agent, settings: settings, isAutomation: false, driver: nil)
+            launch.toolEnvironment[HooksExtension.environmentKey] = "/hooks"
+            return try harness.command(for: agent, cwd: root.path, launch: launch,
+                                       executable: root.appendingPathComponent("fixture"), environment: [:]).env
+        }
+        let thread = try environment()
+        #expect(thread[GoalExtension.environmentKey] == "1" && thread["SHEPHERD_GOALS_ENABLED"] == "1")
+        #expect(thread[HooksExtension.environmentKey] == "/hooks")
+        #expect(KestrelHooks.ownPath(thread.merging(["PATH": "/usr/bin:/bin"]) { $1 }) == nil, "a hook runs with the person's PATH, not Claude Code's")
+        #expect(KestrelHooks.ownPath(["PATH": "/tools", "SHEPHERD_HARNESS_ENGINE": "kestrel"]) == "/tools")
+        let sideChat = try environment { $0.sideChatOf = AgentID() }
+        #expect(sideChat[GoalExtension.environmentKey] != "1" && sideChat[HooksExtension.environmentKey] == nil)
+        #expect(try environment { $0.coordinatorFor = ProjectID() }[GoalExtension.environmentKey] != "1")
+    }
+
+    @Test func portableHistorySurvivesAChangeOfWorkspaceAndHarness() async throws {
         let root = try makeScratchDirectory("claude-handoff")
         defer { try? FileManager.default.removeItem(at: root) }
         let harness = ClaudeHarness(support: root)
@@ -120,6 +151,10 @@ struct ClaudeHarnessTests {
         #expect(page.messages.count == 2)
         #expect(KestrelSessionFile.transcriptText(file: file) == "user: Which date?\n\nassistant: Friday.")
         let sessions = root.appendingPathComponent("pi/sessions")
+        let id = AgentID()
+        let found = await PaletteContentSearch.search(query: "friday", agents: [(id, "thread-a", root.path)], sessionsRoot: sessions,
+                                                      claude: (harness, [id]))
+        #expect(found.map(\.agentID) == [id], "⌘K reads what Claude Code keeps")
         let forked = try harness.fork(sessionID: "thread-a", cwd: root.path, sessionsRoot: sessions)
         let child = try #require(forked)
         #expect(child != "thread-a")

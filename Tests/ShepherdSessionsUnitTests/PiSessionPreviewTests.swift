@@ -187,6 +187,21 @@ struct PiSessionPreviewTests {
         #expect(preview.messages.count == RPCThreadState.pageSize)
     }
 
+    /// A fleet digest draws no level, so its preview neither searches back for one nor passes on the head's.
+    @Test func aPreviewThatFindsNoLevelHasTheSamePageWithoutIt() throws {
+        let (url, remove) = try sessionFile(sessionChangingThinking(["high"], turnsBetween: 40, filler: 30_000))
+        defer { remove() }
+
+        let full = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", initialWindow: 64 * 1024, maxWindow: 64 << 20))
+        let digest = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", initialWindow: 64 * 1024, maxWindow: 64 << 20,
+                                                            findsLevel: false))
+
+        #expect(full.thinking == "high")
+        #expect(digest.thinking == nil)
+        #expect(digest.messages == full.messages)
+        #expect(digest.model == full.model)
+    }
+
     /// After a compaction pi's context is its summary, the entries it kept, and what followed;
     /// the thread shows the compaction where it happened, after the entries it kept.
     @Test func aCompactionKeepsWhatPiKeeps() throws {

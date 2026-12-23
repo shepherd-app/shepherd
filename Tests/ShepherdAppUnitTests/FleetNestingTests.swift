@@ -309,6 +309,27 @@ struct FleetNestingTests {
         #expect(Set(items.map(\.id)).count == items.count)
     }
 
+    @Test func aWalkVisitsAThreadThatAsksYouOnce() {
+        let (sender, children, records) = self.sender(sending: [.running])
+        var asking = children
+        asking[0].status = .blocked
+        let later = agent("Profile cold launch", .working, in: space, at: 1)
+        let built = lists(source(local: [sender, later], hosts: [host(asking)], records: records))
+        let child = SidebarRowID.remote(RemoteAgentRef(hostID: Self.miniLink, agentID: asking[0].id))
+        #expect(built.visibleRows(collapsed: []).map(\.id) == [child, .local(sender.id), .local(later.id)])
+        // With Needs you folded it is walked under its starter.
+        #expect(built.visibleRows(collapsed: [.needsYou]).map(\.id) == [.local(sender.id), child, .local(later.id)])
+    }
+
+    @Test func aNestedThreadIsScrolledToByItsRowsOwnIdentity() throws {
+        let (sender, children, records) = self.sender(sending: [.running])
+        let items = lists(source(local: [sender], hosts: [host(children)], records: records)).items(collapsed: [])
+        let child = SidebarRowID.remote(RemoteAgentRef(hostID: Self.miniLink, agentID: children[0].id))
+        let listed = try #require(items.first { if case .row(let row) = $0 { row.id == child } else { false } })
+        #expect(items.scrollID(of: child) == listed.id && listed.id != AnyHashable(child))
+        #expect(items.scrollID(of: .local(sender.id)) == AnyHashable(SidebarRowID.local(sender.id)))
+    }
+
     @Test func aThreadWhoseStarterIsntHereIsAFlatNormalRow() {
         let gone = agent("Fix flaky payment test", .working, in: remoteSpace, at: 5, from: (Self.thisMac, "MacBook Pro", AgentID()))
         let elsewhere = agent("Profile cold launch", .working, in: remoteSpace, at: 6, from: (Self.studioFleet, "Mac Studio", AgentID()), title: "Release prep")

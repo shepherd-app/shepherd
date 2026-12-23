@@ -25,18 +25,21 @@ import ShepherdCore
 /// details as a sheet.
 struct ThreadComposer: View {
     let ref: AgentRef
+    @Environment(\.mobileWindow) private var window
     /// A Project's conversation or worker thread (`ProjectComposerTarget`): its store and state are the Project's, and the
     /// conversation sends through the Project's owner. nil for every other thread.
     var project: ProjectComposerTarget? = nil
     @Environment(ThreadStores.self) private var threads
     @Environment(MobileHosts.self) private var hosts
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(MobileNavigator.self) private var navigator
     /// The thread's details card lists its subagents (TDPhoneB, TDPad), so no tray docks here.
     @Environment(\.subagentsInDetailsCard) private var subagentsInCard
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
+    @Environment(\.composerCovered) private var covered
     @Environment(\.composerBottomPadding) private var composerBottomPadding
     /// A design's chat (iPadDesign): the card without "/", the ring or the goal and subagents cards (DesignPad/).
     @Environment(\.composerDesignChat) private var designChat
@@ -52,12 +55,15 @@ struct ThreadComposer: View {
     @State private var narrow = false
     /// The pill is narrower than `MobileLayout.thinkingPillWidth`.
     @State private var compact = false
-    /// Where the field's caret is, for dictation's words.
-    @State private var dictationCaret = DictationCaret()
+    /// The pill is changing between one row and two with the keyboard up (`keepKeyboard`).
+    @State private var restacking = false
+    /// This composer's field, as the navigator tracks the keyboard.
+    @State private var fieldID = UUID()
     /// A Project conversation's sends are with its owner: no second one until it answers (but see `Conversation.bypassesSending`).
     @State private var projectSends = 0
 
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
+    private var dictationCaret: DictationCaret { presentation.caret }
     /// The model picker is a popover from the chip, as New thread's is (iPad, an open iPhone Duo); a sheet on iPhone.
     private var pickerPopover: Bool { navigator.layout == .pad }
 
@@ -175,7 +181,8 @@ struct ThreadComposer: View {
                 } else {
                     QuestionPanel(prompt: prompt, count: store.dialogs.count, enabled: live && store.supports("answer"),
                                   images: store.supportedActions.contains("images") ? store.images : nil,
-                                  hide: { withSHAnimation(.disclosure) { state.questionHiding.hide(key) } }) { answer in
+                                  hide: { withSHAnimation(.disclosure) { state.questionHiding.hide(key) } },
+                                  draft: Binding(get: { state.questionDrafts[key] }, set: { state.questionDrafts[key] = $0 })) { answer in
                         guard let reply = prompt.dialogAnswer(answer) else { return }
                         Task {
                             await store.answer(dialogID: dialog.id, sessionID: session.piSessionID, generation: session.generation,
@@ -193,14 +200,9 @@ struct ThreadComposer: View {
                 if let matches = state.matches {
                     SHTouchCommandList(commands: matches.commands.map(Self.command), total: matches.total, query: matches.query,
                                        title: matches.title,
-                                       wide: wide) { chosen in
+                                       wide: wide && !compact) { chosen in
                         if let command = matches.commands.first(where: { $0.name == chosen.name }) {
-                            // A skill takes the place of its "$de"; skills already in the draft stay.
-                            if command.source == "skill" {
-                                store.draft = ComposerSkillToken.draft(picking: command.name, for: matches.token)
-                            } else {
-                                store.draft = matches.completion(command)
-                            }
+                            pick(command, from: matches, store: store)
                         }
                         focused = true
                     }
@@ -213,7 +215,8 @@ struct ThreadComposer: View {
         .padding(.top, designChat ? MobileLayout.padDesignComposerTop : SH.Space.m)
         .padding(.bottom, composerBottomPadding ?? MobileLayout.composerBottom)
         .background(Color.sh.bgWindow)
-        .modifier(ComposerImageDrop(state: state, enabled: live && acceptsImages(store), targeted: $dropTargeted))
+        .modifier(ComposerDropTarget(state: state, store: store, takesImages: live && acceptsImages(store), targeted: $dropTargeted))
+        .modifier(QueueEditorHost(store: store, state: state, presentation: presentation, queued: conversation == nil))
         .shAnimation(.content, value: store.dialogs.isEmpty)
         .shAnimation(.list, value: store.hasTray)
         .shAnimation(.list, value: store.goalID)
@@ -225,9 +228,15 @@ struct ThreadComposer: View {
         .onDisappear {
             state.saveDraft(store)
             MobileDictation.shared.leave(dictationKey)
+            navigator.composerLeft(field: fieldID)
         }
-        // iPad keeps a thread mounted behind the one shown: one no longer shown stops listening (its words stay).
-        .onChange(of: detailActive) { _, active in if !active { MobileDictation.shared.leave(dictationKey) } }
+        // iPad keeps a thread mounted behind the one shown: one no longer shown, or under the side pane, gives up the
+        // keyboard, or what is typed for what is on screen would go to this one, and stops listening (its words stay).
+        .onChange(of: !detailActive || covered) { _, unseen in
+            guard unseen else { return }
+            focused = false
+            MobileDictation.shared.leave(dictationKey)
+        }
         // This host's shared vocabulary, for the next dictation here (never waited on).
         .task(id: host?.phase.isConnected == true && dictates) {
             if let host, host.phase.isConnected, dictates { await MobileDictation.shared.syncVocabulary([host]) }
@@ -236,18 +245,19 @@ struct ThreadComposer: View {
             if phase != .active { state.saveDraft(store) }
         }
         .onChange(of: store.sentCount) { _, _ in
-            focused = false
+            putKeyboardAway(store: store, state: state)
             state.saveDraft(store)
         }
-        .onChange(of: focused) { _, focused in
-            if focused { navigator.focusedComposer = ref } else if navigator.focusedComposer == ref { navigator.focusedComposer = nil }
-        }
+        .onChange(of: focused) { _, focused in focusChanged(focused) }
         .modifier(FindReturnsFocus(find: presentation.threadFind, focused: $focused))
+        .modifier(CoveredDropsFocus(focused: $focused))
         .task { if project == nil { GoalNotifications.shared.watch(store, hosts: hosts, ref: ref) } }
-        .task {
-            guard navigator.refocusComposer == ref else { return }
-            navigator.refocusComposer = nil
-            focused = true
+        .task(id: navigator.refocusReturns) {
+            if navigator.takeRefocus(ref, field: fieldID) { focused = true }
+        }
+        // Only once the thread says what is waiting: a store still loading has no session.
+        .onChange(of: waitingQuestionKeys(store), initial: true) { _, keys in
+            if let keys { state.keepQuestionDrafts(keys) }
         }
         .onChange(of: store.queue, initial: true) { _, queue in state.update(queue: queue) }
         .onChange(of: store.draft, initial: true) { _, draft in state.update(draft: draft, commands: commands(store)) }
@@ -280,6 +290,11 @@ struct ThreadComposer: View {
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Color.sh.bgRaised)
         }
+    }
+
+    private func waitingQuestionKeys(_ store: NativeThreadStore) -> [String]? {
+        guard let session = store.session else { return nil }
+        return store.dialogs.map { session.key + ":" + $0.id }
     }
 
     private func modelPicker(_ style: ThreadModelPicker.Style, store: NativeThreadStore, state: ComposerState, host: MobileHost?, live: Bool) -> some View {
@@ -349,7 +364,8 @@ struct ThreadComposer: View {
         // A suggested prompt needs that room on a phone too (SuggestBPhone); the card keeps its rows until the suggestion goes, so using
         // or typing over it moves nothing.
         let suggests = project == nil && !designChat && live
-        let stacked = narrow || (compact && (dictates || (suggests && store.suggestedPrompt != nil)))
+        let suggesting = suggests && store.suggestedPrompt != nil
+        let stacked = stacks(narrow: narrow, compact: compact, suggesting: suggesting)
         let suggestion = suggests && state.attachments.isEmpty && state.pendingImports == 0 ? store.composerSuggestion : nil
         // A command draft shows in mono while its list is open (iPadPortrait).
         let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
@@ -421,11 +437,45 @@ struct ThreadComposer: View {
                     .stacked(stacked)
             }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < MobileLayout.narrowPillWidth } action: { narrow = $0 }
-        .onGeometryChange(for: Bool.self) { $0.size.width < MobileLayout.thinkingPillWidth } action: { compact = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < MobileLayout.narrowPillWidth } action: {
+            keepKeyboard(from: stacked, to: stacks(narrow: $0, compact: compact, suggesting: suggesting))
+            narrow = $0
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < MobileLayout.thinkingPillWidth } action: {
+            keepKeyboard(from: stacked, to: stacks(narrow: narrow, compact: $0, suggesting: suggesting))
+            compact = $0
+        }
+        .onChange(of: suggesting) { was, now in
+            keepKeyboard(from: stacks(narrow: narrow, compact: compact, suggesting: was), to: stacks(narrow: narrow, compact: compact, suggesting: now))
+        }
         .overlay {
             Capsule().strokeBorder(Color.sh.textTertiary, lineWidth: 1).opacity(dropTargeted ? 1 : 0)
                 .allowsHitTesting(false)
+        }
+    }
+
+    private func stacks(narrow: Bool, compact: Bool, suggesting: Bool) -> Bool { narrow || (compact && (dictates || suggesting)) }
+
+    /// The pill going from one row to two, or back, builds the field again (`SHCapsuleComposer`), and the old field ends its editing
+    /// as it goes: the new one takes the keyboard (`focusChanged`). The side pane opening beside the thread does this with dictation on,
+    /// and a suggested prompt coming or going does it on a phone. The accessibility sizes keep one field for both, so nothing ends.
+    private func keepKeyboard(from stacked: Bool, to next: Bool) {
+        guard focused, stacked != next, !typeSize.isAccessibilitySize else { return }
+        restacking = true
+        Task {
+            try? await Task.sleep(for: MobileNavigator.focusReleaseDelay)
+            restacking = false
+        }
+    }
+
+    private func focusChanged(_ now: Bool) {
+        if now {
+            navigator.composerFocused(ref, field: fieldID)
+        } else if restacking, detailActive, !covered {
+            restacking = false
+            focused = true
+        } else {
+            navigator.composerBlurred(field: fieldID)
         }
     }
 
@@ -437,13 +487,69 @@ struct ThreadComposer: View {
         @Bindable var bindable = store
         let paste: (([NSItemProvider]) -> Void)? = live && acceptsImages(store) ? { providers in state.attach(providers: providers) } : nil
         let composer = dictationComposer(store: store, state: state)
+        // A thread behind the one shown, or under the side pane: its field takes no key and no Focus Composer.
+        let unseen = !detailActive || covered
         return ComposerTextView(text: $bindable.draft, placeholder: placeholder, focused: $focused, style: command ? .code : style,
                                 label: "Message to agent", pasteImages: paste, dictation: dictation, caret: dictationCaret,
                                 presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil,
+                                // Not only while the refocus waits: the pill going from one row to two (`stacked`) builds the field again after
+                                // it was taken, and unfolding builds one before `adopt` asks for it.
+                                restoresCaret: focused || navigator.focusedComposer == ref || navigator.refocusComposer == ref,
+                                composerKey: { key, modifiers, composing in
+                                    unseen || takes(key, modifiers: modifiers, composing: composing, store: store, state: state, live: live)
+                                },
                                 suggestion: suggestion, suggestionFills: suggestionFills,
-                                useSuggestion: { if let suggestion { store.draft = suggestion } })
+                                useSuggestion: { if let suggestion, !unseen { store.draft = suggestion } })
             // ⌘/ (Focus Composer). A question in the field's place keeps the keyboard: no field, so nothing to focus.
-            .onChange(of: presentation.focusRequest) { _, _ in if detailActive { focused = true } }
+            .onChange(of: presentation.focusRequest) { _, _ in if !unseen { focused = true } }
+    }
+
+    /// A hardware keyboard's ↩, Tab or Esc in the field. ↩ sends as the Send button does, under its own enabled test, and never
+    /// stops pi; while the slash list or the @ picker is open, ↩ and Tab pick its first match and Esc closes it.
+    private func takes(_ key: SHComposerKey.Key, modifiers: EventModifiers, composing: Bool,
+                       store: NativeThreadStore, state: ComposerState, live: Bool) -> Bool {
+        let listOpen = state.matches != nil || mentions.isOpen
+        switch SHComposerKey.action(key, modifiers: modifiers, composing: composing, listOpen: listOpen) {
+        case nil: return false
+        case .pickFirst:
+            if let matches = state.matches {
+                if let command = matches.commands.first { pick(command, from: matches, store: store) }
+            } else if let row = mentions.content.rows.first {
+                chooseMention(row, store: store)
+            }
+            return true
+        case .closeList:
+            if state.matches != nil { state.closeCommands(for: store.draft) }
+            if mentions.isOpen {
+                mentions.dismissed = store.draft
+                mentions.close()
+            }
+            return true
+        case .send:
+            // While dictation listens there is no Send: ✓ keeps the words first.
+            guard MobileDictation.shared.live(for: dictationKey) == nil, canSend(store: store, state: state, live: live) else { return true }
+            if let conversation { sendToProject(conversation, store: store, state: state) }
+            else { submit(NativeSendChoice.wait.delivery, store: store, state: state) }
+            return true
+        }
+    }
+
+    /// A slash command or skill chosen from the list, by a tap or the keyboard.
+    private func pick(_ command: NativeCommand, from matches: NativeSlashMatches, store: NativeThreadStore) {
+        // A skill takes the place of its "$de"; skills already in the draft stay.
+        if command.source == "skill" {
+            store.draft = ComposerSkillToken.draft(picking: command.name, for: matches.token)
+        } else {
+            store.draft = matches.completion(command)
+        }
+    }
+
+    /// Whether the Send button takes a tap: a conversation's owner orders its messages (a typed "stop" still goes while one is on
+    /// its way), a thread's store says when it takes a send.
+    private func canSend(store: NativeThreadStore, state: ComposerState, live: Bool) -> Bool {
+        guard live, store.hasDraft || !state.attachments.isEmpty, state.pendingImports == 0 else { return false }
+        guard let conversation else { return store.acceptsSend && !store.busy }
+        return projectSends == 0 || (state.attachments.isEmpty && conversation.bypassesSending(ComposerSkillToken.message(store.draft)))
     }
 
     // MARK: Dictation
@@ -451,7 +557,7 @@ struct ThreadComposer: View {
     /// Dictation's experiment is on here (never a design's chat).
     private var dictates: Bool { MobileDictation.shared.enabled && !designChat }
 
-    private var dictationKey: String { "\(ref.host.uuidString)/\(ref.agent.rawValue)" }
+    private var dictationKey: String { MobileDictation.key(ref, window: window.id) }
 
     /// This composer as dictation's: its draft, its caret, the keyboard, Send, and its host's vocabulary.
     private func dictationComposer(store: NativeThreadStore, state: ComposerState) -> DictationComposer {
@@ -461,7 +567,10 @@ struct ThreadComposer: View {
             guard store.acceptsSend, !store.busy else { return }
             submit(NativeSendChoice.wait.delivery, store: store, state: state)
         }
-        return DictationComposer(id: dictationKey, read: { store.draft }, write: { store.draft = $0 }, selection: { caret.range },
+        // The caret kept is a place in the words the field had: once dictation changes them (× puts the draft back), a field built anew
+        // starts at their end.
+        return DictationComposer(id: dictationKey, read: { store.draft },
+                                 write: { if store.draft != $0 { caret.range = nil }; store.draft = $0 }, selection: { caret.range },
                                  focus: { focus.wrappedValue = true }, send: { send() }, host: ref.host.uuidString)
     }
 
@@ -478,8 +587,8 @@ struct ThreadComposer: View {
     }
 
     /// Send: queues the message while pi works, sends at once while it is idle. Held while pi
-    /// works, it offers both ways to send (Steer now stops pi, where the host can). ⌘↩ on a
-    /// hardware keyboard steers now, as on the Mac. While pi works with nothing to send (no
+    /// works, it offers both ways to send (Steer now stops pi, where the host can). On a
+    /// hardware keyboard ↩ does what Send does (`takes`) and ⌘↩ steers now, as on the Mac. While pi works with nothing to send (no
     /// words, no attachments) the same corner is Stop.
     @ViewBuilder private func sendButton(store: NativeThreadStore, state: ComposerState, live: Bool) -> some View {
         let stop = conversation?.stop
@@ -492,19 +601,18 @@ struct ThreadComposer: View {
             .accessibilityLabel(stop == nil ? "Stop agent" : "Stop")
         } else if let conversation {
             // The Project's owner orders and holds its messages: one Send, no steer. A typed "stop" still goes while one is on its way.
-            let typedStop = state.attachments.isEmpty && conversation.bypassesSending(ComposerSkillToken.message(store.draft))
-            SHComposerActionButton(.send, enabled: live && (store.hasDraft || !state.attachments.isEmpty) && (projectSends == 0 || typedStop)
-                                   && state.pendingImports == 0) {
+            SHComposerActionButton(.send, enabled: canSend(store: store, state: state, live: live)) {
                 sendToProject(conversation, store: store, state: state)
             }
             .accessibilityLabel("Send")
         } else {
-            let enabled = live && store.acceptsSend && (store.hasDraft || !state.attachments.isEmpty) && !store.busy && state.pendingImports == 0
+            let enabled = canSend(store: store, state: state, live: live)
             SHComposerActionButton(.send, enabled: enabled) { submit(NativeSendChoice.wait.delivery, store: store, state: state) }
                 .background {
                     Button("Steer now · ⌘↩") { submit(NativeSendChoice.now.delivery, store: store, state: state) }
                         .keyboardShortcut(MobileShortcut.alternateSend.shortcut)
-                        .disabled(!enabled)
+                        // Opacity hides a covered thread, not its shortcuts.
+                        .disabled(!enabled || covered)
                         .hidden()
                         .accessibilityHidden(true)
                 }
@@ -534,8 +642,11 @@ struct ThreadComposer: View {
         }
     }
 
-    /// `/btw` is offered in an ordinary thread's composer: not a Project's, nor a design's chat, nor a side chat's own.
-    private var offersBtw: Bool { project == nil && !designChat && hosts.agent(ref).map { $0.sideChatOf == nil } == true }
+    /// `/btw` is offered in an ordinary thread's composer: not a Project's, nor a design's chat, nor a side chat's own, nor on
+    /// Antigravity, which has no side chats.
+    private var offersBtw: Bool {
+        project == nil && !designChat && hosts.agent(ref).map { $0.sideChatOf == nil && $0.engine != .antigravity } == true
+    }
 
     /// pi's commands, and `/btw` where it is offered.
     private func commands(_ store: NativeThreadStore) -> [NativeCommand] { offersBtw ? store.commands + [SlashBtw.command] : store.commands }
@@ -594,6 +705,14 @@ struct ThreadComposer: View {
             guard await conversation.send(text, images) else { return }
             if store.draft == draft { store.draft = "" }
             for id in submitted { state.remove(id) }
+            putKeyboardAway(store: store, state: state)
+        }
+    }
+
+    /// After an accepted send (`NativeSendChoice.putsKeyboardAwayAfterSend`).
+    private func putKeyboardAway(store: NativeThreadStore, state: ComposerState) {
+        let typing = !store.draft.isEmpty || store.hasDraft || !state.attachments.isEmpty || state.pendingImports > 0
+        if NativeSendChoice.putsKeyboardAwayAfterSend(hardwareKeyboard: HardwareKeyboard.shared.attached, hasNextInput: typing) {
             focused = false
         }
     }
@@ -796,6 +915,18 @@ private struct ComposerWidget: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A covered composer gives the keyboard up, and any later ask for it (⌘/, the find bar closing): what is typed would go unseen.
+private struct CoveredDropsFocus: ViewModifier {
+    @Binding var focused: Bool
+    @Environment(\.composerCovered) private var covered
+
+    func body(content: Content) -> some View {
+        content.onChange(of: covered && focused, initial: true) { _, hidden in
+            if hidden { focused = false }
+        }
     }
 }
 

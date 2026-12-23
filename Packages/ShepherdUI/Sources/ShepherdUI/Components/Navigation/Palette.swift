@@ -318,7 +318,7 @@ public struct SHPaletteRow<Detail: View>: View {
             .contentShape(RoundedRectangle(cornerRadius: M.rowRadius))
         }
         .buttonStyle(SHPlainPressStyle())
-        .accessibilityLabel([title, context].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(SHRowSpeech.palette(title: title, context: context))
         .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 }

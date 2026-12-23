@@ -204,10 +204,11 @@ struct FleetPressureTests {
           "c": {"command": "npx"},
           "remote": {"url": "https://example.com/mcp"},
           "off": {"command": "never", "shepherd": {"enabled": false}},
-          "on": {"command": "uvx", "shepherd": {"enabled": true}}
+          "on": {"command": "uvx", "shepherd": {"enabled": true}},
+          "wrapped": {"command": "/bin/zsh", "args": ["-f", "-c", "exec \\\"$@\\\"", "shepherd-mcp", "node", "server.js"]}
         }}
         """
-        #expect(FleetReadiness.mcpCommands(in: Data(json.utf8)) == ["muse", "npx", "uvx"])
+        #expect(FleetReadiness.mcpCommands(in: Data(json.utf8)) == ["muse", "node", "npx", "uvx"])
         #expect(FleetReadiness.mcpCommands(in: Data("not json".utf8)) == [])
         #expect(FleetReadiness.mcpCommands(in: Data("{}".utf8)) == [])
     }

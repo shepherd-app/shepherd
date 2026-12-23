@@ -51,13 +51,6 @@ extension ShepherdViewModel {
         state.spaces.filter { !$0.hidden }
     }
 
-    /// The spaces connected hosts list.
-    var remoteSpaceCount: Int {
-        remoteHosts.connections.reduce(0) { count, connection in
-            connection.phase == .connected ? count + connection.state.spaces.count { !$0.hidden } : count
-        }
-    }
-
     /// Whether `space` is a git checkout, from a probe made once per change of the space list.
     func spaceIsRepo(_ space: Space) -> Bool {
         spaceRepoFlags[space.id] ?? GitWorktree.isRepo(space.path)
@@ -70,11 +63,6 @@ extension ShepherdViewModel {
         let repos = Dictionary(spaces.map { ($0.id, GitWorktree.isRepo($0.path)) }) { first, _ in first }
         repoBySpace = (spaces, repos)
         return repos
-    }
-
-    /// Pure tree filter, separated for tests.
-    static func agents(in state: ShepherdState, space: SpaceID) -> [Agent] {
-        state.agents.filter { $0.spaceID == space }
     }
 
     func agent(id: AgentID?) -> Agent? {
@@ -100,7 +88,7 @@ extension ShepherdViewModel {
 
     private var derivedSidebarSource: SidebarSource {
         var source = SidebarSource(
-            local: sidebarLocalPresentation.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
+            local: sidebarLocalPresentation.presentationState(state, liveParents: liveChildParents), localFleetID: thisFleetID,
             openingTurns: sidebarOpeningTurns, completions: sidebarCompletions.records, failedTurns: failedTurns, cannotStart: cannotStart,
             notSignedIn: Set(notSignedIn.keys), statusSince: statusSince,
             openRuns: openAutomationRuns,
@@ -119,13 +107,13 @@ extension ShepherdViewModel {
         return source
     }
 
-    /// The connected hosts as the sidebar reads them, each state derived again only when it or its child rows changed.
+    /// The connected hosts as the sidebar reads them, each state derived again only when it or its parents at work changed.
     private var presentedSidebarHosts: [SidebarSource.Host] {
         let connections = remoteHosts.connections
         let hosts = connections.map { connection in
             SidebarSource.Host(id: connection.id, name: connection.config.name,
                 state: sidebarHostPresentation[connection.id, default: SidebarPresentationSlot()]
-                    .presentationState(connection.state, children: connection.children),
+                    .presentationState(connection.state, liveParents: connection.liveParents),
                 offline: connection.phase != .connected, fleetID: connection.fleetID)
         }
         if sidebarHostPresentation.count > hosts.count {
@@ -214,14 +202,13 @@ extension ShepherdViewModel {
     /// Shows a page in the main column. The thread it covers stays mounted and hidden, as when
     /// switching agents.
     func openDestination(_ page: MainDestination) {
-        // The page has the keyboard now, so the list's cursor must not keep the thread that was left drawn as the one shown.
-        listFocused = false
         // The Design tool's pages exist only while its experiment is on.
         if page == .designs || page == .newDesign || page == .designSystem, !designToolEnabled { return }
         // New thread opens in the project of the thread on screen, remote ones included.
         if page == .newThread { newThread.orchestrator = false; newThread.prepare(for: self) }
         // A project's page needs one picked; `openLogicalProject` sets it before this runs.
         if page == .project, selectedLogicalProject == nil || !projectsEnabled { return }
+        leaveSidebarList()
         if selectedRemoteAgent != nil {
             remoteInspectingAgent = nil
             selectedRemoteAgent = nil
@@ -257,12 +244,26 @@ extension ShepherdViewModel {
         }
     }
 
+    /// The person picked a row. Picking the thread already open puts them back in its composer.
+    func pickSidebarRow(_ row: SidebarRowID) {
+        let again = selectedSidebarRow == row
+        selectSidebarRow(row)
+        guard again, selectedSidebarRow == row, !ComposerKeyboard.isHeld(NSApp.keyWindow?.firstResponder) else { return }
+        switch row {
+        // A thread left in its terminal comes back to the terminal.
+        case .local(let id) where focusedPaneID == agent(id: id)?.paneID: threadStores.input(for: id).focus()
+        case .remote(let ref): remoteThreadStores.input(for: ref).focus()
+        default: break
+        }
+    }
+
     func selectAgent(_ id: AgentID) {
         remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         guard !closingThreads.contains(.local(id)), let agent = state.agents.first(where: { $0.id == id }) else { return }
         ShepherdDiagnostics.shared.record(.threadSelected)
         willOpenSidebarThread(design(drawnBy: agent).map { .design($0.id) } ?? .local(id))
+        leaveSidebarList()
         selectedRemoteAgent = nil
         if destination != nil { destination = nil }
         rememberThread(.local(id))
@@ -286,15 +287,20 @@ extension ShepherdViewModel {
         guard closingThreads.insert(row).inserted else { return false }
         let shown = selectedRemoteAgent.map(SidebarRowID.remote) ?? selectedAgentID.map(SidebarRowID.local)
         guard destination == nil, shown == row else { return true }
+        openPreviousThread()
+        return true
+    }
+
+    /// The last thread read that is still listed, else the New thread page.
+    func openPreviousThread() {
         for candidate in selectionHistory.reversed() where !closingThreads.contains(candidate) {
-            if case .local(let id) = candidate, agent(id: id) != nil { selectAgent(id); return true }
+            if case .local(let id) = candidate, agent(id: id) != nil { selectAgent(id); return }
             if case .remote(let ref) = candidate, remoteAgent(ref) != nil {
-                selectRemoteAgent(hostID: ref.hostID, agentID: ref.agentID); return true
+                selectRemoteAgent(hostID: ref.hostID, agentID: ref.agentID); return
             }
         }
         selectedAgentID = nil
         openNewThread()
-        return true
     }
 
     /// The pane to focus when entering `tabID`.
@@ -316,11 +322,15 @@ extension ShepherdViewModel {
         guard !closingThreads.contains(row) else { return }
         rememberThread(row)
         willOpenSidebarThread(row)
+        leaveSidebarList()
         remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         if destination != nil { destination = nil }
         selectedRemoteAgent = RemoteAgentRef(hostID: hostID, agentID: agentID)
         markRemoteAutomationRunsRead(hostID: hostID, agentID: agentID)
+        let listed = remoteAgent(RemoteAgentRef(hostID: hostID, agentID: agentID))
+        listedRemoteSelection = listed == nil ? nil : selectedRemoteAgent
+        listedRemoteSelectionDrewDesign = listed?.designID != nil
         if let connection = remoteHosts.allConnections.first(where: { $0.id == hostID }),
            let agent = connection.state.agents.first(where: { $0.id == agentID }),
            let tab = connection.state.tabs.first(where: { $0.id == agent.tabID }) {
@@ -332,12 +342,8 @@ extension ShepherdViewModel {
         sidebarRevealRequest += 1
     }
 
-    /// Sheet-facing wrappers for remote creation; selection follows the new
+    /// Sheet-facing wrapper for remote creation; selection follows the new
     /// agent so the sheet closes onto its thread, mirroring local creation.
-    func addRemoteSpace(hostID: UUID, path: String) async throws -> SpaceID {
-        try await remoteHosts.addSpace(hostID: hostID, path: path)
-    }
-
     func createRemoteAgent(
         hostID: UUID,
         spaceID: SpaceID,
@@ -384,20 +390,35 @@ extension ShepherdViewModel {
             }
         }
         defer { onPush.cancel() }
-        let agentID = try await remoteHosts.createAgent(
-            hostID: hostID,
-            spaceID: spaceID,
-            cwd: cwd,
-            model: model,
-            thinking: thinking,
-            initialPrompt: initialPrompt,
-            worktreeBranch: worktreeBranch,
-            worktreeBase: worktreeBase,
-            worktreeFetchFirst: worktreeFetchFirst,
-            initialImages: initialImages,
-            serviceTier: serviceTier,
-            agentID: chosen
-        )
+        let sent = connection?.transportID
+        let agentID: AgentID
+        do {
+            agentID = try await remoteHosts.createAgent(
+                hostID: hostID,
+                spaceID: spaceID,
+                cwd: cwd,
+                model: model,
+                thinking: thinking,
+                initialPrompt: initialPrompt,
+                worktreeBranch: worktreeBranch,
+                worktreeBase: worktreeBase,
+                worktreeFetchFirst: worktreeFetchFirst,
+                initialImages: initialImages,
+                serviceTier: serviceTier,
+                agentID: chosen
+            )
+        } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
+            // The host goes on with the start: reporting a failure here would have it sent, and run, twice.
+            guard let chosen, await UnansweredCreation.landed(look: { [weak self] in
+                guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == hostID }) else { return .hostGone }
+                if let failure = connection.phase.failure, !failure.retries { return .hostGone }
+                guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {
+                    return .away(counts: true)
+                }
+                return UnansweredCreation.Sight(chosen, in: connection.state)
+            }) else { throw error }
+            agentID = chosen
+        }
         if chosen == nil { preview(agentID) }
         show(agentID)
     }
@@ -407,7 +428,7 @@ extension ShepherdViewModel {
     func selectAgentDigit(_ digit: Int) {
         let recents = sidebarShortcutRows
         guard recents.indices.contains(digit - 1) else { return }
-        selectSidebarRow(recents[digit - 1].id)
+        pickSidebarRow(recents[digit - 1].id)
     }
 
     /// ⌘↑/↓: walk visible activity rows or open projects' threads, wrapping at the ends.

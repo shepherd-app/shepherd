@@ -804,19 +804,46 @@ final class AppSettings {
     }
     @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
 
+    /// Bumped when this process's look at codex or agy changes what `harnessRows` says.
+    private(set) var harnessLooks = 0
+
+    /// Looks at an installed harness off the main actor, and says whether what `harnessRows` says changed.
+    @discardableResult
+    func look<Program>(at discovery: HarnessDiscovery<Program>, force: Bool = false) async -> Bool {
+        let changed = await Task.detached(priority: .utility) { discovery.look(force: force) }.value
+        if changed { harnessLooks &+= 1 }
+        return changed
+    }
+
+    /// Looks at codex and agy, and says whether either changed.
+    @discardableResult
+    func lookAtHarnesses() async -> Bool {
+        let codex = await look(at: CodexDiscovery.shared), antigravity = await look(at: AntigravityDiscovery.shared)
+        return codex || antigravity
+    }
+
     /// The rows of Settings ▸ Harnesses.
     var harnessManager: HarnessManager? = .shared
     var harnessRows: [HostSettings.Harness] {
-        AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
+        // The rows read what was last found of codex and agy; this redraws them when the app finds something else.
+        _ = harnessLooks
+        return AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
             guard let harnessManager else { return row.id == "muse" ? nil : row }
             guard harnessManager.manages(row.id) else { return row }
             let state = harnessManager.state(row.id)
             if row.id == "muse", !harnessManager.directMuse, state.version == nil { return nil }
             var installed = row
             installed.on = state.version != nil && (harnesses[row.id] ?? true)
+            if Self.isBroken(row.id) { installed.on = false }
             return installed
         }
     }
+
+    /// Installed, and nothing a thread can run on: it stays off.
+    static func isBroken(_ id: String) -> Bool {
+        id == "codex" && CodexDiscovery.shared.isBroken || id == "antigravity" && AntigravityDiscovery.shared.isBroken
+    }
+
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.

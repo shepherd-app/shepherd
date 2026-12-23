@@ -128,6 +128,13 @@ public enum AgentBanners {
                       entryID: entryID, checkpoint: checkpoint)
     }
 
+    /// A failed turn's checkpoint may still come: nothing but the settle itself holds it back (`recovery(in:)` is nil until then).
+    static func awaitsCheckpoint(_ thread: NativeThreadSnapshot) -> Bool {
+        guard thread.supportedActions.contains("checkpointRecovery"), thread.startProblem == nil, thread.dialogs.isEmpty,
+              thread.queue?.items.isEmpty != false, let refusal = thread.checkpointRecovery?.refusal else { return false }
+        return refusal == "recovery_busy" || refusal == "recovery_not_failed"
+    }
+
     public static func matchesRecovery(_ request: NativeThreadRequest, in snapshot: NativeThreadSnapshot) -> Bool {
         recovery(in: snapshot) == request
     }
@@ -154,14 +161,30 @@ public enum AgentBanners {
                            level: .passive, actions: [.review], group: group(target))
     }
 
-    /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
-    /// the dock's choices as actions. An automation's run asks as "Automation question".
-    public static func question(_ prompt: NativeQuestionPrompt?, asked: String, title: String, target: BannerTarget,
-                         automation: Bool) -> AgentBanner {
+    /// A thread's goal was met, in place of its turn's "Turn finished".
+    public static func goalMet(_ agent: Agent, label: String?) -> AgentBanner {
+        let target = BannerTarget.agent(agent.id)
+        return AgentBanner(identifier: identifier("status", target), target: target, title: agent.name,
+                           subtitle: "Goal met", body: label ?? "The goal was met.", level: .active, actions: [.review],
+                           group: group(target))
+    }
+
+    /// A goal that stopped and waits on you. It is the thread's question, so answering takes it down.
+    public static func goalNeedsYou(title: String, label: String?, target: BannerTarget) -> AgentBanner {
         AgentBanner(identifier: identifier("question", target), target: target, title: title,
-                    subtitle: automation ? "Automation question" : "Question",
-                    body: quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
-                    actions: prompt.map(answers) ?? [.open], group: group(target), question: prompt?.id)
+                    subtitle: "Goal needs you", body: label ?? "The goal stopped and needs your input.", level: .active,
+                    actions: [.open], group: group(target))
+    }
+
+    /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
+    /// the dock's choices as actions. A loop's run asks as "Loop question". `consent`: the words of a hook's, which
+    /// only opens its thread.
+    public static func question(_ prompt: NativeQuestionPrompt?, asked: String, title: String, target: BannerTarget,
+                         automation: Bool, consent: String? = nil) -> AgentBanner {
+        AgentBanner(identifier: identifier("question", target), target: target, title: title,
+                    subtitle: automation ? "Loop question" : "Question",
+                    body: consent ?? quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
+                    actions: consent == nil ? prompt.map(answers) ?? [.open] : [.open], group: group(target), question: prompt?.id)
     }
 
     /// The thread waits on you with no question to show (an asking tool that opened no dialog).
@@ -180,29 +203,31 @@ public enum AgentBanners {
                            actions: [.reconnect], group: "host:\(target.key)")
     }
 
-    /// Automation banners name no thread; clicking one opens nothing in particular.
+    /// Loop banners name no thread; clicking one opens nothing in particular.
     public static let automationsHost = UUID(uuidString: "00000000-0000-0000-0000-00000000a170")!
     /// Closed-thread banners name no thread either.
     public static let pullRequestHost = UUID(uuidString: "00000000-0000-0000-0000-0000000000c1")!
 
-    /// An automation could not run, or a trigger needs you; or a loop's news (`loop`, `kind`):
+    /// A loop could not run, or a trigger needs you; or a Goal loop's news (`loop`, `kind`):
     /// a Pick waits, the goal was met or slipped, a PR opened, a guardrail stopped it.
     public static func automation(title: String, body: String, loop: AutomationID? = nil,
                                   kind: AutomationNotifyKind? = nil) -> AgentBanner {
         let identifier = loop.map { "loop-\($0.rawValue)-\(kind?.rawValue ?? "news")" } ?? "automation-\(title)"
         var banner = AgentBanner(identifier: identifier, target: .host(automationsHost), title: title,
-                                 subtitle: loop == nil ? "Automation" : "Loop", body: body, level: .active, actions: [], group: "automations")
+                                 subtitle: "Loop", body: body, level: .active, actions: [], group: "automations")
         banner.loop = loop
         banner.loopKind = kind
         return banner
     }
 
     /// A merged pull request's thread was closed (Settings ▸ Worktrees).
-    public static func pullRequestClosed(_ agent: Agent, number: Int, branch: String, remote: String) -> AgentBanner {
-        AgentBanner(identifier: "pull-request-closed-\(agent.id.rawValue)", target: .host(pullRequestHost),
-                    title: "Closed \(agent.name)", subtitle: "Pull request #\(number) merged",
-                    body: "Deleted the thread, its worktree, \(branch) and \(remote).", level: .passive, actions: [],
-                    group: "pull-request-closed")
+    public static func pullRequestClosed(_ agent: Agent, number: Int, branch: String, remote: String,
+                                         keptBranch: String? = nil) -> AgentBanner {
+        let body = keptBranch.map { "Deleted the thread, its worktree and \(remote). \(GitWorktree.keptBranchNote($0))" }
+            ?? "Deleted the thread, its worktree, \(branch) and \(remote)."
+        return AgentBanner(identifier: "pull-request-closed-\(agent.id.rawValue)", target: .host(pullRequestHost),
+                           title: "Closed \(agent.name)", subtitle: "Pull request #\(number) merged",
+                           body: body, level: .passive, actions: [], group: "pull-request-closed")
     }
 
     /// A merged pull request's thread was kept, for `reason`.
@@ -257,13 +282,6 @@ public enum AgentBanners {
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
         }
         return nil
-    }
-
-    /// The prompt that opened the last turn in `messages`, for Retry.
-    public static func lastPrompt(in messages: [NativeThreadMessage]) -> String? {
-        guard let message = messages.last(where: { $0.role == "user" && $0.status != "queued" }) else { return nil }
-        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     /// The user message anchoring Continue, never a request to resend it.

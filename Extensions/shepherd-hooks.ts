@@ -16,6 +16,8 @@ export const EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "Permis
 const CLAUDE_TO_PI = { Bash: "bash", Read: "read", Edit: "edit", MultiEdit: "edit", Write: "write", Grep: "grep", Glob: "find", LS: "ls" };
 const PI_TO_CLAUDE = { bash: "Bash", read: "Read", edit: "Edit", write: "Write", grep: "Grep", find: "Glob", ls: "LS" };
 const OUTPUT_CAP = 64 * 1024;
+// A JSON answer holds the decision, and one cut short says nothing: it is read whole up to here.
+const ANSWER_CAP = 4 << 20;
 const CONTEXT_CAP = 10_000;
 const STOP_SEND_BACK_LIMIT = 3;
 // ponytail: a hook's own timeout is honored up to 10 minutes, so a typo can't hang a turn for hours.
@@ -353,16 +355,22 @@ export function hookEnv(env, extra) {
   return { ...out, ...extra };
 }
 
-function capped(stream) {
+function capped(stream, cap = OUTPUT_CAP) {
   const chunks = [];
-  let size = 0;
+  let size = 0, over = false;
   stream?.on("data", (chunk) => {
-    if (size >= OUTPUT_CAP) return;
-    chunks.push(chunk.subarray(0, OUTPUT_CAP - size));
-    size += Math.min(chunk.length, OUTPUT_CAP - size);
+    over ||= size + chunk.length > cap;
+    if (size >= cap) return;
+    chunks.push(chunk.subarray(0, cap - size));
+    size += Math.min(chunk.length, cap - size);
   });
-  return () => Buffer.concat(chunks).toString("utf8");
+  return () => ({ text: Buffer.concat(chunks).toString("utf8"), over });
 }
+
+/** `text` cut at OUTPUT_CAP bytes, never inside a character. */
+const cut = (text) => Buffer.byteLength(text) <= OUTPUT_CAP ? text : Buffer.from(text).subarray(0, OUTPUT_CAP).toString("utf8").replace(/\uFFFD$/, "");
+/** A JSON answer whole; any other output cut. */
+const answerText = (exit, text) => exit === 0 && text.trimStart().startsWith("{") ? text : cut(text);
 
 /** Runs one command handler: `sh -c` in root, the event on stdin; `signal` aborting kills its process group. Never rejects. */
 export function runCommand(command, { cwd, event, input, timeoutMs, background = false, signal }) {
@@ -378,7 +386,7 @@ export function runCommand(command, { cwd, event, input, timeoutMs, background =
       resolve({ exit: null, stdout: "", stderr: String(error?.message ?? error), ms: Date.now() - started, error: true });
       return;
     }
-    const stdout = capped(child.stdout), stderr = capped(child.stderr);
+    const stdout = capped(child.stdout, ANSWER_CAP), stderr = capped(child.stderr);
     let timedOut = false, done = false;
     const kill = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} } };
     const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
@@ -390,7 +398,10 @@ export function runCommand(command, { cwd, event, input, timeoutMs, background =
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener?.("abort", kill);
-      resolve({ exit, stdout: stdout(), stderr: error ? String(error?.message ?? error) : stderr(), ms: Date.now() - started, timedOut, error: !!error });
+      const out = stdout();
+      // Exit 2 blocks by its code and stderr; any other exit with an answer too long to read is a failed hook.
+      const over = out.over && exit !== 2;
+      resolve({ exit, stdout: over ? "" : answerText(exit, out.text), stderr: error ? String(error?.message ?? error) : over ? "output over 4 MiB" : stderr().text, ms: Date.now() - started, timedOut, over, error: !!error });
     };
     child.on("error", (error) => finish(null, error));
     child.on("close", (code) => finish(timedOut ? null : code));
@@ -448,7 +459,7 @@ export function interpret(event, result) {
     if (event === "PreToolUse") out.permission = "deny";
     return out;
   }
-  if (result.exit !== 0) { out.failed = true; return out; }
+  if (result.exit !== 0 || result.over) { out.failed = true; return out; }
   const text = result.stdout.trim();
   let json;
   if (text.startsWith("{")) { try { json = JSON.parse(text); } catch {} }
@@ -457,16 +468,16 @@ export function interpret(event, result) {
     return out;
   }
   const specific = json.hookSpecificOutput && typeof json.hookSpecificOutput === "object" ? json.hookSpecificOutput : {};
-  if (json.decision === "block") { out.block = true; out.reason = String(json.reason ?? "A hook blocked this."); }
+  if (json.decision === "block") { out.block = true; out.reason = cut(String(json.reason ?? "A hook blocked this.")); }
   if (event === "PreToolUse") {
     const legacy = json.decision === "approve" ? "allow" : json.decision === "block" ? "deny" : undefined;
     const decision = ["allow", "deny", "ask"].includes(specific.permissionDecision) ? specific.permissionDecision : legacy;
-    if (decision) { out.permission = decision; out.reason = String(specific.permissionDecisionReason ?? json.reason ?? out.reason ?? ""); }
+    if (decision) { out.permission = decision; out.reason = cut(String(specific.permissionDecisionReason ?? json.reason ?? out.reason ?? "")); }
     if (specific.updatedInput && typeof specific.updatedInput === "object") out.updatedInput = specific.updatedInput;
   }
   for (const context of [specific.additionalContext, json.additionalContext]) if (typeof context === "string" && context.trim()) out.contexts.push(context);
-  if (typeof json.systemMessage === "string" && json.systemMessage.trim()) out.systemMessage = json.systemMessage;
-  if (json.continue === false) { out.stop = true; out.stopReason = String(json.stopReason ?? ""); }
+  if (typeof json.systemMessage === "string" && json.systemMessage.trim()) out.systemMessage = cut(json.systemMessage);
+  if (json.continue === false) { out.stop = true; out.stopReason = cut(String(json.stopReason ?? "")); }
   return out;
 }
 
@@ -527,12 +538,13 @@ export default function shepherdHooks(pi) {
    * Runs the hooks of one event that match `name`, concurrently, and merges what they say.
    * Returns the merged outcome and the rows to show; the caller posts them.
    */
-  async function fire(event, ctx, extra = {}, { name, detail } = {}) {
+  async function fire(event, ctx, extra = {}, { name, full, detail } = {}) {
     const merged = { block: false, reasons: [], permissions: [], updatedInput: undefined, contexts: [], stop: false, stopReason: "", rows: [], ran: 0 };
     let cwd;
     try {
       cwd = ctx?.cwd ?? process.cwd();
-      const hooks = runnableHooks(rootFor(cwd), hooksDir).filter((h) => h.event === event && matcherMatches(h.matcher, name));
+      const hooks = runnableHooks(rootFor(cwd), hooksDir).filter((h) => h.event === event
+        && (matcherMatches(h.matcher, name) || (full !== undefined && matcherMatches(h.matcher, full))));
       if (!hooks.length) return merged;
       const input = {
         session_id: ctx?.sessionManager?.getSessionId?.() ?? "",
@@ -577,7 +589,7 @@ export default function shepherdHooks(pi) {
         for (const context of outcome.contexts) {
           merged.contexts.push(context);
           merged.rows.push(message("context", event, hook, { content: contextText(hookName(hook.handler), event, context), detail: rowDetail, meta,
-            lines: context.split("\n").slice(0, 5) }));
+            lines: cut(context).split("\n").slice(0, 5) }));
         }
         if (outcome.systemMessage) merged.rows.push(message("systemMessage", event, hook, { content: `${hookName(hook.handler)}: ${outcome.systemMessage}`, detail: rowDetail, meta, lines: [outcome.systemMessage] }));
         if (outcome.stop) { merged.stop = true; merged.stopReason = outcome.stopReason || merged.stopReason; }
@@ -608,11 +620,16 @@ export default function shepherdHooks(pi) {
     try {
       let timer;
       const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutFor(input.hook_event_name, handler)); timer.unref?.(); });
-      const outcome = await Promise.race([ctx.executeTool(mcpToolName(handler.server, handler.tool), expandPlaceholders(handler.input ?? {}, input)), timeout]);
+      // A long tool name is registered shortened, with the whole name in its annotations.
+      const full = mcpToolName(handler.server, handler.tool);
+      const name = pi.getAllTools?.().find((tool) => tool.annotations?.shepherdFullName === full)?.name ?? full;
+      const outcome = await Promise.race([ctx.executeTool(name, expandPlaceholders(handler.input ?? {}, input)), timeout]);
       clearTimeout(timer);
       if (outcome === "timeout") return { exit: null, stdout: "", stderr: "", ms: Date.now() - started, timedOut: true };
-      const text = (outcome?.result?.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n").slice(0, OUTPUT_CAP);
-      return outcome?.isError ? { exit: 1, stdout: "", stderr: text, ms: Date.now() - started } : { exit: 0, stdout: text, stderr: "", ms: Date.now() - started };
+      const text = (outcome?.result?.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n");
+      if (outcome?.isError) return { exit: 1, stdout: "", stderr: text.slice(0, OUTPUT_CAP), ms: Date.now() - started };
+      const over = Buffer.byteLength(text) > ANSWER_CAP;
+      return { exit: 0, stdout: over ? "" : answerText(0, text), stderr: over ? "output over 4 MiB" : "", over, ms: Date.now() - started };
     } catch (error) {
       return { exit: null, stdout: "", stderr: String(error?.message ?? error), ms: Date.now() - started, error: true };
     }
@@ -648,6 +665,8 @@ export default function shepherdHooks(pi) {
   const safe = (fn) => async (event, ctx) => { try { return await fn(event, ctx); } catch { return undefined; } };
   const toolCall = (toolName, input) => `${toolName} ${input?.path ?? input?.file_path ?? input?.command ?? input?.pattern ?? ""}`.trim();
   const toolDetail = (toolName, input) => clip(toolCall(toolName, input), 80);
+  // A long or taken MCP tool name is registered shortened; a hook may name the whole one.
+  const fullName = (name) => pi.getAllTools?.().find((tool) => tool.name === name)?.annotations?.shepherdFullName;
   const claudeInput = (input) => (input && typeof input === "object" && typeof input.path === "string" && input.file_path === undefined ? { ...input, file_path: input.path } : input);
 
   // Shepherd's own rows reach the model only when they carry what the agent should read.
@@ -684,8 +703,9 @@ export default function shepherdHooks(pi) {
 
   pi.on("tool_call", safe(async (event, ctx) => {
     const name = event.toolName;
+    const full = fullName(name);
     const detail = toolDetail(name, event.input);
-    const r = await fire("PreToolUse", ctx, { tool_name: PI_TO_CLAUDE[name] ?? name, tool_input: claudeInput(event.input), tool_use_id: event.toolCallId }, { name, detail });
+    const r = await fire("PreToolUse", ctx, { tool_name: PI_TO_CLAUDE[name] ?? full ?? name, tool_input: claudeInput(event.input), tool_use_id: event.toolCallId }, { name, full, detail });
     const verdict = await permit(r, ctx, detail, toolCall(name, event.input));
     if (verdict.block) return { block: true, reason: verdict.reason };
     if (r.updatedInput && event.input && typeof event.input === "object") {
@@ -703,9 +723,10 @@ export default function shepherdHooks(pi) {
 
   pi.on("tool_result", safe(async (event, ctx) => {
     const name = event.toolName;
+    const full = fullName(name);
     const detail = toolDetail(name, event.input);
     const text = (event.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n");
-    const r = await fire("PostToolUse", ctx, { tool_name: PI_TO_CLAUDE[name] ?? name, tool_input: claudeInput(event.input), tool_response: { content: text, isError: event.isError === true }, tool_use_id: event.toolCallId }, { name, detail });
+    const r = await fire("PostToolUse", ctx, { tool_name: PI_TO_CLAUDE[name] ?? full ?? name, tool_input: claudeInput(event.input), tool_response: { content: text, isError: event.isError === true }, tool_use_id: event.toolCallId }, { name, full, detail });
     const rows = [...r.rows];
     let result;
     if (r.block) {
@@ -860,7 +881,7 @@ export default function shepherdHooks(pi) {
         const refusedLaunch = refuseWhileDamaged();
         if (refusedLaunch) return refusedLaunch;
         const result = await runCommand(command, { cwd: projectRoot, event, input, timeoutMs: Math.min(timeout ?? 60, 60) * 1000 });
-        const ok = !result.timedOut && (result.exit === 0 || result.exit === 2);
+        const ok = !result.timedOut && !result.over && (result.exit === 0 || result.exit === 2);
         const said = (result.exit === 2 ? result.stderr : result.stdout || result.stderr).trim().split("\n")[0];
         const summary = result.timedOut ? "timed out" : result.exit === null ? `didn't start: ${clip(result.stderr)}`
           : `exit ${result.exit}${result.exit === 2 ? " (blocks)" : ""}${said ? `: ${clip(said)}` : ", no output"}`;

@@ -130,6 +130,115 @@ extension ChangesList {
 
 @Suite("Changes engine", .integrationTimeLimit)
 struct ChangesEngineTests {
+    /// `git add` refuses a repository with no commit and would take the whole project's Changes and Undo with it.
+    @Test func aNewRepositoryWithNoCommitIsLeftOutUntilItHasOne() async throws {
+        let repo = try ChangesRepo(files: ["a.txt": "one\n"])
+        let h = try ChangesHarness(repo: repo)
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        h.service.turnStarted(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+        try repo.write("a.txt", "one\ntwo\n")
+        try repo.write("sub/new.txt", "new\n")
+        let sub = repo.url.appendingPathComponent("sub")
+        try ShepherdTestSupport.git(["init", "-q"], in: sub)
+        h.service.turnSettled(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+
+        let turn = try #require(h.service.turns(agentID: h.agent).last)
+        #expect(turn.state == .ready && turn.files.map(\.path) == ["a.txt"])
+        let list = try await h.list(.uncommitted)
+        #expect(list.summary == ["M a.txt"] && list.skipped == ["sub/"])
+
+        try ShepherdTestSupport.git(["add", "."], in: sub)
+        try ShepherdTestSupport.git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "first"], in: sub)
+        let later = try await h.list(.uncommitted)
+        #expect(later.summary == ["A sub", "M a.txt"] && later.skipped.isEmpty)
+    }
+
+    /// `sub/` is older than the turn that commits inside it: left out at its start, or (once the turn
+    /// stages something of the project's too) recorded as files and then as a repository.
+    @Test(arguments: [true, false])
+    func undoKeepsAFolderThatBecameARepositoryDuringTheTurn(initializedBefore: Bool) async throws {
+        let repo = try ChangesRepo(files: ["a.txt": "one\n"])
+        let h = try ChangesHarness(repo: repo)
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.write("sub/old.txt", "old\n")
+        let sub = repo.url.appendingPathComponent("sub")
+        if initializedBefore { try ShepherdTestSupport.git(["init", "-q"], in: sub) }
+        h.service.turnStarted(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+        try repo.write("a.txt", "one\ntwo\n")
+        if !initializedBefore { try ShepherdTestSupport.git(["init", "-q"], in: sub) }
+        try ShepherdTestSupport.git(["add", "."], in: sub)
+        try ShepherdTestSupport.git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "first"], in: sub)
+        try repo.git("add", "a.txt")
+        h.service.turnSettled(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+
+        let turn = try #require(h.service.turns(agentID: h.agent).last)
+        #expect(turn.files.map(\.path) == ["a.txt"])
+        _ = try await h.service.undoTurn(agentID: h.agent, turnID: turn.id)
+
+        #expect(repo.read("a.txt") == "one\n")
+        #expect(repo.read("sub/old.txt") == "old\n")
+        #expect(FileManager.default.fileExists(atPath: sub.appendingPathComponent(".git").path))
+    }
+
+    /// The start records nothing under `svc/`, only that `svc/api/` was left out of it.
+    @Test func undoKeepsAFolderThatHeldSomethingLeftOut() async throws {
+        let repo = try ChangesRepo(files: ["a.txt": "one\n"])
+        let h = try ChangesHarness(repo: repo)
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.write("svc/api/old.txt", "old\n")
+        let svc = repo.url.appendingPathComponent("svc")
+        let api = svc.appendingPathComponent("api")
+        try ShepherdTestSupport.git(["init", "-q"], in: api)
+        h.service.turnStarted(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+        try repo.write("a.txt", "one\ntwo\n")
+        try FileManager.default.removeItem(at: api.appendingPathComponent(".git"))
+        try ShepherdTestSupport.git(["init", "-q"], in: svc)
+        try ShepherdTestSupport.git(["add", "."], in: svc)
+        try ShepherdTestSupport.git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "first"], in: svc)
+        h.service.turnSettled(agentID: h.agent)
+        await ChangesTurnTests.drain(h.service, h.agent)
+
+        let turn = try #require(h.service.turns(agentID: h.agent).last)
+        #expect(turn.files.map(\.path) == ["a.txt"])
+        _ = try await h.service.undoTurn(agentID: h.agent, turnID: turn.id)
+
+        #expect(repo.read("a.txt") == "one\n")
+        #expect(repo.read("svc/api/old.txt") == "old\n")
+    }
+
+    /// Git LFS is a required filter the person's PATH has and the background host's lacks.
+    @Test func aRequiredFilterOnThePersonsPathRunsForSnapshotsRestoresAndDiffs() throws {
+        let repo = try ChangesRepo(files: [".gitattributes": "*.bin filter=fake\n", "image.bin": "pixels\n"])
+        let h = try ChangesHarness(repo: repo)
+        let bin = try makeScratchDirectory("bin")
+        defer { for url in [repo.url, h.directory, bin] { try? FileManager.default.removeItem(at: url) } }
+        let tool = bin.appendingPathComponent("shepherd-fake-filter")
+        try "#!/bin/sh\nexec /bin/cat\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        for (key, value) in [("clean", "shepherd-fake-filter"), ("smudge", "shepherd-fake-filter"), ("required", "true")] {
+            try repo.git("config", "filter.fake.\(key)", value)
+        }
+        try repo.write("image.bin", "more pixels\n")
+        // Newer than any index, so `write-tree` always rereads it through the filter, not only within the same second.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)],
+                                              ofItemAtPath: repo.url.appendingPathComponent("image.bin").path)
+
+        try LoginShell.$suppliedPath.withValue(bin.path + ":/usr/bin:/bin") {
+            let repository = try h.service.repository(repo.path)
+            let tree = try h.service.snapshot(repository).tree
+            #expect(try GitDiff.load(cwd: repo.path, reference: nil).map(\.displayPath) == ["image.bin"])
+            try repo.write("image.bin", "other\n")
+            try h.service.restoreFiles(repository, from: tree, paths: ["image.bin"])
+        }
+
+        #expect(repo.read("image.bin") == "more pixels\n")
+    }
+
     @Test func cachedLargeDiffKeepsDisplayedContentAndIncompleteFlag() async throws {
         let repo = try ChangesRepo(files: ["large.txt": "before\n"])
         let h = try ChangesHarness(repo: repo)

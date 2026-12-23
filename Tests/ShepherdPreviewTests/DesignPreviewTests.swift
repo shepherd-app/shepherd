@@ -913,7 +913,7 @@ private struct CardWithMenu: View {
 /// A native menu as the boards draw it (DesignMenu, SystemMenu), for a capture that can't draw a
 /// menu's window: 228pt on the popover's fill, 28pt rows with a 13pt glyph, a hairline between
 /// sections, Delete in `failed`, and an item that's off at 45% with its reason under it.
-private struct DesignMenuLookalike: View {
+struct DesignMenuLookalike: View {
     let menu: DesignMenu
 
     var body: some View {

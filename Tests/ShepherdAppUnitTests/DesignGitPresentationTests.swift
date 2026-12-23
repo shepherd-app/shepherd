@@ -89,7 +89,7 @@ struct DesignGitPresentationTests {
         let panel = DesignGitPresentation.panel(.init(state: state, drawing: false, working: false, selected: nil, preview: nil, boards: [:], lastChecked: nil))
         #expect(panel.sync == "1 commit to pull · no local changes" && panel.syncTone == .running)
         #expect(panel.canPull && panel.pullHint == "Pull the new commit and reload the design")
-        #expect(panel.incoming == SHGitPanelState.Incoming(subject: "Clarify phone step labels", author: "Sam", hash: "c71d9e4",
+        #expect(panel.incoming == SHGitMergeCommit(subject: "Clarify phone step labels", author: "Sam", hash: "c71d9e4",
                                                            files: ["A-phone.dc.html"]))
         #expect(panel.changes == nil)
     }

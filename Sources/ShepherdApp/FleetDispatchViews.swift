@@ -15,7 +15,6 @@ final class FleetThreadActions: @unchecked Sendable {
     /// Opens the thread that ran a result's work (the card's Open thread), and its changes (Review changes).
     var openResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
     var reviewResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
-    /// Opens the thread that sent this one (the header's "sent by" link).
     /// Tries the Mac's link again now (the offline banner's Retry).
     var retryHost: @MainActor () -> Void = {}
     /// The move card's Cancel (a move waiting for the turn to end) and Dismiss (a failed one).
@@ -278,6 +277,7 @@ struct FleetCompactDispatchRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.accessibilityLabel)
         .accessibilityAddTraits(card.remoteAgentID == nil ? [] : .isButton)
+        .accessibilityAction { if card.remoteAgentID != nil { actions?.card(.open, card) } }
         .modifier(FleetCardAccessibilityActions(card: card, actions: actions))
     }
 
@@ -390,7 +390,7 @@ struct FleetResultCard: View, Equatable {
                     Text(time).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textTertiary)
                 }
             }
-            Text(Self.styled(result.text))
+            Text(SHLinkSchemes.filtered(Self.styled(result.text)))
                 .font(.sh(.ui, weight: .regular))
                 .lineSpacing(AppLayout.fleetProseSpacing)
                 .foregroundStyle(sh.textPrimary)

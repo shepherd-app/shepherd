@@ -9,7 +9,8 @@ import ShepherdUI
 /// selection, Return opens it, Esc closes; a tap opens a row at once, and the pointer moves the
 /// selection. Threads come first, then conversations, then actions for the thread on screen and
 /// the app's own. In its Go to scope (⌘P) it lists threads, Projects and the on-screen thread's
-/// files instead, as the Mac's Go to does.
+/// files instead, as the Mac's Go to does. On an iPhone Duo held like a book the palette has one half of
+/// the display, so it shows the results alone, across its width (DuoBookSearch board).
 struct SearchPalette: View {
     let initialQuery: String
     let goTo: Bool
@@ -25,6 +26,11 @@ struct SearchPalette: View {
         self.goTo = goTo
         _store = State(initialValue: MobileSearchStore(includesActions: !goTo, goTo: goTo))
     }
+
+    /// The Duo half open with the fold upright. A closed Duo keeps no fold, whatever the shell last saw.
+    private var bookPose: Bool { navigator.hingeClosed == false && navigator.padFolded }
+    /// The thread the preview follows; none while there is no preview.
+    private var previewed: AgentRef? { bookPose ? nil : store.selected?.thread }
 
     var body: some View {
         @Bindable var store = store
@@ -53,10 +59,13 @@ struct SearchPalette: View {
             HStack(spacing: 0) {
                 PaletteResults(sections: store.sections, selection: store.selectionID, status: store.status, idle: store.isIdle,
                                query: store.query, select: { store.select($0) }, activate: activate)
-                    .frame(width: MobileLayout.paletteListWidth)
-                SHHairline(.vertical)
-                PalettePreviewPane(entry: store.selected, state: preview.state, activate: activate)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    // One modifier in every pose, so the results keep their scroll position as the hinge moves.
+                    .paneWidth(bookPose ? nil : MobileLayout.paletteListWidth)
+                if !bookPose {
+                    SHHairline(.vertical)
+                    PalettePreviewPane(entry: store.selected, state: preview.state, activate: activate)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -70,8 +79,8 @@ struct SearchPalette: View {
             store.attach(hosts, thread: navigator.selectedThread)
             focused = true
         }
-        .task(id: store.selected?.thread) {
-            await preview.follow(store.selected?.thread, hosts: hosts)
+        .task(id: previewed) {
+            await preview.follow(previewed, hosts: hosts)
         }
         .onChange(of: projects.rows, initial: true) { _, rows in if goTo { store.goToProjects = rows } }
         .task(id: goTo ? navigator.selectedThread : nil) {
@@ -211,6 +220,7 @@ private struct PalettePreviewPane: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
+        let _ = SHRenderProbe.tick("palette.preview")
         VStack(alignment: .leading, spacing: SH.Space.l) {
             if let entry {
                 if let thread = state.thread {

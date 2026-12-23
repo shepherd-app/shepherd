@@ -22,9 +22,12 @@ struct PadSidebar: View {
     var body: some View {
         let feed = HomeFeed.of(hosts)
         SHSidebar(topBar: PadSidebarTopBar().padding(.top, topInset)) {
-            ScrollView {
-                // Room to scroll the last row clear of the fade.
-                SidebarContent().padding(.bottom, SHSidebarMetrics.touchListFade)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    SidebarContent(reveal: { proxy.scrollTo($0) })
+                }
+                // Room to scroll the last row clear of the fade: a margin, so a row scrolled to clears it too.
+                .contentMargins(.bottom, SHSidebarMetrics.touchListFade, for: .scrollContent)
             }
             .scrollIndicators(.hidden)
             // The list ends in the board's 28pt fade (`.gduo-sbl:after`), so a row cut by the footer's line fades out instead of poking above it.
@@ -36,7 +39,7 @@ struct PadSidebar: View {
             }
             .refreshable {
                 hosts.retryAll()
-                await feed.refresh()
+                await feed.refresh(rereadQuiet: true)
             }
         } footer: {
             SidebarFooterBar().overlay(alignment: .top) { SHHairline() }
@@ -158,8 +161,8 @@ struct SidebarItem: View, Equatable {
                 groupRow(group, open: open)
             case .row(let row):
                 threadRow(row)
-                // Once, under Needs you: its row in its group says only that it waits.
-                if phone, row.section == .needsYou, !row.groupMember, case .remote(let ref) = row.id {
+                // Once, under Needs you: its row in its group, or under the thread that started it, says only that it waits.
+                if phone, row.section == .needsYou, !row.groupMember, !row.fleetNested, case .remote(let ref) = row.id {
                     HomeAnswer(ref: FleetRef(host: ref.hostID, agent: ref.agentID))
                 }
             }
@@ -188,7 +191,10 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold))
+        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .accessibilityActions {
+            if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
+        }
         .contextMenu { PadSidebarRowMenu(row: row) }
     }
 
@@ -269,25 +275,14 @@ struct SidebarItem: View, Equatable {
     }
 }
 
-private extension SidebarActivityItem {
-    var isDoneHeader: Bool {
-        if case .header(.done, _, _) = self { true } else { false }
+extension SidebarActivityItem {
+    /// The thread the element draws, if it is a thread's row.
+    var threadRef: AgentRef? {
+        if case .row(let row) = self { row.threadRef } else { nil }
     }
-}
 
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-private struct SentFoldAction: ViewModifier {
-    let fold: SidebarFold?
-    @Environment(MobileHosts.self) private var hosts
-
-    func body(content: Content) -> some View {
-        if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") {
-                SidebarThreads.of(hosts).toggleFold(fold.key)
-            }
-        } else {
-            content
-        }
+    fileprivate var isDoneHeader: Bool {
+        if case .header(.done, _, _) = self { true } else { false }
     }
 }
 
@@ -374,14 +369,27 @@ struct PadSidebarButton: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let button = Button("Show sidebar", systemImage: "sidebar.left") { withSHAnimation(.pane) { navigator.padColumns = .all } }
-            .tint(Color.sh.textPrimary)
         if inBar {
-            button
+            Button("Show sidebar", systemImage: "sidebar.left", action: show)
+                .tint(Color.sh.textPrimary)
         } else {
-            // The board's 40pt circle (DuoOpenSidePane), not the large control's.
-            button.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle)
-                .frame(width: MobileLayout.padHeaderButton, height: MobileLayout.padHeaderButton)
+            // The board's 40pt circle (DuoOpenSidePane): the glass is the label's own, since a `.glass` button sizes it to the glyph.
+            Button(action: show) {
+                Image(systemName: "sidebar.left")
+                    .foregroundStyle(Color.sh.textPrimary)
+                    .frame(width: MobileLayout.padHeaderButton, height: MobileLayout.padHeaderButton)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    // The touch target reaches past the circle.
+                    .contentShape(Rectangle().inset(by: (MobileLayout.padHeaderButton - SH.Height.touch) / 2))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show sidebar")
+            // The circle does not grow with the text, so the glyph stops where a bar's would.
+            .shBarTitleType()
         }
+    }
+
+    private func show() {
+        withSHAnimation(.pane) { navigator.padColumns = .all }
     }
 }

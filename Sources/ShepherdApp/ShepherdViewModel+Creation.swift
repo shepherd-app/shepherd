@@ -32,8 +32,7 @@ extension ShepherdViewModel {
                 try GitWorktree.identity(at: url.path)
             }.value
         } catch {
-            NSLog("Shepherd: worktree import failed: \(error.localizedDescription)")
-            NSSound.beep()
+            fail("Couldn’t import the worktree", error)
             return nil
         }
 
@@ -41,8 +40,8 @@ extension ShepherdViewModel {
         if let spaceID {
             guard let selected = state.spaces.first(where: { $0.id == spaceID }),
                   (try? GitWorktree.primaryCheckout(at: selected.path)) == identity.repo else {
-                NSLog("Shepherd: imported worktree does not belong to the selected space")
-                NSSound.beep()
+                let name = state.spaces.first { $0.id == spaceID }?.name ?? "this space"
+                fail("Couldn’t import the worktree", GitWorktree.Failure(message: "That worktree belongs to another repository than \(name)."))
                 return nil
             }
             space = selected
@@ -76,8 +75,7 @@ extension ShepherdViewModel {
             selectAgent(id)
             return id
         } catch {
-            NSLog("Shepherd: imported worktree agent failed: \(error)")
-            NSSound.beep()
+            fail("Couldn’t import the worktree", error)
             return nil
         }
     }
@@ -172,29 +170,7 @@ extension ShepherdViewModel {
         rebuildSurfaces()
     }
 
-    // MARK: Agent config
-
-    /// Pure construction kept separate from process startup so the shortcut's
-    /// shared-checkout contract can be regression-tested without spawning pi.
-    static func quickAgentConfig(
-        for space: Space,
-        defaults: AgentDefaults = .piDefaults
-    ) -> NewAgentConfig {
-        NewAgentConfig(
-            spaceID: space.id,
-            workingDirectory: space.path,
-            model: defaults.model,
-            thinking: defaults.thinking,
-            initialPrompt: nil
-        )
-    }
-
     // MARK: New agent
-
-    func sessionCaption() async -> String {
-        let count = state.tabs.flatMap(\.layout.leaves).filter { $0.sessionID != nil }.count
-        return "\(count) session\(count == 1 ? "" : "s") running"
-    }
 
     /// Create and spawn an agent. `selectAfter: false` (remote requests)
     /// leaves the host GUI's selection and window focus alone — an agent

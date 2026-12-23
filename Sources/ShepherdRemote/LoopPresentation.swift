@@ -129,7 +129,9 @@ public enum LoopWords {
                 let word = record.failure.map { "Failed: \($0)" } ?? "Failed"
                 return LoopStepCell(step: step, title: title, word: word, state: .failed, action: cycle.phase.isEnded ? open : .retry)
             case .stopped:
-                return LoopStepCell(step: step, title: title, word: "Stopped", state: .failed, action: open)
+                // Its thread may be gone. Past the pick, another Solutions would only take the cycle back.
+                let over = cycle.phase.isEnded || (step == .solutions && cycle.pick != nil)
+                return LoopStepCell(step: step, title: title, word: "Stopped", state: .failed, action: over ? open : .retry)
             case .interrupted:
                 return LoopStepCell(step: step, title: title, word: "Interrupted", state: .failed,
                                     action: cycle.phase == .interrupted ? .retry : open)
@@ -752,6 +754,24 @@ public struct LoopSpecForm: Equatable, Sendable {
 
     public mutating func removeSignal(at index: Int) {
         if signals.indices.contains(index) { signals.remove(at: index) }
+    }
+
+    /// The loop's GitHub signal, the first when it has more than one.
+    public var githubSignals: LoopGitHubSignals? {
+        for signal in signals { if case .github(let github) = signal { return github } }
+        return nil
+    }
+
+    /// Changes the GitHub signal, adding one with every kind off when there is none.
+    public mutating func updateGitHub(_ change: (inout LoopGitHubSignals) -> Void) {
+        if let index = signals.firstIndex(where: { if case .github = $0 { true } else { false } }), case .github(var github) = signals[index] {
+            change(&github)
+            signals[index] = .github(github)
+        } else {
+            var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
+            change(&github)
+            signals.append(.github(github))
+        }
     }
 
     // MARK: Steps

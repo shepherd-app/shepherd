@@ -8,7 +8,8 @@ extension MobileLayout {
     /// The iPad palette's card.
     static let paletteWidth: CGFloat = 880
     static let paletteHeight: CGFloat = 560
-    /// The palette's results column; the preview takes the rest.
+    /// The palette's results column; the preview takes the rest. On a Duo held like a book there is no
+    /// preview, and the results take the palette's width.
     static let paletteListWidth: CGFloat = 330
     /// The preview's excerpt of the thread.
     static let palettePreviewHeight: CGFloat = 300

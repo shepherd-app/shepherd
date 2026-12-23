@@ -24,6 +24,20 @@ final class SubagentInspection {
     private(set) var thread: AgentRef?
     private(set) var runID: String?
 
+    private struct Run: Hashable {
+        var thread: AgentRef
+        var runID: String
+    }
+
+    /// Half-typed replies, one per run: the run's screen is built again as the pane or the shell changes.
+    private var replies: [Run: String] = [:]
+
+    func reply(_ thread: AgentRef, runID: String) -> String { replies[Run(thread: thread, runID: runID)] ?? "" }
+
+    func setReply(_ text: String, _ thread: AgentRef, runID: String) {
+        replies[Run(thread: thread, runID: runID)] = text.isEmpty ? nil : text
+    }
+
     func show(_ thread: AgentRef, runID: String?) {
         if self.thread != thread { self.thread = thread }
         if self.runID != runID { self.runID = runID }
@@ -38,15 +52,6 @@ final class SubagentInspection {
     /// The run inspected in `thread`, for its card's ring.
     func selected(in thread: AgentRef) -> String? {
         self.thread == thread ? runID : nil
-    }
-}
-
-/// Opens a thread's runs the way the layout shows them: pushed on iPhone; on iPad in the side
-/// pane's Subagents tab beside the thread (`MobileNavigator.open`).
-@MainActor
-enum SubagentOpening {
-    static func open(_ route: SubagentsRoute, navigator: MobileNavigator) {
-        navigator.open(.subagents(route))
     }
 }
 

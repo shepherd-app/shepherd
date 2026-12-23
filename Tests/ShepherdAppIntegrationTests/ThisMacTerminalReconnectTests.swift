@@ -4,6 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
+import TerminalSurfaceKit
 import Testing
 @testable import ShepherdApp
 
@@ -32,6 +33,9 @@ struct ThisMacTerminalReconnectTests {
         defer { hosts.removeHost(id: connection.id) }
         try await eventuallyOnMain("the app to connect") { connection.phase == .connected && !connection.state.tabs.isEmpty }
         let pane = try #require(hosts.paneSession(connection: connection, sessionID: info.id))
+        // A file dropped here is typed as its own path: nothing uploads a copy, and no size limit applies.
+        let uploads = pane.terminal.onFileDrop != nil
+        #expect(!uploads && pane.terminal.maximumDropBytes == nil && pane.terminal.onFileDropError != nil)
         pane.noteGrid(cols: 100, rows: 30)
         try await eventuallyOnMain("the terminal to attach") { pane.phase == .live }
         let first = connection.transportID

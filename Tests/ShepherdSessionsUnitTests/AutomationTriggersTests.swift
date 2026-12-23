@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdTestKit
 @testable import ShepherdSessions
 
 /// The trigger engine against a stand-in GitHub and a stand-in app: what fires, what waits, what
@@ -12,12 +13,18 @@ struct AutomationTriggersTests {
     final class World: @unchecked Sendable {
         let lock = NSLock()
         var now = Date(timeIntervalSince1970: 1_800_000_000)
+        /// The Mac's zone, as the engine reads it.
+        var zone = "UTC"
         var automations: [Automation] = []
         var items: [GitHubItem] = []
         var readError: AutomationTriggers.SourceError?
         var reads = 0
+        /// The call of one check that fails (2 is its second page).
+        var failingPage: Int?
         var started: [[AutomationEvent]] = []
         var live: [AutomationID: [String?]] = [:]
+        /// Seconds that pass before the host says which runs are live.
+        var liveDelay: TimeInterval = 0
         var thread: AutomationTriggers.ThreadState = .idle
         var failStarts = 0
         var failures: [String] = []
@@ -46,11 +53,16 @@ struct AutomationTriggersTests {
     static func engine(_ world: World, url: URL = FileManager.default.temporaryDirectory
         .appendingPathComponent("triggers-\(UUID().uuidString).json")) async -> AutomationTriggers {
         var source = AutomationTriggers.Source(
-            activity: { _ in
-                try world.with { w in
-                    w.reads += 1
-                    if let error = w.readError { throw error }
-                    return w.items
+            activity: { repo, since in
+                try await GitHubActivity.read(repo: repo, since: since) { issues, pulls in
+                    try world.with { w in
+                        w.reads += 1
+                        if let error = w.readError { throw error }
+                        if let failing = w.failingPage, issues == .after("\((failing - 1) * 20)") {
+                            throw AutomationTriggers.SourceError("page \(failing) failed", permanent: false)
+                        }
+                        return Self.page(w.items, issues: issues, pulls: pulls)
+                    }
                 }
             },
             originRepo: { _ in world.with { $0.origin } })
@@ -68,14 +80,21 @@ struct AutomationTriggersTests {
             }
             return try next.get()
         }
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC")!
-        let engine = AutomationTriggers(url: url, source: source, clock: { world.with { $0.now } }, calendar: utc)
+        let engine = AutomationTriggers(url: url, source: source, clock: { world.with { $0.now } }, currentCalendar: {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: world.with { $0.zone })!
+            return calendar
+        })
         var host = AutomationTriggers.Host(
             automations: { world.with { $0.automations } },
-            liveRuns: { id in world.with { $0.live[id] ?? [] } },
+            liveRuns: { id in
+                world.with { w in
+                    w.now += w.liveDelay
+                    return w.live[id] ?? []
+                }
+            },
             threadState: { _ in world.with { $0.thread } },
-            start: { _, events in
+            start: { automation, events in
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
                     if w.failStarts > 0 {
@@ -83,7 +102,7 @@ struct AutomationTriggersTests {
                         throw AutomationTriggers.SourceError("worktree failed", permanent: false)
                     }
                     w.started.append(events)
-                    w.live[w.automations[0].id, default: []].append(events.first?.id)
+                    w.live[automation.id, default: []].append(events.first?.id)
                 }
             },
             recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
@@ -104,6 +123,25 @@ struct AutomationTriggersTests {
         return engine
     }
 
+    /// GitHub's answer: each connection newest first, 20 to a page, the cursor its offset.
+    static func page(_ items: [GitHubItem], issues: GitHubActivity.Cursor, pulls: GitHubActivity.Cursor) -> GitHubActivity.Page {
+        func slice(_ all: [GitHubItem], _ cursor: GitHubActivity.Cursor) -> ([GitHubItem], GitHubActivity.Connection) {
+            let offset: Int
+            switch cursor {
+            case .top: offset = 0
+            case .after(let text): offset = Int(text) ?? 0
+            case .finished: return ([], .init())
+            }
+            let sorted = all.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+            let found = Array(sorted.dropFirst(offset).prefix(20))
+            return (found, .init(hasNextPage: offset + found.count < all.count, endCursor: "\(offset + found.count)",
+                                 oldest: found.compactMap(\.updatedAt).min()))
+        }
+        let first = slice(items.filter { !$0.isPullRequest }, issues)
+        let second = slice(items.filter(\.isPullRequest), pulls)
+        return .init(items: first.0 + second.0, issues: first.1, pulls: second.1)
+    }
+
     static func loop(_ limits: AutomationLimits = .default, gate: AutomationAuthorGate = .collaborators,
                      events: [GitHubEventKind] = [.issueLabeled], labels: [String] = ["shepherd"]) -> Automation {
         Automation(id: AutomationID(rawValue: "loop"), name: "issue loop", prompt: "speckit it", cwd: "/tmp",
@@ -115,18 +153,22 @@ struct AutomationTriggersTests {
                         association: String = "NONE", actor: String = "maintainer") -> GitHubItem {
         GitHubItem(repo: "acme/app", number: number, isPullRequest: false, title: "Issue \(number)", body: "please fix",
                    url: "https://github.com/acme/app/issues/\(number)", createdAt: at.addingTimeInterval(-3600),
-                   author: author, association: association, labels: [label], headOID: nil,
+                   author: author, association: association, labels: [label], headOID: nil, updatedAt: at,
                    events: [.init(id: "L\(number)-\(Int(at.timeIntervalSince1970))", at: at, activity: .labeled(label: label, actor: actor))])
     }
 
     // MARK: Persistence
 
-    @Test(arguments: ["{", "", #"{"records":[]}"#, "null", #"{"allPaused":null}"#, #"{"version":1,"value":null}"#, "unreadable"])
-    func damagedTriggerFileStopsDispatchAndStaysIntact(input: String) async throws {
+    static func scratchTriggerFile() throws -> (root: URL, url: URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return (root, root.appendingPathComponent("automation-triggers.json"))
+    }
+
+    @Test(arguments: ["{", "", #"{"records":[]}"#, "null", #"{"allPaused":null}"#, #"{"version":1,"value":null}"#, "unreadable"])
+    func damagedTriggerFileStopsDispatchAndStaysIntact(input: String) async throws {
+        let (root, url) = try Self.scratchTriggerFile()
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("automation-triggers.json")
         let target = root.appendingPathComponent("missing-target")
         if input == "unreadable" {
             try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
@@ -147,7 +189,7 @@ struct AutomationTriggersTests {
         let reason = input == "unreadable" ? "Couldn't read the trigger state file" : "Invalid trigger state JSON"
         #expect(status.reason == "\(reason): \(url.path)")
         #expect(world.with { $0.reads == 0 && $0.started.isEmpty })
-        #expect(world.with { $0.notes == ["Automation triggers paused"] })
+        #expect(world.with { $0.notes == ["Loop triggers paused"] })
         if input == "unreadable" {
             #expect(try FileManager.default.destinationOfSymbolicLink(atPath: url.path) == target.path)
             #expect(!FileManager.default.fileExists(atPath: target.path))
@@ -158,10 +200,8 @@ struct AutomationTriggersTests {
 
     @Test(arguments: [false, true])
     func nextTickUsesRepairedDiskStateAndStartsDueWork(readFailure: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let (root, url) = try Self.scratchTriggerFile()
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("automation-triggers.json")
         let world = World()
         world.now = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
         let automation = Automation(id: AutomationID(rawValue: "brief"), name: "Brief", prompt: "brief me", cwd: "/tmp",
@@ -216,17 +256,20 @@ struct AutomationTriggersTests {
         #expect(recovered.storageDamaged != true && recovered.allPaused && recovered.state == .paused)
         #expect(try Data(contentsOf: url) == healthy)
         #expect(world.with { $0.started.isEmpty })
+        // The label from while paused starts nothing; one from after the resume does.
         try await engine.setAllPaused(false)
         await engine.tick()
-        #expect(world.with { $0.started.count == 1 })
+        #expect(world.with { $0.started.isEmpty })
+        world.advance(61)
+        world.with { $0.items.append(Self.labeled(2, at: $0.now.addingTimeInterval(-5))) }
+        await engine.tick()
+        #expect(world.with { $0.started.map { $0.map(\.number) } } == [[2]])
     }
 
     @Test func removingStartupDamageResetsPauseAllAndNotifiesOnce() async throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let (root, url) = try Self.scratchTriggerFile()
         defer { try? fm.removeItem(at: root) }
-        let url = root.appendingPathComponent("automation-triggers.json")
         try Data("{".utf8).write(to: url)
         let world = World()
         let automation = Self.loop()
@@ -242,15 +285,13 @@ struct AutomationTriggersTests {
         world.with { $0.items = [Self.labeled(1, at: $0.now)] }
         await engine.tick()
         #expect(world.with { $0.started.count == 1 })
-        #expect(world.with { $0.notes } == ["Automation triggers paused", "Automation triggers file was reset; Pause all is off."])
+        #expect(world.with { $0.notes } == ["Loop triggers paused", "Loop triggers file was reset; Pause all is off."])
     }
 
     @Test func damageReasonTracksTheLatestReadWithoutNotifyingAgain() async throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let (root, url) = try Self.scratchTriggerFile()
         defer { try? fm.removeItem(at: root) }
-        let url = root.appendingPathComponent("automation-triggers.json")
         try Data("{".utf8).write(to: url)
         try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
         let world = World()
@@ -264,7 +305,7 @@ struct AutomationTriggersTests {
         let damaged = await engine.status(of: automation)
         #expect(damaged.storageDamaged == true && damaged.state == .paused)
         #expect(damaged.reason == "Invalid trigger state JSON: \(url.path)")
-        #expect(world.with { $0.notes } == ["Automation triggers paused"])
+        #expect(world.with { $0.notes } == ["Loop triggers paused"])
     }
 
     @Test(arguments: [false, true])
@@ -272,10 +313,8 @@ struct AutomationTriggersTests {
         let world = World()
         let automation = Self.loop()
         world.automations = [automation]
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let (root, url) = try Self.scratchTriggerFile()
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("automation-triggers.json")
         let legacy = #"{"version":1,"allPaused":true,"records":{}}"#
         let input = enveloped ? #"{"version":1,"value":"# + legacy + "}" : legacy
         try Data(input.utf8).write(to: url)
@@ -328,13 +367,15 @@ struct AutomationTriggersTests {
     @Test func parsesTheGraphQLAnswer() throws {
         let json = """
         {"data":{"repository":{
-          "issues":{"nodes":[{"number":12,"title":"Fix login","body":"b","url":"u","createdAt":"2026-10-30T10:00:00Z",
+          "issues":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},
+            "nodes":[{"number":12,"title":"Fix login","body":"b","url":"u","createdAt":"2026-10-30T10:00:00Z","updatedAt":"2026-10-30T12:00:00Z",
             "authorAssociation":"NONE","author":{"login":"stranger"},"labels":{"nodes":[{"name":"shepherd"}]},
             "timelineItems":{"nodes":[
               {"__typename":"LabeledEvent","id":"LE1","createdAt":"2026-10-30T11:00:00Z","actor":{"login":"owner"},"label":{"name":"shepherd"}},
               {"__typename":"IssueComment","id":"IC1","createdAt":"2026-10-30T12:00:00Z","url":"cu","body":"hi","authorAssociation":"OWNER","author":{"login":"owner"}}]}}]},
           "pullRequests":{"nodes":[{"number":40,"title":"PR","body":"","url":"pu","createdAt":"2026-10-30T09:00:00Z",
             "authorAssociation":"MEMBER","author":{"login":"m"},"headRefOid":"abc","labels":{"nodes":[]},
+            "commits":{"nodes":[{"commit":{"committedDate":"2026-10-30T09:30:00Z"}}]},
             "timelineItems":{"nodes":[
               {"__typename":"PullRequestReview","id":"R1","submittedAt":"2026-10-30T13:00:00Z","url":"ru","body":"lgtm","state":"APPROVED","authorAssociation":"MEMBER","author":{"login":"m2"}},
               {"__typename":"PullRequestReview","id":"R2","submittedAt":null,"state":"PENDING"},
@@ -344,6 +385,11 @@ struct AutomationTriggersTests {
         #expect(items.count == 2)
         #expect(items[0].key == "acme/app#12" && items[0].events.count == 2 && items[0].labels == ["shepherd"])
         #expect(items[1].isPullRequest && items[1].headOID == "abc" && items[1].events.count == 2)
+        #expect(items[1].headCommittedAt == ISO8601DateFormatter().date(from: "2026-10-30T09:30:00Z"))
+        #expect(items[0].headCommittedAt == nil)
+        let page = try GitHubActivity.page(Data(json.utf8), repo: "acme/app")
+        #expect(page.issues == .init(hasNextPage: true, endCursor: "next", oldest: Self.date("2026-10-30T12:00:00Z")))
+        #expect(page.pulls == .init(), "no pageInfo is the last page")
 
         let missing = #"{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","message":"x"}]}"#
         #expect(throws: GitHubActivity.ResponseError(description: "Repository acme/app wasn't found, or gh can't see it.", permanent: true)) {
@@ -384,6 +430,267 @@ struct AutomationTriggersTests {
         let pushed = GitHubActivity.events(in: [pr], triggers: trigger, repoOf: { _ in "acme/app" }, gate: .collaborators,
                                            since: .distantPast, now: t, heads: ["acme/app#9": "old"])
         #expect(pushed.map(\.id) == ["acme/app#9:commits:new"])
+    }
+
+    static func pushed(_ head: String, committedAt: Date? = nil) -> GitHubItem {
+        GitHubItem(repo: "acme/app", number: 9, isPullRequest: true, title: "PR", body: "", url: nil,
+                   createdAt: Date(timeIntervalSince1970: 0), author: "m", association: "MEMBER", labels: [], headOID: head,
+                   headCommittedAt: committedAt, events: [])
+    }
+
+    /// A push carries no time, so one the run made just before it ended is seen only at a check after
+    /// it. With no check for hours after the run (the Mac slept), a later push still fires.
+    @Test(arguments: [false, true])
+    func aRunsOwnLastPushStartsNothing(slept: Bool) async {
+        let world = World()
+        world.automations = [Self.loop(events: [.pullRequestCommits], labels: [])]
+        world.items = [Self.pushed("a")]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [Self.pushed("b", committedAt: world.now)]
+        await engine.tick()
+        #expect(world.started.count == 1)
+
+        if !slept { world.items = [Self.pushed("c", committedAt: world.now)] }
+        world.live = [:]
+        world.advance(15)
+        await engine.tick()
+        if !slept {
+            world.advance(46)
+            await engine.tick()
+            #expect(world.started.count == 1)
+            #expect(await engine.status(of: world.automations[0]).pending.isEmpty)
+        }
+
+        world.advance(slept ? 5 * 3600 : 61)
+        world.items = [Self.pushed("d", committedAt: world.now.addingTimeInterval(-5))]
+        await engine.tick()
+        #expect(world.started.map { $0.map(\.id) } == [["acme/app#9:commits:b"], ["acme/app#9:commits:d"]])
+    }
+
+    /// The tick that finds the run over began before the run's last push.
+    @Test func aRunsPushDuringASlowTickStartsNothing() async {
+        let world = World()
+        world.automations = [Self.loop(events: [.pullRequestCommits], labels: [])]
+        world.items = [Self.pushed("a")]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [Self.pushed("b", committedAt: world.now)]
+        await engine.tick()
+        #expect(world.started.count == 1)
+
+        world.advance(15)
+        world.items = [Self.pushed("c", committedAt: world.now.addingTimeInterval(10))]
+        world.live = [:]
+        world.liveDelay = 20
+        await engine.tick()
+        world.liveDelay = 0
+        world.advance(61)
+        await engine.tick()
+        #expect(world.started.count == 1)
+        #expect(await engine.status(of: world.automations[0]).pending.isEmpty)
+    }
+
+    /// Two automations share one read a minute. The second, saved 45 s later, must not take the first
+    /// one's older read for its own check, or its run's last push starts it again.
+    @Test func aRunsOwnLastPushStartsNothingWhenAnotherAutomationReadTheRepository() async {
+        let world = World()
+        let first = Self.loop(events: [.issueOpened], labels: [])
+        var second = Self.loop(events: [.pullRequestCommits], labels: [])
+        second.id = AutomationID(rawValue: "second")
+        world.automations = [first]
+        world.items = [Self.pushed("a")]
+        let engine = await Self.engine(world)
+        let start = world.now
+        for seconds in stride(from: 0, through: 300, by: 15) {
+            world.now = start.addingTimeInterval(TimeInterval(seconds))
+            switch seconds {
+            case 45: world.automations = [first, second]
+            // Someone's push starts the second's run.
+            case 60: world.items = [Self.pushed("b", committedAt: start.addingTimeInterval(50))]
+            // The run pushes just after the read at 120, and ends before the next one.
+            case 135:
+                world.items = [Self.pushed("c", committedAt: start.addingTimeInterval(123))]
+                world.live = [:]
+            default: break
+            }
+            await engine.tick()
+        }
+        #expect(world.started.map { $0.map(\.id) } == [["acme/app#9:commits:b"]])
+        #expect(await engine.status(of: second).pending.isEmpty)
+        #expect(world.reads == 6, "one read a minute for both")
+    }
+
+    static func date(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
+
+    static func daily() -> Automation {
+        Automation(id: AutomationID(rawValue: "brief"), name: "Brief", prompt: "brief me", cwd: "/tmp",
+                   trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))
+    }
+
+    @Test func aScheduleFollowsTheMacToANewZone() async {
+        let world = World()
+        world.zone = "America/New_York"
+        world.now = Self.date("2026-12-07T01:00:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        #expect(await engine.status(of: automation).nextRunAt == Self.date("2026-12-07T14:00:00Z").timeIntervalSince1970)
+
+        world.with { $0.zone = "Europe/London" }
+        await engine.tick()
+        let status = await engine.status(of: automation)
+        #expect(status.nextRunAt == Self.date("2026-12-07T09:00:00Z").timeIntervalSince1970)
+        #expect(status.timeZone == "Europe/London")
+    }
+
+    @Test func aRunDueWhenTheZoneChangesFiresOnce() async {
+        let world = World()
+        world.zone = "America/New_York"
+        world.now = Self.date("2026-12-07T13:00:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+
+        world.with { $0.now = Self.date("2026-12-07T15:00:00Z"); $0.zone = "Europe/London" }
+        await engine.tick()
+        await engine.tick()
+        #expect(world.with { $0.started.count } == 1)
+        #expect(await engine.status(of: automation).nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970)
+    }
+
+    @Test(arguments: [true, false])
+    func aSavedNextRunIsReplannedOnlyWhenItsZoneIsKnown(savesZone: Bool) async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.zone = "America/New_York"
+        world.now = Self.date("2026-12-07T01:00:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        await (await Self.engine(world, url: url)).tick()
+        if !savesZone {
+            var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            saved["timeZone"] = nil
+            try JSONSerialization.data(withJSONObject: saved).write(to: url)
+        }
+
+        world.with { $0.zone = "Europe/London" }
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+        let expected = Self.date(savesZone ? "2026-12-07T09:00:00Z" : "2026-12-07T14:00:00Z")
+        #expect(await engine.status(of: automation).nextRunAt == expected.timeIntervalSince1970)
+    }
+
+    @Test(arguments: [1, 3])
+    func aCountedScheduleWithNoStartEnds(count: Int) async {
+        let world = World()
+        world.now = Self.date("2026-12-07T08:00:00Z")
+        let automation = Automation(id: AutomationID(rawValue: "brief"), name: "Brief", prompt: "brief me", cwd: "/tmp",
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;COUNT=\(count);BYHOUR=9;BYMINUTE=0")))
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        for _ in 0..<6 {
+            await engine.tick()
+            world.live = [:]
+            world.advance(24 * 3600)
+        }
+        #expect(world.started.count == count)
+        #expect(await engine.status(of: automation).nextRunAt == nil)
+    }
+
+    @Test func aLateWakeKeepsAScheduleWithNoHourOnItsHour() async {
+        let world = World()
+        world.now = Self.date("2026-12-07T08:00:00Z")
+        let automation = Automation(id: AutomationID(rawValue: "brief"), name: "Brief", prompt: "brief me", cwd: "/tmp",
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")))
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.with { $0.now = Self.date("2026-12-08T11:30:00Z") }
+        await engine.tick()
+        #expect(await engine.status(of: automation).nextRunAt == Self.date("2026-12-09T08:00:00Z").timeIntervalSince1970)
+    }
+
+    @Test func aConnectionIsReadOnOnlyWhileItsPagesAreNewerThanTheCutoff() {
+        let since = Date(timeIntervalSince1970: 100)
+        let newer = GitHubActivity.Connection(hasNextPage: true, endCursor: "c", oldest: Date(timeIntervalSince1970: 101))
+        var older = newer
+        older.oldest = since
+        var last = newer
+        last.hasNextPage = false
+        #expect(GitHubActivity.next(after: newer, since: since, read: 1) == .after("c"))
+        #expect(GitHubActivity.next(after: older, since: since, read: 1) == .finished)
+        #expect(GitHubActivity.next(after: last, since: since, read: 1) == .finished)
+        #expect(GitHubActivity.next(after: newer, since: since, read: GitHubActivity.pageLimit) == .finished)
+    }
+
+    @Test func aFinishedConnectionIsNotAskedAgain() async throws {
+        let asked = Locked<[[GitHubActivity.Cursor]]>([])
+        let at = Date(timeIntervalSince1970: 200)
+        let items = (10...39).map { Self.labeled($0, at: at) } + [Self.pushed("a")]
+        let read = try await GitHubActivity.read(repo: "acme/app", since: Date(timeIntervalSince1970: 100)) { issues, pulls in
+            asked.withValue { $0.append([issues, pulls]) }
+            return Self.page(items, issues: issues, pulls: pulls)
+        }
+        #expect(read.count == 31)
+        #expect(asked.current == [[.top, .top], [.after("20"), .finished]])
+    }
+
+    @Test func everyIssueLabeledBetweenTwoChecksStartsARunAndAQuietCheckMakesOneCall() async {
+        let world = World()
+        world.automations = [Self.loop(AutomationLimits(maxConcurrent: 0, maxPerDay: 0))]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = (1...30).map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        await engine.tick()
+        #expect(world.started.count == 30)
+        #expect(world.reads == 3, "two pages of issues")
+        world.advance(3600)
+        await engine.tick()
+        world.advance(3600)
+        world.with { $0.reads = 0 }
+        await engine.tick()
+        #expect(world.reads == 1)
+    }
+
+    @Test func aFailedSecondPageLeavesTheCheckToBeMadeAgain() async {
+        let world = World()
+        world.automations = [Self.loop(AutomationLimits(maxConcurrent: 0, maxPerDay: 0))]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        let checked = await engine.status(of: world.automations[0]).lastCheckedAt
+        world.advance(61)
+        world.items = (1...30).map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        world.failingPage = 2
+        await engine.tick()
+        #expect(world.started.isEmpty)
+        #expect(await engine.status(of: world.automations[0]).lastCheckedAt == checked)
+        world.failingPage = nil
+        world.advance(61)
+        await engine.tick()
+        #expect(world.started.count == 30)
+    }
+
+    @Test func anAutomationNeedingMoreThanAnotherReadReadsAgain() async {
+        let world = World()
+        let older = Self.loop(AutomationLimits(maxConcurrent: 0, maxPerDay: 0))
+        var newer = older
+        newer.id = AutomationID(rawValue: "newer")
+        world.automations = [older]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = (1...30).map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        // Enabled just now, so one page reaches back far enough for it, but not for the other.
+        world.automations = [newer, older]
+        await engine.tick()
+        #expect(world.started.count == 30)
     }
 
     @Test func remoteURLs() {
@@ -646,6 +953,88 @@ struct AutomationTriggersTests {
         #expect(next == ISO8601DateFormatter().date(from: "2026-10-30T14:00:00Z")!.timeIntervalSince1970)
     }
 
+    /// A schedule time that passed while paused doesn't fire on Resume or on Pause all turned off;
+    /// one still ahead stays.
+    @Test(arguments: [false, true]) func resumingDropsTheScheduledRunMissedWhilePaused(pauseAll: Bool) async throws {
+        let world = World()
+        world.now = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let id = AutomationID(rawValue: "s")
+        world.automations = [Automation(id: id, name: "brief", prompt: "brief me", cwd: "/tmp",
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")))]
+        let engine = await Self.engine(world)
+        func pause(_ paused: Bool) async throws {
+            if pauseAll { try await engine.setAllPaused(paused) } else if paused { try await engine.pause(id) } else { try await engine.resume(id) }
+        }
+        await engine.tick()
+        let first = world.now.timeIntervalSince1970 + 3600
+        try await pause(true)
+        world.advance(60)
+        try await pause(false)
+        #expect(await engine.status(of: world.automations[0]).nextRunAt == first, "a run still ahead stays")
+        try await pause(true)
+        world.advance(3 * 3600)
+        await engine.tick()
+        try await pause(false)
+        await engine.tick()
+        #expect(world.started.isEmpty)
+        let next = ISO8601DateFormatter().date(from: "2026-10-30T12:00:00Z")!.timeIntervalSince1970
+        #expect(await engine.status(of: world.automations[0]).nextRunAt == next)
+    }
+
+    /// What happened on GitHub while paused never fires; what was already waiting still runs.
+    @Test(arguments: [false, true]) func resumingStartsNothingForWhatGitHubDidWhilePaused(pauseAll: Bool) async throws {
+        let world = World()
+        let automation = Self.loop(AutomationLimits(maxConcurrent: 0, maxPerDay: 0), events: [.issueLabeled, .pullRequestCommits], labels: [])
+        let id = automation.id
+        world.automations = [automation]
+        world.items = [Self.pushed("a")]
+        let engine = await Self.engine(world)
+        func pause(_ paused: Bool) async throws {
+            if pauseAll { try await engine.setAllPaused(paused) } else if paused { try await engine.pause(id) } else { try await engine.resume(id) }
+        }
+        await engine.tick()
+        world.advance(61)
+        world.hold = "held"
+        world.items = [Self.pushed("a"), Self.labeled(1, at: world.now)]
+        await engine.tick()
+        try await pause(true)
+        world.advance(61)
+        world.items = [Self.pushed("b"), Self.labeled(2, at: world.now)]
+        await engine.tick()
+        world.advance(61)
+        try await pause(false)
+        world.hold = nil
+        await engine.tick()
+        #expect(world.started.map { $0.map(\.number) } == [[1]])
+
+        world.advance(61)
+        world.items = [Self.pushed("c"), Self.labeled(3, at: world.now.addingTimeInterval(-5))]
+        await engine.tick()
+        #expect(world.started.map { $0.map(\.number) } == [[1], [3], [9]])
+    }
+
+    /// Ticks that find every slot taken leave one scheduled run waiting, not one each.
+    @Test func blockedScheduleTicksRunOnce() async {
+        let world = World()
+        world.now = ISO8601DateFormatter().date(from: "2026-10-30T08:00:00Z")!
+        let id = AutomationID(rawValue: "s")
+        world.automations = [Automation(id: id, name: "brief", prompt: "brief me", cwd: "/tmp",
+                                        trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY;BYMINUTE=0")))]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.live[id] = ["a", "b"]
+        for _ in 0..<5 {
+            world.advance(3600)
+            await engine.tick()
+        }
+        let waiting = await engine.status(of: world.automations[0]).pending
+        #expect(world.started.isEmpty && waiting.map(\.id) == ["schedule:\(Int(world.now.timeIntervalSince1970))"])
+        world.live = [:]
+        await engine.tick()
+        #expect(world.started.count == 1)
+        #expect(await engine.status(of: world.automations[0]).pending.isEmpty)
+    }
+
     /// A thread destination gets every waiting firing in one message, waits while the thread
     /// works, and pauses when the thread is gone.
     @Test func threadDestination() async {
@@ -857,6 +1246,21 @@ struct AutomationTriggersTests {
         await Self.reading(412, world, engine, after: 60)
         #expect(Self.titles(world).count == 1)
         #expect(Self.loopNotes(world).count == 1)
+    }
+
+    @Test func aCycleThatEndedDuringPauseAllStillContinuesAfterIt() async throws {
+        let world = World()
+        world.automations = [Self.goal(onSlip: false, continues: true)]
+        world.metric = .success(412)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        let start = world.with { $0.now.timeIntervalSince1970 }
+        try await engine.setAllPaused(true)
+        world.with { $0.cycles = [LoopCycle(number: 1, startedAt: start, endedAt: start + 30, phase: .done)] }
+        world.advance(60)
+        try await engine.setAllPaused(false)
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world) == ["Continues after cycle 1"])
     }
 
     @Test func readNowBeforeASuggestReusesAFreshReadingAndBeforeReflectSetsTheBaseline() async throws {

@@ -112,18 +112,23 @@ struct KestrelDesignAgentTests {
         try await eventually("the agent to read as done") { kestrel.host.server.state.agents.first { $0.id == agent.id }?.status == .done }
     }
 
+    /// The drafter helper, and a Kestrel design agent ready on a design holding board A.
+    private static func drafterDesign(_ kestrel: KestrelHost) async throws -> (thread: KestrelThread, ready: NativeThreadSnapshot) {
+        render(kestrel)
+        try drafter(kestrel.host.server.pi.files.sharedSubagents)
+        var settings = AgentLaunchSettings()
+        settings.nativeSubagents = true
+        let (design, thread) = try await Self.design(kestrel, launch: settings)
+        _ = try await kestrel.host.server.writeDesignBoard(design, path: try DesignTests.path("A.dc.html"), source: DesignTests.board(), baseRevision: nil)
+        return (thread, try await thread.ready())
+    }
+
     /// A design agent's helper on Kestrel uses the design tools its profile lists through its parent, on the parent's
     /// connection, as a pi design agent's helpers do; a tool the profile didn't list it is never offered.
     @Test func aKestrelHelperUsesItsDesignAgentsToolsThroughIt() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
-        Self.render(kestrel)
-        try Self.drafter(kestrel.host.server.pi.files.sharedSubagents)
-        var settings = AgentLaunchSettings()
-        settings.nativeSubagents = true
-        let (design, thread) = try await Self.design(kestrel, launch: settings)
-        _ = try await kestrel.host.server.writeDesignBoard(design, path: try DesignTests.path("A.dc.html"), source: DesignTests.board(), baseRevision: nil)
-        let ready = try await thread.ready()
+        let (thread, ready) = try await Self.drafterDesign(kestrel)
 
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": Self.call("board_render", ["path": "A.dc.html"]), "agent": "drafter",
                                                                     "model": "kestrel:fixture/fixture"]), from: ready)
@@ -147,13 +152,7 @@ struct KestrelDesignAgentTests {
         let kestrel = try await KestrelHost.launch(listedModels: #"{"version":1,"models":[{"provider":"fixture","id":"fixture","images":true},"#
                                                    + #"{"provider":"fixture","id":"plain","images":false}]}"#)
         defer { kestrel.stop() }
-        Self.render(kestrel)
-        try Self.drafter(kestrel.host.server.pi.files.sharedSubagents)
-        var settings = AgentLaunchSettings()
-        settings.nativeSubagents = true
-        let (design, thread) = try await Self.design(kestrel, launch: settings)
-        _ = try await kestrel.host.server.writeDesignBoard(design, path: try DesignTests.path("A.dc.html"), source: DesignTests.board(), baseRevision: nil)
-        let ready = try await thread.ready()
+        let (thread, ready) = try await Self.drafterDesign(kestrel)
 
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": Self.call("board_render", ["path": "A.dc.html"]), "agent": "drafter",
                                                                     "model": "kestrel:fixture/plain"]), from: ready)

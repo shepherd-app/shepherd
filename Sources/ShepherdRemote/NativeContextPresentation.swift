@@ -364,14 +364,6 @@ public func nativeContextModelName(_ model: String) -> String {
     return String(model[model.index(after: slash)...])
 }
 
-/// "0:08" since a compaction started.
-public func nativeElapsedClock(from start: Double, now: Date) -> String {
-    let seconds = max(0, Int((now.timeIntervalSince1970 * 1000 - start) / 1000))
-    return seconds >= 3600
-        ? String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
-        : String(format: "%d:%02d", seconds / 60, seconds % 60)
-}
-
 // MARK: - Compactions in the thread
 
 /// A compaction where it happened in the thread (ContextIdeas › In the thread): one line like

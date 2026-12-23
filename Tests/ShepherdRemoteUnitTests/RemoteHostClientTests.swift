@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdTestKit
 @testable import ShepherdRemote
 
 /// The client's decisions that happen before any byte is written: capability gates on a host
@@ -56,6 +57,13 @@ struct RemoteHostClientTests {
         #expect(shown.designs.map(\.id) == (serves ? [designID] : []))
     }
 
+    /// The host gives a filter two minutes; giving up first would drop the connection mid-write.
+    @Test(arguments: [RemoteAgentQuery.changesUndoTurn(turnID: UUID()), .changesRedoTurn(turnID: UUID()),
+        .changesRevertFile(revision: ChangesRevision(old: "aaaa", new: "bbbb"), path: "a.bin", oldPath: nil)])
+    func aChangesWriteOutwaitsTheHostsFilters(query: RemoteAgentQuery) {
+        #expect(RemoteHostClient.replyTimeout(for: query) == 150)
+    }
+
     @Test func projectWorkerRequestsRefuseOldOwnersBeforeSending() async {
         let client = RemoteHostClient()
         #expect(await code {
@@ -74,6 +82,16 @@ struct RemoteHostClientTests {
     @Test func orchestratorsAreRefusedBeforeSendingToAHostWithoutThem() async {
         let client = RemoteHostClient()
         #expect(await code { _ = try await client.orchestrators(.stop(AgentID())) } == "update_required")
+    }
+
+    @Test func aListingMissingAHarnessIsOneToAskForAgain() {
+        var listing = ModelListing(models: ["a/b"], defaultModel: nil)
+        #expect(!listing.isMissingAHarness)
+        listing.enabledHarnesses = ["pi", "kestrel"]
+        listing.newThreadModels = ["a/b"]
+        #expect(listing.isMissingAHarness)
+        listing.newThreadModels = ["a/b", "kestrel:a/c"]
+        #expect(!listing.isMissingAHarness)
     }
 
     @Test func aNewClientAdvertisesNoCapabilities() {
@@ -385,24 +403,17 @@ struct RemoteHostClientTests {
     }
 
     @Test func aFailedSocketOpenFailsConnectAndLeavesTheClientReusable() async {
-        let attempts = Counter()
+        let attempts = Locked(0)
         let client = RemoteHostClient { host, _ in
-            attempts.increment()
+            attempts.withValue { $0 += 1 }
             throw RemoteHostClientError.resolveFailed(host: host)
         }
         for _ in 0..<2 {
             #expect(await code { _ = try await client.connect(host: "nowhere.invalid", port: 7433, token: "t", clientName: "c") }
                 == "could not resolve nowhere.invalid")
         }
-        #expect(attempts.value == 2, "a failed attempt must not leave the client looking connected")
+        #expect(attempts.current == 2, "a failed attempt must not leave the client looking connected")
     }
-}
-
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.withLock { count } }
-    func increment() { lock.withLock { count += 1 } }
 }
 
 private extension NativeThreadResult {

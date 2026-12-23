@@ -35,11 +35,7 @@ final class PaneContentFlows: FlowCase {
     func dump(_ name: String) {
         let folder = out.appendingPathComponent("trees")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? app.debugDescription.write(to: folder.appendingPathComponent("\(flowNameForDump)-\(name).txt"), atomically: true, encoding: .utf8)
-    }
-
-    private var flowNameForDump: String {
-        name.replacingOccurrences(of: "-[", with: "").replacingOccurrences(of: "]", with: "").split(separator: " ").last.map(String.init) ?? name
+        try? app.debugDescription.write(to: folder.appendingPathComponent("\(flowName)-\(name).txt"), atomically: true, encoding: .utf8)
     }
 
     /// A step that taps `element` if it is there; false (and a note in the run's folder) when this pose has no such control.
@@ -57,7 +53,7 @@ final class PaneContentFlows: FlowCase {
 
     func note(_ text: String) {
         let file = out.appendingPathComponent("notes.txt")
-        let line = "\(flowNameForDump): \(text)\n"
+        let line = "\(flowName): \(text)\n"
         if let handle = try? FileHandle(forWritingTo: file) {
             handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close()
         } else {

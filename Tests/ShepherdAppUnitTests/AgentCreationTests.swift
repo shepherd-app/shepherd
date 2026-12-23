@@ -81,18 +81,6 @@ struct AgentCreationTests {
 
 
 
-    // MARK: Quick create (⌘N)
-
-    @Test func quickCreateRunsInTheSpacesOwnCheckoutWithPiDefaults() {
-        let space = Fixture.space("Shepherd")
-        let config = ShepherdViewModel.quickAgentConfig(for: space)
-        #expect(config.spaceID == space.id)
-        #expect(config.workingDirectory == space.path)
-        #expect(config.model == nil && config.thinking == .medium)
-        #expect(config.initialPrompt == nil && config.initialName == nil && config.worktreeBranch == nil)
-    }
-
-
     // MARK: Directory completion
 
     @Test(arguments: [

@@ -220,6 +220,7 @@ public struct FleetIndexEntry: Hashable, Sendable {
     public var hash: FleetHash
     /// The id git gives this content as a blob, so a dirty set is a comparison and not a `git status`.
     public var gitID: FleetGitBlobID
+    /// Hosts no longer ask git for this. It stays because saved indexes carry it and older builds require it.
     public var state: FleetGitClass
 
     public init(kind: FleetEntryKind, size: UInt64, modified: Int64, hash: FleetHash, gitID: FleetGitBlobID, state: FleetGitClass) {

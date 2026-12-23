@@ -9,8 +9,8 @@ import ShepherdRemote
 @MainActor
 enum ReviewHooks {
     static func open(thread: AgentRef, file: String?, navigator: MobileNavigator) {
-        // Half open (iPhone Duo), the changes push over the thread as on iPhone.
-        if let file, navigator.layout == .phone || navigator.padFolded {
+        // Half open (iPhone Duo), the changes push over the thread as on iPhone, in the book pose and the laptop's arrangement.
+        if let file, navigator.layout == .phone || navigator.padFolded || navigator.isArranged(thread) {
             navigator.open(.review(.changes(thread, file: nil)))
             navigator.open(.review(.diff(thread, path: file)))
         } else {

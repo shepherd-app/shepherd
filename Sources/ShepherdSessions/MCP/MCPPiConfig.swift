@@ -39,9 +39,6 @@ public enum MCPPiConfig {
         var written: [(name: String, entry: [String: JSONValue])] = []
         var problems: [String: String] = [:]
         var taken: [String: String] = [:]
-        // The first pass finds the secrets (they decide whether stdio servers need the wrapper),
-        // the second builds the entries.
-        var parsed: [(MCPServerEntry, Result<Translation, Problem>)] = []
         for entry in document.servers {
             let key = normalized(entry.name)
             if !isPiName(entry.name) {
@@ -53,15 +50,11 @@ public enum MCPPiConfig {
                 continue
             }
             taken[key] = entry.name
-            parsed.append((entry, translate(entry, table: &table)))
-        }
-        let wrap = !table.secrets.isEmpty
-        for (entry, result) in parsed {
-            switch result {
+            switch translate(entry, table: &table) {
             case .failure(let problem):
                 problems[entry.name] = problem.message
             case .success(let translation):
-                written.append((entry.name, translation.build(wrap: wrap, home: home)))
+                written.append((entry.name, translation.build(home: home)))
             }
         }
         let servers = written.map(\.name)
@@ -179,7 +172,7 @@ public enum MCPPiConfig {
         var message: String
     }
 
-    /// What one entry becomes, short of the stdio wrapper (which depends on the other servers).
+    /// What one entry becomes, short of the stdio wrapper.
     private struct Translation {
         var common: [String: JSONValue]
         var kind: Kind
@@ -189,7 +182,7 @@ public enum MCPPiConfig {
             case stdio(command: String, args: [String], env: [String: String], cwd: String?, needsShell: Bool)
         }
 
-        func build(wrap: Bool, home: String) -> [String: JSONValue] {
+        func build(home: String) -> [String: JSONValue] {
             var entry = common
             switch kind {
             case .http(let url, let headers, let oauth):
@@ -197,14 +190,10 @@ public enum MCPPiConfig {
                 if !headers.isEmpty { entry["headers"] = .object(headers.mapValues(JSONValue.string)) }
                 if let oauth { entry["oauth"] = oauth }
             case .stdio(let command, let args, let env, let cwd, let needsShell):
-                if wrap || needsShell {
-                    let words = [command] + args
-                    entry["command"] = .string("/bin/zsh")
-                    entry["args"] = .array(MCPPiConfig.shellWrapper(words: words, home: home, expands: needsShell).map(JSONValue.string))
-                } else {
-                    entry["command"] = .string(command)
-                    if !args.isEmpty { entry["args"] = .array(args.map(JSONValue.string)) }
-                }
+                // Always the wrapper, so one server gaining the first Keychain secret never changes another's
+                // entry, which would restart it in every open thread.
+                entry["command"] = .string("/bin/zsh")
+                entry["args"] = .array(MCPPiConfig.shellWrapper(words: [command] + args, home: home, expands: needsShell).map(JSONValue.string))
                 if !env.isEmpty { entry["env"] = .object(env.mapValues(JSONValue.string)) }
                 if let cwd { entry["cwd"] = .string(cwd) }
             }
@@ -293,6 +282,15 @@ public enum MCPPiConfig {
 
     // MARK: The stdio wrapper
 
+    /// The program the wrapper starts, for whoever asks whether it is installed; `command` itself when it
+    /// isn't the wrapper, or when only the shell can say which program it is.
+    public static func program(command: String, args: [String]) -> String {
+        guard command == "/bin/zsh", let marker = args.firstIndex(of: wrapperName), args.index(after: marker) < args.endIndex else { return command }
+        return args[args.index(after: marker)]
+    }
+
+    private static let wrapperName = "shepherd-mcp"
+
     /// The `zsh` arguments that start a server without the other servers' secrets in its
     /// environment: pi gives every stdio server its whole environment, secrets included, so the
     /// shell removes them all before it executes the server. `-f` skips the startup files.
@@ -305,14 +303,14 @@ public enum MCPPiConfig {
     public static func shellWrapper(words: [String], home: String, expands: Bool, folder: String? = nil) -> [String] {
         let unset = "unset -m '\(secretPrefix)*'"
         guard expands || folder != nil else {
-            return ["-f", "-c", unset + "; exec \"$@\"", "shepherd-mcp"] + words.map { expandingHome($0, home: home) }
+            return ["-f", "-c", unset + "; exec \"$@\"", wrapperName] + words.map { expandingHome($0, home: home) }
         }
         let list = words.map(shellWord).joined(separator: " ")
         let enter = folder.map { "cd -- \(shellWord($0)) || exit 1; " } ?? ""
         return ["-f", "-c", "\(enter)a=(\(list)); \(unset); exec \"${a[@]}\""]
     }
 
-    private static func expandingHome(_ word: String, home: String) -> String {
+    static func expandingHome(_ word: String, home: String) -> String {
         if word == "~" { return home }
         return word.hasPrefix("~/") ? home + word.dropFirst() : word
     }

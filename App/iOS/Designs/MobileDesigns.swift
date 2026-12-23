@@ -6,6 +6,76 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
+/// Which board screen: a design, and the board its route opened on.
+struct DesignBoardKey: Hashable {
+    let ref: HostDesignRef
+    let route: DesignPath?
+}
+
+/// What a board screen is in the middle of, held by its window for the screen built again as the Duo opens or shuts, and
+/// shared with the old one so a send it finishes clears the new one too. Not saved to disk.
+@MainActor
+@Observable
+final class DesignBoardWork {
+    /// The board on screen, which may not be the route's.
+    var board: DesignPath?
+    /// The element a comment is being written on, and its words.
+    var pick: DesignPick?
+    var text = ""
+    /// The comment whose card is up, and the reply being written.
+    var selected: UUID?
+    var reply = ""
+    var sending = false
+    var problem: String?
+
+    func discardComment() {
+        pick = nil
+        text = ""
+        selected = nil
+        reply = ""
+    }
+}
+
+/// The board screens of one window and what each is in the middle of (`MobileNavigator.boardWindow`): two windows on the same
+/// board each comment on their own.
+@MainActor
+final class DesignBoardWindow {
+    private var works: [DesignBoardKey: DesignBoardWork] = [:]
+    /// The board screen showing each, so one that left can tell whether another took over.
+    private var screens: [DesignBoardKey: ObjectIdentifier] = [:]
+    /// How long a board screen that left waits for the one built in its place.
+    private static let handOver: Duration = .milliseconds(500)
+
+    func work(_ key: DesignBoardKey) -> DesignBoardWork {
+        if let work = works[key] { return work }
+        let work = DesignBoardWork()
+        works[key] = work
+        return work
+    }
+
+    func appeared(_ key: DesignBoardKey, screen: ObjectIdentifier, work: DesignBoardWork) {
+        works[key] = work
+        screens[key] = screen
+    }
+
+    /// With no screen built in its place the board was left, and the next one opened starts afresh on its own board. A screen
+    /// that was only covered still has its work, and brings it back as it appears.
+    func disappeared(_ key: DesignBoardKey, screen: ObjectIdentifier) {
+        guard screens[key] == screen else { return }
+        screens[key] = nil
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.handOver)
+            guard let self, screens[key] == nil else { return }
+            works[key] = nil
+        }
+    }
+
+    func forget(host: UUID) {
+        works = works.filter { $0.key.ref.host != host }
+        screens = screens.filter { $0.key.ref.host != host }
+    }
+}
+
 /// Every host's designs on the phone (designs track): each host's `RemoteDesignLibrary` (shared
 /// with the iPad's designs, `HostDesignLibraries`), following each host's connection and its
 /// Design tool as it turns on and off (`designs.v1`). Views read `model` (the Designs screen's tiles and systems), each design's
@@ -140,7 +210,10 @@ final class MobileDesigns {
                 connections[id] = connection
                 setServing(id, input.serves)
                 changed = true
-                if input.serves { Task { await list(id) } }
+                if input.serves {
+                    Task { await list(id) }
+                    reread(id)
+                }
             }
             if signatures[id] != input.signature {
                 signatures[id] = input.signature
@@ -149,6 +222,14 @@ final class MobileDesigns {
             }
         }
         if changed { derive() }
+    }
+
+    /// A new connection: what the host pushed while this phone was away is lost, so the screens
+    /// watching its designs read them again, as after a push.
+    private func reread(_ host: UUID) {
+        for ref in watchers.keys where ref.host == host {
+            for observer in observers.values { observer(ref, true, true) }
+        }
     }
 
     private func setServing(_ id: UUID, _ serves: Bool) {
@@ -266,12 +347,14 @@ final class MobileDesigns {
 
     // MARK: Changing
 
-    /// Pins a comment on the host, as its own canvas does; answers it as kept.
-    func addComment(_ ref: HostDesignRef, draft: DesignCommentDraft) async throws -> DesignComment {
+    /// Pins a comment on the host, as its own canvas does; answers it as kept, and why it didn't
+    /// reach the design agent when it didn't.
+    func addComment(_ ref: HostDesignRef, draft: DesignCommentDraft) async throws -> (comment: DesignComment, undelivered: String?) {
         try await writeComment(ref) { .addComment(designID: ref.design, draft: draft, baseRevision: $0) }
     }
 
-    func writeComment(_ ref: HostDesignRef, request: (UInt64?) -> RemoteDesignRequest) async throws -> DesignComment {
+    func writeComment(_ ref: HostDesignRef, request: (UInt64?) -> RemoteDesignRequest) async throws
+        -> (comment: DesignComment, undelivered: String?) {
         guard let library = library(ref.host) else { throw MobileDesignsError.offline }
         let base = comments[ref]?.revision
         let result: RemoteDesignResult
@@ -284,8 +367,7 @@ final class MobileDesigns {
         }
         guard case .comment(let comment, let undelivered) = result else { throw MobileDesignsError.unexpected }
         await loadComments(ref)
-        if let undelivered { throw MobileDesignsError.undelivered(undelivered) }
-        return comment
+        return (comment, undelivered)
     }
 
     /// Makes a design on `host` as its New design does; answers the design.
@@ -642,14 +724,11 @@ final class MobileDesigns {
 enum MobileDesignsError: Error, CustomStringConvertible {
     case offline
     case unexpected
-    /// Kept on the host, but it didn't reach the design agent.
-    case undelivered(String)
 
     var description: String {
         switch self {
         case .offline: "The host isn't serving designs right now."
         case .unexpected: "The host answered something unexpected."
-        case .undelivered(let why): "The comment is kept, but it didn't reach the design agent: \(why)"
         }
     }
 

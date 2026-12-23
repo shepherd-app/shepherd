@@ -13,7 +13,7 @@ extension FleetPreviewTests {
         case addAMacByCodeThroughICloudWithNobodyFound
         case addAMacByCodeWithNoICloudAccount
         case joinAFleet
-        case joinAFleetOpeningTheCode
+        case aCodeThatCannotBeOpened
         case joinedAndExpired
         case settingsFleetWithDevices
         case settingsFleetDevicesWithNone
@@ -37,7 +37,7 @@ extension FleetPreviewTests {
         case .addAMacByCodeThroughICloudWithNobodyFound: try await addAMacByCodeThroughICloudWithNobodyFound()
         case .addAMacByCodeWithNoICloudAccount: try await addAMacByCodeWithNoICloudAccount()
         case .joinAFleet: try await joinAFleet()
-        case .joinAFleetOpeningTheCode: try await joinAFleetOpeningTheCode()
+        case .aCodeThatCannotBeOpened: try await aCodeThatCannotBeOpened()
         case .joinedAndExpired: try await joinedAndExpired()
         case .settingsFleetWithDevices: try await settingsFleetWithDevices()
         case .settingsFleetDevicesWithNone: try await settingsFleetDevicesWithNone()

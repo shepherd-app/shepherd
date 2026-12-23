@@ -32,7 +32,6 @@ public enum SHComposerMetrics {
     public static let attachGlyph: CGFloat = sendGlyph + 2
     public static let stopGlyph: CGFloat = 10
     public static let fieldMinHeight: CGFloat = 56
-    public static let modelSettingsWidth: CGFloat = 328
     public static let branchSymbol: CGFloat = 13
     public static let branchText: CGFloat = 11.5
     public static let branchCount: CGFloat = 10.5
@@ -57,28 +56,15 @@ public enum SHComposerMetrics {
     public static let slashRowHeight: CGFloat = 36
     public static let slashNameWidth: CGFloat = 150
     #endif
-    /// The model picker (ModelPicker board): 380pt, two-line 40pt rows, sections 4pt apart.
+    /// The model picker: a search row, at most `modelPickerMaxHeight` of list, the model id in mono.
     #if os(macOS)
-    /// The redesign's picker (GXModel): 360pt, a 38pt search row, 52pt rows (a check, the id over its levels, the context
-    /// size), sections butted together, the list 6pt in from the card.
-    public static let modelPickerWidth: CGFloat = 360
-    public static let modelRowHeight: CGFloat = 52
-    public static let modelSectionGap: CGFloat = 0
     public static let modelSearchHeight: CGFloat = 38
-    public static let modelListInset: CGFloat = SH.Space.s
     /// The model id in mono (the board's 12.5).
     public static let modelIdSize: CGFloat = 12.5
-    /// The row sizes to its content (`.mi.two`): at least 30pt, 7pt over and under, the id on 1.5, a 14pt check column.
-    public static let modelRowMinHeight: CGFloat = 30
-    public static let modelRowPadding: CGFloat = 7
-    public static let modelIdLineHeight: CGFloat = 1.5
+    /// The row's check column.
     public static let modelCheckWidth: CGFloat = 14
     #else
-    public static let modelPickerWidth: CGFloat = 380
-    public static let modelRowHeight: CGFloat = 40
-    public static let modelSectionGap: CGFloat = 4
     public static let modelSearchHeight: CGFloat = 30
-    public static let modelListInset: CGFloat = SH.Space.xs
     public static let modelIdSize: CGFloat = 12.5
     #endif
     public static let modelPickerMaxHeight: CGFloat = 360
@@ -97,12 +83,6 @@ public enum SHComposerMetrics {
 public enum SHComposerSize: Sendable, Hashable {
     case regular
     case compact
-
-    /// The chips' words ("commands", "Thinking") show: at the regular size, unless the row has
-    /// no room for them (`short`).
-    public func showsChipWords(short: Bool = false) -> Bool {
-        self == .regular && !short
-    }
 }
 
 extension EnvironmentValues {
@@ -113,22 +93,6 @@ extension View {
     /// Draws the composers inside at `size` (`SHComposerSize`).
     public func shComposerSize(_ size: SHComposerSize) -> some View {
         environment(\.shComposerSize, size)
-    }
-}
-
-/// The commands chip's label: "/ commands", or "/" alone at the compact size or when the row
-/// is short of room.
-public struct SHComposerCommandsLabel: View {
-    let short: Bool
-    @Environment(\.shComposerSize) private var size
-
-    public init(short: Bool = false) { self.short = short }
-
-    public var body: some View {
-        HStack(spacing: SH.Space.s) {
-            Text("/").font(.sh(.code))
-            if size.showsChipWords(short: short) { Text("commands") }
-        }
     }
 }
 

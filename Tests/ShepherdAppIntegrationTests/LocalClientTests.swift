@@ -66,7 +66,7 @@ struct LocalClientTests {
         host.server.hostBuild = "724"
         let asked = Locked(false)
         host.server.onDrainRequest = { asked.withValue { $0 = true } }
-        // Hello still fits but stateFetch drops the connection on the host's frame cap.
+        // Hello still fits but stateFetch is refused: the workspace is over the host's frame cap.
         var space = Fixture.space("acme-web", path: host.dir.path)
         space.name = String(repeating: "x", count: NDJSON.localMaxPayloadBytes)
         try await host.server.putState(ShepherdState(spaces: [space]))
@@ -79,6 +79,26 @@ struct LocalClientTests {
         defer { hosts.removeHost(id: connection.id) }
         try await eventuallyOnMain("the workspace fetch to fail") { connection.phase.failure != nil }
         #expect(asked.current, "the older host was asked to drain before the workspace fetch")
+    }
+
+    @Test func retryingAHostWhoseWorkspaceIsTooLargeKeepsSayingSo() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        var space = Fixture.space("acme-web", path: host.dir.path)
+        space.name = String(repeating: "x", count: NDJSON.localMaxPayloadBytes)
+        try await host.server.putState(ShepherdState(spaces: [space]))
+        let socket = host.dir.appendingPathComponent("h.sock").path
+        try host.server.startLocalListener(path: socket, tokenURL: host.dir.appendingPathComponent("remote-token"))
+
+        let hosts = RemoteHostStore(defaults: ScratchDefaults())
+        let connection = hosts.addLocalHost(name: "This Mac", socket: socket)
+        defer { hosts.removeHost(id: connection.id) }
+        try await eventuallyOnMain("the workspace to be refused") { connection.phase.failure?.kind == .workspaceTooLarge }
+        var phases: [RemoteHostStore.Phase.Kind] = []
+        hosts.onProjectionChanged = { phases.append(connection.phase.kind) }
+        await hosts.retryNow(id: connection.id)
+        #expect(!phases.contains(.connecting))
+        #expect(connection.phase.failure?.kind == .workspaceTooLarge)
     }
 
     @Test func theAppDrawsTheHostsBoardsAndWithNoAppTheHostSaysShepherdIsNotOpen() async throws {
@@ -223,10 +243,7 @@ struct LocalClientTests {
         _ = NSApplication.shared
         let host = try ScratchServer()
         defer { host.stop() }
-        host.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        host.server.serveStubThreads()
         host.server.setDesignsServed(true)
         let socket = host.dir.appendingPathComponent("h.sock").path
         let tokenURL = host.dir.appendingPathComponent("remote-token")
@@ -271,15 +288,10 @@ struct LocalClientTests {
         _ = NSApplication.shared
         let host = try ScratchServer()
         defer { host.stop() }
-        host.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        host.server.serveStubThreads()
         host.server.setDesignsServed(true)
-        let space = Space(name: "acme-web", path: host.dir.path)
         let thread = Fixture.agent("Fix the checkout total rounding", in: Fixture.space("acme-web", path: host.dir.path))
         try await host.server.putState(Fixture.state(spaces: [thread.space], agents: [thread]))
-        _ = space
         let design = Design(name: "Checkout funnel dashboard", createdAt: 1_000)
         _ = try await host.server.createDesign(design)
         try await DesignFixtures.draw(Array(DesignFixtures.checkout.prefix(2)), in: design.id, on: host.server)
@@ -392,10 +404,7 @@ struct LocalClientTests {
         _ = NSApplication.shared
         let host = try ScratchServer()
         defer { host.stop() }
-        host.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        host.server.serveStubThreads()
         host.server.setDesignsServed(true)
         let socket = host.dir.appendingPathComponent("h.sock").path
         let tokenURL = host.dir.appendingPathComponent("remote-token")
@@ -500,10 +509,7 @@ struct LocalClientTests {
         _ = NSApplication.shared
         let host = try ScratchServer()
         defer { host.stop() }
-        host.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        host.server.serveStubThreads()
         let socket = host.dir.appendingPathComponent("h.sock").path
         let tokenURL = host.dir.appendingPathComponent("remote-token")
         try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
@@ -563,7 +569,6 @@ struct LocalClientTests {
         try await eventuallyOnMain("the terminal to attach") { remotePane.phase == RemotePaneSession.Phase.live }
 
         // The host serves this Mac, not the app; nothing lands in the app's own workspace.
-        vm.setRemoteListenerEnabled(true, persist: false)
         #expect(vm.remoteListenerBoundPort == nil && vm.remoteListenerFailure == nil)
         #expect(idle.state.agents.isEmpty && idle.state.spaces.isEmpty)
     }

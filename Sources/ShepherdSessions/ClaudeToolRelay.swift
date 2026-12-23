@@ -17,6 +17,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
         self.sink = sink
     }
     private var tools = [[String: Any]]()
+    private var hidden = Set<String>()
     private var helper = false
 
     func configureHelper() {
@@ -133,6 +134,12 @@ final class ClaudeToolRelay: @unchecked Sendable {
         }
     }
 
+    /// Leaves `names` out of what Claude is offered, from its next turn: a goal's tools while no goal runs.
+    func hide(_ names: [String]) { lock.withLock { hidden = Set(names) } }
+
+    var offered: [[String: Any]] { lock.withLock { visible } }
+    private var visible: [[String: Any]] { tools.filter { !hidden.contains($0["name"] as? String ?? "") } }
+
     func emit(_ frame: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: frame) else { return }
         data.append(10)
@@ -160,7 +167,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
             case "initialize": reply(id, ["protocolVersion": params["protocolVersion"] as? String ?? "2024-11-05",
                                            "capabilities": ["tools": [String: Any]()], "serverInfo": ["name": "shepherd", "version": "1"]])
             case "ping": reply(id, [:])
-            case "tools/list": reply(id, ["tools": tools])
+            case "tools/list": reply(id, ["tools": visible])
             case "tools/call":
                 guard let name = params["name"] as? String, tools.contains(where: { $0["name"] as? String == name }) else {
                     return reply(id, ["code": -32602, "message": "Unknown Shepherd tool."], error: true)

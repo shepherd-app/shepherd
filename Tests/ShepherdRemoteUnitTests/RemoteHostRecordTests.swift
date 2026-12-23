@@ -33,11 +33,8 @@ struct RemoteHostRecordTests {
     }
 
     @Test(arguments: [nil, "", "   "] as [String?])
-    func aBlankTokenKeepsTheSavedOneUnlessATokenIsRequired(token: String?) throws {
+    func aBlankTokenKeepsTheSavedOne(token: String?) throws {
         #expect(try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token).token == nil)
-        #expect(throws: RemoteHostEntry.Problem.token) {
-            try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token, requireToken: true)
-        }
     }
 
     @Test func recordsRoundTripInOrder() {
@@ -82,6 +79,17 @@ struct RemoteHostRecordTests {
         } catch { ended = RemoteHostFailure(error).kind }
         #expect(ended == failure)
         #expect(hosts == record.routes.prefix(tried).map(\.host))
+    }
+
+    @Test func theRoundFollowsTheOrderAskedFor() async throws {
+        let record = RemoteHostRecord(name: "Mac mini", routes: ["10.0.0.2", "mac-mini.local", "100.64.0.2"].map { RemoteHostRoute(host: $0, port: 7434) })
+        var tried: [Int] = []
+        let index = try await record.firstRoute(order: [2, 0, 1]) { index, _ in
+            tried.append(index)
+            if index == 2 { throw RemoteHostClientError.timeout }
+            return index
+        }
+        #expect(index == 0 && tried == [2, 0])
     }
 
     @Test func aCancelledRoundTriesNoOtherRoute() async {

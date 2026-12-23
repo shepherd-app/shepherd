@@ -1,10 +1,10 @@
-import ShepherdSessions
 import Foundation
 import ShepherdCore
 import ShepherdRemote
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
+@testable import ShepherdSessions
 
 /// The branch card's git changes on real repositories (docs/rules.md "Only these paths mutate
 /// repositories"): each does what it says, refuses what it must, and Abort restores a stopped
@@ -34,6 +34,65 @@ struct BranchGitTests {
         func head(_ ref: String = "HEAD") throws -> String { try git(["rev-parse", ref], in: clone).trimmingCharacters(in: .whitespacesAndNewlines) }
         func branch() throws -> String { try git(["branch", "--show-current"], in: clone).trimmingCharacters(in: .whitespacesAndNewlines) }
         func remove() { for url in [origin, clone] { try? FileManager.default.removeItem(at: url) } }
+
+        func hook(_ name: String, _ script: String) throws {
+            try Self.script(clone.appendingPathComponent(".git/hooks/\(name)"), script)
+        }
+
+        static func script(_ url: URL, _ body: String) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+    }
+
+    /// A hook's tool is on the person's PATH, which an app opened from Finder doesn't have.
+    @Test func commitAndNewWorktreeFindAHooksToolOnTheLoginPath() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let tools = try makeScratchDirectory("tools")
+        defer { try? FileManager.default.removeItem(at: tools) }
+        try Clone.script(tools.appendingPathComponent("refund-lint"), "exit 0")
+        try repo.hook("pre-commit", "refund-lint")
+        try repo.hook("post-checkout", "refund-lint")
+        try "a\nB\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        let path = tools.path + ":/usr/bin:/bin"
+
+        let id = try LoginShell.$suppliedPath.withValue(path) {
+            try BranchGit.commit(cwd: repo.clone.path, paths: ["ledger.go"], message: "Emit refunds", amend: false)
+        }
+        #expect(try repo.head().hasPrefix(id))
+
+        let worktree = try LoginShell.$suppliedPath.withValue(path) {
+            try GitWorktree.add(repo: repo.clone.path, branch: "agent/hooked")
+        }
+        defer { try? git(["worktree", "remove", "--force", worktree], in: repo.clone) }
+        #expect(FileManager.default.fileExists(atPath: worktree + "/ledger.go"))
+    }
+
+    @Test func commitAndUpdateStopAtTheWriteTimeoutAndSayThat() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try repo.commit("notes.txt", "n\n", in: repo.clone)
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+
+        // The hooks outlast the shortened limit, so git is always killed inside them.
+        try repo.hook("pre-commit", "sleep 30")
+        try "a\nB\n".write(to: repo.clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.$writeTimeout.withValue(1) {
+                try BranchGit.commit(cwd: repo.clone.path, paths: ["ledger.go"], message: "x", amend: false)
+            }
+        }
+        try git(["checkout", "-q", "--", "ledger.go"], in: repo.clone)
+
+        // The rebase is already under way when its checkout hook runs.
+        try repo.hook("post-checkout", "sleep 30")
+        #expect(throws: BranchGit.Failure.self, "a timeout is not a conflict") {
+            try BranchGit.$writeTimeout.withValue(3) {
+                try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true)
+            }
+        }
     }
 
     @Test func pushSendsTheBranchAndSetsItsUpstream() throws {
@@ -41,10 +100,10 @@ struct BranchGitTests {
         defer { repo.remove() }
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
         try repo.commit("ledger.go", "a\nB\nc\n", in: repo.clone)
-        #expect(BranchGit.ahead(cwd: repo.clone.path) == nil, "no upstream before the first push")
+        #expect(throws: (any Error).self, "no upstream before the first push") { try git(["rev-parse", "@{upstream}"], in: repo.clone) }
         try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
-        #expect(BranchGit.ahead(cwd: repo.clone.path) == 0)
+        #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
@@ -145,6 +204,39 @@ struct BranchGitTests {
         #expect(try repo.head("HEAD~1") == repo.head("origin/main"), "the branch's commit replays on top")
     }
 
+    /// Offline: the Mac's sheet says so and updates onto the cached ref; a device, whose dialog promised a fetch, changes nothing.
+    @Test func aFailedFetchStopsOnlyAnUpdateThatRequiresOne() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        try git(["fetch", "-q"], in: repo.clone)
+        try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
+        try git(["remote", "set-url", "origin", repo.clone.path + "-missing"], in: repo.clone)
+        let head = try repo.head()
+
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true, requiresFetch: true)
+        }
+        #expect(try repo.head() == head)
+        #expect(BranchGit.conflict(cwd: repo.clone.path) == nil)
+
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true) == .done)
+        #expect(try repo.head("HEAD~1") == repo.head("origin/main"))
+
+        // A base only this checkout has was never going to be fetched.
+        try git(["branch", "local-base", "origin/main"], in: repo.clone)
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true) == .done)
+    }
+
+    @Test(arguments: [
+        (true as Bool?, "agent/x is up to date. Fetched just now."),
+        (false as Bool?, "agent/x is up to date · cached — fetch failed"),
+        (nil as Bool?, "agent/x is up to date."),
+    ])
+    func theSheetSaysWhetherItFetched(fetched: Bool?, message: String) {
+        #expect(BranchUpdateSheet.readyMessage(branch: "agent/x", behind: 0, fetched: fetched) == message)
+    }
+
     @Test func aRebaseConflictStopsAndAbortRestoresTheBranch() throws {
         let repo = try Clone()
         defer { repo.remove() }
@@ -176,6 +268,61 @@ struct BranchGitTests {
         try BranchGit.abort(cwd: repo.clone.path, .merge)
         #expect(try repo.head() == before)
         #expect(try git(["status", "--porcelain"], in: repo.clone).isEmpty)
+    }
+
+    /// A signer or a hook can stop an update with nothing to resolve: that is git's failure, not a conflict.
+    @Test(arguments: [(true, "signer"), (false, "signer"), (false, "hook")])
+    func anUpdateThatStopsWithoutConflictsIsUndoneAndSaysWhy(rebase: Bool, cause: String) throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try repo.commit("notes.txt", "n\n", in: repo.clone)
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        if cause == "hook" {
+            try repo.hook("commit-msg", "echo 'no merge messages here' >&2; exit 1")
+        } else {
+            try git(["config", "commit.gpgsign", "true"], in: repo.clone)
+            try git(["config", "gpg.format", "openpgp"], in: repo.clone)
+            try git(["config", "gpg.program", "/usr/bin/false"], in: repo.clone)
+        }
+        let before = try repo.head()
+
+        let failure = #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: rebase)
+        }
+
+        #expect(failure?.message.contains(cause == "hook" ? "no merge messages here" : "sign") == true)
+        #expect(BranchGit.conflict(cwd: repo.clone.path) == nil)
+        #expect(try repo.head() == before && repo.branch() == "agent/refund-events")
+        #expect(try git(["status", "--porcelain"], in: repo.clone).isEmpty)
+    }
+
+    /// The agent works in the same checkout: a merge it began while Update fetched, resolved and staged, is not Update's to abort.
+    @Test(arguments: [true, false])
+    func updateLeavesAMergeTheAgentStartedDuringTheFetch(rebase: Bool) throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try git(["branch", "side"], in: repo.clone)
+        try repo.commit("ledger.go", "a\nours\n", in: repo.clone)
+        try git(["switch", "-q", "side"], in: repo.clone)
+        try repo.commit("ledger.go", "a\ntheirs\n", in: repo.clone)
+        try git(["switch", "-q", "agent/refund-events"], in: repo.clone)
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        // Runs in the middle of the fetch.
+        let tools = try makeScratchDirectory("tools")
+        defer { try? FileManager.default.removeItem(at: tools) }
+        let upload = tools.appendingPathComponent("upload-pack")
+        try Clone.script(upload, """
+            (cd '\(repo.clone.path)' && git merge --no-commit side; printf 'a\\nresolved\\n' > ledger.go; git add ledger.go) </dev/null >/dev/null 2>&1
+            exec git upload-pack "$@"
+            """)
+        try git(["config", "remote.origin.uploadpack", upload.path], in: repo.clone)
+
+        #expect(throws: BranchGit.Failure(message: "A rebase or merge is already in progress here.")) {
+            try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: rebase)
+        }
+
+        #expect(BranchGit.conflict(cwd: repo.clone.path) == BranchGit.Conflict(kind: .merge, files: []))
+        #expect(try String(contentsOf: repo.clone.appendingPathComponent("ledger.go"), encoding: .utf8) == "a\nresolved\n")
     }
 
     @Test func updateRefusesUncommittedChanges() throws {

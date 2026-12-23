@@ -61,7 +61,7 @@ struct SubagentEditForm: View {
                     }
                 }
                 SettingsRow(title: "Model") {
-                    HarnessModelField(title: "Model", selection: stringBinding("model"), resetTitle: "Inherit from the thread")
+                    HarnessModelField(title: "Model", selection: stringBinding("model"), resetTitle: "Inherit from the thread", forHelpers: true)
                 }
                 SettingsRow(title: "Thinking") { thinkingMenu }
                 SettingsRow(title: "Tools") {
@@ -194,73 +194,5 @@ private struct SubagentSegments: View {
 
     var body: some View {
         SHSegmentedPicker(label, selection: $selection, options: options).shControlScale(.settings)
-    }
-}
-
-/// The board's switch: 32 × 18, a dark knob on lantern, with its label and a note after it.
-private struct SubagentSwitch: View {
-    let label: String
-    let note: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button { isOn.toggle() } label: {
-            HStack(spacing: AppLayout.subagentEditSwitchGap) {
-                Capsule().fill(isOn ? Color.sh.primary : Color.sh.lineStrong)
-                    .frame(width: AppLayout.subagentEditSwitchWidth, height: AppLayout.subagentEditSwitchHeight)
-                    .overlay(alignment: isOn ? .trailing : .leading) {
-                        Circle().fill(isOn ? Color.sh.textOnPrimary : Color.sh.textSecondary)
-                            .frame(width: AppLayout.subagentEditKnob, height: AppLayout.subagentEditKnob)
-                            .padding(AppLayout.subagentEditKnobInset)
-                    }
-                    .shComponentAnimation(.content, value: isOn)
-                Text(label).font(.shSans(AppLayout.subagentEditSwitchLabelSize)).foregroundStyle(Color.sh.textPrimary)
-                Text(note).font(.shSans(AppLayout.subagentEditNoteSize)).foregroundStyle(Color.sh.settingsMuted)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: SH.Height.controlS).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).shFocusRing(radius: SH.Radius.xs, color: .sh.running)
-        .accessibilityRepresentation { Toggle(label, isOn: $isOn) }
-    }
-}
-
-/// Delete, Revert and Save: 30 high at radius 7.
-private struct SubagentEditButton: ButtonStyle {
-    enum Kind { case delete, revert, save }
-    let kind: Kind
-    init(_ kind: Kind) { self.kind = kind }
-
-    func makeBody(configuration: Configuration) -> some View { Chrome(configuration: configuration, kind: kind) }
-
-    private struct Chrome: View {
-        let configuration: ButtonStyleConfiguration
-        let kind: Kind
-        @State private var hovering = false
-        @Environment(\.isEnabled) private var enabled
-
-        var body: some View {
-            let active = enabled && (hovering || configuration.isPressed)
-            let radius = AppLayout.subagentEditButtonRadius
-            configuration.label
-                .font(.shSans(AppLayout.subagentEditButtonSize, kind == .save ? .semibold : .regular))
-                .foregroundStyle(kind == .delete ? Color.sh.failed : kind == .save ? Color.sh.textOnPrimary : Color.sh.subagentControlText)
-                .padding(.horizontal, kind == .save ? AppLayout.subagentEditSavePadding : AppLayout.subagentEditButtonPadding)
-                .frame(height: AppLayout.subagentEditButtonHeight)
-                .background(fill(active: active, pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: radius))
-                .shBorder(kind == .delete ? Color.sh.subagentFailureBorder : kind == .revert ? Color.sh.lineStrong : .clear, radius: radius)
-                .contentShape(RoundedRectangle(cornerRadius: radius))
-                .shFocusRing(radius: radius, color: .sh.running)
-                .shEnabledOpacity(enabled)
-                .onHover { hovering = $0 }
-        }
-
-        private func fill(active: Bool, pressed: Bool) -> Color {
-            switch kind {
-            case .save: pressed ? Color.sh.primaryPressed : active ? Color.sh.primaryHover : Color.sh.primary
-            case .revert: active ? Color.sh.bgHover : Color.sh.bgRaised
-            case .delete: active ? Color.sh.subagentFailureTile : .clear
-            }
-        }
     }
 }

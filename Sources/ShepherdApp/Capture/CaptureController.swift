@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import ShepherdSpeech
 import SwiftUI
 import ShepherdCore
@@ -63,6 +64,8 @@ final class CaptureController {
     @ObservationIgnored private var folder: URL?
     @ObservationIgnored private var startHost: TimeInterval = 0
     @ObservationIgnored private var startFront = CaptureShot.Front()
+    /// What the review says when macOS stopped the recording before the person did.
+    @ObservationIgnored private(set) var stoppedEarly: String?
     @ObservationIgnored private var cleanup: Timer?
     /// The recording's speech-to-text session, starting or listening, and where the recorder's
     /// queue leaves the level and the words for the ticker.
@@ -236,6 +239,7 @@ final class CaptureController {
         marks = CaptureMarks()
         drawing = []
         failure = nil
+        stoppedEarly = nil
         startedAt = Date()
         startHost = CaptureClock.now()
         startFront = CaptureShot.frontmost()
@@ -254,11 +258,14 @@ final class CaptureController {
         let hiding = panels.recordingWindows
         let generation = generation
         let microphone = startVoice()
+        let onStop: @Sendable (Error) -> Void = { [weak self] error in
+            Task { @MainActor [weak self] in self?.recordingStopped(error, generation: generation) }
+        }
         let task = Task { () throws -> CaptureRecorder in
             guard let display else { throw CaptureShotError.noDisplay }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return try await CaptureRecorder.start(display, hiding: hiding, to: folder.appendingPathComponent(CaptureManifest.videoFile),
-                                                   microphone: microphone)
+                                                   microphone: microphone, onStop: onStop)
         }
         recorder = task
         Task {
@@ -269,6 +276,20 @@ final class CaptureController {
                 fail(error, on: screen)
             }
         }
+    }
+
+    /// The stream stopped by itself (the display went away, or sharing was stopped from macOS): the recording ends now.
+    func recordingStopped(_ error: Error, generation: Int) {
+        // A stream that errors after the person pressed Finish didn't stop the capture early.
+        guard generation == self.generation, phase == .recording else { return }
+        stoppedEarly = Self.earlyStopNote(error)
+        finish()
+    }
+
+    /// Nothing to say when the person stopped it from macOS's own control.
+    static func earlyStopNote(_ error: Error) -> String? {
+        if (error as? SCStreamError)?.code == .userStopped { return nil }
+        return "The recording stopped early: \(error.localizedDescription)"
     }
 
     /// With the microphone allowed: the chosen one (or the default) records into the movie, its
@@ -288,13 +309,26 @@ final class CaptureController {
         let locale = settings.captureLocale
         let engine = SpeechToText.captureEngine(locale: locale)
         speech = engine
-        speechStart = Task.detached(priority: .userInitiated) {
-            try await engine.start(locale: locale) { words in relay.heard(words) }
-        }
+        let audio = AudioRelay()
+        speechStart = Self.startSpeech(engine, locale: locale, audio: audio) { words in relay.heard(words) }
         let startHost = startHost
         return CaptureRecorder.Microphone(uid: choice.uid) { buffer, host in
             relay.level(CaptureAudioLevel.level(buffer))
-            engine.append(buffer, at: host - startHost)
+            audio.heard(buffer, at: host - startHost)
+        }
+    }
+
+    /// Starts `engine`, which gets what `audio` heard while it loaded before anything newer.
+    nonisolated static func startSpeech(_ engine: any SpeechToTextEngine, locale: Locale, audio: AudioRelay,
+                                        heard: @escaping @Sendable (String) -> Void) -> Task<Void, Error> {
+        Task.detached(priority: .userInitiated) {
+            do {
+                try await engine.start(locale: locale, heard: heard)
+            } catch {
+                audio.detach()
+                throw error
+            }
+            audio.attach(engine)
         }
     }
 
@@ -318,7 +352,7 @@ final class CaptureController {
         closeAll()
         if let folder { try? FileManager.default.removeItem(at: folder) }
         failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        panels.showFailure(on: screen)
+        panels.showFailure(on: shownScreen(screen))
     }
 
     /// Reads ⇧ (no permission needed) and ends the mode picker's time.
@@ -404,7 +438,7 @@ final class CaptureController {
         stopRecording()
         phase = .finishing
         panels.closeRecording()
-        panels.showFinishing(on: screen)
+        panels.showFinishing(on: shownScreen(screen))
         let ink = Self.ink()
         let chip = Self.sheetChip()
         let screenSize = screen.frame.size
@@ -454,6 +488,7 @@ final class CaptureController {
 
     private func showReview(_ result: CaptureResult) {
         let model = CaptureReviewModel(result: result)
+        model.error = stoppedEarly
         if let vm {
             model.fill(threads: vm.captureThreads(), spaces: vm.captureSpaces(), projects: vm.captureProjects(),
                        suggested: CaptureRouting.suggestion(rule: settings.captureSendTo, focused: vm.selectedAgentID,
@@ -461,7 +496,7 @@ final class CaptureController {
         }
         review = model
         phase = .review
-        panels.showReview(model, on: screen ?? Self.screenUnderPointer())
+        panels.showReview(model, on: screen.map { shownScreen($0) } ?? Self.screenUnderPointer())
     }
 
     // MARK: Review
@@ -549,6 +584,16 @@ final class CaptureController {
     static func screenUnderPointer() -> NSScreen {
         let pointer = NSEvent.mouseLocation
         return NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    /// The recorded screen as macOS has it now; an unplugged display takes no panel.
+    private func shownScreen(_ recorded: NSScreen) -> NSScreen {
+        Self.connected(recorded, among: NSScreen.screens) { CaptureShot.Display($0)?.id } ?? Self.screenUnderPointer()
+    }
+
+    static func connected<Screen>(_ recorded: Screen, among screens: [Screen], id: (Screen) -> CGDirectDisplayID?) -> Screen? {
+        guard let wanted = id(recorded) else { return nil }
+        return screens.first { id($0) == wanted }
     }
 
     /// "7f3a2c1e", short and unique enough for a folder name.

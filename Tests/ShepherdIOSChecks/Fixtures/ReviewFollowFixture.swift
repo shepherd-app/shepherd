@@ -2,6 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import UIKit
 
 /// A host whose working tree moves in three stages: a turn running, the turn settled (a hunk above shifts every line's id, not
 /// its number), then a change made with no turn (the commented line is gone). Drives the real screens and checks what they show.
@@ -86,6 +87,11 @@ import ShepherdRemote
                 return .agentResult(id: id, result: .changesList(list))
             }
             return reply
+        }
+        // It takes the review's message, as a host does; nothing else that would change it.
+        hosts[0].accepts = { request in
+            guard case .nativeThread(let id, _, let command) = request, case .send = command else { return nil }
+            return .nativeThread(id: id, result: .accepted(operationID: UUID()))
         }
         return hosts
     }
@@ -179,6 +185,23 @@ import ShepherdRemote
         check((pushed ? store.entry(matching: refund)?.id : store.currentFile) == refund, "a turn's changed file opens while Changes is on screen")
         check(store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
               "a comment on a file this scope leaves out is still listed")
+        if pushed {
+            // Its Edit works where it is listed: there is no diff of its file to open.
+            SidebarAutomationsCheck.enableAccessibility()
+            if navigator.layout == .phone { navigator[path: navigator.tab].removeLast() } else { navigator.padPath.removeLast() }
+            let path = navigator.layout == .phone ? navigator[path: navigator.tab] : navigator.padPath
+            func editAction() -> UIAccessibilityCustomAction? {
+                SidebarAutomationsCheck.all.first { $0.accessibilityLabel?.contains("Cache the sum.") == true }?
+                    .accessibilityCustomActions?.first { $0.name == "Edit" }
+            }
+            await FixtureWindows.wait("the comment's card", seconds: 10) { editAction() != nil }
+            if let edit = editAction() { _ = edit.actionHandler?(edit) }
+            await FixtureWindows.wait("its editor", seconds: 10) { SidebarAutomationsCheck.labels().contains("Add comment") }
+            let now = navigator.layout == .phone ? navigator[path: navigator.tab] : navigator.padPath
+            check(SidebarAutomationsCheck.labels().contains("Add comment") && store.draft == "Cache the sum." && now == path,
+                  "Edit on it opens its editor in the list")
+            store.clearSelection()
+        }
 
         // A turn that fails to load shows why, never the diff on hand, and loads when asked for again.
         failsList.value = 1
@@ -218,6 +241,32 @@ import ShepherdRemote
         await FixtureWindows.wait("the file is back", seconds: 60) { store.list?.scope == before && !store.loading }
         store.leaveFile()
         check(store.draft == "Half again" && store.selection?.fileID == ledger && store.currentFile == ledger, "and is on screen again with its file")
+
+        // Unfolded after Next file, the pane shows the file on screen then, where the comment is being written.
+        let folding = MobileNavigator()
+        for route in [MobileRoute.thread(ref), .review(.changes(ref, file: nil)), .review(.diff(ref, path: refund))] { folding.open(route) }
+        folding.reviewPresentation.state(for: ref).step = .init(path: refund, fileID: ledger)
+        store.currentFile = refund
+        folding.adopt(.pad)
+        check(folding.sidePane.isOpen && store.currentFile == store.selection?.fileID, "unfolding keeps the file Next file reached, and its half-written comment")
+
+        // The laptop pose keeps that file above the fold, shut and opened again too.
+        let laptop = MobileNavigator()
+        laptop.adopt(.pad)
+        laptop.open(.thread(ref))
+        laptop.poseLaptop(true)
+        laptop.open(.review(.diff(ref, path: refund)))
+        laptop.reviewPresentation.state(for: ref).step = .init(path: refund, fileID: ledger)
+        laptop.adopt(.phone)
+        check(laptop.homePath.last == .review(.diff(ref, path: refund)) && laptop.diffReached(ref, from: refund) == ledger,
+              "shutting from the laptop pose keeps the file Next file reached")
+        laptop.adopt(.pad)
+        check(laptop.sidePane.arrangedDiff == refund && laptop.diffReached(ref, from: refund) == ledger, "and opening again puts it back above the fold")
+
+        // Send takes the saved comments, not the words still being written.
+        let sent = await store.sendComments(hosts: app.hosts)
+        check(sent && store.comments.isEmpty, "Send sends the saved comments")
+        check(store.draft == "Half again" && store.selection?.fileID == ledger, "and keeps the half-written one")
         print("REVIEW FOLLOW CHECK COMPLETE")
     }
 }

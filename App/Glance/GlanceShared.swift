@@ -21,6 +21,8 @@ struct FollowActivity: ActivityAttributes {
 /// The last glance the app published, in the app group both processes read.
 enum GlanceStore {
     static let group = "group.com.bailycase.shepherd.ios"
+    /// The Control Center control that counts what waits on you.
+    static let needsYouControlKind = "com.bailycase.shepherd.ios.needs-you"
 
     static var url: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appendingPathComponent("glance.json")

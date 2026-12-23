@@ -50,8 +50,6 @@ struct AppSettingsTests {
         #expect(store.string(forKey: "shepherd.agent.namingModel") == nil)
     }
 
-
-
     /// Settings ▸ Agents ▸ Context: Compact at is a share from the list or pi's default, only a
     /// change reaches the pi home, a stored value that is not a choice reads as pi's default, and
     /// Reset settings takes it back; the trim switch persists and resets with it.
@@ -83,40 +81,30 @@ struct AppSettingsTests {
         #expect(store.object(forKey: AppSettings.Key.deferTools) == nil && store.object(forKey: AppSettings.Key.codemode) == nil)
     }
 
-    @Test func theGoalsExperimentPersistsAndResetPausesItThroughTheLiveCallback() {
+    @Test(arguments: ["goals", "projects"])
+    func anExperimentPersistsAndResetTurnsItOffThroughTheLiveCallback(_ experiment: String) {
+        let goals = experiment == "goals"
+        let flag: ReferenceWritableKeyPath<AppSettings, Bool> = goals ? \.goalsEnabled : \.projectsEnabled
+        let key = goals ? AppSettings.Key.goalsEnabled : AppSettings.Key.projectsEnabled
         let store = Fixture.defaults()
         let settings = AppSettings(store: store)
         var changes: [Bool] = []
-        settings.onGoalsChange = { changes.append($0) }
-        settings.goalsEnabled = true
-        settings.goalsEnabled = true
-        #expect(AppSettings(store: store).goalsEnabled)
-        settings.goalsEnabled = false
-        #expect(!AppSettings(store: store).goalsEnabled)
-        settings.goalsEnabled = true
+        if goals {
+            settings.onGoalsChange = { changes.append($0) }
+        } else {
+            settings.onProjectsChange = { changes.append($0) }
+        }
+        settings[keyPath: flag] = true
+        settings[keyPath: flag] = true
+        #expect(AppSettings(store: store)[keyPath: flag])
+        settings[keyPath: flag] = false
+        #expect(!AppSettings(store: store)[keyPath: flag])
+        settings[keyPath: flag] = true
         settings.resetToDefaults()
         #expect(changes == [true, false, true, false])
-        #expect(!settings.goalsEnabled && !AppSettings(store: store).goalsEnabled)
-        #expect(store.object(forKey: AppSettings.Key.goalsEnabled) == nil)
+        #expect(!settings[keyPath: flag] && !AppSettings(store: store)[keyPath: flag])
+        #expect(store.object(forKey: key) == nil)
     }
-
-    @Test func theProjectsExperimentPersistsAndResetTurnsItOffThroughTheLiveCallback() {
-        let store = Fixture.defaults()
-        let settings = AppSettings(store: store)
-        var changes: [Bool] = []
-        settings.onProjectsChange = { changes.append($0) }
-        settings.projectsEnabled = true
-        settings.projectsEnabled = true
-        #expect(AppSettings(store: store).projectsEnabled)
-        settings.projectsEnabled = false
-        #expect(!AppSettings(store: store).projectsEnabled)
-        settings.projectsEnabled = true
-        settings.resetToDefaults()
-        #expect(changes == [true, false, true, false])
-        #expect(!settings.projectsEnabled && !AppSettings(store: store).projectsEnabled)
-        #expect(store.object(forKey: AppSettings.Key.projectsEnabled) == nil)
-    }
-
 
     @Test func theEditorPersistsAndResetsToTheSystemDefault() {
         let store = Fixture.defaults()
@@ -221,7 +209,6 @@ struct AppSettingsTests {
         store.set(9000, forKey: AppSettings.Key.remoteListenerPort)
         #expect(AppSettings(store: store, edition: edition).remoteListenerPort == 9000)
     }
-
 
     /// Hand-edited or stale defaults must not reach ghostty or the layout as unusable values.
     @Test func outOfRangeStoredValuesAreClamped() {
@@ -353,7 +340,6 @@ struct AppSettingsTests {
                 == [AppSettings.Key.remoteListenerEnabled, AppSettings.Key.remoteListenerPort, AppSettings.Key.orchestratorsEnabled])
     }
 
-
     /// An empty model launches pi without `--model` rather than with an empty argument.
     @Test(arguments: [("", nil), ("   ", nil), (" openai/gpt-5 ", "openai/gpt-5")] as [(String, String?)])
     func agentDefaultsTrimTheModelAndLeaveEmptyToPi(model: String, expected: String?) {
@@ -382,8 +368,6 @@ struct AppSettingsTests {
         settings.shellPath = " /bin/zsh "
         #expect(settings.shellCommand == ["/bin/zsh", "-l"])
     }
-
-
 
     /// Every resettable setting crosses processes: `followed` holds each of `Key.resettable`
     /// plus Serve this Mac's switch, so a setting added to `Key.all` must also be added there

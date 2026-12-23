@@ -113,7 +113,7 @@ extension ShepherdTools {
     static var triggerProperties: [(String, String)] {
         [
             ("trigger", Schema.object([
-                ("type", Schema.string("manual (Run now / a watcher started at launch), schedule, or github")),
+                ("type", Schema.words(["manual", "schedule", "github"], "manual (Run now / a watcher started at launch), schedule, or github")),
                 ("rrule", Schema.string("schedule: RFC 5545 RRULE in local time, e.g. FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0 or FREQ=MINUTELY;INTERVAL=30. Runs at least 5 minutes apart.")),
                 ("triggers", Schema.array(of: Schema.object([
                     ("repo", Schema.string("owner/name; omit for the cwd's GitHub origin")),
@@ -138,13 +138,22 @@ extension ShepherdTools {
     static func triggerSettings(_ arguments: [String: Any], agentID: String) throws -> [String: Any]? {
         var settings: [String: Any] = [:]
         if let trigger = try optionalObject(arguments, "trigger") {
-            switch try text(trigger, "type") {
+            // An unknown word is refused: read as a default, it would quietly change when or where runs go.
+            _ = try text(trigger, "type")
+            switch try optionalWord(trigger, "type", in: ["manual", "schedule", "github"]) {
             case "schedule": settings["trigger"] = ["type": "schedule", "rrule": try optionalString(trigger, "rrule") ?? ""]
-            case "github": settings["trigger"] = ["type": "github", "triggers": try optionalObjects(trigger, "triggers") ?? []] as [String: Any]
+            case "github":
+                let triggers = try optionalObjects(trigger, "triggers") ?? []
+                for github in triggers {
+                    for event in try optionalStrings(github, "events") ?? [] where !githubEvents.contains(event) {
+                        throw ToolFailure("event must be one of: \(githubEvents.joined(separator: ", ")).")
+                    }
+                }
+                settings["trigger"] = ["type": "github", "triggers": triggers] as [String: Any]
             default: settings["trigger"] = ["type": "manual"]
             }
         }
-        switch try optionalString(arguments, "destination") {
+        switch try optionalWord(arguments, "destination", in: ["newThread", "thisThread"]) {
         case "thisThread": settings["destination"] = ["type": "thread", "agentID": agentID]
         case "newThread": settings["destination"] = ["type": "newThread"]
         default: break
@@ -152,7 +161,11 @@ extension ShepherdTools {
         if let workspace = truthy(try optionalString(arguments, "workspace")) { settings["workspace"] = workspace }
         if let gate = truthy(try optionalString(arguments, "authorGate")) { settings["authorGate"] = gate }
         let concurrent = try optionalNumber(arguments, "maxConcurrent"), perDay = try optionalNumber(arguments, "maxPerDay")
-        if concurrent != nil || perDay != nil { settings["limits"] = ["maxConcurrent": concurrent ?? 2, "maxPerDay": perDay ?? 20] as [String: Any] }
+        // Only the limits named: the host keeps the other.
+        var limits: [String: Any] = [:]
+        if let concurrent { limits["maxConcurrent"] = concurrent }
+        if let perDay { limits["maxPerDay"] = perDay }
+        if !limits.isEmpty { settings["limits"] = limits }
         if let model = try optionalString(arguments, "model") { settings["model"] = model }
         if let thinking = try optionalString(arguments, "thinking") { settings["thinking"] = thinking }
         return settings.isEmpty ? nil : settings

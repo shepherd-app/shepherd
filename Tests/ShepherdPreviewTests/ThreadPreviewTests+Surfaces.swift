@@ -28,7 +28,6 @@ extension ThreadPreviewTests {
         case threadHookAsk
         case threadHookComposerGlyph
         case composerMenus
-        case modelSettingsPopoverStates
         case redesignedComposerInThread
         case projectTaskReferences
         case projectTaskReferencesNarrow
@@ -164,7 +163,6 @@ extension ThreadPreviewTests {
         case .threadHookAsk: try await threadHookAsk()
         case .threadHookComposerGlyph: try await threadHookComposerGlyph()
         case .composerMenus: try await composerMenus()
-        case .modelSettingsPopoverStates: try await modelSettingsPopoverStates()
         case .redesignedComposerInThread: try await redesignedComposerInThread()
         case .projectTaskReferences: try await projectTaskReferences()
         case .projectTaskReferencesNarrow: try await projectTaskReferencesNarrow()

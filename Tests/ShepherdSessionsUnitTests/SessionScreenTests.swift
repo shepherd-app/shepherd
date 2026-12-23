@@ -119,6 +119,39 @@ struct SessionScreenTests {
         expectSameScreen(source, replayed(source))
     }
 
+    /// The PTY takes the smallest viewer's grid, so a taller viewer is replayed a shorter screen.
+    @Test(arguments: [
+        String(repeating: "output\r\n", count: 100) + "prompt$ ",
+        String(repeating: "output\r\n", count: 5) + "prompt$ ",
+        String(repeating: "output\r\n", count: 100) + "\u{1b}[H\u{1b}[2Jprompt$ ",
+    ])
+    func aTallerReceiverPutsTheCursorOnThePromptsRow(output: String) {
+        let source = screen(80, 15, output)
+        let taller = screen(80, 40)
+        taller.feed(source.snapshot())
+        #expect(taller.visibleText(row: taller.cursorPosition.row) == "prompt$ ")
+        #expect(taller.cursorPosition.col == 8)
+    }
+
+    /// A command longer than the width, cleared with zsh's own Ctrl-U bytes: the row it wrapped
+    /// onto is left blank and still flagged as wrapped.
+    private static let clearedWrappedCommand = "one\r\ntwo\r\nready> echo " + String(repeating: "a", count: 90)
+        + "\u{1b}[A\u{1b}[15D\u{1b}[K\u{1b}[1B\r\u{1b}[K\u{1b}[A\u{1b}[7C"
+
+    @Test(arguments: ["", "\u{1b}7\u{1b}[6;1Hbelow\u{1b}8"])
+    func aBlankWrappedRowKeepsItsPlaceInAReplay(below: String) {
+        let source = screen(80, 24, Self.clearedWrappedCommand, below)
+        expectSameScreen(source, replayed(source))
+    }
+
+    @Test func aTallerReceiverKeepsTheCursorOnThePromptAboveABlankWrappedRow() {
+        let source = screen(80, 15, Self.clearedWrappedCommand)
+        let taller = screen(80, 40)
+        taller.feed(source.snapshot())
+        #expect(taller.visibleText(row: taller.cursorPosition.row) == "ready> ")
+        #expect(taller.cursorPosition.col == 7)
+    }
+
     @Test func scrollbackIsBoundedToTheConfiguredLines() {
         let source = SessionScreen(cols: 40, rows: 5, scrollbackLines: 10)
         for i in 0..<50 { source.feed(Data("row \(i)\r\n".utf8)) }

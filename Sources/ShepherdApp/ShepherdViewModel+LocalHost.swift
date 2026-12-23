@@ -112,7 +112,10 @@ extension ShepherdViewModel {
         case .hooks: hooks.reload()
         case .mcp: mcp.reload()
         case .apps: apps.reload()
-        case .harnessAccounts: harnessAccountsRevision &+= 1
+        case .harnessAccounts:
+            // The host saw something change, which may be codex or agy: this app's pickers follow its own look.
+            await settings.lookAtHarnesses()
+            harnessAccountsRevision &+= 1
         // The list, unless a profile is open in the editor: its draft is the person's.
         case .subagents: if !subagentDefinitions.editing { await subagentDefinitions.refresh() }
         case .slashCommands:
@@ -129,7 +132,7 @@ extension ShepherdViewModel {
     }
 
     /// The subagents the host's threads published, as this app's own threads' (`applyAgentChildren`).
-    /// The host sweeps stale rows as it answers, so none are swept here (`syncChildSweepTimer`).
+    /// The host sweeps stale rows itself, so none are swept here (`syncChildSweepTimer`).
     func syncLocalHostChildren() {
         guard let host = localHost else { return }
         let published = host.children
@@ -156,10 +159,19 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The models the workspace's pi offers: the host's.
+    /// The models the workspace's pi offers: the host's. With no answer, Codex's and Antigravity's lists failed too:
+    /// nothing says they are signed out.
     func modelListing() async -> ModelListing {
-        guard let host = localHost else { return ModelListing(models: [], defaultModel: nil) }
-        return (try? await remoteHosts.listModels(hostID: host.id)) ?? ModelListing(models: [], defaultModel: nil)
+        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.codex, .antigravity].map(\.rawValue))
+        guard let host = localHost else { return unanswered }
+        return (try? await remoteHosts.listModels(hostID: host.id)) ?? unanswered
+    }
+
+    /// A picker's Try again: has a host (nil: This Mac's) ask the harnesses it couldn't read again. Its listing, read next,
+    /// has what they answered.
+    func retryFailedModels(hostID: UUID?) async {
+        guard let id = hostID ?? localHost?.id else { return }
+        _ = try? await remoteHosts.listModels(hostID: id, retryFailed: true)
     }
 
     /// A thread's requests: to the host that runs it.

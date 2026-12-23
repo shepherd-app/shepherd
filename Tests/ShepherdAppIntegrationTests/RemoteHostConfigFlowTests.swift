@@ -80,6 +80,17 @@ struct RemoteHostConfigFlowTests {
         await #expect(throws: RemoteHostClientError.self) {
             try await client.hostConfig(.mcpSave(json: json, secrets: [:], replacing: nil))
         }
+        // Saved as another server's edit, it would have removed that one and overwritten this one.
+        _ = try await client.hostConfig(.mcpSave(json: #"{"mcpServers":{"sentry":{"command":"npx","args":["sentry-mcp"]}}}"#,
+                                                 secrets: [:], replacing: nil))
+        await #expect(throws: RemoteHostClientError.self) {
+            try await client.hostConfig(.mcpSave(json: json, secrets: [:], replacing: "sentry"))
+        }
+        #expect(store.entry("sentry")?.args == ["sentry-mcp"] && store.entry("linear")?.args == ["linear-mcp"])
+        // A rename to a free name still works.
+        _ = try await client.hostConfig(.mcpSave(json: #"{"mcpServers":{"sentry-eu":{"command":"npx","args":["sentry-mcp"]}}}"#,
+                                                 secrets: [:], replacing: "sentry"))
+        #expect(store.entry("sentry") == nil && store.entry("sentry-eu") != nil)
         _ = try await client.hostConfig(.mcpRemove(name: "linear"))
         #expect(store.entry("linear") == nil && secrets.value(for: "secret/linear/LINEAR_API_KEY") == nil)
     }

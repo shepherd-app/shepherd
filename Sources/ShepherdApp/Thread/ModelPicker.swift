@@ -129,23 +129,6 @@ struct ModelCatalog: Sendable {
         return SHModelList(sections: sections)
     }
 
-    /// Two quick choices for the settings popover. The current model stays even if unavailable;
-    /// recent choices must still exist in the host's catalog. A model that offers a Fast tier
-    /// carries the bolt: the current one by what the thread or draft says (`currentOffersFast`),
-    /// the others by the catalog.
-    static func settingsModels(catalog: ModelCatalog?, current: String?, recent: [String], currentOffersFast: Bool = false) -> [SHModelOption] {
-        var ids = current.flatMap { $0.isEmpty ? nil : [$0] } ?? []
-        for id in recent where !ids.contains(id) && catalog?.model(id) != nil {
-            guard ids.count < 2 else { break }
-            ids.append(id)
-        }
-        return ids.map {
-            let isCurrent = $0 == current
-            return SHModelOption(id: $0, title: catalog?.title($0) ?? nativeModelShortName($0), isCurrent: isCurrent,
-                                 fast: isCurrent ? currentOffersFast : catalog?.model($0)?.fast ?? false)
-        }
-    }
-
     // MARK: This Mac's catalog
 
     /// Coalesce simultaneous loads; PiModelCatalog owns persistence and invalidation. Keeping

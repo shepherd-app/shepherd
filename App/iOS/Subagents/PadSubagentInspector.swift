@@ -25,7 +25,6 @@ struct PadSubagentInspector: View {
                     SubagentListContent(ref: ref, store: store) { inspection.show(ref, runID: $0) }
                         .padding(MobileLayout.gutter)
                 }
-                .background(Color.sh.bgSunken)
             }
         }
         .background(Color.sh.bgWindow)

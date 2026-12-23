@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreGraphics
+import ScreenCaptureKit
 import ShepherdSpeech
 import Foundation
 import Testing
@@ -111,6 +113,86 @@ struct CaptureVoiceTests {
         #expect(CaptureAudioLevel.lit(0.5, bars: 5) == 3 && CaptureAudioLevel.lit(2, bars: 5) == 5)
         #expect(CaptureVoiceRelay.tail("so this is checkout with the window narrow and the pay button sticks out")
                 == "…window narrow and the pay button sticks out")
+    }
+
+    @MainActor
+    @Test func aRecordingMacOSStopsSaysSoUnlessThePersonStoppedIt() {
+        let gone = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.systemStoppedStream.rawValue,
+                           userInfo: [NSLocalizedDescriptionKey: "The display went away."])
+        #expect(CaptureController.earlyStopNote(gone) == "The recording stopped early: The display went away.")
+        #expect(CaptureController.earlyStopNote(SCStreamError(.userStopped)) == nil)
+    }
+
+    @MainActor
+    @Test func aStreamStoppingOutsideARecordingIsNotAnEarlyStop() {
+        let controller = CaptureController(settings: AppSettings(store: Fixture.defaults()),
+                                           keys: KeybindingsStore(store: Fixture.defaults()))
+        controller.recordingStopped(SCStreamError(.systemStoppedStream), generation: 0)
+        #expect(controller.stoppedEarly == nil)
+    }
+
+    @MainActor
+    @Test func aStoppedCapturesPanelsStayOffADisplayThatIsGone() {
+        let id: (Int) -> CGDirectDisplayID? = { CGDirectDisplayID($0) }
+        #expect(CaptureController.connected(2, among: [1, 2], id: id) == 2)
+        #expect(CaptureController.connected(2, among: [1], id: id) == nil)
+    }
+
+    /// An engine whose start waits for the test, noting the times of the audio it gets.
+    final class HeldEngine: SpeechToTextEngine, @unchecked Sendable {
+        private let lock = NSLock()
+        private var times: [TimeInterval] = []
+        private let gate: AsyncStream<Void>
+        let open: AsyncStream<Void>.Continuation
+        let fails: Bool
+
+        init(fails: Bool = false) {
+            (gate, open) = AsyncStream<Void>.makeStream()
+            self.fails = fails
+        }
+
+        var appended: [TimeInterval] { lock.withLock { times } }
+        func languages() async -> [SpeechLanguage] { [] }
+        func modelState(for locale: Locale) async -> SpeechModelState { .installed }
+        func downloadModel(for locale: Locale) async throws {}
+        func start(locale: Locale?, vocabulary: [String], heard: @escaping @Sendable (SpeechTranscript) -> Void) async throws {
+            for await _ in gate {}
+            if fails { throw SpeechToTextError.noAudioFormat }
+        }
+        func append(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) { lock.withLock { times.append(time) } }
+        func finish(timed: Bool) async throws -> SpeechResult { SpeechResult(text: "", words: []) }
+        func cancel() async {}
+    }
+
+    private static func buffer() throws -> AVAudioPCMBuffer {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160))
+        buffer.frameLength = 160
+        return buffer
+    }
+
+    @Test func wordsSpokenWhileTheSpeechModelLoadsReachIt() async throws {
+        let engine = HeldEngine(), audio = AudioRelay()
+        let started = CaptureController.startSpeech(engine, locale: Locale(identifier: "en-US"), audio: audio) { _ in }
+        audio.heard(try Self.buffer(), at: 0)
+        audio.heard(try Self.buffer(), at: 0.5)
+        #expect(engine.appended.isEmpty)
+        engine.open.finish()
+        try await started.value
+        audio.heard(try Self.buffer(), at: 1)
+        #expect(engine.appended == [0, 0.5, 1])
+    }
+
+    @Test func noAudioIsHeldOnceTheSpeechModelFailedToStart() async throws {
+        let engine = HeldEngine(fails: true), audio = AudioRelay()
+        let started = CaptureController.startSpeech(engine, locale: Locale(identifier: "en-US"), audio: audio) { _ in }
+        audio.heard(try Self.buffer(), at: 0)
+        engine.open.finish()
+        await #expect(throws: SpeechToTextError.noAudioFormat) { try await started.value }
+        audio.heard(try Self.buffer(), at: 1)
+        let next = HeldEngine()
+        audio.attach(next)
+        #expect(next.appended.isEmpty)
     }
 
     @MainActor

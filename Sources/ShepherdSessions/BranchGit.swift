@@ -10,7 +10,15 @@ public enum BranchGit {
         public var message: String
         public var errorDescription: String? { message }
         public init(message: String) { self.message = message }
+        var timedOut = false
     }
+
+    /// For what runs hooks or rewrites the tree: commit, rebase, merge and switch.
+    @TaskLocal static var writeTimeout: TimeInterval = 600
+
+    /// A device's Update instead: it waits 150 s for the answer and drops its connection after that
+    /// (`RemoteHostClient.agentQuery`), so this leaves room for the 20 s fetch before it.
+    @TaskLocal static var deviceUpdateTimeout: TimeInterval = 100
 
     /// A rebase or merge stopped on conflicts: which, how far a rebase got, and the files both sides changed.
     public struct Conflict: Equatable, Sendable {
@@ -35,11 +43,6 @@ public enum BranchGit {
     }
 
     // MARK: Reading
-
-    /// Commits on HEAD its upstream lacks; nil when the branch has no upstream yet.
-    public static func ahead(cwd: String) -> Int? {
-        (try? git(["rev-list", "--count", "@{upstream}..HEAD"], cwd: cwd)).flatMap { Int($0) }
-    }
 
     /// A rebase or merge stopped in this checkout, else nil.
     public static func conflict(cwd: String) -> Conflict? {
@@ -126,7 +129,7 @@ public enum BranchGit {
             .split(separator: "\0").map(String.init)
         if !untracked.isEmpty { try git(["--literal-pathspecs", "add", "-N", "--"] + untracked, cwd: cwd) }
         do {
-            try git(["--literal-pathspecs", "commit", "-q", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd)
+            try git(["--literal-pathspecs", "commit", "-q", "-m", message] + (amend ? ["--amend"] : []) + ["--only", "--"] + paths, cwd: cwd, timeout: writeTimeout)
         } catch {
             if !untracked.isEmpty { _ = try? git(["--literal-pathspecs", "reset", "-q", "--"] + untracked, cwd: cwd) }
             throw error
@@ -134,29 +137,49 @@ public enum BranchGit {
         return try git(["rev-parse", "--short", "HEAD"], cwd: cwd)
     }
 
+    /// Whether this checkout holds a copy of origin's `base`, fetched now or before.
+    public static func hasOriginRef(cwd: String, base: String) -> Bool {
+        (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
+    }
+
     /// Fetch `base` from origin (best effort: offline keeps the cached ref), then rebase or merge
-    /// HEAD onto it. A dirty tree is refused first so nothing of the person's is rewritten; a
-    /// conflict leaves git stopped for Abort, the editor or the agent.
-    public static func update(cwd: String, base: String, rebase: Bool) throws -> Update {
+    /// HEAD onto it. With `requiresFetch`, for a caller that has promised a fetch and can't say it failed, a failed fetch of a base
+    /// origin has is thrown before anything is rewritten. A dirty tree is refused first so nothing of the person's is rewritten; a
+    /// conflict leaves git stopped for Abort, the editor or the agent; any other stop is aborted and thrown.
+    public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
+                              requiresFetch: Bool = false) throws -> Update {
         try checkName(base, cwd: cwd)
-        if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
-        let dirty = (try? git(["status", "--porcelain", "--untracked-files=no"], cwd: cwd)) ?? ""
-        guard dirty.isEmpty else { throw Failure(message: "Commit or revert the uncommitted changes first.") }
-        _ = GitWorktree.fetch(repo: cwd, branch: base)
-        let ref = (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
-            ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
+        func checkReady() throws {
+            if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
+            let dirty = (try? git(["status", "--porcelain", "--untracked-files=no"], cwd: cwd)) ?? ""
+            guard dirty.isEmpty else { throw Failure(message: "Commit or revert the uncommitted changes first.") }
+        }
+        try checkReady()
+        let fetched = GitWorktree.fetch(repo: cwd, branch: base)
+        if requiresFetch, !fetched, hasOriginRef(cwd: cwd, base: base) {
+            throw Failure(message: "Couldn’t fetch origin/\(base), so nothing was changed.")
+        }
+        // The agent may have started its own rebase or merge during the fetch, which the abort below must never undo.
+        try checkReady()
+        let ref = hasOriginRef(cwd: cwd, base: base) ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
         do {
-            try git(rebase ? ["rebase", ref] : ["merge", "--no-edit", ref], cwd: cwd)
+            try git(rebase ? ["rebase", ref] : ["merge", "--no-edit", ref], cwd: cwd, timeout: timeout ?? writeTimeout)
             return .done
+        } catch let failure as Failure where failure.timedOut {
+            // Killed part-way, git leaves the rebase or merge behind: that is not a conflict.
+            throw failure
         } catch {
-            if let conflict = conflict(cwd: cwd) { return .conflict(conflict) }
-            throw error
+            guard let stopped = conflict(cwd: cwd) else { throw error }
+            // A signer or hook that fails stops git too, with nothing unmerged: undo it and report git's reason.
+            // What is in progress is this Update's own, begun on a clean tree.
+            if stopped.files.isEmpty, (try? abort(cwd: cwd, stopped.kind)) != nil { throw error }
+            return .conflict(stopped)
         }
     }
 
     /// `git rebase --abort` or `git merge --abort`: the branch exactly as it was before Update.
     public static func abort(cwd: String, _ kind: Conflict.Kind) throws {
-        try git([kind == .rebase ? "rebase" : "merge", "--abort"], cwd: cwd)
+        try git([kind == .rebase ? "rebase" : "merge", "--abort"], cwd: cwd, timeout: writeTimeout)
     }
 
     /// Switch to `name`; a remote branch ("origin/x") switches to its local copy, made to track it
@@ -168,21 +191,21 @@ public enum BranchGit {
             let local = String(name.dropFirst("origin/".count))
             try checkName(local, cwd: cwd)
             if (try? git(["rev-parse", "--verify", "--quiet", "refs/heads/\(local)"], cwd: cwd)) == nil {
-                try git(["switch", "--no-progress", "--create", local, "--track", "refs/remotes/\(name)"], cwd: cwd)
+                try git(["switch", "--no-progress", "--create", local, "--track", "refs/remotes/\(name)"], cwd: cwd, timeout: writeTimeout)
                 return local
             }
-            try git(["switch", "--no-progress", local], cwd: cwd)
+            try git(["switch", "--no-progress", local], cwd: cwd, timeout: writeTimeout)
             return local
         }
         try checkName(name, cwd: cwd)
-        try git(["switch", "--no-progress", name], cwd: cwd)
+        try git(["switch", "--no-progress", name], cwd: cwd, timeout: writeTimeout)
         return name
     }
 
     /// `git switch -c <name>` from HEAD, carrying uncommitted changes along.
     public static func createBranch(cwd: String, name: String) throws {
         if let problem = invalidName(name, cwd: cwd) { throw Failure(message: problem) }
-        try git(["switch", "--no-progress", "--create", name.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd)
+        try git(["switch", "--no-progress", "--create", name.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd, timeout: writeTimeout)
     }
 
     /// `git branch -m <old> <new>`: the local branch only; a pushed one keeps its remote name.
@@ -211,12 +234,16 @@ public enum BranchGit {
         environment["GIT_TERMINAL_PROMPT"] = "0"
         // A rebase or merge never stops for an editor: merges keep git's message.
         environment["GIT_EDITOR"] = "true"
+        // Hooks, filters and signing tools are on the person's PATH, which an app opened from Finder lacks.
+        if let path = LoginShell.path { environment["PATH"] = path }
         let result: BoundedCommand.Result
         do {
             result = try BoundedCommand.run(["/usr/bin/git", "-C", (cwd as NSString).expandingTildeInPath] + arguments,
                                             environment: environment, timeout: timeout, outputLimit: 8 << 20)
         } catch {
-            throw Failure(message: "git stopped: \(error)")
+            var failure = Failure(message: "git stopped: \(error)")
+            failure.timedOut = error as? BoundedCommand.Failure == .timedOut
+            throw failure
         }
         guard result.status == 0 else {
             let errors = GitOutputText.failure(String(decoding: result.errors, as: UTF8.self))
@@ -252,6 +279,8 @@ public enum BranchCardGitReader {
     public static func read(cwd: String, base: String?, executable: String = "/usr/bin/git") -> BranchCardGit {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        // The diffstat runs the repository's filters (Git LFS), from the person's PATH.
+        if let path = LoginShell.path { environment["PATH"] = path }
         let directory = (cwd as NSString).expandingTildeInPath
         func git(_ arguments: [String]) -> String? {
             guard let result = try? BoundedCommand.run([executable, "--no-optional-locks", "-C", directory] + arguments,

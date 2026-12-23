@@ -15,7 +15,7 @@ extension HostChildren {
     func sessionID(_ run: Run) -> String? {
         if let id = run.sessionID { return id }
         guard run.engine == .pi, let handle = FileHandle(forReadingAtPath: run.sessionFile) else {
-            return run.engine == .kestrel || run.engine == .muse || run.engine == .claude ? "session" : nil
+            return run.engine == .kestrel || run.engine == .claude || run.engine.helperUsesAdapter ? "session" : nil
         }
         defer { try? handle.close() }
         let head = (try? handle.read(upToCount: 4096)) ?? Data()
@@ -45,7 +45,7 @@ extension HostChildren {
         var value = summary(run)
         value["task"] = Self.clip(run.task, 200)
         value["output"] = run.output.isEmpty ? run.output : Self.clip(run.output, 1000)
-        if run.output.utf8.count > 1000 { value["outputNote"] = "Cut short here; shepherd_child_result has the whole output." }
+        if run.output.utf8.count > 1000 { value["outputNote"] = "Cut short here; shepherd_child_result returns up to 16 KiB of it." }
         return value
     }
 
@@ -240,7 +240,7 @@ extension HostChildren {
                 run.exitCode = (status["exitCode"] as? Int).map(Int32.init)
                 if let available = status["tools"] as? [String] { run.tools = run.tools.filter(available.contains) }
                 let state = status["state"] as? String ?? "stopped"
-                let interrupted = !["complete", "failed", "stopped"].contains(state) && !leaseAlive(run)
+                let interrupted = !["complete", "failed", "stopped"].contains(state) && leaseOwner(run) != .live
                 run.state = ["complete", "failed", "stopped"].contains(state) ? state : "stopped"
                 run.startedAt = status["startedAt"] as? Double ?? run.startedAt
                 run.endedAt = status["endedAt"] as? Double
@@ -266,18 +266,41 @@ extension HostChildren {
 
     // MARK: - Writer lease
 
-    private func leaseAlive(_ run: Run) -> Bool {
-        guard let data = FileManager.default.contents(atPath: run.dir.appendingPathComponent("writer/owner.json").path),
-              let lease = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let pid = lease["pid"] as? Int else { return false }
-        return kill(pid_t(pid), 0) == 0 || errno != ESRCH
+    private enum LeaseOwner { case live, gone, unknown }
+
+    private static func bootedAt() -> Date? {
+        var name = [CTL_KERN, KERN_BOOTTIME], time = timeval(), size = MemoryLayout<timeval>.stride
+        guard sysctl(&name, 2, &time, &size, nil, 0) == 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
+    }
+
+    /// Whether the process a lease names still writes. One written before this boot names a pid that may be another
+    /// process by now; a folder with no owner file is a launch cut off before it wrote one, once it is not brand new.
+    private func leaseOwner(_ run: Run) -> LeaseOwner {
+        let folder = run.dir.appendingPathComponent("writer"), file = folder.appendingPathComponent("owner.json")
+        func modified(_ url: URL) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            return modified(folder).map { Date().timeIntervalSince($0) > 10 } == true ? .gone : .unknown
+        }
+        guard let data = FileManager.default.contents(atPath: file.path),
+              let lease = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let pid = lease["pid"] as? Int else { return .unknown }
+        if let written = modified(file), let booted = Self.bootedAt(), written < booted { return .gone }
+        return kill(pid_t(pid), 0) == 0 || errno != ESRCH ? .live : .gone
     }
 
     func takeWriter(_ run: Run) throws {
         let lease = run.dir.appendingPathComponent("writer", isDirectory: true)
         if mkdir(lease.path, 0o700) != 0 {
             guard errno == EEXIST else { throw Failure(String(cString: strerror(errno))) }
-            if leaseAlive(run) { throw Failure("Child session already has a live writer") }
-            throw Failure("Child has an interrupted writer lease at \(lease.path). Verify the old process has exited before removing that lease directory; automatic crash recovery is disabled.")
+            let owner = leaseOwner(run)
+            if owner == .live { throw Failure("Child session already has a live writer") }
+            // A crash or power loss left it: take it over.
+            if owner == .gone { unlink(lease.appendingPathComponent("owner.json").path) }
+            guard owner == .gone, rmdir(lease.path) == 0, mkdir(lease.path, 0o700) == 0 else {
+                throw Failure("Child has an interrupted writer lease at \(lease.path). Verify the old process has exited before removing that lease directory.")
+            }
         }
         run.token = UUID().uuidString.lowercased()
         do { try writeLease(run, pid: getpid()) }
@@ -439,7 +462,7 @@ extension HostChildren {
                 if unconsumed || !run.questionNotified { notifyQuestion(run) }
                 return
             }
-            notify(run, "\(run.state)\n\(noticeBody(run))\nSession: \(run.sessionFile)")
+            notify(run, "\(run.state)\n\(Self.clipAnswer(noticeBody(run), run))\nSession: \(run.sessionFile)")
         }
     }
 
@@ -448,7 +471,7 @@ extension HostChildren {
         lock.withLock {
             let closed = run.closed
             guard !run.exited, expected == nil || expected === closed else { return }
-            run.lastOutputAt = Self.now()
+            run.lastOutputAt = configuration.awakeClock()
             switch event["type"] as? String {
             case "response":
                 guard let id = event["id"] as? String, let waiter = run.waiting[id] else { return }
@@ -499,7 +522,7 @@ extension HostChildren {
                     let details = (result?["details"] as? [String: Any])
                         ?? (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
                     if let message = details?["shepherdParentMessage"] as? String {
-                        run.output = Self.clip(message)
+                        run.output = Self.clipAnswer(message, run)
                         if details?["needsReply"] as? Bool == true {
                             run.needsReply = true
                             run.pendingAnswer = nil
@@ -522,14 +545,18 @@ extension HostChildren {
                 }
                 guard event["type"] as? String == "message_end", message["role"] as? String == "assistant" else { return }
                 let stop = message["stopReason"] as? String
-                if !text.isEmpty || !["error", "aborted"].contains(stop ?? "") { run.output = Self.clip(text) }
+                if !text.isEmpty || !["error", "aborted"].contains(stop ?? "") { run.output = Self.clipAnswer(text, run) }
                 if !run.cancelled {
                     run.error = ["error", "aborted"].contains(stop ?? "") ? Self.clip((message["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stop) : nil
                 }
                 run.lastStop = stop
                 run.turns += 1
-                if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Double { run.tokens += Int(total) }
-                else if let total = (message["usage"] as? [String: Any])?["totalTokens"] as? Int { run.tokens += total }
+                let usage = message["usage"] as? [String: Any]
+                func count(_ key: String) -> Int? { (usage?[key] as? Double).map { Int($0) } ?? usage?[key] as? Int }
+                if let total = count("totalTokens") {
+                    run.tokens += total
+                    run.launchTokens += max(0, total - (count("cacheRead") ?? 0))
+                }
                 Thread.detachNewThread { [weak self] in
                     guard let self, let stats = try? self.command(run, "get_session_stats", timeout: 2, expected: closed),
                           let percent = (stats["contextUsage"] as? [String: Any])?["percent"] as? Double, percent.isFinite else { return }
@@ -599,7 +626,7 @@ extension HostChildren {
 
     func notify(_ run: Run, _ message: String) {
         guard current(run), run.workflowID == nil, !scopeClosed(run.projectScope) else { return }
-        let content = "Child \(run.id) (\(Self.title(run))): \(Self.clip(message))\nAttempt: \(run.attempt ?? "unknown")\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome."
+        let content = "Child \(run.id) (\(Self.title(run))): \(message)\nAttempt: \(run.attempt ?? "unknown")\nUse this result to continue the task. Do not acknowledge receipt or repeat it unless it changes the user's outcome."
         enqueueNotice(run.id, content, wake: run.delivery != "report")
     }
 
@@ -691,17 +718,18 @@ extension HostChildren {
     }
 
     /// One batch in flight. A new attempt or a question can replace an entry before its acknowledgement arrives.
-    func flushNotices() {
-        let batch: ([Notice], Int)? = lock.withLock {
-            guard active, !sending, !parentWorking, !parentCompacting, !parentInterrupted, !userInputWaiting else { return nil }
+    /// `moving`: what a Stop or a waiting message holds goes in too, as context that starts no turn.
+    func flushNotices(moving: Bool = false) {
+        let batch: ([Notice], Int, Bool)? = lock.withLock {
+            let held = parentInterrupted || userInputWaiting
+            guard active, !sending, !parentWorking, !parentCompacting, moving || !held else { return nil }
             let notices = pendingOrder.compactMap { pending[$0] }.filter { !$0.uncertain }
             guard !notices.isEmpty else { return nil }
             sending = true
-            return (notices, parentGeneration)
+            return (notices, parentGeneration, !held && notices.contains { $0.wake })
         }
-        guard let (notices, generation) = batch else { return }
+        guard let (notices, generation, trigger) = batch else { return }
         let content = Self.compose(notices)
-        let trigger = notices.contains { $0.wake }
         host.deliver(content, trigger) { [weak self] result in
             guard let self else { return }
             self.lock.withLock {
@@ -731,6 +759,12 @@ extension HostChildren {
                 self.ticks.async { [weak self] in self?.flushNotices() }
             }
         }
+    }
+
+    /// The idle parent is about to change harness, which ends this runtime: a result waiting for the parent's next turn
+    /// would hold the move with no end, so it goes into the conversation first.
+    func deliverForMove() {
+        ticks.async { [weak self] in self?.flushNotices(moving: true) }
     }
 
     // MARK: - The parent's run
@@ -815,8 +849,9 @@ extension HostChildren {
         for run in snapshot {
             let (closed, reason) = lock.withLock {
                 let limit = queuedLimit(run, now: now)
-                let stalled = limit == nil ? stalledReason(run, now: now) : nil
-                if stalled != nil { run.stalled = true }
+                let stalled = limit == nil ? stalledReason(run) : nil
+                // Either way the host stopped it, so it failed and its row says why.
+                if limit != nil || stalled != nil { run.stalled = true }
                 return (run.closed, limit ?? stalled)
             }
             if let reason {
@@ -830,16 +865,16 @@ extension HostChildren {
     func queuedLimit(_ run: Run, now: Double) -> String? {
         guard run.queueRequestID != nil, run.live else { return nil }
         if now - run.startedAt >= 30 * 60 * 1000 { return "Queued subagent reached its 30-minute limit" }
-        if run.turns >= 256 { return "Queued subagent reached its 256-turn limit" }
-        if run.tokens >= 1_000_000 { return "Queued subagent reached its 1,000,000-token limit" }
+        if run.turns - run.launchCounts.turns >= 256 { return "Queued subagent reached its 256-turn limit" }
+        if run.launchTokens >= 1_000_000 { return "Queued subagent reached its 1,000,000-token limit" }
         return nil
     }
 
     /// A running helper that has written nothing for the bound, with no tool running, not paused and not asking, is stuck.
-    func stalledReason(_ run: Run, now: Double) -> String? {
+    func stalledReason(_ run: Run) -> String? {
         guard run.state == "running", run.process != nil, !run.exited, run.stopping == nil, !run.paused, run.currentTool == nil, !run.needsReply else { return nil }
         let bound = configuration.stallBound
-        guard now - run.lastOutputAt >= bound * 1000 else { return nil }
+        guard configuration.awakeClock() - run.lastOutputAt >= bound * 1000 else { return nil }
         let span = bound >= 60 ? "\(Int((bound / 60).rounded())) minutes" : "\(Int(bound.rounded())) seconds"
         return "No response from the model in \(span), so Shepherd stopped waiting. Start it again to retry."
     }

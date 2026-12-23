@@ -37,6 +37,28 @@ struct RemoteStateBroadcastTests {
 
         var encoded: Int { remote.server.encodedStateFrames }
 
+        /// The changed-file count of the first agent, as `state` has it.
+        func files(_ state: ShepherdState) -> Int? { state.agents.first { $0.id == agents[0] }?.checkout?.changedFiles }
+
+        /// Holds paired devices' checkout counts back until a test flushes them.
+        func holdCheckouts() async {
+            let server = remote.server
+            await server.queue.testHop { server.pairedCheckoutDelay = .seconds(3600) }
+        }
+
+        func checkout(_ files: Int, branch: String = "main") async {
+            await remote.server.setAgentCheckout(agents[0], AgentCheckout(branch: branch, changedFiles: files))
+        }
+
+        /// The workspaces pushed to the client before the reply to a fetch made now, and that reply's.
+        func fetch() async throws -> (pushed: [ShepherdState], fetched: ShepherdState) {
+            try client.send(.stateFetch(id: 901))
+            let frames = try await client.frames(until: { if case .state(901, _) = $0 { true } else { false } })
+            guard case .state(901, let fetched) = try #require(frames.last) else { throw CancellationError() }
+            let pushed: [ShepherdState] = frames.compactMap { reply in if case .stateChanged(let state) = reply { return state }; return nil }
+            return (pushed, fetched)
+        }
+
         func line(_ index: Int) throws -> Data {
             try NDJSON.encode(ExtensionMessage.setAgentStatus(agentID: agents[index], status: .working))
         }
@@ -115,6 +137,101 @@ struct RemoteStateBroadcastTests {
         #expect((1...2).contains(encoded), "32 turns in one backlog encoded the workspace \(encoded) times")
         #expect((1...2).contains(pushes.count), "32 turns in one backlog sent \(pushes.count) frames")
         #expect(pushes.last == view(server.state))
+    }
+
+    @Test func aWorkspaceOverTheFrameCapIsRefusedByNameAndTheConnectionStays() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let space = Fixture.space()
+        let agent = Fixture.agent(in: space, name: String(repeating: "x", count: NDJSON.maxPayloadBytes))
+        try await r.host.seed(Fixture.workspace([agent], space: space))
+
+        let error = await #expect(throws: RemoteHostClientError.self) { _ = try await r.typed() }
+        guard case .rejected(RemoteProtocol.stateTooLargeCode, _)? = error else {
+            Issue.record("expected a named refusal, got \(String(describing: error))"); return
+        }
+
+        let client = try await r.raw()
+        for id in [1, 2] {
+            try client.send(.stateFetch(id: id))
+            let frames = try await client.frames(until: { if case .error(id, _, _) = $0 { true } else { false } })
+            guard case .error(_, let code, _) = try #require(frames.last) else { return }
+            #expect(code == RemoteProtocol.stateTooLargeCode)
+        }
+    }
+
+    @Test func changedFileCountsReachAPairedDeviceGathered() async throws {
+        let rig = try await Rig(agents: 3)
+        defer { rig.stop() }
+        await rig.holdCheckouts()
+        let before = rig.encoded
+        for count in 1...20 { await rig.checkout(count) }
+        let held = try await rig.fetch()
+        #expect(held.pushed.isEmpty, "a reply does not send the counts ahead of it")
+        #expect(rig.files(held.fetched) == 20)
+        #expect(rig.encoded == before)
+
+        let server = rig.remote.server
+        await server.queue.testHop { server.flushPairedCheckoutState() }
+        let after = try await rig.fetch()
+        #expect(after.pushed.map(rig.files) == [20])
+        #expect(rig.encoded - before == 1)
+    }
+
+    @Test func theDelayedCountsArriveOnTheirOwn() async throws {
+        let rig = try await Rig(agents: 1)
+        defer { rig.stop() }
+        let server = rig.remote.server
+        await server.queue.testHop { server.pairedCheckoutDelay = .milliseconds(10) }
+        await rig.checkout(4)
+        let pushes = try await rig.pushes(until: { rig.files($0) == 4 })
+        #expect(pushes.count == 1)
+    }
+
+    @Test func aStatusChangeCarriesTheWaitingCountAtOnce() async throws {
+        let rig = try await Rig(agents: 3)
+        defer { rig.stop() }
+        await rig.holdCheckouts()
+        await rig.checkout(7)
+        let before = rig.encoded
+        try rig.reporter.send(.setAgentStatus(agentID: rig.agents[1], status: .working))
+        let pushes = try await rig.pushes(until: { working($0) == 1 })
+        #expect(pushes.map(rig.files) == [7])
+
+        let server = rig.remote.server
+        await server.queue.testHop { server.flushPairedCheckoutState() }
+        #expect(try await rig.fetch().pushed.isEmpty)
+        #expect(rig.encoded - before == 1)
+    }
+
+    @Test func thisMacsAppIsSentTheCountWithoutWaiting() async throws {
+        let rig = try await Rig(agents: 1)
+        defer { rig.stop() }
+        await rig.holdCheckouts()
+        let socket = rig.remote.host.dir.appendingPathComponent("h.sock").path
+        try rig.remote.server.startLocalListener(path: socket, tokenURL: rig.remote.host.dir.appendingPathComponent("remote-token"))
+        let app = RemoteHostClient(localSocket: socket)
+        defer { app.disconnect() }
+        let delivered = Locked<[Int?]>([])
+        let agent = rig.agents[0]
+        app.onStateChanged = { state in delivered.withValue { $0.append(state.agents.first { $0.id == agent }?.checkout?.changedFiles) } }
+        _ = try await app.connect(host: "", port: 0, token: rig.remote.token, clientName: "Shepherd",
+                                  capabilities: [RemoteProtocol.localThreadsCapability])
+        await rig.checkout(3)
+        try await eventually("the app to read the count") { delivered.current.last == 3 }
+        #expect(try await rig.fetch().pushed.isEmpty)
+    }
+
+    @Test func aRenamedWorktreeBranchReachesAPairedDeviceAtOnce() async throws {
+        let rig = try await Rig(agents: 1)
+        defer { rig.stop() }
+        await rig.holdCheckouts()
+        let server = rig.remote.server
+        try await server.enqueue { try server.mutateState { $0.agents[0].worktreeBranch = "agent/sign-in" } }
+        _ = try await rig.pushes(until: { $0.agents.first?.worktreeBranch == "agent/sign-in" })
+        await rig.checkout(1, branch: "feat/other")
+        let pushes = try await rig.pushes(until: { $0.agents.first?.worktreeBranch == "feat/other" })
+        #expect(pushes.map(rig.files) == [1])
     }
 
     @Test func anIsolatedChangeStillArrives() async throws {

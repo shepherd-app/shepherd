@@ -247,13 +247,13 @@ struct InstructionsEditorStyles {
         let offset = max(0, (lineHeight - (font.ascender - font.descender)) / 2)
         base = [
             .font: font,
-            .foregroundColor: NSColor(plain ? Color.sh.textPrimary : project ? Color.sh.projectInstructionText : quiet ? Color.sh.textSecondary : Color.sh.textPrimary),
+            .foregroundColor: NSColor(quiet && !plain && !project ? Color.sh.textSecondary : Color.sh.textPrimary),
             .paragraphStyle: paragraph,
             .baselineOffset: offset,
         ]
         heading = [.font: project ? font : bold, .foregroundColor: NSColor(project ? Color.sh.projectMarkdownHeading : Color.sh.textPrimary)]
         headingMarker = project ? heading : [.foregroundColor: NSColor(Color.sh.textTertiary)]
-        bullet = [.foregroundColor: NSColor(project ? Color.sh.settingsMuted : Color.sh.lanternText)]
+        bullet = [.foregroundColor: NSColor(project ? Color.sh.textTertiary : Color.sh.lanternText)]
         code = [.foregroundColor: NSColor(project ? Color.sh.projectMarkdownCode : Color.sh.synString)]
         let numberSize = (project ? AppLayout.projectsPathSize : AppLayout.instructionsNumberSize) * scale
         let right = NSMutableParagraphStyle()

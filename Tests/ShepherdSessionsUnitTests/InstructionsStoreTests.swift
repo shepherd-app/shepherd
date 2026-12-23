@@ -128,6 +128,30 @@ struct InstructionsStoreTests {
         }
     }
 
+    @Test(arguments: [
+        Data([0xFF, 0xFE]) + "# Mine\n".data(using: .utf16LittleEndian)!,
+        "# Caf\u{E9} rules\n".data(using: .windowsCP1252)!,
+    ])
+    func aFileThatIsNotUTF8IsReportedAndNeverReplaced(bytes: Data) throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = InstructionsStore(directory: dir)
+        let first = try store.save(.agents, content: "earlier\n", now: Self.start)
+        let revisionID = try #require(first.history.first?.id)
+        let url = dir.appendingPathComponent("AGENTS.md")
+        try bytes.write(to: url)
+
+        let snapshot = store.snapshot()
+        let message = try #require(snapshot.historyProblem)
+        #expect(message.contains(url.path))
+        let refusal = InstructionsStore.StoreError.unreadableFile(message)
+        #expect(throws: refusal) { try store.save(.agents, content: "typed\n", now: Self.start) }
+        #expect(throws: refusal) { try store.save(.agents, content: "", sync: true, now: Self.start) }
+        #expect(throws: refusal) { try store.restore(revisionID: revisionID, now: Self.start) }
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(try store.save(.appendSystem, content: "rules\n", now: Self.start).appendSystem == "rules\n")
+    }
+
     @Test(arguments: [false, true])
     func bothHistoryShapesReadAndWriteBackAsLegacyJSON(enveloped: Bool) throws {
         let dir = try makeTempDirectory()

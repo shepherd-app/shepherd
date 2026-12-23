@@ -9,9 +9,12 @@ import ShepherdSidebar
 /// `SHSidebarRow`) draw the same rows from the Mac's own derivation (`SidebarDerivation.destinations`, `SidebarDerivation.lists`,
 /// `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs, Projects (each with its status), Automations,
 /// Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
-/// `phone` adds what only the iPhone's list has: the Review queue row, and Needs you's way to its screen.
+/// `phone` adds what only the iPhone's list has: the Review queue row, Needs you's way to its screen, and the thread rows' swipes
+/// (`ThreadRowSwipes`).
 struct SidebarContent: View {
     var phone = false
+    /// Scrolls the list to an item the hardware keyboard's cursor moved to, by the least distance (`PadSidebar`).
+    var reveal: ((AnyHashable) -> Void)?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
@@ -48,11 +51,11 @@ struct SidebarContent: View {
             showsProjects: projects.isShown,
             showsOrchestrators: hosts.hosts.contains { $0.supports(RemoteProtocol.orchestratorsCapability) },
             archivedProjectsShown: sidebar.showsArchivedProjects,
-            selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
+            selectedAutomation: nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
             triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: phone))
-        let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) ? .automations
+        let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) || pushed?.isAutomations == true ? .automations
             : pushed?.isForge == true ? .forge : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
@@ -110,6 +113,8 @@ struct SidebarContent: View {
                                     }
                             }
                         }
+                        // Outside the card's fill, so it slides with its row; inside the card's gutter, so the actions end at its edge.
+                        .modifier(ThreadRowSwipes(thread: phone ? item.threadRef : nil))
                         .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                 }
             }
@@ -166,18 +171,18 @@ struct SidebarContent: View {
             focus: .init(modalPresented: navigator.presented != nil, listEngaged: navigator.padListEngaged,
                          threadVisible: navigator.selectedThread != nil, listAvailable: true)
         ) else { return .ignored }
-        performListAction(action, rows: rows)
+        performListAction(action, rows: rows, items: items)
         return .handled
     }
 
-    private func performListAction(_ action: ListNavigation.Action, rows: [SidebarListRow]) {
+    private func performListAction(_ action: ListNavigation.Action, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         switch action {
         case .returnToList:
             navigator.padListEngaged = false
         case .moveNext:
-            movePadCursor(1, rows: rows)
+            movePadCursor(1, rows: rows, items: items)
         case .movePrevious:
-            movePadCursor(-1, rows: rows)
+            movePadCursor(-1, rows: rows, items: items)
         case .open:
             guard let row = padCursorRow(rows) else { return }
             navigator.padListEngaged = false
@@ -211,12 +216,14 @@ struct SidebarContent: View {
         return AgentRef(host: ref.hostID, agent: ref.agentID)
     }
 
-    private func movePadCursor(_ delta: Int, rows: [SidebarListRow]) {
+    private func movePadCursor(_ delta: Int, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         let ids = rows.map(\.id)
         let current = padCursorRow(rows).flatMap { row in ids.firstIndex(of: row.id) }
         guard let next = ListNavigation.movedIndex(count: ids.count, current: current, delta: delta) else { return }
         navigator.padListCursor = ids[next]
         navigator.padListEngaged = true
+        // Not animated: a held key moves faster than a scroll settles.
+        reveal?(items.scrollID(of: ids[next]))
     }
 
     /// A cursor row opens as its tap would (`SidebarItem.open`).
@@ -261,7 +268,7 @@ struct SidebarFooterBar: View {
     var body: some View {
         let settings = SettingsStore.of(hosts)
         let fleetRows = settings.fleetRows
-        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footer(fleetRows).detail)",
+        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footerDetail(fleetRows))",
                         openDetail: { navigator.open(.settings(.fleet)) },
                         settings: { navigator.open(.settings(.root)) })
             .equatable()

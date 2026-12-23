@@ -17,7 +17,6 @@ struct PeerApprovalFlowTests {
         }
     }
 
-
     private final class Connection: @unchecked Sendable {
         let client: ExtensionClient
         init(path: String) throws { client = try ExtensionClient(path: path) }
@@ -57,43 +56,4 @@ struct PeerApprovalFlowTests {
             #expect(window.controls().allSatisfy { !["Deny", "Allow once", "Allow for this thread"].contains($0.label ?? "") })
         }
     }
-
-    /// Tools ▸ Shepherd tools has no peer permission row.
-    @MainActor
-    static func checkingSettings() async throws {
-        AccessibilityNode.enable()
-        let app = try AppHarness()
-        defer { app.stop() }
-        app.settings.designToolEnabled = true
-        let window = OffscreenWindow(size: CGSize(width: 900, height: 1400), dark: true,
-                                     ScrollView { ShepherdToolsSettings(settings: app.settings).padding(32) }
-                                         .background(Color.sh.bgWindow))
-        defer { window.close() }
-        window.layout()
-        let labels = window.controls().compactMap(\.label)
-        #expect(labels.contains("Terminals and agent tools") && labels.contains("Diff review tool"))
-        #expect(!labels.contains("Agent-to-agent messages") && !labels.contains("Allow interactive threads"))
-        #expect(!SettingsSection.tools.items.contains("Agent-to-agent messages"))
-        let switches: [(String, ReferenceWritableKeyPath<AppSettings, Bool>)] = [
-            ("Terminals and agent tools", \.piPanesExtension),
-            ("Diff review tool", \.piReviewExtension),
-            ("Browser tools", \.piBrowserExtension),
-            ("Design references", \.piDesignReferences),
-        ]
-        for (label, key) in switches {
-            let initial = app.settings[keyPath: key]
-            let pressed = try window.press(label, role: ControlRole.checkBox)
-            #expect(ControlPress.undersized([pressed], minimum: .desktop).isEmpty)
-            #expect(app.settings[keyPath: key] == !initial)
-            window.layout()
-            try window.press(label, role: ControlRole.checkBox)
-            #expect(app.settings[keyPath: key] == initial)
-            window.layout()
-        }
-        app.settings.designToolEnabled = false
-        try await eventuallyOnMain("Design references to leave the accessibility tree") {
-            !window.controls().contains { $0.label == "Design references" }
-        }
-    }
-
 }

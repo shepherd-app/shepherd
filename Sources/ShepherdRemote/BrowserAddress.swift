@@ -3,6 +3,27 @@ import Foundation
 // What a Browser's address field takes and shows,
 // pure so it is tested without WebKit. Shared by the Mac's pane and the iOS client's page.
 
+/// What the Browser's notice says, on the Mac and on iPhone and iPad.
+public enum BrowserNoticeWords {
+    /// `name` is the file's, from `url`. A blob: or data: address carries none, and an address
+    /// with no path gives "" or "/".
+    public static func downloadBlocked(_ name: String, from url: URL?) -> String {
+        let shown: String = if name.isEmpty || name == "/" || ["blob", "data"].contains(url?.scheme?.lowercased()) {
+            "The file"
+        } else if name.count > 80 {
+            String(name.prefix(79)) + "…"
+        } else {
+            name
+        }
+        return "\(shown) wasn’t downloaded: this browser doesn’t save files."
+    }
+
+    /// Start found the script's guessed port answering already: that page may be another app's.
+    public static func portInUse(_ url: URL) -> String {
+        "\(BrowserAddress.display(url)?.host ?? url.absoluteString) was already in use before this server started. Check the terminal for its address."
+    }
+}
+
 public enum BrowserAddress {
     /// Where a search goes.
     public static let searchBase = "https://www.google.com/search?q="

@@ -36,7 +36,7 @@ struct AutomationStatusText: View {
 }
 
 /// One automation of All (MobileAutomations): its name over when and where, and its last run; its switch flips it
-/// without opening it. Off or offline, the words dim, never the switch.
+/// without opening it. Offline, the words dim, never the switch; off, the name alone turns grey.
 struct AutomationAllRow: View, Equatable {
     let row: AutomationListRow
     let isOn: Bool
@@ -64,7 +64,8 @@ struct AutomationAllRow: View, Equatable {
         HStack(spacing: SH.Space.l) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium)).foregroundStyle(sh.textPrimary)
+                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(isOn ? sh.textPrimary : sh.textTertiary)
                     Text(AutomationLines.when(row))
                         .font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary)
                     AutomationStatusText(status: row.status, clock: row.clock)
@@ -73,7 +74,7 @@ struct AutomationAllRow: View, Equatable {
                         .shShimmer(active: row.tone == .running)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(row.offline || !isOn ? SHListMetrics.dimmedOpacity : 1)
+                .opacity(row.offline ? SHListMetrics.dimmedOpacity : 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -237,6 +238,20 @@ struct AutomationRunLine: View {
         } else {
             row
         }
+    }
+}
+
+/// The glyph of a round button in the iPad's Loops bars (LoopsPad): 44pt, under glass.
+struct AutomationBarGlyph: View {
+    let systemImage: String
+    var color = Color.sh.textPrimary
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.sh(.headline))
+            .foregroundStyle(color)
+            .frame(width: SH.Height.touch, height: SH.Height.touch)
+            .contentShape(Circle())
     }
 }
 

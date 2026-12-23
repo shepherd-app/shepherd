@@ -2,8 +2,9 @@
 
 Run coding agents on your Mac and supervise them from Mac, iPhone or iPad. Each thread runs on
 [Pi](https://github.com/earendil-works/pi-coding-agent),
-[Kestrel](https://github.com/bailycase/kestrel) or Meta's Muse Code. The harness runs the agent
-loop; Shepherd manages the workspace and the tools.
+[Kestrel](https://github.com/bailycase/kestrel), Meta's Muse Code, Anthropic's Claude Code, OpenAI's
+Codex or Google's Antigravity. The harness runs the agent loop; Shepherd manages the workspace and
+the tools.
 
 Each agent has a status, a name it gives itself and a space it works in. Its thread shows the
 transcript, tool calls, questions and subagents, with a composer for follow-ups. The sidebar is
@@ -80,8 +81,9 @@ inside the app and stop when you quit. Either way, relaunching restores the work
 ## Requirements
 
 - A Mac with Apple silicon on macOS 26 or later. Intel Macs are not supported.
-- Pi and Kestrel are included; you don't need to install either CLI. Muse Code is downloaded from
-  Meta if you install it.
+- Pi and Kestrel are included; you don't need to install either CLI. Muse Code,
+  Claude Code, Codex and Antigravity are downloaded from their makers if you install them, and Shepherd
+  updates and removes them.
 
 ## Install
 
@@ -101,8 +103,11 @@ The iPhone and iPad client is distributed through internal TestFlight builds.
 
 ## Choose a harness
 
-Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code in
-**Settings ▸ Muse Code**, and sign in there. Each harness has its own accounts: choosing the same
+Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code, Claude Code,
+Codex or Antigravity on its own page in Settings, and sign in there. Antigravity signs in from a terminal, with a
+command its page copies. Shepherd keeps its own Codex sign-in: Codex threads don't use the sign-in, settings or
+history in `~/.codex`, except its hooks while the `.codex` reader in Settings ▸ Hooks is on. Ordinary
+Muse Code, Codex and Antigravity threads run with full access and ask for no approval. Each harness has its own accounts: choosing the same
 model on another one doesn't carry your sign-in.
 
 In the model picker, choose a harness on the left, then a model. If you switch mid-turn, Shepherd

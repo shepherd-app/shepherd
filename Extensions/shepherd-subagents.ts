@@ -19,6 +19,8 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
   let parentSessionID = "";
   let children: any[] = [];
   let childrenKey = "[]";
+  // A helper's result the parent hasn't taken yet: the host keeps the thread on this pi until it has.
+  let resultPending = false;
   let publishTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   let pendingReport: unknown[] | undefined;
@@ -53,7 +55,7 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
         let error = false;
         const socket = connect(socketPath, () => {
           try {
-            socket.end(JSON.stringify({ type: "setAgentChildren", agentID, children: next }) + "\n");
+            socket.end(JSON.stringify({ type: "setAgentChildren", agentID, children: next, ...(resultPending ? { resultPending } : {}) }) + "\n");
           } catch {
             error = true; socket.destroy();
           }
@@ -91,9 +93,11 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
     if (!rootSession || data?.owner !== parentSessionID || !Array.isArray(data.children)) return;
     const next = data.children;
     const key = JSON.stringify(next);
-    if (key === childrenKey) return;
+    const pending = data.noticePending === true;
+    if (key === childrenKey && pending === resultPending) return;
     childrenKey = key;
     children = next;
+    resultPending = pending;
     if (publishTimer) return;
     publishTimer = setTimeout(() => {
       publishTimer = undefined;
@@ -105,6 +109,7 @@ export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterv
   function clear() {
     children = [];
     childrenKey = "[]";
+    resultPending = false;
     failures = 0;
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = undefined;

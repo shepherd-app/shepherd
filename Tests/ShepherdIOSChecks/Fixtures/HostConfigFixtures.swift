@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 // Settings for a host's configuration, changed from the phone (`hostSettings.v2`,
 // `hostConfig.v1`): Experiments per host, Subagent defaults, MCP servers and their editor, a
@@ -28,6 +29,38 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "settings-muse-signed-in", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedIn),
                           routes: [.settings(.muse(host: nil))], tab: .settings),
+            // Codex: signed out, signed in with its usage (the key would replace it), too old and not installed on the host.
+            FixtureScreen(name: "settings-codex", hosts: FixtureData.configuredHosts(codex: FixtureData.codexSignedOut),
+                          routes: [.settings(.codex(host: FixtureData.studio))], tab: .settings),
+            FixtureScreen(name: "settings-codex-signed-in", hosts: FixtureData.configuredHosts(codex: FixtureData.codexSignedIn),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-codex-missing", hosts: FixtureData.configuredHosts(codex: [], codexNote: "Not installed"),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-codex-old",
+                          hosts: FixtureData.configuredHosts(codex: [], codexNote: "0.140.0, needs 0.154.0"),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
+            // Settings ▸ Antigravity on Studio: on and signed in, signed out, too old and not installed.
+            FixtureScreen(name: "settings-antigravity", hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.signedIn)),
+                          routes: [.settings(.antigravity(host: FixtureData.studio))], tab: .settings,
+                          verify: { _ in
+                              let hidden = SettingsSearch.hits(for: "Antigravity", showsHooks: true).isEmpty
+                              let shown = SettingsSearch.hits(for: "Antigravity", showsHooks: true, showsAntigravity: true).map(\.page)
+                              let route = SettingsPage.harness(.antigravity).route(host: FixtureData.studio)
+                              FixtureCheck.report(hidden && shown == [.antigravity] && route == .antigravity(host: FixtureData.studio)
+                                  ? "FIXTURE CHECK ok: Antigravity settings follow the offering Mac"
+                                  : "FIXTURE CHECK FAILED: Antigravity settings visibility or route")
+                          }),
+            FixtureScreen(name: "settings-antigravity-signed-out",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn)),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-antigravity-too-old",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn, problem:
+                              "Antigravity 1.4.8 is too old. Update it to 1.6.1 or later.")),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-antigravity-missing",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn, problem:
+                              AntigravityPresentation.notInstalled)),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
             // Kestrel signed in to OpenAI, one key saved and one from the environment.
             FixtureScreen(name: "settings-kestrel-signed-in", hosts: FixtureData.configuredHosts(kestrel: FixtureData.kestrelSignedIn),
                           routes: [.settings(.kestrel)], tab: .settings),
@@ -42,15 +75,15 @@ extension FixtureCatalog {
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-mcp", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings),
             // Tools' foot (SplitTools): how the agent uses the servers, and Shepherd's tools for every harness.
-            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.inFleet(FixtureData.configuredHosts()), routes: [.settings(.tools)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // A host that predates `harnesses.v1` keeps pi's extensions and switches on Tools and Agents.
             FixtureScreen(name: "settings-tools-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
                           routes: [.settings(.tools)], tab: .settings, prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-agents-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
                           routes: [.settings(.agents)], tab: .settings),
-            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, Context and tools, Subagents.
-            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
+            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, the addendum, Context and tools, Subagents.
+            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.inFleet(FixtureData.configuredHosts()), routes: [.settings(.pi)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // "subagent" (SplitPhoneSearch): Pi's switches, Agents' Profiles (not on Kestrel yet), a space's profiles.
             FixtureScreen(name: "settings-search-subagent", hosts: FixtureData.configuredHosts(), routes: [.settings(.root)], tab: .settings,
@@ -79,7 +112,7 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "settings-mcp-editor", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
                           prepare: { app in
-                              SettingsStore.of(app.hosts).mcpEditor = MCPEditor(replacing: "postgres", json: FixtureData.postgresJSON)
+                              SettingsStore.of(app.hosts).mcpEditor = MCPEditor(hostID: FixtureData.studio, replacing: "postgres", json: FixtureData.postgresJSON)
                           }),
             FixtureScreen(name: "settings-subagents", hosts: FixtureData.configuredHosts(), routes: [.settings(.subagents)], tab: .settings),
             FixtureScreen(name: "settings-subagent-edit", hosts: FixtureData.configuredHosts(),
@@ -100,15 +133,42 @@ extension FixtureData {
         HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey),
     ]
 
+    static let codexSignedOut = [
+        HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .notSignedIn),
+        HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn),
+    ]
+    static let codexSignedIn = [
+        HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .signedIn, detail: "ChatGPT Plus"),
+        HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn),
+    ]
+    /// Antigravity's one row: a version for an agy that runs, or why none can.
+    static func antigravity(_ auth: HostProviderStatus.Auth, problem: String? = nil) -> HostProviderStatus {
+        HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: auth,
+                           detail: problem == nil ? "1.6.2" : nil, problem: problem)
+    }
+
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and
     /// an inventory of servers, profiles and accounts.
     static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut,
-                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, without removed: [String] = []) -> [FixtureHostData] {
+                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, codex: [HostProviderStatus]? = nil,
+                                codexNote: String = "0.154.0", antigravity: HostProviderStatus? = nil,
+                                without removed: [String] = []) -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             guard host.id == studio else { return host }
             var settings = hostSettings()
             if muse != nil { settings.harnesses.append(.init(id: "muse", name: "Muse Code", note: "1.2.3", on: true)) }
+            if codex != nil {
+                // A version alone is a codex threads can run on; anything longer says why they can't.
+                let installed = codexNote == "0.154.0"
+                settings.harnesses.removeAll { $0.id == "codex" }
+                settings.harnesses.append(.init(id: "codex", name: "Codex", note: codexNote, on: installed, installed: installed))
+            }
+            if let antigravity {
+                let ready = antigravity.detail != nil
+                settings.harnesses.append(.init(id: "antigravity", name: "Antigravity", note: antigravity.detail ?? "Not installed",
+                                                on: ready && antigravity.auth == .signedIn, installed: ready))
+            }
             settings.goalsEnabled = true
             if let claude {
                 settings.harnesses.append(.init(id: "claude", name: "Claude Code", note: claude ? "2.1.352" : "Not installed",
@@ -120,7 +180,11 @@ extension FixtureData {
             if !removed.isEmpty { host.capabilities = host.defaultCapabilities.filter { !removed.contains($0) } }
             host.reply = { request in
                 guard case .hostInventory(let id, let inventory) = request else { return nil }
+                if case .harnessAccounts("antigravity") = inventory {
+                    return .hostInventory(id: id, result: .providers(antigravity.map { [$0] } ?? []))
+                }
                 if case .harnessAccounts("muse") = inventory { return .hostInventory(id: id, result: .providers(muse ?? [])) }
+                if case .harnessAccounts("codex") = inventory { return .hostInventory(id: id, result: .providers(codex ?? [])) }
                 return .hostInventory(id: id, result: FixtureData.inventory(inventory, kestrel: kestrel))
             }
             return host

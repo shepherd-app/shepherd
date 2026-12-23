@@ -3,35 +3,7 @@ import ShepherdCore
 import ShepherdRemote
 import ShepherdUI
 
-// The pieces the Fleet screens share: tone colors, a gauge, a Mac's dot, and the Dispatches card.
-
-extension FleetTone {
-    /// The color of words in this tone.
-    @MainActor var textColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary: sh.textPrimary
-        case .secondary: sh.textSecondary
-        case .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lanternText
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-
-    /// The color of a gauge, a dot, or a room word in this tone.
-    @MainActor var fillColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary, .secondary, .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lantern
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-}
+// The pieces the Fleet screens share: a gauge, a Mac's dot, and the Dispatches card.
 
 extension FleetMacCard {
     /// The room word's color: Asleep is quiet whatever the last reading said.

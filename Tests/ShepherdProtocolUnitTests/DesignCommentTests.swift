@@ -187,6 +187,47 @@ struct DesignCommentTests {
         #expect(DesignComments().nextNumber == 1)
     }
 
+    // MARK: Another Mac's copy
+
+    static func made(_ id: UInt8, number: Int, at: Double, replies: [DesignCommentReply] = [], resolvedAt: Double? = nil) -> DesignComment {
+        DesignComment(id: UUID(uuid: (id, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), number: number, board: board, tid: 2,
+                      path: [0, 1], text: "Comment \(id)", createdAt: at, replies: replies, resolvedAt: resolvedAt)
+    }
+
+    static func reply(_ text: String, at: Double) -> DesignCommentReply {
+        DesignCommentReply(author: .user, text: text, createdAt: at)
+    }
+
+    @Test func twoCopiesKeepEveryCommentAndReplyAndNumberAClashTheSameEitherWay() throws {
+        let early = Self.reply("Earlier", at: 3), late = Self.reply("Later", at: 4)
+        let mine = DesignComments(revision: 5, comments: [Self.made(1, number: 1, at: 1, replies: [early]), Self.made(2, number: 2, at: 2)])
+        let theirs = DesignComments(revision: 3, comments: [Self.made(1, number: 1, at: 1, replies: [late]), Self.made(3, number: 2, at: 6)])
+        let merged = try #require(theirs.adding(mine))
+        #expect(merged.comments.map(\.text) == ["Comment 1", "Comment 2", "Comment 3"])
+        #expect(merged.comments.map(\.number) == [1, 2, 3])
+        #expect(merged.comments[0].replies.map(\.text) == ["Earlier", "Later"])
+        #expect(merged.revision == 6)
+        #expect(mine.adding(theirs) == merged, "either Mac merges to the same file")
+        // What has it all adds nothing to it, so it is kept as it came.
+        #expect(merged.adding(mine) == nil && merged.adding(theirs) == nil)
+    }
+
+    @Test func aCommentBothHoldKeepsTheArrivingCopysState() {
+        let resolved = DesignComments(revision: 9, comments: [Self.made(1, number: 1, at: 1, resolvedAt: 7)])
+        let reopened = DesignComments(revision: 2, comments: [Self.made(1, number: 1, at: 1)])
+        #expect(reopened.adding(resolved) == nil, "a reopening that arrives stands")
+    }
+
+    @Test func mergingStopsAtTheLimits() {
+        let full = DesignComments(comments: (0..<DesignComment.maxComments).map {
+            DesignComment(number: $0 + 1, board: Self.board, tid: 2, path: [0, 1], text: "Kept", createdAt: 2)
+        })
+        #expect(full.adding(DesignComments(comments: [Self.made(1, number: 1, at: 1)])) == nil)
+        let replies = (0..<DesignComment.maxReplies).map { Self.reply("Kept", at: Double($0)) }
+        let replied = DesignComments(comments: [Self.made(1, number: 1, at: 1, replies: replies)])
+        #expect(replied.adding(DesignComments(comments: [Self.made(1, number: 1, at: 1, replies: [Self.reply("One more", at: 0)])])) == nil)
+    }
+
     @Test(arguments: [("  Show counts \n", "Show counts" as String?), ("   ", nil), (String(repeating: "x", count: 8 * 1024 + 1), nil)])
     func aCommentsTextIsTrimmedAndBounded(_ raw: String, _ kept: String?) {
         #expect(DesignComment.text(raw) == kept)

@@ -65,21 +65,15 @@ struct AppDialogs: ViewModifier {
                 }
             }
             .sheet(item: $vm.threadGroupNameTarget) { target in
-                switch target {
-                case .new:
-                    RenameDialog(title: "New group", name: "") { name in
-                        vm.nameThreadGroup(target, name)
-                        vm.threadGroupNameTarget = nil
-                    } onCancel: {
-                        vm.threadGroupNameTarget = nil
-                    }
-                case .rename(let group, _):
-                    RenameDialog(title: "Rename group", name: group.name) { name in
-                        vm.nameThreadGroup(target, name)
-                        vm.threadGroupNameTarget = nil
-                    } onCancel: {
-                        vm.threadGroupNameTarget = nil
-                    }
+                let (title, current) = switch target {
+                case .new: ("New group", "")
+                case .rename(let group, _): ("Rename group", group.name)
+                }
+                RenameDialog(title: title, name: current) { name in
+                    vm.nameThreadGroup(target, name)
+                    vm.threadGroupNameTarget = nil
+                } onCancel: {
+                    vm.threadGroupNameTarget = nil
                 }
             }
             .sheet(item: $vm.terminalRenameTarget) { rename in
@@ -166,6 +160,18 @@ struct AppDialogs: ViewModifier {
                 },
                 cancel: { vm.spacePickerTarget = nil }
             )
+        case .relocateThread(let agentID):
+            RemoteDirectoryPicker(
+                title: "Locate \(vm.state.agents.first { $0.id == agentID }?.name ?? "thread")'s folder",
+                actionTitle: "Use Folder",
+                hostName: "this Mac",
+                list: { path in try await LocalDirectoryLister.load(path: path) },
+                choose: { path in
+                    vm.spacePickerTarget = nil
+                    Task { await vm.relocateThread(agentID, to: path) }
+                },
+                cancel: { vm.spacePickerTarget = nil }
+            )
         case .importWorktree(let target):
             RemoteDirectoryPicker(
                 title: "Import existing worktree",
@@ -190,7 +196,7 @@ struct AppDialogs: ViewModifier {
                         vm.spacePickerTarget = nil
                         Task {
                             do {
-                                let spaceID = try await vm.addRemoteSpace(hostID: hostID, path: path)
+                                let spaceID = try await vm.remoteHosts.addSpace(hostID: hostID, path: path)
                                 vm.openNewThread(in: spaceID, hostID: hostID)
                             } catch {
                                 vm.remoteActionError = "Couldn't add the space on \(connection.config.name): \(error)"
@@ -373,7 +379,7 @@ struct WorktreeDeleteDialog: View {
                     .textSelection(.enabled)
             }
             SheetRow("Branch") {
-                Text(branch)
+                Text(agent.worktreeOriginalBranch ?? branch)
                     .font(.sh(.mono))
                     .foregroundStyle(Color.sh.textSecondary)
                     .textSelection(.enabled)

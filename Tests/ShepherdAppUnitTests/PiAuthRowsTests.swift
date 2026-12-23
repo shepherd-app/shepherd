@@ -75,13 +75,7 @@ struct PiAuthRowsTests {
         #expect(!page.addable.contains("openai") && page.addable.contains("groq") && !page.addable.contains("northwind-gateway"))
     }
 
-    @Test func anOldReadingShowsItsAgeAndAPassedResetAsZero() {
-        let now = Date()
-        let windows = PiSignInWords.usage([PiUsageWindow(name: "5-hour", usedPercent: 97, resetsAt: now.addingTimeInterval(-60)),
-                                           PiUsageWindow(name: "Week", usedPercent: 40, resetsAt: nil)], now: now)
-        #expect(windows.map(\.fraction) == [0, 0.4] && windows[0].resets == nil)
-        #expect(PiSignInWords.asOf(now.addingTimeInterval(-60), now: now) == nil)
-        #expect(PiSignInWords.asOf(now.addingTimeInterval(-2 * 3600), now: now)?.hasPrefix("as of ") == true)
+    @Test func noSharedLoginNoteWithoutASharedProvider() {
         #expect(PiSignInWords.sharedLoginNote([]) == nil)
     }
 
@@ -126,6 +120,7 @@ struct PiAuthRowsTests {
         ("Turn failed: OAuth refresh failed for anthropic: invalid_grant", "anthropic"),
         ("OAuth refresh returned a token that expires too soon for openai-codex", "openai-codex"),
         ("429 rate limited", nil),
+        ("OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed", nil),
     ] as [(String, String?)])
     func aFailedRefreshNamesItsProvider(message: String, provider: String?) {
         #expect(SignInFailure.expiredProvider(in: message) == provider)

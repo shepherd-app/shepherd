@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSidebar
 
 // MARK: Filter
@@ -10,20 +11,8 @@ import ShepherdSidebar
 /// repository, the browse's filters, Refresh and Open on GitHub. Any filter browses Everything.
 struct ForgeFilterMenu: View {
     @Bindable var store: ForgeStore
-    @State private var asking: Ask?
+    @State private var asking: ForgeFilterAsk?
     @State private var draft = ""
-
-    private enum Ask: String, Identifiable {
-        case author, assignee, label
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .author: "Filter by author"
-            case .assignee: "Filter by assignee"
-            case .label: "Filter by label"
-            }
-        }
-    }
 
     var body: some View {
         let kind = store.kind
@@ -108,7 +97,7 @@ struct ForgeFilterMenu: View {
         }
     }
 
-    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: Ask) -> some View {
+    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: ForgeFilterAsk) -> some View {
         Picker(kind == .author ? "Author" : "Assignee", selection: edit(path)) {
             Text("Anyone").tag(String?.none)
             Text("Me").tag(String?.some("@me"))
@@ -126,12 +115,12 @@ struct ForgeFilterMenu: View {
         })
     }
 
-    private func ask(_ kind: Ask) {
+    private func ask(_ kind: ForgeFilterAsk) {
         draft = ""
         asking = kind
     }
 
-    private func set(_ ask: Ask, _ value: String) {
+    private func set(_ ask: ForgeFilterAsk, _ value: String) {
         store.everything = true
         switch ask {
         case .author: store.filter.author = value
@@ -163,21 +152,9 @@ struct ForgeFilterChips: View {
     }
 
     static func chips(_ store: ForgeStore) -> [(title: String, remove: () -> Void)] {
-        let filter = store.filter
-        func person(_ login: String) -> String { login == "@me" ? "me" : login }
-        var chips: [(String, () -> Void)] = []
-        if filter.state != .open { chips.append((filter.state.rawValue.capitalized, { store.filter.state = .open })) }
-        if let author = filter.author { chips.append(("Author: \(person(author))", { store.filter.author = nil })) }
-        if let assignee = filter.assignee { chips.append(("Assignee: \(person(assignee))", { store.filter.assignee = nil })) }
-        if let label = filter.label { chips.append(("Label: \(label)", { store.filter.label = nil })) }
-        if filter.mine { chips.append(("Involving me", { store.filter.mine = false })) }
-        switch filter.sort {
-        case .created: chips.append(("Newest", { store.filter.sort = .updated }))
-        case .comments: chips.append(("Most commented", { store.filter.sort = .updated }))
-        case .updated: break
+        ForgePresentation.filterChips(store.filter).map { chip in
+            (chip.title, { if let remove = chip.remove { remove(&store.filter) } else { store.clearFilters() } })
         }
-        if chips.isEmpty { chips.append(("Everything", { store.clearFilters() })) }
-        return chips
     }
 }
 

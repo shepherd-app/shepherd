@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import ShepherdProtocol
@@ -11,7 +12,7 @@ import ShepherdProtocol
 struct ComposerSubmissionTests {
     /// The host: serves a snapshot, and answers each send as the test says, holding it until released.
     @MainActor final class Host {
-        enum Answer { case refuse, unknown, accept, notSent }
+        enum Answer { case refuse, unknown, accept, notSent, starting }
         var answer: Answer = .refuse
         var hold: CheckedContinuation<Void, Never>?
         var holding = false
@@ -22,12 +23,12 @@ struct ComposerSubmissionTests {
         var whenSendHeld: (() -> Void)?
         var sends = 0
         var lastSend: (text: String, images: [NativeImage]?)?
-        let snapshot: NativeThreadSnapshot
+        var snapshot: NativeThreadSnapshot
 
-        init(supportedActions: [String] = ["send", "sendImages"]) {
+        init(supportedActions: [String] = ["send", "sendImages"], initializing: Bool? = nil) {
             snapshot = NativeThreadSnapshot(piSessionID: "session", generation: "generation", revision: 1, running: false,
                                             supportedActions: supportedActions, dialogsSupported: true, dialogs: [],
-                                            messages: [], provisional: [], clipped: false)
+                                            messages: [], provisional: [], clipped: false, initializing: initializing)
         }
 
         func request(_ request: NativeThreadRequest) async throws -> NativeThreadResult {
@@ -46,6 +47,7 @@ struct ComposerSubmissionTests {
             case .unknown: throw CancellationError()
             case .notSent: throw RemoteHostClientError.rejected(code: "not_sent", message: "Host is disconnected. Reconnect before trying again.")
             case .accept: return .accepted(operationID: id)
+            case .starting: return .failure(code: NativeThreadCode.starting, message: "pi is starting.")
             }
         }
     }
@@ -367,5 +369,139 @@ extension ComposerSubmissionTests {
         host.answer = .accept
         #expect(await ComposerImageCapture.send(store: store, input: input, delivery: .followUp))
         #expect(input.attachments.isEmpty)
+    }
+}
+
+extension ComposerSubmissionTests {
+    private func captureDraft() throws -> CaptureDraft {
+        let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = try #require(context.makeImage())
+        let manifest = CaptureManifest(id: "c1", createdAt: Date(timeIntervalSince1970: 0), duration: 14, target: .init(app: "Browser"),
+                                       frames: [], strokes: [], pins: [])
+        return CaptureDraft(CaptureResult(id: "c1", folder: URL(fileURLWithPath: "/tmp/c1.capture"), manifest: manifest,
+                                          thumbnails: [], sheetImage: picture, images: [image("sheet.png").image], commands: nil,
+                                          poster: picture))
+    }
+
+    @Test func aRefusedSendGivesBackTheCaptureAndOnlyTheUsersImages() async throws {
+        let host = Host()
+        let (store, loop) = await ready(host)
+        defer { loop.cancel() }
+        let input = ThreadInput()
+        let capture = try captureDraft()
+        input.capture = capture
+        input.attachments.add([("a.png", image("a.png"))])
+        store.draft = "see this"
+        #expect(await ComposerImageCapture.send(store: store, input: input, delivery: .followUp) == false)
+        #expect(input.capture?.id == capture.id)
+        #expect(store.draft == "see this")
+        #expect(input.attachments.items.map(\.name) == ["a.png"])
+        #expect(store.submissions.isEmpty && input.sentCaptures.isEmpty)
+
+        // Sent again, it leads the message as it did the first time.
+        host.answer = .accept
+        #expect(await ComposerImageCapture.send(store: store, input: input, delivery: .followUp))
+        let sent = try #require(host.lastSend)
+        #expect(sent.text == capture.block + "\n\nsee this" && sent.images?.map(\.name) == ["sheet.png", "a.png"])
+        #expect(input.capture == nil && input.attachments.isEmpty)
+    }
+
+    @Test func aRefusedCaptureWaitsWhileAnotherIsInTheComposer() async throws {
+        let host = Host()
+        let (store, loop) = await ready(host)
+        defer { loop.cancel() }
+        let input = ThreadInput()
+        let first = try captureDraft(), second = try captureDraft()
+        input.capture = first
+        let send = await holdSend(host, store: store, input: input) { input.capture = second }
+        host.hold?.resume()
+        #expect(await send.value == false)
+        #expect(input.capture?.id == second.id)
+        let failed = try #require(store.submissions.first)
+        #expect(!ThreadSubmissions.canRestore(failed, store: store, input: input))
+        ThreadSubmissions.restore(failed.id, store: store, input: input)
+        #expect(store.submissions.count == 1 && input.capture?.id == second.id)
+
+        input.capture = nil
+        ThreadSubmissions.restore(failed.id, store: store, input: input)
+        #expect(input.capture?.id == first.id && input.attachments.isEmpty)
+    }
+
+    /// A host that turns the send away while pi starts, and a pi that never does: the store keeps no record of it.
+    @Test func aCaptureTurnedAwayWhilePiStartsComesBackWhenPiNeverStarts() async throws {
+        let host = Host(initializing: true)
+        host.answer = .starting
+        let store = NativeThreadStore(startingLimit: .seconds(60)) { _ in
+            let (never, _) = AsyncStream<Void>.makeStream()
+            for await _ in never {}
+            throw CancellationError()
+        }
+        let loop = Task { await store.run(request: { try await host.request($0) }) }
+        defer { loop.cancel() }
+        while store.snapshot == nil { await Task.yield() }
+        let input = ThreadInput()
+        let capture = try captureDraft()
+        input.capture = capture
+        input.attachments.add([("a.png", image("a.png"))])
+        store.draft = "see this"
+        let send = Task { await ComposerImageCapture.send(store: store, input: input, delivery: .followUp) }
+        while !(host.sends == 1 && store.busy && store.draft == "see this") { await Task.yield() }
+        // Add to draft refuses a second capture while this one waits (`addCaptureToDraft`).
+        #expect(input.capture == nil && ThreadSubmissions.holdsCapture(store: store, input: input))
+        store.suspend()
+        #expect(await send.value == false)
+        #expect(input.capture?.id == capture.id)
+        #expect(input.attachments.items.map(\.name) == ["a.png"])
+        #expect(store.draft == "see this" && store.submissions.isEmpty)
+    }
+
+    @Test func imagesTurnedAwayWhilePiStartsComeBackWhenPiNeverStarts() async {
+        let host = Host(initializing: true)
+        host.answer = .starting
+        let store = NativeThreadStore(startingLimit: .seconds(60)) { _ in
+            let (never, _) = AsyncStream<Void>.makeStream()
+            for await _ in never {}
+            throw CancellationError()
+        }
+        let loop = Task { await store.run(request: { try await host.request($0) }) }
+        defer { loop.cancel() }
+        while store.snapshot == nil { await Task.yield() }
+        let input = ThreadInput()
+        input.attachments.add([("a.png", image("a.png"))])
+        store.draft = "see this"
+        let send = Task { await ComposerImageCapture.send(store: store, input: input, delivery: .followUp) }
+        while !(host.sends == 1 && store.busy && store.draft == "see this") { await Task.yield() }
+        store.suspend()
+        #expect(await send.value == false)
+        #expect(input.attachments.items.map(\.name) == ["a.png"])
+        #expect(store.draft == "see this" && store.submissions.isEmpty)
+    }
+
+    @Test func aCaptureSentOncePiStartsNoLongerCountsAsTheDrafts() async throws {
+        let host = Host(initializing: true)
+        host.answer = .starting
+        // The spacing between pulls passes at once; the poll interval never does, so only a pushed revision pulls.
+        let store = NativeThreadStore(startingLimit: .seconds(60)) { pause in
+            guard pause > NativeThreadStore.pushedPullSpacing else { return }
+            let (never, _) = AsyncStream<Void>.makeStream()
+            for await _ in never {}
+            throw CancellationError()
+        }
+        let loop = Task { await store.run(request: { try await host.request($0) }) }
+        defer { loop.cancel() }
+        while store.snapshot == nil { await Task.yield() }
+        let input = ThreadInput()
+        input.capture = try captureDraft()
+        store.draft = "see this"
+        let send = Task { await ComposerImageCapture.send(store: store, input: input, delivery: .followUp) }
+        while !(host.sends == 1 && store.busy && store.draft == "see this") { await Task.yield() }
+        host.answer = .accept
+        host.snapshot.initializing = nil
+        host.snapshot.revision = 2
+        store.revisionAvailable()
+        #expect(await send.value)
+        #expect(host.sends == 2)
+        #expect(!ThreadSubmissions.holdsCapture(store: store, input: input))
     }
 }

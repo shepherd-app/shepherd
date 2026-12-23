@@ -57,23 +57,11 @@ extension FleetSyncTests.Mac {
         server.queue.sync { server.fleet?.index.manifest(of: other, repo: repo) }
     }
 
-    func hostID() async throws -> UUID { try #require(try await read().hostID) }
-
     /// This Mac's manifest of the repository is the one its peer holds of it.
     func peerHolds(_ other: FleetSyncTests.Mac, of source: FleetSyncTests.Mac) async throws -> Bool {
         let sourceID = try await source.hostID()
         guard let theirs = other.manifest(of: sourceID), let mine = source.localManifest() else { return false }
         return theirs == mine && mine.count > 0
-    }
-
-    /// A client authenticated as the Mac `other` is, with the token `other` presents to this one.
-    func connectAsPeer(_ other: FleetSyncTests.Mac) async throws -> RemoteHostClient {
-        let file = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: other.host.dir.appendingPathComponent("fleet/peers.json"))) as? [String: Any])
-        let peers = try #require(file["peers"] as? [[String: Any]])
-        let token = try #require(peers.first { $0["name"] as? String == name }?["myToken"] as? String)
-        let client = RemoteHostClient()
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: other.name, capabilities: [], expectingHostID: nil, fetchesState: false)
-        return client
     }
 }
 
@@ -106,7 +94,7 @@ extension FleetSnapshotIndexTests {
         #expect(try await a.read().index == nil)
     }
 
-    @Test func theIndexHoldsTheRepositoryWithItsGitClassesAndLeavesNothingInTheRepository() async throws {
+    @Test func theIndexHoldsTheRepositoryAndLeavesNothingInIt() async throws {
         let repo = try Self.checkout()
         defer { try? FileManager.default.removeItem(at: repo) }
         let before = try git(["status", "--porcelain=v1", "--ignored"], in: repo)
@@ -116,9 +104,6 @@ extension FleetSnapshotIndexTests {
         let index = try #require(a.index(repo))
         let entries = index.queue.sync { index.entries }
         #expect(Set(entries.keys) == Set(Self.files.keys).union(Self.ignored.keys))
-        // The classes git gives: tracked, untracked (none here), ignored (`.env`, node_modules, the log).
-        #expect(entries["src/app.ts"]?.state == .tracked && entries[".env"]?.state == .ignored)
-        #expect(entries["node_modules/left-pad/index.js"]?.state == .ignored && entries["debug.log"]?.state == .ignored)
         #expect(entries["scripts/run.sh"]?.kind == .file, "written without the exec bit")
         // Git's own blob id for the content, as `git hash-object` prints it.
         let id = try git(["hash-object", "src/app.ts"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,22 +165,30 @@ extension FleetSnapshotIndexTests {
         #expect(b.manifest(of: aID)?.digest == digest)
     }
 
-    @Test func aGitCommitOrAddReclassifiesFilesWithoutReadingThemAgain() async throws {
+    @Test func aWorktreeThatGoesWithADesignChangeIsNoLongerIndexed() async throws {
         let repo = try Self.checkout()
         defer { try? FileManager.default.removeItem(at: repo) }
-        let (a, b, _) = try await Self.pair(repo: repo)
+        let (a, b, space) = try await Self.pair(repo: repo)
         defer { a.stop(); b.stop() }
-        try await eventually("A's index to be ready") { try await a.read().index?.repos.first?.ready == true }
-        let index = try #require(a.index(repo))
-        try Data("export const wip = 1\n".utf8).write(to: repo.appendingPathComponent("src/wip.ts"))
-        // `settle()` asks the system for the events it holds: how long it takes to hand them over is not what is tested.
-        try await eventually("the new file to be untracked") { index.settle(); return index.queue.sync { index.entries["src/wip.ts"]?.state == .untracked } }
-        try git(["add", "src/wip.ts"], in: repo)
-        try await eventually("git add to make it tracked") { index.settle(); return index.queue.sync { index.entries["src/wip.ts"]?.state == .tracked } }
-        let rescans = index.queue.sync { index.rescans }
-        try git(["rm", "-q", "--cached", "src/wip.ts"], in: repo)
-        try await eventually("git rm --cached to untrack it") { index.settle(); return index.queue.sync { index.entries["src/wip.ts"]?.state == .untracked } }
-        #expect(index.queue.sync { index.rescans == rescans || index.lostEvents > 0 })
+        let worktree = a.host.dir.appendingPathComponent("worktrees/web-fix", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try git(["worktree", "add", "-q", "-b", "fix", worktree.path], in: repo)
+        var (agent, tab) = Fixture.agent(in: space, name: "Fix")
+        agent.worktreePath = worktree.path
+        try await a.server.addAgent(agent, withTab: tab)
+        a.server.queue.sync { a.server.fleet?.index.reconcile() }
+        try await eventually("the worktree to be indexed") { a.index(worktree)?.stateNow == .ready }
+
+        let (server, id) = (a.server, agent.id)
+        try server.queue.sync {
+            try server.mutateState {
+                $0.agents.removeAll { $0.id == id }
+                $0.tabs.removeAll { $0.id == tab.id }
+                $0.designs.append(Design(name: "Checkout", createdAt: 1_000))
+            }
+        }
+        try await eventually("the worktree's index to be dropped") { a.index(worktree) == nil }
+        #expect(a.index(repo) != nil)
     }
 
     // MARK: Drift

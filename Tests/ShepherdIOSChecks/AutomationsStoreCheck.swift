@@ -43,9 +43,8 @@ struct AutomationsStoreCheck {
         }, dates: { (now, locale, deviceZone) })
         await store.refresh()
         check(store.liveFirst.map(\.key) == [ka, kb], "the live row leads even when the host lists it second")
-        check(store.selection == kb, "the default selection is the first host row, not the first live row")
-        store.chosen = ka
-        check(store.selection == ka, "an existing explicit selection wins")
+        check(store.selection(chosen: nil) == kb, "the default selection is the first host row, not the first live row")
+        check(store.selection(chosen: ka) == ka, "an existing explicit selection wins")
         check(store.details[ka]?.lastRun?.started == "Today 02:00", "initial dates use the injected clock")
         check(store.details[kb]?.trigger?.next == "Today 03:00", "trigger dates use the same clock")
 
@@ -169,11 +168,11 @@ struct AutomationsStoreCheck {
               "the notice clears once the host reads its runs again")
         host.state.automations.removeAll { $0.id == a.id }
         await eventually("selected automation removed") { store.model.rows.map(\.key) == [kb] }
-        check(store.chosen == ka && store.selection == kb, "a removed selection falls back to the first remaining row")
+        check(store.selection(chosen: ka) == kb, "a removed selection falls back to the first remaining row")
         check(store.liveFirst.map(\.key) == [kb], "the ordered list drops a removed row")
         host.state.automations = []
         await eventually("last automation removed") { store.model.rows.isEmpty }
-        check(store.selection == nil && store.liveFirst.isEmpty, "no selection or ordered rows remain when the host list is empty")
+        check(store.selection(chosen: ka) == nil && store.liveFirst.isEmpty, "no selection or ordered rows remain when the host list is empty")
         print("PASS: AutomationsStore selection fallback, live-first order, observation, detail reuse and date invalidation")
         await loops(t0: t0, space: space)
     }

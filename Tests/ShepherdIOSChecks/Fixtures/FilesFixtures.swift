@@ -362,6 +362,30 @@ enum FilesTypingCheck {
         await settle()
         expect(coordinator.styled?.text == view.text && model.edits[path]?.text == view.text, "the committed text wasn't styled")
 
+        // Another window types in the same file while this editor still has the keyboard: it takes the text, and the next
+        // key here keeps the other window's edit.
+        model.setText("// elsewhere\n" + view.text, for: path)
+        await pause(100)
+        expect(view.isFirstResponder, "the editor lost the keyboard")
+        expect(view.text == model.edits[path]?.text, "the focused editor kept its stale text over another window's edit")
+        view.insertText("y")
+        await settle()
+        expect(model.edits[path]?.text.contains("// elsewhere") == true && model.edits[path]?.text == view.text,
+               "typing here wiped what another window typed")
+
+        // The same while an input method is composing here: the composition ends and the other window's text stands.
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        await pause(100)
+        let outside = "// composing elsewhere\n" + view.text
+        model.setText(outside, for: path)
+        await pause(100)
+        expect(view.markedTextRange == nil && view.text == outside && model.edits[path]?.text == outside,
+               "a composition held back another window's edit, or wrote over it")
+        view.insertText("z")
+        await settle()
+        expect(model.edits[path]?.text.contains("// composing elsewhere") == true && model.edits[path]?.text == view.text,
+               "typing after the composition wiped what another window typed")
+
         // A save moves the disk's text and drops the agent's base: restyled at once, the marks gone.
         let beforeSave = coordinator.restyleCount
         await model.save()

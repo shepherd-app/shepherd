@@ -62,7 +62,7 @@ extension ShepherdViewModel {
                                  title: "Settings…", shortcut: "⌘,", icon: "gearshape"))
         // The pages the boards' sidebar no longer lists (it draws New thread, Designs and Automations only).
         items.append(PaletteItem(id: "action.openFleet", kind: .action("openFleet"), section: .commands, title: "Open Fleet",
-                                 subtitle: fleetPage.page.footer.paletteDetail, icon: "desktopcomputer"))
+                                 subtitle: fleetPage.page.paletteDetail, icon: "desktopcomputer"))
         if designToolEnabled {
             items.append(PaletteItem(id: "action.openDesignSystems", kind: .action("openDesignSystems"), section: .commands,
                                      title: "Open Design systems", icon: "paintpalette"))
@@ -401,7 +401,7 @@ extension ShepherdViewModel {
         case .remoteOperation(let hostID, let agentID):
             remoteWorktreeSheet = RemoteAgentRef(hostID: hostID, agentID: agentID)
         case .remoteSpace(let hostID):
-            remoteSpacePickerHostID = hostID
+            spacePickerTarget = .host(hostID)
         case .project(let ref):
             openLogicalProject(ref)
         case .file(let agentID, let path):

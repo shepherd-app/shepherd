@@ -1,90 +1,17 @@
 import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdRemote
 
-// Settings search (MobileSettings): over page and row titles, like the Mac's. A hit opens its
+// Settings search (MobileSettings): over page and row titles, from `SettingsCatalog` as the Mac's is. A hit opens its
 // page; row hits can't deep-link to the row, so they open the page too.
 
 enum SettingsSearch {
-    private static let piInstructions = ["APPEND_SYSTEM.md", "System prompt", "History", "Restore", "Save"]
-
-    /// The row titles each page draws, as it draws them on a host with harnesses (SplitPhone): pi's own settings on Pi,
-    /// Shepherd's on Tools and Agents.
-    static let rows: [SettingsPage: [String]] = [
-        .general: ["Questions and approvals", "Failures", "Finished work",
-                   "Only when I’m away from my Mac", "Live Activities",
-                   "Muted threads", "Send from"],
-        .appearance: ["System", "Light", "Dark", "Edited files"],
-        .models: ["Model", "Thinking", "Speed",
-                  "Text generation model", "Image reading model"],
-        .agents: ["Send queued messages", "Threads can start threads", "Where they work",
-                  "Profiles", "New profile", "Restore defaults"],
-        .instructions: ["Shepherd’s AGENTS.md", "History", "Restore", "Save"],
-        .skills: ["Installed", "Update", "Updating", "Add from repo", "Search skills.sh",
-                  "View on skills.sh", "Use it", "Show in the / menu", "Update automatically",
-                  "Repository", "SKILL.md", "Select all new", "Install"],
-        .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json", "Shepherd tools",
-                 "Terminals and agent tools", "Diff review", "Browser", "Design references"],
-        .pi: piInstructions + ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use", "Subscription usage",
-              "API keys", "Add an API key", "Custom providers", "Extensions", "Add from Git", "Commands in the / menu",
-              "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
-              "Native subagents", "Show subagent runs", "Model", "Thinking", "Context"],
-        .claude: ["Claude Code", "Subscriptions", "Sign in", "Sign out", "API keys", "Add an API key"],
-        .muse: ["Muse Code", "Subscription", "Sign in with Meta", "Sign out", "Usage limits", "API keys", "Add API key"],
-        .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
-                   "API keys", "Add an API key", "Remove"],
-        .hooks: ["Add hook", "Sources", "When", "Command",
-                 "Time limit", "Matches", "Runs", "Output", "Shown in the thread",
-                 "While it runs", "Show", "Status while it runs", "Delete hook",
-                 ".claude/settings.json", ".codex/hooks.json"],
-        .spaces: ["Spaces", "Instructions", "Skills", "Prompt templates", "MCP servers", "Subagent profiles",
-                  "Harness settings", "Context and tools", "Extensions", "Organize spaces"],
-        .git: ["Base branch", "Fetch first", "Draft commit messages",
-               "Worktree storage", "Close threads when their pull request merges", "Worktree"],
-        .apps: ["Run", "Stop", "Restart", "Output", "Command", "Folder", "Quick action", "Agents can start it"],
-        .fleet: ["Macs", "Add a Mac", "Phones and tablets", "Add a device",
-                 "Threads can send work to other Macs", "Room"],
-        .advanced: ["Share diagnostics"],
-        .experiments: ["Suggested instructions", "Goals", "Orchestrators", "Design tool",
-                       "Computer use", "Automations", "Waiting", "Learn from", "Thread groups", "Projects", "Dictation",
-                       "Open Instructions"],
-    ]
-
-    /// What a page draws on a host that predates `harnesses.v1`, where it differs: the providers stay on Models, and Agents
-    /// and Tools keep pi's settings.
-    static let legacyRows: [SettingsPage: [String]] = [
-        .pi: piInstructions,
-        .models: ["Model", "Thinking", "Speed", "Text generation model", "Image reading model",
-                  "Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
-                  "API keys", "Add an API key", "Custom providers"],
-        .agents: ["Send queued messages", "Threads can start threads", "Where they work",
-                  "Compact at", "Subagent context", "Subagent thinking",
-                  "Profiles", "New profile", "Restore defaults"],
-        .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
-                 "Commands in the / menu", "Built in", "Use them",
-                 "Extensions", "Add from Git"],
-    ]
-
-    /// Words a row is found by besides its title, where people search for one its title doesn't say.
-    static let keywords: [String: [String]] = [
-        "Profiles": ["subagent"],
-        "Send queued messages": ["When a turn ends, send the queue"],
-        "Threads can start threads": ["Child threads"],
-        "Sources": ["Files a Mac reads hooks from"],
-        ".claude/settings.json": ["Read Claude Code hooks", "settings.local.json", "read hooks"],
-        ".codex/hooks.json": ["Read Codex hooks", "config.toml", "read hooks"],
-        "Harness settings": [".shepherd", "Pi settings"],
-        "Context and tools": ["settings.json", "codemode", "compaction"],
-        "Fetch first": ["Fetch before creating"],
-        "Worktree": ["Deleting a worktree agent"],
-        "Waiting": ["Waiting for you"],
-    ]
-
     /// The line under a hit that needs one (SplitPhoneSearch): what a harness that is on doesn't run yet, or where a space's
     /// row is.
     static func note(for row: String, on page: SettingsPage, harnesses: [HostSettings.Harness]) -> String? {
         switch (page, row) {
-        case (.agents, "Profiles"): HarnessSupport.note(.subagentProfiles, among: harnesses)
+        case (.agents, SettingsCatalog.Row.profiles.title): HarnessSupport.note(.subagentProfiles, among: harnesses)
         case (.spaces, "Subagent profiles"): "In each space"
         default: nil
         }
@@ -92,22 +19,23 @@ enum SettingsSearch {
 
     /// The pages with a hit, each with its matching rows (empty when only the page's title did). Pi can offer instructions even
     /// without harnesses; without one, Models keeps the providers and Agents and Tools pi's settings.
-    /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`).
+    /// `harnessLayout` is whether the settings host draws pages that way (`SettingsStore.harnessLayout`), and `shown` which described
+    /// rows it draws now.
     static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true, harnessLayout: Bool? = nil,
-                     showsPi: Bool? = nil, showsMuse: Bool = false) -> [(page: SettingsPage, rows: [String])] {
+                     showsPi: Bool? = nil, showsMuse: Bool = false, showsCodex: Bool = false, showsAntigravity: Bool = false,
+                     shown: SettingsCatalog.Shown = .everything) -> [(page: SettingsPage, rows: [String])] {
         let harnessLayout = harnessLayout ?? showsHarnesses
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .muse || showsMuse else { return nil }
+            guard page != .codex || showsCodex else { return nil }
+            guard page != .antigravity || showsAntigravity else { return nil }
             guard page != .hooks || showsHooks else { return nil }
             guard page != .pi || (showsPi ?? showsHarnesses), (page != .kestrel && page != .claude) || showsHarnesses else { return nil }
-            // Models keeps the providers only where no host offers harnesses (Pi would list them); Agents and Tools follow the settings host.
-            let legacy = page == .models || page == .pi ? !showsHarnesses : !harnessLayout
-            let pageRows = (legacy ? legacyRows[page] : nil) ?? rows[page, default: []]
-            let rows = pageRows.filter { row in
-                row.localizedCaseInsensitiveContains(query) || keywords[row, default: []].contains { $0.localizedCaseInsensitiveContains(query) }
-            }
+            // Models keeps the providers only where no host offers harnesses (Pi would list them); the others follow the settings host.
+            let older = page == .models ? !showsHarnesses : !harnessLayout
+            let rows = SettingsCatalog.entries(on: page.catalog, for: .mobile, shown: shown, olderHost: older, accountsOnPi: showsHarnesses).filter { $0.matches(query) }.map(\.title)
             guard page.title.localizedCaseInsensitiveContains(query) || !rows.isEmpty else { return nil }
             return (page, rows)
         }

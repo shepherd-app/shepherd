@@ -34,13 +34,6 @@ struct HostSettingsPresentationTests {
         #expect(HostSettingsPresentation.instructionsValue(snapshot) == value)
     }
 
-    @Test func optionsReadAsTheMacNamesThem() {
-        #expect(HostSettingsPresentation.title(ThinkingLevel.medium) == "Medium")
-        #expect(HostSettingsPresentation.title(ThinkingLevel.xhigh) == "Extra high")
-        #expect(HostSettingsPresentation.title(NativeQueueMode.oneAtATime) == "One per turn")
-        #expect(HostSettingsPresentation.title(HostSettings.WorktreeBase.fresh) == "Remote default")
-    }
-
     @Test func aHostSaysWhetherItsAgentsOutliveAQuit() {
         #expect(HostSettingsPresentation.backgroundService(HostSettings(backgroundService: true), host: "Studio")
             == "Studio keeps agents running when Shepherd is quit.")

@@ -222,7 +222,8 @@ extension HostChildren {
             workflow.cleaned = true
             if active, configuration.owner == workflow.owner, workflow.async, !scopeClosed(workflow.projectScope) {
                 let asking = workflowAsks(workflow)
-                let output = workflow.error ?? Self.clip(workflow.output.map(Self.json) ?? "null")
+                let output = workflow.error ?? Self.clipMarked(workflow.output.map(Self.json) ?? "null",
+                    rest: "shepherd_workflow {action: \"status\", id: \"\(workflow.id)\"} returns the whole output.")
                 enqueueNotice(workflow.id, "Workflow \(workflow.id): \(workflow.state)\n\(output)\(asking.map { "\n\(Self.askLine($0))" }.joined())\nUse this result to continue the task; do not acknowledge receipt.",
                               wake: workflow.delivery != "report" || !asking.isEmpty, question: !asking.isEmpty)
             }
@@ -265,7 +266,7 @@ extension HostChildren {
             if process.isRunning { process.terminate() }
             try? input.fileHandleForWriting.close()
         }
-        send(["script": script, "stateEnabled": false])
+        send(["script": script])
         Thread.detachNewThread {
             var buffer = Data()
             let handle = output.fileHandleForReading

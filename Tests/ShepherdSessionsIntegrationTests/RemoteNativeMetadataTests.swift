@@ -86,6 +86,42 @@ struct RemoteNativeMetadataTests {
         #expect(refused >= 1, "65 reads in one burst must hit the default 64/second limit")
     }
 
+    /// This Mac's app hears of new output soon enough to draw it smoothly; a paired device's hints
+    /// gather changes far longer. One hint follows each change and none arrives beside them.
+    @Test func thisMacsAppIsHintedSoonerThanAPairedDevice() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let pi = try await PiAgent.launch(on: r.host)
+        _ = try await pi.snapshot("the bootstrap to land") { !$0.messages.isEmpty && $0.stats != nil && $0.commands != nil }
+        let path = r.host.dir.appendingPathComponent("h.sock").path
+        let tokenURL = r.host.dir.appendingPathComponent("local-token")
+        try r.server.startLocalListener(path: path, tokenURL: tokenURL)
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let local = RemoteHostClient(localSocket: path)
+        _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let paired = try await r.typed()
+        defer { local.disconnect(); paired.disconnect() }
+        let localHints = Locked(0)
+        let pairedHints = Locked(0)
+        local.onNativeThreadChanged = { _ in localHints.withValue { $0 += 1 } }
+        paired.onNativeThreadChanged = { _ in pairedHints.withValue { $0 += 1 } }
+        try await local.subscribeNativeThreads([pi.agent.id])
+        try await paired.subscribeNativeThreads([pi.agent.id])
+        let children = try ExtensionClient(path: r.host.socketPath)
+        defer { children.closeConnection() }
+        try children.send(.helloChildren(agentID: pi.agent.id))
+
+        let changes = 8
+        for change in 1...changes {
+            let child = ChildRun(runID: "child", label: "step \(change)", state: "running")
+            try children.send(.setAgentChildren(agentID: pi.agent.id, children: [child]))
+            try await eventually("this Mac's hint for change \(change)") { localHints.current >= change }
+        }
+        try await eventually("the paired device's hint") { pairedHints.current > 0 }
+        #expect(localHints.current == changes)
+        #expect(pairedHints.current < changes, "\(pairedHints.current) paired hints for \(changes) changes")
+    }
+
     @Test func subscriptionsAreScopedAndReplaceable() async throws {
         let r = try RemoteHost()
         defer { r.stop() }

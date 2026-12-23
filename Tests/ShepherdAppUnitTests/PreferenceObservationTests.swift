@@ -30,7 +30,4 @@ struct PreferenceObservationTests {
         keys.isRecording = true
         #expect(!notified.fired)
     }
-
-
-
 }

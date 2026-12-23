@@ -4,12 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdRemote
 
 /// Settings ▸ MCP servers (SettingsMCP, MCPStates): the servers every agent on this Mac can use,
-/// kept in ~/.config/mcp/mcp.json, in Settings ▸ Tools: the servers (a filter, All / Connected /
-/// Needs you; a row opens in place, one at a time), then the rail (how the agent uses them, what
-/// they cost in every prompt, the options, and the hosts), then whatever else Tools holds
-/// (`extras`). Add server and Import… open sheets.
+/// kept in ~/.config/mcp/mcp.json, in Settings ▸ Tools: the servers (a filter; a row opens its own
+/// page), then the configuration options, then whatever else Tools holds (`extras`). Add server
+/// and Import… open sheets.
 struct MCPSettings<Extras: View>: View {
     var vm: ShepherdViewModel
     var store: MCPStore
@@ -65,10 +65,8 @@ struct MCPSettings<Extras: View>: View {
                             MCPListRow(row: row, hint: hint(row), tone: tone(row), actions: rowActions(row.name)).equatable()
                         }
                     }
-                    SettingsGroup(title: "Configuration", trailing: store.configPath) {
-                        SettingsRow(title: "Also use a repo’s .mcp.json", subtitle: "When off, all repos use only the servers above") {
-                            SettingsSwitch(label: "Also use a repo’s .mcp.json", isOn: projectConfig)
-                        }
+                    SettingsCatalogGroup(.configuration, trailing: store.configPath) { row in
+                        SettingsRow(row) { SettingsSwitch(row, isOn: projectConfig) }
                     }
                     extras
                 }
@@ -324,62 +322,6 @@ extension MCPSettings where Extras == EmptyView {
     init(vm: ShepherdViewModel, store: MCPStore, initiallyExpanded: String? = nil) {
         self.init(vm: vm, store: store, initiallyExpanded: initiallyExpanded, toast: .constant(nil), extras: { EmptyView() })
     }
-}
-
-struct MCPAddServerButton: View {
-    let editable: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) { Label("Add server", systemImage: "plus") }
-            .buttonStyle(.sh(.primary))
-            .disabled(!editable)
-    }
-}
-
-// MARK: The list
-
-/// The servers: a header, then a row per server; the open one shows its detail below it. The
-/// lazy stack is the scroll view's own content, so the page builds only the rows in view.
-struct MCPServerList: View {
-    let rows: [MCPServerRowModel]
-    let details: [String: MCPServerDetailModel]
-    let editable: Bool
-    let expanded: String?
-    let empty: String
-    let rowActions: (String) -> MCPServerRow.Actions
-    let detailActions: (String) -> MCPServerDetail.Actions
-
-    var body: some View {
-        let sh = Color.sh
-        LazyVStack(spacing: 0) {
-            MCPServerListHeader()
-            if rows.isEmpty {
-                Text(empty)
-                    .font(.shSans(AppLayout.mcpNoteSize))
-                    .foregroundStyle(sh.textTertiary)
-                    .frame(maxWidth: .infinity, minHeight: SHMCPMetrics.rowMinHeight)
-                    .shTransition(.disclosure)
-            }
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                let open = expanded == row.id
-                VStack(spacing: 0) {
-                    MCPServerRow(row, open: open, first: index == 0, actions: rowActions(row.name))
-                        .equatable()
-                        .disabled(!editable)
-                    if open, let detail = details[row.name] {
-                        MCPServerDetail(detail, actions: detailActions(row.name))
-                            .disabled(!editable)
-                            .shTransition(.disclosure)
-                    }
-                }
-            }
-        }
-        .background(sh.bgWindow)
-        .clipShape(RoundedRectangle(cornerRadius: AppLayout.mcpCardRadius))
-        .shBorder(sh.lineSubtle, radius: AppLayout.mcpCardRadius)
-    }
-
 }
 
 // MARK: Sign-in

@@ -8,7 +8,6 @@ import Testing
 struct KeybindingsTests {
     // MARK: Defaults
 
-
     /// Every default must pass validation, including the composer's Shift-Tab exception, and no two
     /// actions that can be pressed in the same place share a chord.
     @Test func everyDefaultIsAValidDistinctChord() {
@@ -20,7 +19,6 @@ struct KeybindingsTests {
             }
         }
     }
-
 
     /// ⌘/ and ⇧⌘↑ reach the app from a focused terminal: their default chords are in TerminalSurfaceKit's own
     /// unbind list (checked there), spelled as Ghostty parses them.
@@ -58,6 +56,18 @@ struct KeybindingsTests {
         #expect(keys.validate(ShortcutAction.toggleRightPane.defaultChord, for: .selectElement) == .conflict(.toggleRightPane))
         #expect(keys.assign(KeyChord(key: "e", command: true, shift: true), to: .selectElement) == nil)
         #expect(keys.customGhosttyUnbinds == ["shift+cmd+e"])
+    }
+
+    /// ⌘R and ⌘W mean two things each, routed by where the pointer and keyboard are.
+    @Test func theBrowsersReloadAndCloseTabKeepRenamesAndCloseTerminalsChords() {
+        let keys = KeybindingsStore(store: Fixture.defaults())
+        for (browser, app) in [(ShortcutAction.browserReload, ShortcutAction.renameAgent), (.browserCloseTab, .closeTerminal)] {
+            #expect(browser.defaultChord == app.defaultChord)
+            #expect(!browser.sharesScope(with: app) && !app.sharesScope(with: browser))
+            #expect(keys.validate(browser.defaultChord, for: browser) == nil)
+            #expect(keys.validate(app.defaultChord, for: app) == nil)
+        }
+        #expect(keys.validate(ShortcutAction.newSpace.defaultChord, for: .browserReload) == .conflict(.newSpace))
     }
 
     /// Terminals are tabs only: there is no split to bind, every terminal chord is an app-wide
@@ -158,8 +168,6 @@ struct KeybindingsTests {
         #expect(KeybindingsStore(store: defaults).chord(for: action) == action.defaultChord)
     }
 
-
-
     /// Settings copy that names a rebindable chord reads it from the store, so a rebind never
     /// leaves the copy naming the old chord.
     @Test func settingsCopyNamesChordsAsTheyAreBound() {
@@ -217,10 +225,10 @@ struct KeybindingsTests {
     @Test func conflictsAreCheckedAgainstOverridesNotJustDefaults() {
         let keys = KeybindingsStore(store: Fixture.defaults())
         let custom = KeyChord(key: "j", command: true, option: true)
-        #expect(keys.assign(custom, to: .renameAgent) == nil)
-        #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.renameAgent))
+        #expect(keys.assign(custom, to: .newSpace) == nil)
+        #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.newSpace))
         // The default it vacated is free again.
-        #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
+        #expect(keys.assign(ShortcutAction.newSpace.defaultChord, to: .closeTerminal) == nil)
     }
 
     /// ⌘P became Go to's default. A chord saved for another action before then is kept, and the
@@ -281,13 +289,13 @@ struct KeybindingsTests {
         let store = Fixture.defaults()
         let keys = KeybindingsStore(store: store)
         let custom = KeyChord(key: "k", command: true, shift: true)
-        #expect(keys.assign(custom, to: .renameAgent) == nil)
-        #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
-        #expect(keys.reset(.renameAgent) == .conflict(.closeTerminal))
-        #expect(keys.chord(for: .renameAgent) == custom)
+        #expect(keys.assign(custom, to: .newSpace) == nil)
+        #expect(keys.assign(ShortcutAction.newSpace.defaultChord, to: .closeTerminal) == nil)
+        #expect(keys.reset(.newSpace) == .conflict(.closeTerminal))
+        #expect(keys.chord(for: .newSpace) == custom)
         let reloaded = KeybindingsStore(store: store)
-        #expect(reloaded.chord(for: .renameAgent) == custom)
-        #expect(reloaded.chord(for: .closeTerminal) == ShortcutAction.renameAgent.defaultChord)
+        #expect(reloaded.chord(for: .newSpace) == custom)
+        #expect(reloaded.chord(for: .closeTerminal) == ShortcutAction.newSpace.defaultChord)
     }
 
     @Test func resettingOneActionKeepsTheOthers() {
@@ -370,8 +378,6 @@ struct KeyChordTests {
         #expect(!chord.matches(key: .tab, modifiers: []))
         #expect(!chord.matches(key: .tab, modifiers: [.shift, .command]))
     }
-
-
 }
 
 /// The navigation keyDown fast path bypasses the main menu: a wrong match either swallows a
@@ -428,7 +434,6 @@ struct NavigationKeyTests {
     func unrelatedChordsFallThrough(chord: KeyChord) {
         #expect(classify(chord: chord, modifiers: chord.modifierFlags) == nil)
     }
-
 
     /// ⌘↑/⌘↓ stay the text view's caret motion in a draft of several lines; a one-line draft,
     /// any other chord, or the turn chords still reach the app.

@@ -20,7 +20,7 @@ extension ShepherdViewModel {
     }
 
     func openRemoteReview(_ target: RemoteAgentRef, pullRequest: Bool) {
-        if !pullRequest, let existing = remoteReviews[target] {
+        if !pullRequest, let existing = remoteReviews[target], !existing.hasUnsentText {
             cancelReview(existing)
             return
         }
@@ -101,24 +101,37 @@ extension ShepherdViewModel {
         return connection.state.tabs.first { $0.id == tabID }
     }
 
-    func remoteContentRows(query: String, excluding existing: Set<String>) async -> [PaletteItem] {
-        var rows: [PaletteItem] = []
+    /// Conversation matches on paired hosts, delivered a row at a time as threads answer.
+    func searchRemoteContent(query: String, excluding existing: Set<String>,
+                             deliver: @escaping @MainActor @Sendable ([PaletteItem]) -> Void) async {
+        var targets: [SearchTarget] = []
         for connection in remoteHosts.connections where connection.phase == .connected && connection.supportsInspection {
             for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) && agent.sideChatOf == nil {
-                if Task.isCancelled { return [] }
-                let id = "remoteAgent.\(connection.id.uuidString).\(agent.id.rawValue)"
-                guard !existing.contains(id) else { continue }
-                do {
-                    let target = RemoteAgentRef(hostID: connection.id, agentID: agent.id)
-                    if case .search(let snippet?) = try await remoteHosts.agentQuery(target, query: .search(query: query)) {
-                        rows.append(PaletteItem(id: "fuzzy.\(id)", kind: .remoteAgent(hostID: connection.id, agentID: agent.id), section: .conversations, title: agent.name, subtitle: connection.config.name, icon: "text.magnifyingglass", contentSnippet: snippet))
-                    }
-                } catch {
-                    if Task.isCancelled { return [] }
-                    break
-                }
+                guard !existing.contains("remoteAgent.\(connection.id.uuidString).\(agent.id.rawValue)") else { continue }
+                targets.append(SearchTarget(host: connection.id, hostName: connection.config.name, agent: agent.id,
+                                            title: agent.name, status: agent.status, space: nil, online: true, searchable: true))
             }
         }
-        return rows
+        let hosts = remoteHosts
+        await Self.searchRemoteContent(targets, search: { target in
+            let ref = RemoteAgentRef(hostID: target.host, agentID: target.agent)
+            guard case .search(let snippet) = try await hosts.agentQuery(ref, query: .search(query: query)) else { return nil }
+            return snippet
+        }, deliver: deliver)
+    }
+
+    /// Every host at once, a few threads each. Rows come in the order they are answered, so one
+    /// that arrives late goes below those already on screen.
+    static func searchRemoteContent(_ targets: [SearchTarget],
+                                    search: @escaping @Sendable (SearchTarget) async throws -> String?,
+                                    deliver: @escaping @MainActor @Sendable ([PaletteItem]) -> Void) async {
+        let byID = Dictionary(targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        await CrossHostSearch.fanOut(targets, search: search) { id, outcome in
+            guard case .found(let snippet) = outcome, let target = byID[id] else { return }
+            deliver([PaletteItem(id: "fuzzy.remoteAgent.\(target.host.uuidString).\(target.agent.rawValue)",
+                                 kind: .remoteAgent(hostID: target.host, agentID: target.agent), section: .conversations,
+                                 title: target.title, subtitle: target.hostName, icon: "text.magnifyingglass",
+                                 contentSnippet: snippet)])
+        }
     }
 }

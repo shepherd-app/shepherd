@@ -41,9 +41,7 @@ public struct ClaudeRelease: Sendable, Equatable {
     }
 
     func download(to file: URL) async throws {
-        try Data().write(to: file, options: .withoutOverwriting)
-        let handle = try FileHandle(forWritingTo: file)
-        _ = try await HarnessDownload.fetch(url, limit: bytes, output: handle)
+        try await HarnessDownload.fetch(url, limit: bytes, to: file)
     }
 }
 
@@ -121,7 +119,7 @@ struct HarnessCatalog: Decodable {
 
 /// One request and a serial delegate queue per download. Stop on the first excess chunk,
 /// including when the server omits Content-Length. Never follow a redirect or use credentials.
-private final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let limit: Int
     private let result: AsyncThrowingStream<Data, Error>.Continuation
     private let output: FileHandle?
@@ -188,7 +186,13 @@ extension HarnessCatalog {
 
 }
 
-private extension HarnessDownload {
+extension HarnessDownload {
+    /// Into a new file.
+    static func fetch(_ url: URL, limit: Int, to file: URL) async throws {
+        try Data().write(to: file, options: .withoutOverwriting)
+        _ = try await fetch(url, limit: limit, output: FileHandle(forWritingTo: file))
+    }
+
     static func fetch(_ url: URL, limit: Int, output: FileHandle?) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]

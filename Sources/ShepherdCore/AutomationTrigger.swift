@@ -51,7 +51,7 @@ public enum AutomationTrigger: Hashable, Sendable, Codable {
         case .schedule(let schedule): return schedule.validationError(now: now, calendar: calendar)
         case .github(let triggers):
             guard (1...GitHubTrigger.maxPerAutomation).contains(triggers.count) else {
-                return "An automation watches 1 to \(GitHubTrigger.maxPerAutomation) GitHub triggers."
+                return "A loop watches 1 to \(GitHubTrigger.maxPerAutomation) GitHub triggers."
             }
             return triggers.lazy.compactMap(\.validationError).first
         }
@@ -76,10 +76,15 @@ public struct AutomationSchedule: Hashable, Sendable, Codable {
     /// The first run strictly after `date`, nil when the rule has ended.
     public func next(after date: Date, calendar: Calendar = .current) -> Date? {
         guard let rule = try? RRule.parse(rrule, calendar: calendar) else { return nil }
-        let anchor = start.map { Date(timeIntervalSince1970: $0) } ?? date
+        var anchor = start.map { Date(timeIntervalSince1970: $0) } ?? date
         if rule.end.occurrences != nil {
             // COUNT counts from the anchor, so walk from it.
             return rule.recurrences(of: anchor).lazy.first { $0 > date }
+        }
+        if rule.frequency == .minutely, anchor < date {
+            // Foundation steps through every minute since the anchor, so start from the last period before `date`.
+            let period = Double(rule.interval) * 60
+            anchor += (date.timeIntervalSince(anchor) / period).rounded(.down) * period
         }
         return rule.recurrences(of: anchor, in: date..<Date.distantFuture).lazy.first { $0 > date }
     }
@@ -403,6 +408,25 @@ public struct AutomationLimits: Hashable, Sendable, Codable {
     }
 }
 
+/// The limits an edit sets; an absent one keeps what is saved.
+public struct AutomationLimitsPatch: Hashable, Sendable, Codable {
+    public var maxConcurrent: Int?
+    public var maxPerDay: Int?
+
+    public init(maxConcurrent: Int? = nil, maxPerDay: Int? = nil) {
+        self.maxConcurrent = maxConcurrent
+        self.maxPerDay = maxPerDay
+    }
+
+    public init(_ limits: AutomationLimits) {
+        self.init(maxConcurrent: limits.maxConcurrent, maxPerDay: limits.maxPerDay)
+    }
+
+    public func applied(to limits: AutomationLimits) -> AutomationLimits {
+        AutomationLimits(maxConcurrent: maxConcurrent ?? limits.maxConcurrent, maxPerDay: maxPerDay ?? limits.maxPerDay)
+    }
+}
+
 /// What fired a run: a GitHub event or a schedule tick. Event text is untrusted input; a run
 /// receives it fenced as data, never as part of the automation's prompt.
 public struct AutomationEvent: Codable, Hashable, Sendable, Identifiable {
@@ -493,7 +517,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
     public var destination: AutomationDestination?
     public var workspace: AutomationWorkspace?
     public var authorGate: AutomationAuthorGate?
-    public var limits: AutomationLimits?
+    public var limits: AutomationLimitsPatch?
     /// An empty string clears a pin (back to the default at run time).
     public var model: String?
     public var thinking: String?
@@ -510,7 +534,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
         self.destination = destination
         self.workspace = workspace
         self.authorGate = authorGate
-        self.limits = limits
+        self.limits = limits.map(AutomationLimitsPatch.init)
         self.model = model
         self.thinking = thinking
         self.serviceTier = serviceTier
@@ -534,7 +558,7 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
         if let destination { next.destination = destination }
         if let workspace { next.workspace = workspace }
         if let authorGate { next.authorGate = authorGate }
-        if let limits { next.limits = limits }
+        if let limits { next.limits = limits.applied(to: next.limits) }
         if let model { next.model = model.isEmpty ? nil : model }
         if let thinking {
             if thinking.isEmpty { next.thinking = nil } else {

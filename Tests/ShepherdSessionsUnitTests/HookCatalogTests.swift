@@ -14,10 +14,10 @@ struct HookCanonicalTests {
         #expect(vectors.count >= 6)
         for vector in vectors {
             let handler = try #require(vector["handler"])
-            let canonical = HookCanonical.canonical(handler)
+            let canonical = handler.canonical
             #expect(canonical == vector["canonical"]?.stringValue)
             let hash = HookCanonical.hash(file: vector["file"]!.stringValue!, event: vector["event"]!.stringValue!,
-                                          matcher: vector["matcher"]!.stringValue!, handler: handler)
+                                          matcher: vector["matcher"]!.stringValue!, canonical: handler.canonical)
             #expect(hash == vector["hash"]?.stringValue)
         }
     }
@@ -79,6 +79,18 @@ struct HookCanonicalTests {
         #expect(HookOutcome.interpret(event: "SessionStart", exit: 0, stdout: "notes\n", stderr: "") == .context("notes"))
         #expect(HookOutcome.interpret(event: "PostToolUse", exit: 0, stdout: "notes\n", stderr: "") == .allowed)
         #expect(HookOutcome.interpret(event: "PostToolUse", exit: 0, stdout: #"{"additionalContext":"lint ok"}"#, stderr: "") == .context("lint ok"))
+    }
+
+    @Test func aRunsTextIsCutAt64KiBButAChangedInputIsWhole() {
+        let long = String(repeating: "x", count: 100_000)
+        func read(_ json: String) -> KestrelHooks.Outcome {
+            KestrelHooks.interpret(.preToolUse, KestrelHooks.Result(exit: 0, stdout: json))
+        }
+        let denied = read(#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"\#(long)","updatedInput":{"content":"\#(long)"}},"systemMessage":"\#(long)","continue":false,"stopReason":"\#(long)"}"#)
+        #expect([denied.reason, denied.systemMessage, denied.stopReason].map { $0?.utf8.count } == [65536, 65536, 65536])
+        #expect(denied.updatedInput?["content"]?.stringValue?.utf8.count == 100_000)
+        #expect(read(#"{"decision":"block","reason":"\#(long)"}"#).reason.utf8.count == 65536)
+        #expect(KestrelHooks.preview(long).map(\.utf8.count) == [65536])
     }
 }
 
@@ -265,8 +277,9 @@ struct HookCatalogTests {
         let f = try Fixture(); defer { f.remove() }
         try f.write(f.home + "/.shepherd/hooks.json", Self.preToolUse)
         try f.write(f.space + "/.claude/settings.local.json", #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"npm test"},{"type":"prompt","prompt":"x"}]}]}}"#)
-        #expect(f.catalog.summary(forCwd: f.space + "/Sources") == HookSummary(running: 2)) // prompt never runs
+        #expect(f.catalog.spaceRoot(forCwd: f.space + "/Sources") == f.space)
         let snapshot = f.catalog.load(spaceRoots: [f.space])
+        #expect(snapshot.summary(forSpaceRoot: f.space) == HookSummary(running: 2)) // prompt never runs
         #expect(snapshot.running(forSpaceRoot: f.space).map(\.handler.command) == ["./check.sh", "npm test"])
         #expect(snapshot.summary(forSpaceRoot: "/elsewhere") == HookSummary(running: 1))
         #expect(HookSummary(running: 0).showsGlyph == false)
@@ -300,7 +313,10 @@ struct HookCatalogTests {
             if let pad = item["padTo"]?.numberValue { bytes.append(Data(repeating: 0x20, count: Int(pad) - bytes.count)) }
             let path = f.dir.appendingPathComponent(file).path
             try bytes.write(to: URL(fileURLWithPath: path))
-            let read = Result { try HookCatalog.entries(in: path, scope: .mac, format: .shepherd, isTOML: file.hasSuffix(".toml"), settings: HookSettings()) }
+            let isTOML = file.hasSuffix(".toml")
+            let read = Result {
+                try HookCatalog.entries(of: HookCatalog.document(at: path, isTOML: isTOML), file: path, scope: .mac, format: .shepherd, editable: !isTOML)
+            }
             if let unreadable = item["unreadable"] {
                 let line: Int?? = switch read {
                 case .success: nil

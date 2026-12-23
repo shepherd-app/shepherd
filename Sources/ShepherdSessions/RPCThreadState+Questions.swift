@@ -2,6 +2,11 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 
+extension RPCMessage {
+    /// Its text blocks, in order.
+    var texts: [String] { content.compactMap { if case .text(let text) = $0 { text } else { nil } } }
+}
+
 /// The record of pi's questions (QuestionAnswered): once a question ends (answered, dismissed,
 /// or its timeout passed), the thread keeps it where pi asked, as a row of role "question". pi's
 /// session holds no UI dialogs, so the host keeps them per pi session beside the origins
@@ -93,4 +98,32 @@ extension RPCThreadState {
         while end > raw.startIndex, raw[end] & 0xC0 == 0x80 { end = raw.index(before: end) }
         return String(decoding: raw[..<end], as: UTF8.self)
     }
+
+    /// The last `limit` bytes of a text, without splitting a UTF-8 scalar.
+    static func clippedTail(_ text: String, limit: Int) -> String {
+        let raw = text.utf8
+        guard raw.count > limit else { return text }
+        var start = raw.index(raw.endIndex, offsetBy: -limit)
+        while start < raw.endIndex, raw[start] & 0xC0 == 0x80 { start = raw.index(after: start) }
+        return String(decoding: raw[start...], as: UTF8.self)
+    }
+
+    /// A text's start and end within `limit` bytes, with a line between them saying how much was left out. Most of the room
+    /// goes to the end; a limit too small for both keeps the end alone.
+    static func clippedMiddle(_ text: String, limit: Int) -> String {
+        let total = text.utf8.count
+        guard total > limit else { return text }
+        func note(_ bytes: Int) -> String { "\n[... \((bytes + 1023) / 1024) KB left out ...]\n" }
+        // No later note is longer than one that counts the whole text.
+        let room = limit - note(total).utf8.count
+        guard room > 0 else { return clippedTail(text, limit: limit) }
+        let head = clippedText(text, limit: min(shellHeadBytes, room / 4))
+        let tail = clippedTail(text, limit: room - head.utf8.count)
+        return head + note(total - head.utf8.count - tail.utf8.count) + tail
+    }
+
+    /// The most of a shell result's start a clipped row keeps.
+    static let shellHeadBytes = 4 * 1024
+    /// The most output a running command's row carries.
+    static let runningOutputBytes = 4 * 1024
 }

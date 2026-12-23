@@ -191,6 +191,33 @@ struct FleetLinkTests {
         #expect(try await Self.peerStatus(b, a).reach?.viaItsLink == true, "still one connection, never a second")
     }
 
+    /// A Mac renamed since it paired comes back under its new name: heard in its `hello` when it dials, and in who it says it is
+    /// when it is dialed.
+    @Test func aRenamedMacsNameReachesTheOtherFromEitherEndOfTheLink() async throws {
+        let (blocked, open) = (LinkRouting(), LinkRouting())
+        let (a, b, origin) = try await Self.macs(open, blocked)
+        var running = [a, b]
+        defer { for mac in running { mac.stop() } }
+        blocked.refuse(port: a.port)
+        try await a.pair(with: b)
+        try await FleetDispatchTests.waitForReports(a, b)
+        let (aID, bID) = (try await a.hostID(), try await b.hostID())
+
+        let (aDir, aPort) = (a.host.dir, a.port)
+        a.stop(keepFiles: true)
+        running = [b]
+        let studio = try await Mac("Mac Studio", origin: origin, dir: aDir, port: aPort, links: open.options)
+        running = [studio, b]
+        try await FleetDispatchTests.wait("the dialing Mac's new name") { try await Self.peerStatus(b, id: aID).name == "Mac Studio" }
+
+        let (bDir, bPort) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        running = [studio]
+        let office = try await Mac("Office Mac", origin: origin, dir: bDir, port: bPort, links: blocked.options)
+        running = [studio, office]
+        try await FleetDispatchTests.wait("the dialed Mac's new name") { try await Self.peerStatus(studio, id: bID).name == "Office Mac" }
+    }
+
     /// A snapshot and its contents (a 300 KB file goes in two pushes) from the Mac that can't dial, to the one that can.
     @Test func aSnapshotAndItsBlobsTravelOverTheLinkTheOtherMacOpened() async throws {
         let (blocked, open) = (LinkRouting(), LinkRouting())

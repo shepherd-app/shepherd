@@ -21,9 +21,7 @@ struct DesignBoardViewTests {
     @Test(arguments: goldenBoards)
     func everyRenderedElementCarriesTheTidTheGoldenFileGivesIt(_ name: String) async throws {
         let source = try String(contentsOf: BoardHarness.designs.appendingPathComponent("boards/\(name)"), encoding: .utf8)
-        let data = try Data(contentsOf: BoardHarness.designs.appendingPathComponent("element-ids.json"))
-        let boards = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["boards"] as? [String: [String]])
-        let golden = try #require(boards[name])
+        let golden = try BoardHarness.golden(name)
         let template = try #require(DesignTemplate(board: source))
         #expect(template.elements.map { "\($0.tid):" + $0.path.map(String.init).joined(separator: "/") + " \($0.name)" } == golden)
 

@@ -345,6 +345,12 @@ public enum ActionRegistry {
               availability: .browser, scope: .browser, mac: c("c", [.command, .shift])),
         .init(id: "browserNewTab", title: "New Browser Tab", group: .browser, platforms: [.macOS],
               availability: .browser, scope: .browser, mac: c("t")),
+        // Reload and Close Tab share ⌘R and ⌘W with Rename and Close Terminal by routing (`routedPairs`):
+        // reload answers with the pointer over the pane or the keyboard in the page, close only the latter.
+        .init(id: "browserReload", title: "Reload Page", group: .browser, platforms: [.macOS],
+              availability: .browser, scope: .browser, mac: c("r")),
+        .init(id: "browserCloseTab", title: "Close Browser Tab", group: .browser, platforms: [.macOS],
+              availability: .browser, scope: .browser, mac: c("w")),
         // Designs.
         .init(id: "importDesign", title: "Import Claude Design Project…", group: .designs, platforms: [.macOS],
               availability: .experiment("While the Design tool is on"), mac: c("i", [.command, .shift])),
@@ -446,14 +452,17 @@ public enum ActionRegistry {
         }.joined(separator: "\n")
     }
 
+    /// Pairs that may share a chord because focus or the pointer routes each press to one of them.
+    public static let routedPairs: [Set<String>] = [
+        ["findInThread", "findInBrowser"], ["renameAgent", "browserReload"], ["closePane", "browserCloseTab"],
+    ]
+
     /// Whether two definitions' chords clash on a platform: same chord, and scopes that can be
     /// pressed in the same place. iOS has one place (no scopes), so any equal chord clashes there.
     public static func clashes(_ a: ActionDefinition, _ b: ActionDefinition, on platform: ActionPlatforms) -> Bool {
         guard a.id != b.id, let chordA = a.chord(for: platform), let chordB = b.chord(for: platform),
               chordA == chordB else { return false }
-        // Find in Thread and Find in Page share ⌘F by routing, not by scope: a focused page
-        // answers the second, everywhere else the first, so no press is ever claimed by both.
-        if Set([a.id, b.id]) == ["findInThread", "findInBrowser"] { return false }
+        if routedPairs.contains([a.id, b.id]) { return false }
         if platform.contains(.iOS) { return true }
         return a.scope.sharesScope(with: b.scope)
     }

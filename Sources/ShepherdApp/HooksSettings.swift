@@ -4,8 +4,8 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 
-// Settings › Hooks (HooksSettings, HooksSources boards): Hooks lists every hook by event with the
-// rail of events; Sources lists the readers and every file read. Both open Edit.
+// Settings › Hooks (HooksSettings, HooksSources boards): every hook by event, then the readers and
+// every file read. A hook opens Edit.
 
 struct HooksSettings: View {
     @Bindable var model: HooksModel
@@ -19,6 +19,7 @@ struct HooksSettings: View {
 
     private var page: some View {
         SettingsPage(title: "Hooks", gap: HarnessSupport.note(.hooks, among: harnesses)) {
+            if let gap = HarnessSupport.hooksGap(among: harnesses) { SettingsNote(text: gap) }
             if let problem = model.snapshot?.settingsProblem ?? model.problem {
                 SettingsGroup(title: "") { SettingsRow(title: "", problem: problem) { EmptyView() } }
             }
@@ -67,7 +68,7 @@ struct HooksSettings: View {
                             SettingsRow(title: file.shownPath, subtitle: [file.count, file.state].joined(separator: " · "),
                                         dot: file.tone == .ok ? .on : file.tone == .failed ? .bad : .off) {
                                 if let action = file.action {
-                                    Button(HookFileRowView.title(action)) { model.act(action, on: file, root: section.root) }
+                                    Button(hookFileActionTitle(action)) { model.act(action, on: file, root: section.root) }
                                         .buttonStyle(.sh(.secondary, size: .s))
                                 }
                             }
@@ -95,61 +96,6 @@ private struct HookSheets: ViewModifier {
             .sheet(item: $model.editor) { editor in
                 HookEditSheet(editor: editor, model: model) { model.editor = nil }
             }
-    }
-}
-
-/// The Hooks / Sources tabs.
-struct HookTabButton: View {
-    let title: String
-    let count: String?
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: SH.Space.s) {
-                Text(title).font(.sh(.ui)).foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
-                if let count { Text(count).font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary) }
-            }
-            .padding(.horizontal, SH.Space.m).frame(height: SH.Height.controlM).contentShape(Rectangle())
-        }
-        .buttonStyle(.shRow(selected: selected, focusColor: .sh.running))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct HookEmptyState: View {
-    let text: String
-    let add: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.m) {
-            Text(text).font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary).fixedSize(horizontal: false, vertical: true)
-            Button("Add hook", action: add).buttonStyle(.sh(.secondary, size: .s))
-        }
-        .padding(SH.Space.xl)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shBorder(Color.sh.lineSubtle, radius: SHCardRowMetrics.settingsCardRadius)
-    }
-}
-
-struct HookRailRow: View {
-    let item: HookRailItem
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: SH.Space.m) {
-                Text(item.label).font(.sh(.ui)).foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary).lineLimit(1)
-                Spacer(minLength: 0)
-                Text("\(item.count)").font(.sh(.micro)).foregroundStyle(Color.sh.textTertiary)
-            }
-            .padding(.horizontal, SH.Space.m).frame(height: AppLayout.hooksRailRowHeight).contentShape(Rectangle())
-        }
-        .buttonStyle(.shRow(selected: selected, focusColor: .sh.running))
-        .accessibilityLabel("\(item.label), \(item.count)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -226,106 +172,10 @@ struct HookMatcherChip: View {
     }
 }
 
-// MARK: Sources
-
-struct HookSourcesView: View {
-    @Bindable var model: HooksModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xl) {
-            SHGroupCard(radius: SHCardRowMetrics.settingsCardRadius) {
-                HookReaderRow(title: ".claude/settings.json", paths: "Home folder and each space, plus .claude/settings.local.json in spaces",
-                              isOn: Binding(get: { model.readers.claude }, set: { model.setReader(.claude, $0) }))
-                HookReaderRow(title: ".codex/hooks.json", paths: "Home folder and each space, including .codex/config.toml",
-                              isOn: Binding(get: { model.readers.codex }, set: { model.setReader(.codex, $0) }))
-            }
-            ForEach(model.sections) { section in
-                VStack(alignment: .leading, spacing: SH.Space.s) {
-                    HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
-                        Text(section.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).accessibilityAddTraits(.isHeader)
-                        Text(section.note).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.middle)
-                    }
-                    .padding(.horizontal, SH.Space.xs)
-                    SHGroupCard(radius: SHCardRowMetrics.settingsCardRadius) {
-                        if section.files.isEmpty {
-                            Text("No hooks files on this Mac yet.").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
-                                .frame(maxWidth: .infinity, minHeight: AppLayout.hooksFileRowHeight, alignment: .leading)
-                                .padding(.horizontal, SH.Space.xl)
-                        }
-                        ForEach(section.files) { file in
-                            HookFileRowView(row: file) { model.act($0, on: file, root: section.root) }
-                        }
-                    }
-                }
-            }
-            Text("All matching hooks run, including those in the space.")
-                .shText(size: SHTextStyle.caption.size, lineHeight: AppLayout.settingsFootnoteLineHeight)
-                .foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-struct HookReaderRow: View {
-    let title: String
-    let paths: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(spacing: SH.Space.l) {
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                Text(paths).font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
-            SettingsSwitch(label: title, isOn: $isOn)
-        }
-        .padding(.leading, SH.Space.xl).padding(.trailing, SH.Space.l)
-        .frame(minHeight: AppLayout.hooksReaderRowHeight)
-    }
-}
-
-/// A file: path, format, count, state (a dot in its color and the words), its action.
-struct HookFileRowView: View {
-    let row: HookFileRow
-    let act: (HookFileRow.Action) -> Void
-
-    var body: some View {
-        HStack(spacing: SH.Space.l) {
-            Text(row.shownPath).font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading).help(row.path)
-            Text((row.path as NSString).pathExtension.uppercased()).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).frame(width: AppLayout.hooksFormatWidth, alignment: .leading)
-            Text(row.count).font(.sh(.mono)).foregroundStyle(Color.sh.textSecondary).frame(width: AppLayout.hooksCountWidth, alignment: .leading)
-            HStack(spacing: SH.Space.s) {
-                Circle().fill(Self.color(row.tone)).frame(width: AppLayout.hooksDotSize, height: AppLayout.hooksDotSize)
-                Text(row.state).font(.sh(.caption)).foregroundStyle(Self.color(row.tone)).lineLimit(1).truncationMode(.tail).help(row.state)
-            }
-            .frame(width: AppLayout.hooksStateWidth, alignment: .leading)
-            Group {
-                if let action = row.action {
-                    Button(Self.title(action)) { act(action) }.buttonStyle(.shLink)
-                        .accessibilityLabel("\(Self.title(action)): \(row.shownPath)")
-                }
-            }
-            .frame(width: AppLayout.hooksActionWidth, alignment: .trailing)
-        }
-        .opacity(row.dimmed ? AppLayout.hooksOffOpacity : 1)
-        .padding(.leading, SH.Space.xl).padding(.trailing, SH.Space.l)
-        .frame(minHeight: AppLayout.hooksFileRowHeight)
-        .accessibilityElement(children: .contain)
-    }
-
-    @MainActor static func color(_ tone: HookFileRow.Tone) -> Color {
-        switch tone {
-        case .ok: Color.sh.done
-        case .off: Color.sh.textTertiary
-        case .failed: Color.sh.failed
-        }
-    }
-
-    static func title(_ action: HookFileRow.Action) -> String {
-        switch action {
-        case .openFile: "Open file"
-        }
+/// A file row's action, in its words.
+private func hookFileActionTitle(_ action: HookFileRow.Action) -> String {
+    switch action {
+    case .openFile: "Open file"
     }
 }
 
@@ -353,7 +203,7 @@ struct HooksSpacePage: View {
                             Text(file.state == "Loaded" ? file.count : file.state)
                                 .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
                             if let action = file.action {
-                                Button(HookFileRowView.title(action)) { model.act(action, on: file, root: root) }.buttonStyle(.shLink)
+                                Button(hookFileActionTitle(action)) { model.act(action, on: file, root: root) }.buttonStyle(.shLink)
                             }
                         }
                         .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)

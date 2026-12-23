@@ -121,29 +121,6 @@ extension SHReviewFileRow.Item {
     }
 }
 
-/// A file's viewed mark: a done check once viewed, an empty ring before.
-public struct SHViewedMark: View {
-    let viewed: Bool
-
-    public init(viewed: Bool) { self.viewed = viewed }
-
-    public var body: some View {
-        Group {
-            if viewed {
-                Image(systemName: "checkmark")
-                    .font(.sh(.caption, weight: .bold))
-                    .foregroundStyle(.sh.done)
-            } else {
-                Circle().strokeBorder(Color.sh.lineStrong, lineWidth: 1.3)
-            }
-        }
-        .frame(width: SHViewedMark.size, height: SHViewedMark.size)
-        .accessibilityHidden(true)
-    }
-
-    static let size: CGFloat = 14
-}
-
 /// Icon then title, 4pt apart, the icon a step smaller.
 private struct SHCompactLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -152,52 +129,6 @@ private struct SHCompactLabelStyle: LabelStyle {
             configuration.title
         }
     }
-}
-
-/// The phone's bottom-bar buttons (MobileChanges board): 48pt, full width, radius 12, the
-/// body size. Primary is the lantern fill; secondary is raised with a strong line.
-public struct SHReviewBarButtonStyle: ButtonStyle {
-    public enum Kind: Sendable { case primary, secondary }
-
-    let kind: Kind
-
-    public init(_ kind: Kind = .secondary) { self.kind = kind }
-
-    public func makeBody(configuration: Configuration) -> some View {
-        SHReviewBarButton(configuration: configuration, kind: kind)
-    }
-
-    /// The boards' 48pt bar button.
-    public static let height: CGFloat = 48
-}
-
-private struct SHReviewBarButton: View {
-    let configuration: ButtonStyleConfiguration
-    let kind: SHReviewBarButtonStyle.Kind
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        let sh = Color.sh
-        let shape = RoundedRectangle(cornerRadius: SH.Radius.l)
-        let primary = kind == .primary
-        configuration.label
-            .font(.sh(.body, weight: primary ? .semibold : .medium))
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .foregroundStyle(primary ? sh.textOnPrimary : sh.textPrimary)
-            .padding(.horizontal, SH.Space.l)
-            .frame(maxWidth: .infinity, minHeight: SHReviewBarButtonStyle.height)
-            .background(primary ? (configuration.isPressed && enabled ? sh.primaryPressed : sh.primary) : configuration.isPressed ? sh.bgSelected : sh.bgRaised,
-                        in: shape)
-            .shBorder(primary ? .clear : sh.lineStrong, radius: SH.Radius.l)
-            .opacity(enabled ? 1 : SHControlMetrics.disabledOpacity)
-            .contentShape(shape)
-    }
-}
-
-extension ButtonStyle where Self == SHReviewBarButtonStyle {
-    /// `.buttonStyle(.shReviewBar(.primary))`.
-    public static func shReviewBar(_ kind: SHReviewBarButtonStyle.Kind = .secondary) -> SHReviewBarButtonStyle { SHReviewBarButtonStyle(kind) }
 }
 
 #Preview("Review file rows") {
@@ -215,10 +146,6 @@ extension ButtonStyle where Self == SHReviewBarButtonStyle {
             .shCard(radius: SH.Radius.l)
             SHReviewFileRow(.init(name: "FleetView.swift", directory: "App/iOS/", status: .modified, added: 9, removed: 7, comments: 1),
                             showsViewed: false, showsChevron: false, selected: true)
-            HStack(spacing: SH.Space.l) {
-                Button("Request changes") {}.buttonStyle(.shReviewBar(.secondary))
-                Button("Commit") {}.buttonStyle(.shReviewBar(.primary))
-            }
         }
         .frame(width: 360)
     }

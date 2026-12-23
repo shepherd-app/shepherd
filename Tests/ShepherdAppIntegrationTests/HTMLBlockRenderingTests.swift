@@ -48,6 +48,28 @@ struct HTMLBlockRenderingTests {
         #expect(SHHTMLBlock<EmptyView>.title(Self.page) == "Counter")
     }
 
+    /// The system ending the web process is not the page failing: it is loaded again, until that keeps happening.
+    @Test func aPageComesBackAfterItsWebProcessEnds() async throws {
+        let renderer = MermaidRenderer()
+        let window = OffscreenWindow(size: CGSize(width: 640, height: 480))
+        window.window.contentView = renderer.webView
+        renderer.webView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        defer { renderer.stop(); window.close() }
+        var statuses: [SHMermaidStatus] = []
+        renderer.onStatus = { status, _ in if statuses.last != status { statuses.append(status) } }
+        let colors = ThemeDefinition.shepherdDesign.light.colors
+        renderer.load(key: Self.page) { SHHTMLBlock<EmptyView>.document(source: Self.page, colors: colors, dark: false, revision: $0) }
+        try await eventuallyOnMain("page ready") { statuses.last == .ready }
+        for reload in 1...2 {
+            statuses = []
+            renderer.webViewWebContentProcessDidTerminate(renderer.webView)
+            try await eventuallyOnMain("page ready again after end \(reload)") { statuses == [.loading, .ready] }
+        }
+        statuses = []
+        renderer.webViewWebContentProcessDidTerminate(renderer.webView)
+        try await eventuallyOnMain("a third end in a minute fails") { statuses == [.failed] }
+    }
+
     @Test func onlyAFinishedFenceInAReplyIsAPage() async throws {
         let closed = nativeMarkdownParse("```html-render\n\(Self.page)\n```\n", streaming: true)
         let open = nativeMarkdownParse("```html-render\n\(Self.page)\n", streaming: true)

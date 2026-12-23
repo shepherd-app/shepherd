@@ -47,7 +47,8 @@ extension RemoteHostClient {
         try await fleetIdentify(timeout: Self.requestTimeout)
     }
 
-    func fleetIdentify(timeout: TimeInterval) async throws -> FleetPeerIdentity {
+    /// `fleetIdentify` with its own limit: a keepalive gives a busy host longer than a request.
+    public func fleetIdentify(timeout: TimeInterval) async throws -> FleetPeerIdentity {
         let reply = try await request(timeout: timeout) { .fleetIdentify(id: $0) }
         switch reply {
         case .fleetIdentity(_, let hostID, let name, let build, let enabled):
@@ -85,9 +86,10 @@ extension RemoteHostClient {
 
     /// Pairs this device with the Mac at `host`:`port` using the code its Add a device screen shows. Like
     /// `fleetPair`, it asks who answers first and goes on only when that is `expecting` (when given) and
-    /// (it need not have a Mac paired). The answer lists the Macs in its fleet. Closes when done.
+    /// (it need not have a Mac paired), and when its id has the hash a scanned QR named (`expectingIDHash`). The answer lists
+    /// the Macs in its fleet. Closes when done.
     public static func fleetPairDevice(host: String, port: UInt16, code: String, device: FleetDeviceIntroduction,
-                                       expecting: UUID? = nil) async throws -> (result: FleetDevicesResult, identity: FleetPeerIdentity) {
+                                       expecting: UUID? = nil, expectingIDHash: String? = nil) async throws -> (result: FleetDevicesResult, identity: FleetPeerIdentity) {
         let client = RemoteHostClient()
         defer { client.disconnect() }
         try await client.openUnauthenticated(host: host, port: port)
@@ -95,6 +97,9 @@ extension RemoteHostClient {
         // A device pairs with a Mac that serves, whether or not it has a Mac paired.
         if let expecting, identity.hostID != expecting {
             throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answers at this address.")
+        }
+        if let expectingIDHash, FleetProtocol.advertisedIDHash(identity.hostID) != expectingIDHash {
+            throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answered at that address.")
         }
         let reply = try await client.request { .fleetPairDevice(id: $0, code: code, device: device) }
         return (try Self.devices(from: reply), identity)

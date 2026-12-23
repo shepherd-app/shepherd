@@ -42,6 +42,11 @@ public struct SHHarnessModelRow: Identifiable, Equatable, Sendable {
         self.fast = fast
         self.isCurrent = isCurrent
     }
+
+    /// What its row is labelled, under Recent with its provider.
+    public func spokenLabel(source: String?) -> String {
+        spoken + (source.map { ", \($0)" } ?? "") + (isCurrent ? ", current" : "") + (fast ? ", offers Fast" : "")
+    }
 }
 
 public struct SHHarnessModelSection: Identifiable, Equatable, Sendable {
@@ -56,16 +61,25 @@ public struct SHHarnessModelSection: Identifiable, Equatable, Sendable {
     }
 }
 
-/// What a harness with nothing signed in says (PickerMacEmpty), and its one action.
+/// What a harness with no models to list says (PickerMacEmpty), and its one action: its Settings page, or asking for a list
+/// that couldn't be read again (`retries`).
 public struct SHHarnessEmpty: Equatable, Sendable {
     public var title: String
     public var message: String
     public var action: String
+    public var retries: Bool
+    /// The list is being asked for again, which the page says in place of the message and the action.
+    public var busy: Bool
+    /// It is the current model's own harness, whose Thinking and Speed stay under the page.
+    public var keepsSettings: Bool
 
-    public init(title: String, message: String, action: String) {
+    public init(title: String, message: String, action: String, retries: Bool = false, busy: Bool = false, keepsSettings: Bool = false) {
         self.title = title
         self.message = message
         self.action = action
+        self.retries = retries
+        self.busy = busy
+        self.keepsSettings = keepsSettings
     }
 }
 
@@ -170,7 +184,7 @@ public struct SHHarnessModelPicker: View {
     /// The rail's place showing; nil while a search spans them all.
     let tab: String?
     let sections: [SHHarnessModelSection]
-    /// The harness showing has nothing signed in.
+    /// The harness showing has nothing signed in, or its list couldn't be read.
     let empty: SHHarnessEmpty?
     /// The list's last row (a harness's models, no search): "Sign in to another provider…".
     let signIn: String?
@@ -190,6 +204,7 @@ public struct SHHarnessModelPicker: View {
     let chooseThinking: (String) -> Void
     let chooseSpeed: (String) -> Void
     let close: () -> Void
+    let retry: () -> Void
     let items: [SHHarnessListItem]
 
     /// The row ↑↓ or the pointer lit; nil lights the opening one (`opening`), so opening draws each row once.
@@ -214,7 +229,8 @@ public struct SHHarnessModelPicker: View {
                 modelEnabled: Bool = true, thinkingEnabled: Bool = true, speedEnabled: Bool = true,
                 shortcut: String? = nil, maxHeight: CGFloat? = nil,
                 chooseTab: @escaping (String) -> Void, chooseModel: @escaping (String) -> Void, openSettings: @escaping () -> Void,
-                chooseThinking: @escaping (String) -> Void, chooseSpeed: @escaping (String) -> Void, close: @escaping () -> Void) {
+                chooseThinking: @escaping (String) -> Void, chooseSpeed: @escaping (String) -> Void, close: @escaping () -> Void,
+                retry: @escaping () -> Void = {}) {
         _query = query
         self.rail = rail
         self.tab = tab
@@ -237,6 +253,7 @@ public struct SHHarnessModelPicker: View {
         self.chooseThinking = chooseThinking
         self.chooseSpeed = chooseSpeed
         self.close = close
+        self.retry = retry
         items = Self.items(sections, signIn: query.wrappedValue.isEmpty ? signIn : nil, recent: tab == "recent")
     }
 
@@ -252,17 +269,18 @@ public struct SHHarnessModelPicker: View {
         return items
     }
 
-    /// The empty harness's page shows (no search): no list, and no Thinking or Speed.
+    /// The empty harness's page shows (no search): no list, and no Thinking or Speed unless they are of its own model.
     private var showsEmpty: Bool { empty != nil && query.isEmpty }
-    private var showsThinking: Bool { !thinking.isEmpty && !showsEmpty }
-    private var showsSpeed: Bool { !speeds.isEmpty && !showsEmpty }
+    private var showsSettings: Bool { !showsEmpty || empty?.keepsSettings == true }
+    private var showsThinking: Bool { !thinking.isEmpty && showsSettings }
+    private var showsSpeed: Bool { !speeds.isEmpty && showsSettings }
 
     /// What ↑↓ step through, top to bottom.
-    private var stops: [String] { showsEmpty ? [Self.settingsID] : items.filter(\.selectable).map(\.id) }
+    private var stops: [String] { showsEmpty ? (empty?.busy == true ? [] : [Self.settingsID]) : items.filter(\.selectable).map(\.id) }
 
     /// The row to light first: the current model, else the first.
     private var opening: String? {
-        if showsEmpty { return Self.settingsID }
+        if showsEmpty { return stops.first }
         if query.isEmpty, let current = items.first(where: { if case .model(let row) = $0.kind { row.isCurrent } else { false } }) {
             return current.id
         }
@@ -343,6 +361,10 @@ public struct SHHarnessModelPicker: View {
         .onChange(of: tab) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
+        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
+            guard zone == .list else { return nil }
+            return lit.flatMap { spokenLabel($0) } ?? emptyText
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
     }
@@ -414,7 +436,7 @@ public struct SHHarnessModelPicker: View {
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                             .id(Self.loadingID)
                     } else if items.isEmpty {
-                        Text(query.isEmpty ? "No recent models" : "No matching models").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                        Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                     }
@@ -444,32 +466,55 @@ public struct SHHarnessModelPicker: View {
         }
     }
 
+    private var emptyText: String {
+        if loading && items.filter(\.selectable).isEmpty { return "Loading models…" }
+        return query.isEmpty ? "No recent models" : "No matching models"
+    }
+
+    private func spokenLabel(_ stop: String) -> String? {
+        if stop == Self.settingsID { return empty?.action }
+        switch items.first(where: { $0.id == stop })?.kind {
+        case .model(let row): return row.spokenLabel(source: items.first { $0.id == stop }?.source)
+        case .signIn(let title): return title
+        case .header, nil: return nil
+        }
+    }
+
     private func emptyPage(_ empty: SHHarnessEmpty) -> some View {
         let sh = Color.sh
         let lit = zone == .list && self.lit == Self.settingsID
         return VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text(empty.message)
-                .font(.shSans(SHHarnessPickerMetrics.messageSize))
-                .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
-                .foregroundStyle(sh.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(empty.action)
-                .font(.sh(.ui, weight: .medium))
-                .foregroundStyle(sh.lanternText)
-                .padding(.horizontal, SH.Space.m)
-                .frame(height: SHHarnessPickerMetrics.railItemHeight)
-                .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
-                .contentShape(RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
-                .onTapGesture(perform: openSettings)
-                .onHover { if $0 { highlighted = Self.settingsID } }
-                .padding(.horizontal, -SH.Space.m)
-                .padding(.top, SH.Space.xs)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { openSettings() }
+            if empty.busy {
+                SHBusyLabel("Loading models…")
+            } else {
+                Text(empty.message)
+                    .font(.shSans(SHHarnessPickerMetrics.messageSize))
+                    .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
+                    .foregroundStyle(sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(empty.action)
+                    .font(.sh(.ui, weight: .medium))
+                    .foregroundStyle(sh.lanternText)
+                    .padding(.horizontal, SH.Space.m)
+                    .frame(height: SHHarnessPickerMetrics.railItemHeight)
+                    .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
+                    .contentShape(RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
+                    .onTapGesture { act(on: empty) }
+                    .onHover { if $0 { highlighted = Self.settingsID } }
+                    .padding(.horizontal, -SH.Space.m)
+                    .padding(.top, SH.Space.xs)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { act(on: empty) }
+            }
         }
         .padding(SHHarnessPickerMetrics.emptyInsets)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func act(on empty: SHHarnessEmpty) {
+        guard !empty.busy else { return }
+        if empty.retries { retry() } else { openSettings() }
     }
 
     // MARK: Thinking and Speed
@@ -495,7 +540,9 @@ public struct SHHarnessModelPicker: View {
             let stops = stops
             guard !stops.isEmpty else { return }
             let index = lit.flatMap(stops.firstIndex(of:)) ?? (step > 0 ? -1 : stops.count)
-            highlighted = stops[min(max(0, index + step), stops.count - 1)]
+            let next = stops[min(max(0, index + step), stops.count - 1)]
+            highlighted = next
+            SHRowSpeech.voiceOver.say { spokenLabel(next) }
         case .thinking:
             if step > 0, showsSpeed { zone = .speed } else if step < 0 { zone = .list }
         case .speed:
@@ -533,7 +580,10 @@ public struct SHHarnessModelPicker: View {
 
     private func pick() {
         guard zone == .list, let lit else { return }
-        if lit == Self.settingsID { openSettings(); return }
+        if lit == Self.settingsID {
+            if let empty { act(on: empty) }
+            return
+        }
         if let item = items.first(where: { $0.id == lit }) { choose(item) }
     }
 
@@ -651,14 +701,16 @@ struct SHHarnessRailButton: View {
 public struct SHHarnessLogo: View {
     let id: String
     public init(id: String) { self.id = id }
-    fileprivate static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse", "claude": "claude"]
+    static let names = ["pi": "pi-logo", "kestrel": "kestrel", "muse": "muse", "claude": "claude", "antigravity": "antigravity"]
     #if os(macOS)
-    private static let logos: [String: NSImage] = names.compactMapValues { name in
-        Bundle.module.url(forResource: name, withExtension: name == "claude" ? "png" : "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
+    /// The marks kept as PNG on the Mac too. Antigravity's own SVG is blurred color under a mask, which AppKit may not draw.
+    private static let bitmaps: Set<String> = ["claude", "antigravity"]
+    static let logos: [String: NSImage] = names.compactMapValues { name in
+        Bundle.module.url(forResource: name, withExtension: bitmaps.contains(name) ? "png" : "svg", subdirectory: "Glyphs").flatMap(NSImage.init(contentsOf:))
     }
 
     #else
-    private static let logos: [String: UIImage] = names.compactMapValues { name in
+    static let logos: [String: UIImage] = names.compactMapValues { name in
         Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Glyphs").flatMap { UIImage(contentsOfFile: $0.path) }
     }
     #endif
@@ -722,7 +774,7 @@ struct SHHarnessListRow: View, Equatable {
                 }
                 .shEnabledOpacity(enabled)
                 .help(row.name)
-                .accessibilityLabel(row.spoken + (item.source.map { ", \($0)" } ?? "") + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
+                .accessibilityLabel(row.spokenLabel(source: item.source))
             case .signIn(let title):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {

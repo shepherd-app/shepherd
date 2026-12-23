@@ -270,11 +270,11 @@ struct DesignToolComponentTests {
 
     @Test(arguments: [
         ("Implemented in #142 on `agent/checkout-funnel`.",
-         [SHThreadNoteText.Run.words("Implemented in "), .number("#142"), .words(" on "), .code("agent/checkout-funnel"), .words(".")]),
+         [SHThreadNoteText.Run.words("Implemented in #142 on "), .code("agent/checkout-funnel"), .words(".")]),
         ("Bars use `--accent`; counts reuse the cell.", [.words("Bars use "), .code("--accent"), .words("; counts reuse the cell.")]),
         ("issue#12 and `` and # alone", [.words("issue#12 and `` and # alone")]),
     ])
-    func aNotesCodeAndPullRequestNumbersAreItsOnlyMarkup(_ text: String, _ runs: [SHThreadNoteText.Run]) {
+    func aNotesCodeIsItsOnlyMarkup(_ text: String, _ runs: [SHThreadNoteText.Run]) {
         #expect(SHThreadNoteText.runs(text) == runs)
     }
 

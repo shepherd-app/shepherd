@@ -38,6 +38,9 @@ protocol FleetUnitSource: AnyObject {
     /// out). A source of many or large files answers from a cache of what it already hashed, so
     /// nothing is read again that did not change.
     func fingerprints() throws -> [String: String]
+    /// Whether the last `fingerprints()` left `unit` out although it may be here (too big to sync, or unreadable): its
+    /// absence says nothing, so it is neither published as deleted nor written over.
+    func withholds(_ unit: String) -> Bool
     /// One unit's content now, asked only for a unit whose hash changed. Throw to discard the source's pass.
     func value(of unit: String) throws -> Data?
     /// Called before each scan: a source that mirrors a folder outside the store makes its copy current.
@@ -49,9 +52,20 @@ protocol FleetUnitSource: AnyObject {
     /// leaves ("-" for a deletion), so a source can tell a tree is mid sync (some file's winner is not
     /// what is on disk yet) and keep a unit that describes the tree from being read as a local edit.
     func attach(fleetWinners: @escaping (String) -> [String: String])
+    /// Whether some of its units describe a tree of others by digest (a skill's state, an extension's meta).
+    var describesTrees: Bool { get }
     /// Whether its units are sign-ins, which only Macs of the fleet ever hold, and which a Mac about to
     /// start pi reads first (`FleetSync.catchUpCredentials`).
     var isCredential: Bool { get }
+}
+
+/// The units a source can't vouch for in its last pass (`FleetUnitSource.withholds`).
+struct FleetWithheld {
+    var units: Set<String> = []
+    /// Every unit whose name starts with one of these.
+    var prefixes: [String] = []
+
+    func contains(_ unit: String) -> Bool { units.contains(unit) || prefixes.contains { unit.hasPrefix($0) } }
 }
 
 /// A source can't take a value (one this build doesn't understand): it keeps what it has and the
@@ -60,6 +74,9 @@ struct FleetUnitRefused: Error, CustomStringConvertible {
     var description: String
     /// Expected and steady (a synced space with no folder here yet): not worth a log line at every pass.
     var quiet = false
+    /// The hash of what the unit holds here now, where the source knows it isn't what it held before the write: it is
+    /// recorded, so the difference from the fleet is never published as an edit made here.
+    var held: String?
 }
 
 /// A unit can't be written until another is (a skill's state needs the skill's files): the
@@ -76,10 +93,12 @@ extension FleetUnitSource {
     func owns(_ unit: String) -> Bool { units.contains(unit) }
     var watchedTrees: [URL] { [] }
     func fingerprints() throws -> [String: String] { try read().mapValues { FleetSyncProtocol.hash($0) } }
+    func withholds(_ unit: String) -> Bool { false }
     func value(of unit: String) throws -> Data? { try read()[unit] }
     func prepare() {}
     func attach(fleetValue: @escaping (String) -> Data?) {}
     func attach(fleetWinners: @escaping (String) -> [String: String]) {}
+    var describesTrees: Bool { false }
     var isCredential: Bool { false }
 }
 
@@ -175,54 +194,64 @@ final class FleetMaterializer {
         var emitted: [FleetOp] = []
         var changed = false
         // Kind first: a source that isn't asked about is not read, and `isReady` can be a read of its own files.
-        pass: for source in sources where (!credentialsOnly || source.isCredential) && source.isReady {
-            source.prepare()
-            guard let present = try? source.fingerprints() else { continue }
-            // A failed read must not publish or observe even the units read before it.
-            var observed = self.observed
-            var pending = self.pending
-            var sourceChanged = false
-            // Buffer values so damage found mid-scan leaves nothing written.
-            var toEmit: [(unit: String, value: Data?, seed: Bool)] = []
-            for unit in units(of: source, holding: present) {
-                let hash = present[unit] ?? "-"
-                if let waiting = pending[unit] {
-                    if waiting.hash == hash {
-                        pending[unit] = nil
-                    } else if hash == waiting.previous {
-                        // Still the old value: the write hasn't landed. Past the deadline it never will (the app
-                        // refused it): leave the unit as it was, and the next pass writes again.
-                        if clock() >= waiting.deadline { pending[unit] = nil; observed[unit] = hash; sourceChanged = true }
-                        continue
-                    } else {
-                        // Neither: a person changed it meanwhile, and that is an edit like any other.
-                        pending[unit] = nil
-                    }
-                }
-                let seen = observed[unit]
-                guard seen != hash else { continue }
-                observed[unit] = hash
-                sourceChanged = true
-                // What the fleet already holds there needs no op.
-                if let winner = store.winner(of: unit), Self.hash(of: winner.change) == hash { continue }
-                let value: Data?
-                do { value = hash == "-" ? nil : try source.value(of: unit) } catch { continue pass }
-                // It changed again between the two reads: the next scan sees it.
-                if hash != "-", value == nil { observed[unit] = seen; continue }
-                if seen == nil {
-                    // First sight of this unit on this Mac: only a value worth sharing becomes a seed.
-                    guard let value, source.isSeedable(unit, value) else { continue }
-                }
-                toEmit.append((unit, value, seen == nil))
-            }
-            self.observed = observed
-            self.pending = pending
-            changed = changed || sourceChanged
-            for edit in toEmit {
-                if let op = emit(edit.unit, edit.value, source: source, seed: edit.seed, name: name) { emitted.append(op) }
-            }
+        for source in sources where (!credentialsOnly || source.isCredential) && source.isReady {
+            let edits = scan(source, name: name, changed: &changed)
+            emitted += edits
+            // A skill's or extension's digest reads as the fleet's until the ops for its files are in: a second look sends it
+            // with them, not at the next file event, which may never come. Until then the other Macs leave the extension off.
+            if source.describesTrees, !edits.isEmpty { emitted += scan(source, name: name, changed: &changed) }
         }
         if changed { save() }
+        return emitted
+    }
+
+    private func scan(_ source: FleetUnitSource, name: String, changed: inout Bool) -> [FleetOp] {
+        var emitted: [FleetOp] = []
+        source.prepare()
+        guard let present = try? source.fingerprints() else { return [] }
+        // A failed read must not publish or observe even the units read before it.
+        var observed = self.observed
+        var pending = self.pending
+        var sourceChanged = false
+        // Buffer values so damage found mid-scan leaves nothing written.
+        var toEmit: [(unit: String, value: Data?, seed: Bool)] = []
+        for unit in units(of: source, holding: present) where !source.withholds(unit) {
+            let hash = present[unit] ?? "-"
+            if let waiting = pending[unit] {
+                if waiting.hash == hash {
+                    pending[unit] = nil
+                } else if hash == waiting.previous {
+                    // Still the old value: the write hasn't landed. Past the deadline it never will (the app
+                    // refused it): leave the unit as it was, and the next pass writes again.
+                    if clock() >= waiting.deadline { pending[unit] = nil; observed[unit] = hash; sourceChanged = true }
+                    continue
+                } else {
+                    // Neither: a person changed it meanwhile, and that is an edit like any other.
+                    pending[unit] = nil
+                }
+            }
+            let seen = observed[unit]
+            guard seen != hash else { continue }
+            observed[unit] = hash
+            sourceChanged = true
+            // What the fleet already holds there needs no op.
+            if let winner = store.winner(of: unit), Self.hash(of: winner.change) == hash { continue }
+            let value: Data?
+            do { value = hash == "-" ? nil : try source.value(of: unit) } catch { return [] }
+            // It changed again between the two reads: the next scan sees it.
+            if hash != "-", value == nil { observed[unit] = seen; continue }
+            if seen == nil {
+                // First sight of this unit on this Mac: only a value worth sharing becomes a seed.
+                guard let value, source.isSeedable(unit, value) else { continue }
+            }
+            toEmit.append((unit, value, seen == nil))
+        }
+        self.observed = observed
+        self.pending = pending
+        changed = changed || sourceChanged
+        for edit in toEmit {
+            if let op = emit(edit.unit, edit.value, source: source, seed: edit.seed, name: name) { emitted.append(op) }
+        }
         return emitted
     }
 
@@ -261,6 +290,8 @@ final class FleetMaterializer {
             /// Whether this pass has written something, after which what it read of the source is stale.
             var wroteInPass = false
             func apply(_ unit: String, retrying: Bool) {
+                // What was last seen there is kept, so real edits and deletions are found once it can be read again.
+                if source.withholds(unit) { return }
                 guard let winner = store.winner(of: unit), winner.mac != store.mac || observed[unit] != nil else { return }
                 let wanted = Self.hash(of: winner.change)
                 let current = present[unit] ?? "-"
@@ -312,7 +343,9 @@ final class FleetMaterializer {
                 } catch SkillsStore.StoreError.damagedRecords {
                     damaged = true
                 } catch {
-                    observed[unit] = current
+                    let held = (error as? FleetUnitRefused)?.held
+                    observed[unit] = held ?? current
+                    if held != nil { changed = true }
                     pending[unit] = nil
                     if error is FleetUnitWaiting, !retrying {
                         waiting.append(unit)

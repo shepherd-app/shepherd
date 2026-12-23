@@ -37,6 +37,30 @@ extension RPCThreadState {
         })
     }
 
+    /// Runs `retry` once a recovery save slot may have freed; false when the attempts are used up (the disk is failing).
+    func retryAfterSaveRefusal(attempt: Int, _ retry: @escaping (RPCThreadState) -> Void) -> Bool {
+        let delays = [0.25, 0.5, 1, 2, 4]
+        guard attempt < delays.count else { return false }
+        awaitingSaveRetry = true
+        scheduleSaveRetry(after: delays[attempt], generation: generation, retry)
+        return true
+    }
+
+    private func scheduleSaveRetry(after delay: Double, generation: String, _ retry: @escaping (RPCThreadState) -> Void) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == generation, self.session.isAlive else { return }
+            // A send or edit still being saved is refused if what waits changes under it.
+            guard !self.recoveryPreparations.values.contains(where: { $0.operation != nil }) else {
+                self.scheduleSaveRetry(after: delay, generation: generation, retry)
+                return
+            }
+            self.awaitingSaveRetry = false
+            retry(self)
+            // The message may be gone, stopped or held by an editor by now: nothing else would report a held done.
+            self.idleAfterQueue()
+        }
+    }
+
     /// Immutable write-ahead intent: the live queue/pending rows do not change until rename.
     func checkpointForInput(_ item: QueueItem, pending: Bool) -> AgentRecoveryStore.Checkpoint {
         var candidate = recoveryCheckpoint(sessionID: piSessionID ?? "")
@@ -52,13 +76,9 @@ extension RPCThreadState {
 
     func recoveryCheckpoint(sessionID: String) -> AgentRecoveryStore.Checkpoint? {
         let waiting = recoveryWaiting
-        var pending = stopRequested ? [] : dispatches.filter(\.expectsMessage).map { dispatch in
-            QueueItem(entry: NativeQueuedMessage(id: dispatch.id, text: dispatch.text,
-                                                images: dispatch.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                sentAt: dispatch.sentAt), images: dispatch.images,
-                      designPayloads: dispatch.designPayloads)
-        }
+        var pending = stopRequested ? [] : dispatches.filter(\.expectsMessage).map(\.queueItem)
         pending.append(contentsOf: unreadOpeningPrompts)
+        pending.append(contentsOf: openingsAwaitingSave)
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil else { return nil }
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
@@ -115,7 +135,8 @@ extension RPCThreadState {
         recoveryResumePending = false
         paused = true
         queueNotice = notice
-        commit()
+        // A queue notice shows only above queued messages.
+        if items.isEmpty { recordHostNotice(notice) } else { commit() }
     }
 
     private func reconcileRestartOperation() {

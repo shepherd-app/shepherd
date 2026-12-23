@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import ShepherdRemote
+import ShepherdUI
 
 /// Prepares one image at a time, so a drop of large photos never holds more than one decoded original.
 private let preparing = NSLock()
@@ -100,6 +101,40 @@ extension ComposerState {
         }
     }
 
+    /// A drop on the composer: images attach, plain text joins the draft, anything else is refused by name. With images
+    /// off, text still joins and the rest is refused. Loads start before this returns, as `attach(providers:)`'s do.
+    func drop(_ providers: [NSItemProvider], into store: NativeThreadStore, takesImages: Bool) {
+        var others: [NSItemProvider] = []
+        var texts: [AsyncStream<String>] = []
+        for provider in providers {
+            guard ComposerImageInput.isText(.init(typeIdentifiers: provider.registeredTypeIdentifiers, name: provider.suggestedName)) else {
+                others.append(provider)
+                continue
+            }
+            let (stream, out) = AsyncStream.makeStream(of: String.self)
+            texts.append(stream)
+            _ = provider.loadObject(ofClass: String.self) { text, _ in
+                if let text { out.yield(text) }
+                out.finish()
+            }
+        }
+        if !others.isEmpty {
+            if takesImages {
+                attach(providers: others)
+            } else {
+                attachmentError = "This agent does not support image attachments."
+            }
+        }
+        guard !texts.isEmpty else { return }
+        Task {
+            for stream in texts {
+                guard let text = await stream.first(where: { _ in true }) else { continue }
+                let draft = ComposerInsertion.inserting(text, into: store.draft)
+                if draft != store.draft { store.draft = draft }
+            }
+        }
+    }
+
     /// Files the Files picker returned (security scoped).
     func attach(files: [URL]) async {
         let plan = ComposerImageInput.plan(files.map { .init(fileName: $0.lastPathComponent) }, room: room)
@@ -139,20 +174,16 @@ extension ComposerState {
     }
 }
 
-/// A drop of images on the composer, which says why anything else was refused. A drop on an agent that
-/// takes no images is refused whole.
-struct ComposerImageDrop: ViewModifier {
+/// The composer's one drop target (`ComposerState.drop`). Text dropped on the field itself lands where it falls.
+struct ComposerDropTarget: ViewModifier {
     let state: ComposerState
-    let enabled: Bool
+    let store: NativeThreadStore
+    let takesImages: Bool
     @Binding var targeted: Bool
 
     func body(content: Content) -> some View {
         content.onDrop(of: [.item], isTargeted: $targeted) { providers in
-            guard enabled else {
-                state.attachmentError = "This agent does not support image attachments."
-                return true
-            }
-            state.attach(providers: providers)
+            state.drop(providers, into: store, takesImages: takesImages)
             return true
         }
     }
@@ -165,6 +196,8 @@ final class ComposerPasteTextView: UITextView {
     var pasteImages: (([NSItemProvider]) -> Void)?
     /// A hardware keyboard's keys, for dictation's hold-to-talk key (iPad): true when a press was taken.
     var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
+    /// A hardware keyboard's key the composer may take, after dictation; the on-screen keyboard's Return never comes here.
+    var composerKey: ((SHComposerKey.Key, EventModifiers, Bool) -> Bool)?
 
     /// Tab with no modifier, on a hardware keyboard: true when it was taken.
     var tab: (() -> Bool)?
@@ -176,7 +209,25 @@ final class ComposerPasteTextView: UITextView {
             return self.presses?(key.keyCode, true) ?? false
         }
         let rest = presses.subtracting(taken)
-        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+        let left = rest.filter { !takesComposerKey($0) }
+        if !left.isEmpty { super.pressesBegan(left, with: event) }
+    }
+
+    private func takesComposerKey(_ press: UIPress) -> Bool {
+        guard let composerKey, let key = press.key else { return false }
+        let pressed: SHComposerKey.Key
+        switch key.keyCode {
+        case .keyboardReturnOrEnter, .keypadEnter: pressed = .enter
+        case .keyboardTab: pressed = .tab
+        case .keyboardEscape: pressed = .escape
+        default: return false
+        }
+        var modifiers: EventModifiers = []
+        if key.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
+        if key.modifierFlags.contains(.alternate) { modifiers.insert(.option) }
+        if key.modifierFlags.contains(.control) { modifiers.insert(.control) }
+        if key.modifierFlags.contains(.command) { modifiers.insert(.command) }
+        return composerKey(pressed, modifiers, markedTextRange != nil)
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

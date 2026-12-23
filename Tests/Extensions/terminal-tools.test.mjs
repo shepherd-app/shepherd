@@ -2,12 +2,10 @@
 // against a local Shepherd socket. A terminal is a tab under the thread: there are no panes and
 // no splits, the tools are named terminal_*, and the agent's own thread is never a terminal.
 import "./hermetic-env.mjs";
+import { fakeShepherd } from "./fixtures/fake-shepherd.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as net from "node:net";
 import * as path from "node:path";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -23,27 +21,9 @@ const jiti = createJiti(import.meta.url, { alias: {
 const { default: install } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
 
 async function harness(replyTo) {
-  const dir = await mkdtemp(`${tmpdir()}/sh-term-`);
-  process.env.SHEPHERD_SOCKET = `${dir}/s`;
+  const { socketPath, frames, close } = await fakeShepherd("sh-term-", replyTo);
+  process.env.SHEPHERD_SOCKET = socketPath;
   process.env.SHEPHERD_AGENT_ID = "agent-1";
-  const frames = [];
-  const sockets = new Set();
-  const server = net.createServer((socket) => {
-    sockets.add(socket);
-    let buffer = "";
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const frame = JSON.parse(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        frames.push(frame);
-        const reply = replyTo(frame);
-        if (reply) socket.write(JSON.stringify({ id: frame.id, ...reply }) + "\n");
-      }
-    });
-  });
-  await new Promise((resolve) => server.listen(process.env.SHEPHERD_SOCKET, resolve));
   const tools = new Map();
   const events = new Map();
   install({ registerTool: (tool) => tools.set(tool.name, tool), on: (event, cb) => events.set(event, cb),
@@ -53,8 +33,7 @@ async function harness(replyTo) {
     frames,
     close: () => {
       events.get("session_shutdown")?.();
-      for (const socket of sockets) socket.destroy();
-      server.close();
+      return close();
     },
   };
 }

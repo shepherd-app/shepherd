@@ -11,7 +11,7 @@ import Testing
 /// Two files: `a.go` with a context line, a removal, and an addition in each of two hunks, and a
 /// new `b.txt`.
 private enum ReviewSample {
-    static let files = GitDiff.parse(diff)
+    static let files = DiffFile.parse(diff)
     static let diff = """
     diff --git a/a.go b/a.go
     --- a/a.go
@@ -45,8 +45,6 @@ private enum ReviewSample {
 
 @Suite("Review diff rows")
 struct ReviewDiffRowTests {
-
-
     @Test(arguments: [(0.0, "just now"), (59, "just now"), (60, "1m ago"), (3599, "59m ago")])
     func aCommentsAgeReadsRelativelyForAnHour(seconds: Double, text: String) {
         let now = Date(timeIntervalSince1970: 1_000_000)
@@ -61,7 +59,6 @@ struct ReviewSessionTests {
     private func comment(_ file: String, _ line: Int, _ text: String) -> ReviewComment {
         ReviewComment(fileID: file, lineID: line, filePath: file, lineNumber: line, text: text)
     }
-
 
     @Test func settingACommentReplacesTheLinesCommentAndNilRemovesIt() {
         let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, comments: [comment("a", 1, "one")])
@@ -213,13 +210,6 @@ struct ReviewPaneModelTests {
         #expect(model.takeFocusRequest() == nil)
     }
 
-    @Test func thePRControlAsksTheHostToReload() {
-        var requested: [Bool] = []
-        let model = ReviewSample.model(actions: ReviewActions(setPullRequest: { requested.append($0) }, requestChanges: {}, commit: {}, close: {}))
-        model.pullRequestMode = true
-        #expect(requested == [true] && !model.session.isPRMode, "the mode flips once the host reloads")
-    }
-
     /// Syntax colors arrive per file, keyed by line id; files without a grammar get none.
     @Test func highlightingColorsEachLineOfASupportedFile() async throws {
         let model = ReviewSample.model()
@@ -300,12 +290,12 @@ struct ReviewPaneModelTests {
         await model.highlightFiles(style: .theme)
         let colored = model.rows(for: ReviewSample.files[0])
 
-        model.session.files = GitDiff.parse(ReviewSample.diff)
+        model.session.files = DiffFile.parse(ReviewSample.diff)
         #expect(model.rows(for: model.session.files[0]) == colored, "same content: same rows, colors and all")
         await model.highlightFiles(style: .theme)
         #expect(model.highlights["a.go"]?.version == model.session.filesVersion)
 
-        model.session.files = GitDiff.parse(ReviewSample.diff.replacingOccurrences(of: "var x = 2", with: "const x = 2"))
+        model.session.files = DiffFile.parse(ReviewSample.diff.replacingOccurrences(of: "var x = 2", with: "const x = 2"))
         let changed = model.rows(for: model.session.files[0])
         #expect(changed != colored)
         #expect(changed.allSatisfy { row in

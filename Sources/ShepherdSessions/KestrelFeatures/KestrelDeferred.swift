@@ -2,9 +2,10 @@ import Foundation
 import ShepherdProtocol
 
 /// Settings ▸ Agents ▸ Load rarely used tools on demand, for a Kestrel thread: the families pi defers (other threads,
-/// apps, automations, loops, spaces, Fleet, the browser, review, computer use, designs, hooks) stay out of every request,
+/// apps, automations, loops, spaces, Fleet, the browser, review, computer use, designs) stay out of every request,
 /// and the agent calls them from Codemode scripts, as pi's agents do with codemode on: Kestrel's Codemode is always on.
-/// One line of its instructions says which exist, and `describe_tool` gives a script one's arguments.
+/// One line of its instructions says which exist, and `describe_tool` gives a script one's arguments. `hook_propose`, which
+/// pi defers too, stays a direct call: its card waits on the person far longer than a script may run.
 enum KestrelDeferred {
     struct Family: Equatable {
         var name: String
@@ -28,12 +29,10 @@ enum KestrelDeferred {
     static let review = Family(name: "shepherd_review", description: "a diff review of the changes, readied in the Changes tab")
     static let computer = Family(name: "shepherd_computer", description: "this Mac's apps: see windows, click, type")
     static let designs = Family(name: "shepherd_designs", description: "list, read, edit, render and check Shepherd designs")
-    static let hooks = Family(name: "shepherd_hooks", description: "proposing hooks")
 
     /// The family pi defers `tool` in, for a thread with `environment`; nil for a tool it offers directly.
     static func family(of tool: String, environment: [String: String]) -> Family? {
         let automation = environment["SHEPHERD_AUTOMATION"] == "1"
-        if tool == KestrelHooks.proposeTool.name { return hooks }
         if tool.hasPrefix("agent_") { return automation ? nil : peers }
         if tool.hasPrefix("fleet_") { return automation ? nil : fleet }
         if tool.hasPrefix("app_") { return apps }

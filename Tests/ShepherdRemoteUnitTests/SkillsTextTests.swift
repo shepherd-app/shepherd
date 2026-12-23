@@ -83,15 +83,9 @@ struct SkillsTextTests {
         #expect(SkillsText.folderName(for: frontmatter, path: path, repo: repo) == folder)
     }
 
-    /// Only automatic skills that are on sit in every prompt, after pi's few lines about them.
-    @Test func onlyAutomaticSkillsThatAreOnCostTokensInEveryPrompt() {
-        let pdf = InstalledSkill(name: "pdf", summary: "Read, fill, merge and split PDFs.", updatedAt: 0)
-        let off = InstalledSkill(name: "changelog", summary: "Drafts a CHANGELOG entry.", isOn: false, updatedAt: 0)
-        let slash = InstalledSkill(name: "go-table-tests", summary: "House style.", invocation: .slashOnly, updatedAt: 0)
+    /// What one automatic skill adds to every prompt grows with its description.
+    @Test func aSkillCostsTokensInEveryPromptByItsDescription() {
         #expect(SkillsText.promptTokens(name: "pdf", summary: "Read, fill, merge and split PDFs.") == 44)
-        #expect(SkillsText.promptPreambleTokens == 88)
-        #expect(SkillsText.promptTokens([pdf, off, slash]) == 88 + 44)
-        #expect(SkillsText.promptTokens([off, slash]) == 0)
         #expect(SkillsText.promptTokens(name: "pdf", summary: String(repeating: "x", count: 400))
             > SkillsText.promptTokens(name: "pdf", summary: "Read, fill, merge and split PDFs."))
     }

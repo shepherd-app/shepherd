@@ -20,7 +20,6 @@ struct HookPresenter: Equatable {
         guard let model, let hooks else { return }
         model.settingsSection = .hooks
         model.showSettings = true
-        hooks.tab = .hooks
         body(hooks)
     }
 

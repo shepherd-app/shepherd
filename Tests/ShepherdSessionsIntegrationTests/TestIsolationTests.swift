@@ -62,6 +62,48 @@ struct TestIsolationTests {
         #expect(try String(contentsOf: config, encoding: .utf8) == configText)
     }
 
+    /// A scratch folder on the system disk is spelled the short way and has the Data volume's spelling too, both where `TMPDIR` gives
+    /// that and where it doesn't (named through the Data volume here, as a second disk is on the CI Mac). Both roots go at exit.
+    @Test(arguments: ["/private/tmp", "/System/Volumes/Data/private/tmp"])
+    func theSystemDiskRootHasItsOtherSpellingsWhateverTMPDIRIs(temporary: String) throws {
+        let dir = try makeScratchDirectory("system-root")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ShepherdTestIsolation")
+        let main = dir.appendingPathComponent("main.c")
+        try """
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <sys/stat.h>
+            #include "ShepherdTestIsolation.h"
+            int main(void) {
+                const char *root = shepherd_test_isolation_system_root();
+                char real[1024], data[1100];
+                struct stat one, other;
+                if (root == NULL || realpath(root, real) == NULL) return 1;
+                snprintf(data, sizeof data, "/System/Volumes/Data%s", real);
+                if (stat(root, &one) != 0 || stat(data, &other) != 0) return 2;
+                if (one.st_dev != other.st_dev || one.st_ino != other.st_ino) return 3;
+                printf("%s\\n%s\\n%s\\n", shepherd_test_isolation_root(), root, real);
+                return 0;
+            }
+            """.write(to: main, atomically: true, encoding: .utf8)
+        let executable = dir.appendingPathComponent("roots")
+        let compiled = try PiLauncherTests.run("/usr/bin/clang", [source.appendingPathComponent("ShepherdTestIsolation.c").path,
+            "-I", source.appendingPathComponent("include").path, main.path, "-o", executable.path],
+            environment: ProcessInfo.processInfo.environment)
+        try #require(compiled.status == 0, "\(compiled.err)")
+        var environment = ProcessInfo.processInfo.environment
+        environment["TMPDIR"] = temporary
+        let result = try PiLauncherTests.run(executable.path, [], environment: environment)
+        try #require(result.status == 0 && result.out.count == 3, "\(result)")
+        let (root, system, real) = (result.out[0], result.out[1], result.out[2])
+        #expect(root.hasPrefix(temporary + "/"))
+        #expect(real == "/private" + system)
+        #expect((real == root) == (temporary == "/private/tmp"), "the process's own root serves when it has the spellings")
+        for path in [root, system] { #expect(!FileManager.default.fileExists(atPath: path), "removed at exit: \(path)") }
+    }
+
     enum Launch: String, CaseIterable, CustomTestStringConvertible {
         /// The environment `swift test` was started with, from a terminal.
         case inherited

@@ -59,6 +59,7 @@ struct RPCSessionTests {
             case .toolExecutionEnd: "tool_execution_end"
             case .queueUpdate: "queue_update"
             case .extensionUIRequest: "extension_ui_request"
+            case .dialogWithdrawn: "extension_ui_withdraw"
             case .extensionError: "extension_error"
             case .compactionStart: "compaction_start"
             case .compactionEnd: "compaction_end"
@@ -404,6 +405,25 @@ struct RPCSessionTests {
         try await eventually("the exit callback") { h.exit.current.done }
         #expect(h.exit.current.code == 42, "SIGTERM must allow cleanup before escalation")
         #expect(h.stderr.current.contains("TERM cleanup"))
+    }
+
+    /// It closes agy's input and waits before it signals agy itself.
+    @Test func onlyTheAntigravityAdapterHearsAStopsSIGTERM() async throws {
+        let script = try makeScratchDirectory("rpc-adapter").appendingPathComponent("adapter")
+        try Data("""
+        #!/bin/sh
+        trap 'echo adapter >> heard; /bin/sleep 0.5; exit 0' TERM
+        /bin/sh -c 'trap "echo agy >> heard; exit" TERM; : > ready; while :; do /bin/sleep 0.1; done' &
+        while :; do /bin/sleep 0.1; done
+        """.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let h = try Harness(command: [script.path, AntigravityHarness.argument])
+        defer { h.stop() }
+        try await eventually("both to be ready") { FileManager.default.fileExists(atPath: h.dir.appendingPathComponent("ready").path) }
+        h.queue.async { h.session.kill() }
+        try await eventually("the exit callback") { h.exit.current.done }
+        #expect(h.exit.current.code == 0)
+        #expect(try String(contentsOf: h.dir.appendingPathComponent("heard"), encoding: .utf8) == "adapter\n")
     }
 
     /// App shutdown: requests in flight fail, and no exit callback fires into a torn-down app.

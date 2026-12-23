@@ -125,6 +125,17 @@ test("a question stops the goal on the user and the answer resumes it", async ()
   await f.action({ action: "resume" }); assert.equal(f.goal.state, "working");
 });
 
+test("an MCP tool named like a question leaves the goal working", async () => {
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  await f.emit("before_agent_start");
+  await f.emit("tool_execution_start", { toolName: "mcp__docs__ask_question", toolCallId: "m" });
+  assert.equal(f.goal.state, "working");
+  await f.emit("tool_execution_end", { toolCallId: "m", isError: true });
+  assert.equal(f.goal.state, "working");
+  assert.equal((await f.emit("agent_before_settle", { entries: [], outcome: "completed" }))?.continue, true);
+});
+
 test("the goal reminder leads the request so the conversation prompt cache survives each turn", async () => {
   const f = fixture();
   await f.action({ action: "set", text: "Acceptance passes" });
@@ -275,4 +286,11 @@ test("a message forwarded from another agent neither starts a goal nor carries a
   await f.finish("met", "done");
   await f.emit("before_agent_start", { messageType: "user", prompt: peer });
   assert.equal(f.goal.state, "met"); assert.equal(f.goal.text, "Port the ledger to gRPC");
+});
+
+test("a resume keeps the deadline a move hands back", async () => {
+  const f = fixture({ entries: legacy({ state: "paused", deadline: 1 }) });
+  const deadline = Date.now() + 60000;
+  await f.action({ action: "resume", expectedGoalID: ID, deadline });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.deadline, deadline);
 });

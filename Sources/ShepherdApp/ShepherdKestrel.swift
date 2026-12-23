@@ -9,6 +9,19 @@ public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 public typealias ShepherdClaude = ShepherdSessions.ClaudeHarness
 public typealias ThreadMCP = ShepherdSessions.ThreadMCP
 
+public enum ShepherdAntigravity {
+    public static func main() -> Never {
+        do {
+            try AntigravityAdapter.run()
+            exit(0)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Antigravity. Check it in Settings ▸ Antigravity."
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            exit(69)
+        }
+    }
+}
+
 public enum ShepherdMuse {
     public static func main() -> Never {
         do {
@@ -16,6 +29,19 @@ public enum ShepherdMuse {
             exit(0)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Muse Code. Check installation and sign-in in Settings."
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            exit(69)
+        }
+    }
+}
+
+public enum ShepherdCodex {
+    public static func main() -> Never {
+        do {
+            try CodexAdapter.runManaged()
+            exit(0)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Codex. Check installation and sign-in in Settings."
             FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(69)
         }

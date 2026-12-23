@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 
 // Subagent runs as the touch client draws them (MobileSubagents, MobileSubagent, MobileSteer,
@@ -198,7 +199,7 @@ public func nativeRunSummary(_ run: ChildRun, names: ModelNameLookup = .none) ->
     }
     if !phase.isLive {
         let files = run.result?.files ?? run.files?.count ?? 0
-        let meta = [files > 0 ? nativeCount(files, "file") : nil, summary.duration.map { nativeRunDurationShort($0) }].compactMap { $0 }
+        let meta = [files > 0 ? nativeCount(files, "file") : nil, summary.duration.map { nativeSubagentShortDuration($0) }].compactMap { $0 }
         summary.meta = meta.isEmpty ? nil : meta.joined(separator: " · ")
     }
     return summary
@@ -275,11 +276,6 @@ public func nativeQuestionLine(_ text: String) -> String {
     return String(parsed.characters)
 }
 
-/// "48s", "37m", "2h": a run's duration in a row.
-public func nativeRunDurationShort(_ seconds: Double) -> String {
-    nativeSubagentShortDuration(seconds)
-}
-
 // MARK: The thread's runs
 
 /// The subagents screen's two sections: the runs of the newest turn that spawned any (plus any
@@ -331,17 +327,6 @@ public func nativeRunTally(_ runs: [ChildRun]) -> (text: String, phase: NativeRu
     return (text, lead)
 }
 
-/// A finished group's status: "all done · 45m" or "2 done · 1 failed · 45m", from its first
-/// start to its last end. nil while any run is live.
-public func nativeRunGroupStatus(_ runs: [ChildRun]) -> String? {
-    guard nativeSubagentGroupIsTerminal(runs), let tally = nativeRunTally(runs) else { return nil }
-    var parts = [tally.text]
-    if let first = runs.compactMap(\.startedAt).min(), let last = runs.compactMap(\.endedAt).max() {
-        parts.append(nativeRunDurationShort(max(0, last - first) / 1000))
-    }
-    return parts.joined(separator: " · ")
-}
-
 /// The run header's mono line: its secondary role, then a live run's model, thinking, turns
 /// and tokens; a finished run's model and turns, then "done 11:02" in the state's color.
 /// `withRole: false` where the head already names the run by its role (the iPad's "worker").
@@ -383,11 +368,16 @@ public enum NativeRunControl: String, CaseIterable, Equatable, Sendable {
     }
 }
 
-/// A live run pauses (or continues) and stops; one waiting on its parent only stops (nothing
+/// Only pi's helpers can pause: the run's model names its harness.
+public func nativeRunCanPause(_ run: ChildRun) -> Bool {
+    AgentEngine.parse(run.model ?? "").engine == .pi
+}
+
+/// A live run pauses (where its harness can, or continues) and stops; one waiting on its parent only stops (nothing
 /// runs to pause, and Stop closes its question); a finished run re-runs.
 public func nativeRunControls(_ run: ChildRun) -> [NativeRunControl] {
     switch nativeRunPhase(run) {
-    case .running, .queued: [.pause, .stop]
+    case .running, .queued: nativeRunCanPause(run) ? [.pause, .stop] : [.stop]
     case .paused: [.continue, .stop]
     case .asked: [.stop]
     case .done, .failed: [.rerun]

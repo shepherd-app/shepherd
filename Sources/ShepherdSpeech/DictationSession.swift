@@ -40,17 +40,47 @@ public protocol DictationMicrophone: AnyObject {
     func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer, TimeInterval) -> Void) throws
     /// Stops at once; no buffer comes after it returns.
     func stop()
+    /// Calls `lost` when the microphone stops by itself and can't go on: no buffer comes after it.
+    func onLost(_ lost: @escaping @MainActor @Sendable () -> Void)
 }
 
-/// The device's microphone through `AVAudioEngine`.
+extension DictationMicrophone {
+    public func onLost(_ lost: @escaping @MainActor @Sendable () -> Void) {}
+}
+
+/// Where each buffer starts, in seconds of audio delivered: it carries on across a change of microphone, as Apple's
+/// analyzer takes only times that increase.
+final class DictationClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var elapsed: TimeInterval = 0
+
+    /// The start of a buffer of `frames` at `rate`.
+    func advance(frames: AVAudioFrameCount, rate: Double) -> TimeInterval {
+        lock.withLock {
+            let start = elapsed
+            elapsed += Double(frames) / rate
+            return start
+        }
+    }
+}
+
+/// The device's microphone through `AVAudioEngine`. When the input device changes (AirPods in or out) it carries on with
+/// the new one; an interruption (iOS: a call, Siri) or a device it can't start on ends it (`onLost`).
 @MainActor
 public final class SystemMicrophone: DictationMicrophone {
-    private let audio = AVAudioEngine()
+    private var audio: AVAudioEngine?
+    private var deliver: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
+    private var lost: (@MainActor () -> Void)?
+    private var clock = DictationClock()
+    private var changes: (any NSObjectProtocol)?
+    private var interruptions: (any NSObjectProtocol)?
     private var running = false
 
     public init() {}
 
     public func requestPermission() async -> Bool { await AVAudioApplication.requestRecordPermission() }
+
+    public func onLost(_ lost: @escaping @MainActor @Sendable () -> Void) { self.lost = lost }
 
     public func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer, TimeInterval) -> Void) throws {
         #if os(iOS)
@@ -58,26 +88,76 @@ public final class SystemMicrophone: DictationMicrophone {
         try session.setCategory(.record, mode: .default, options: [])
         try session.setActive(true)
         #endif
-        let input = audio.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationSession.Problem.engine("No microphone is available.") }
-        let rate = format.sampleRate
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, when in
-            deliver(buffer, Double(when.sampleTime) / rate)
-        }
-        audio.prepare()
-        try audio.start()
+        self.deliver = deliver
+        clock = DictationClock()
+        try open()
         running = true
+        #if os(iOS)
+        interruptions = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { [weak self] note in
+            guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+            Task { @MainActor in self?.giveUp() }
+        }
+        #endif
     }
 
     public func stop() {
         guard running else { return }
         running = false
-        audio.inputNode.removeTap(onBus: 0)
-        audio.stop()
+        close()
+        if let interruptions { NotificationCenter.default.removeObserver(interruptions) }
+        interruptions = nil
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
+    }
+
+    /// A new engine each time, so it reads the input device of the moment.
+    private func open() throws {
+        guard let deliver else { return }
+        let audio = AVAudioEngine()
+        self.audio = audio
+        // Watched before it starts: starting can itself change the hardware (a headset's microphone opening).
+        let id = ObjectIdentifier(audio)
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audio, queue: nil) { [weak self] _ in
+            // Posted on the engine's own queue, where it must not be torn down.
+            Task { @MainActor in self?.restart(id) }
+        }
+        do {
+            let input = audio.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationSession.Problem.engine("No microphone is available.") }
+            let rate = format.sampleRate
+            let clock = clock
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+                deliver(buffer, clock.advance(frames: buffer.frameLength, rate: rate))
+            }
+            audio.prepare()
+            try audio.start()
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    private func close() {
+        if let changes { NotificationCenter.default.removeObserver(changes) }
+        changes = nil
+        audio?.inputNode.removeTap(onBus: 0)
+        audio?.stop()
+        audio = nil
+    }
+
+    /// The hardware changed under the engine, which then stops itself: start again on what is there now.
+    private func restart(_ id: ObjectIdentifier) {
+        guard running, let audio, ObjectIdentifier(audio) == id, !audio.isRunning else { return }
+        close()
+        do { try open() } catch { giveUp() }
+    }
+
+    private func giveUp() {
+        guard running else { return }
+        stop()
+        lost?()
     }
 }
 
@@ -120,6 +200,8 @@ public final class DictationSession {
     }
     /// Called on the main actor each time what it heard changes, until the session ends.
     @ObservationIgnored public var heard: ((SpeechTranscript) -> Void)?
+    /// Called when the microphone stops by itself and can't go on; what it heard stays.
+    @ObservationIgnored public var lost: (() -> Void)?
     public let startedAt: Date
     public let meter = DictationMeter()
 
@@ -153,6 +235,7 @@ public final class DictationSession {
         guard phase == .starting else { throw CancellationError() }
         let relay = relay
         relay.level = { [weak self] level in Task { @MainActor in self?.meter.push(level) } }
+        microphone.onLost { [weak self] in self?.lost?() }
         do {
             try microphone.start { buffer, time in relay.heard(buffer, at: time) }
             recording = true
@@ -237,14 +320,18 @@ public final class DictationSession {
 }
 
 /// Carries the microphone's buffers from its own thread to the engine, holding them until the engine is ready.
-private final class AudioRelay: @unchecked Sendable {
+public final class AudioRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var engine: (any SpeechToTextEngine)?
     private var held: [(AVAudioPCMBuffer, TimeInterval)] = []
     private var lastLevel = Date.distantPast
+    /// Set by `detach`: no engine is coming, so nothing more is held.
+    private var closed = false
     var level: ((Float) -> Void)?
 
-    func heard(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {
+    public init() {}
+
+    public func heard(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {
         let now = Date()
         let report: Float? = lock.withLock {
             guard now.timeIntervalSince(lastLevel) >= 1.0 / 16 else { return nil }
@@ -256,14 +343,14 @@ private final class AudioRelay: @unchecked Sendable {
         lock.withLock {
             if let engine {
                 engine.append(buffer, at: time)
-            } else if let copy = buffer.ownedCopy() {
+            } else if !closed, let copy = buffer.ownedCopy() {
                 // The microphone reuses its buffers: keep a copy.
                 held.append((copy, time))
             }
         }
     }
 
-    func attach(_ engine: any SpeechToTextEngine) {
+    public func attach(_ engine: any SpeechToTextEngine) {
         lock.withLock {
             for (buffer, time) in held { engine.append(buffer, at: time) }
             held = []
@@ -271,7 +358,7 @@ private final class AudioRelay: @unchecked Sendable {
         }
     }
 
-    func detach() { lock.withLock { engine = nil; held = [] } }
+    public func detach() { lock.withLock { engine = nil; held = []; closed = true } }
 }
 
 /// The engine a setting names, for one session.

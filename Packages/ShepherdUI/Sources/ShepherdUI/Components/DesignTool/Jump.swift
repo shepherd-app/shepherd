@@ -352,7 +352,7 @@ public struct SHJumpRow: View {
             .contentShape(shape)
         }
         .buttonStyle(SHPlainPressStyle())
-        .accessibilityLabel([title, meta, tag].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(SHRowSpeech.jump(title: title, meta: meta, tag: tag))
         .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 }

@@ -26,19 +26,9 @@ struct HookIndicator: Equatable, Sendable {
     var help: String { running == 1 ? "1 hook runs in this space" : "\(running) hooks run in this space" }
 }
 
-struct HookRailItem: Equatable, Identifiable {
-    /// nil: All hooks.
-    var event: String?
-    var label: String
-    var count: Int
-    var id: String { event ?? "" }
-}
-
 @MainActor
 @Observable
 final class HooksModel {
-    enum Tab: Hashable { case hooks, sources }
-
     /// This Mac's catalog and writer.
     @ObservationIgnored let catalog: HookCatalog
     @ObservationIgnored private let writer: HookFileWriter
@@ -57,22 +47,14 @@ final class HooksModel {
     /// Reload after a conflict: the slot the next load opens again.
     @ObservationIgnored private var pendingSlot: String?
 
-    var tab: Tab = .hooks
-    /// The rail's event; nil for all.
-    var filter: String? { didSet { if filter != oldValue { derive() } } }
     /// Settings › Hooks opened from a thread: only This Mac's hooks and that space's.
     var spaceFilter: String? { didSet { if spaceFilter != oldValue { derive() } } }
     var editor: HookEditorModel?
     /// The last change that failed, said in the page.
     var problem: String?
 
-    private(set) var rail: [HookRailItem] = []
     private(set) var groups: [HookEventGroup] = []
     private(set) var sections: [HookScopeSection] = []
-    /// Files that exist (the Sources tab's count).
-    private(set) var fileCount = 0
-    /// Events with no hook, for the rail's footnote.
-    private(set) var emptyEvents = 0
 
     init(catalog: HookCatalog) {
         self.catalog = catalog
@@ -147,45 +129,34 @@ final class HooksModel {
     // MARK: Rows
 
     private func derive() {
-        guard let snapshot else { rail = []; groups = []; sections = []; return }
+        guard let snapshot else { groups = []; sections = []; return }
         let entries = spaceFilter.map { snapshot.entries(forSpaceRoot: $0) } ?? snapshot.entries
-        let byEvent = Dictionary(grouping: entries, by: \.event)
-        let known = HookEvent.allCases.map(\.rawValue)
-        let events = known.filter { byEvent[$0] != nil } + byEvent.keys.filter { !known.contains($0) }.sorted()
-        rail = [HookRailItem(event: nil, label: "All hooks", count: entries.count)]
-            + events.map { HookRailItem(event: $0, label: HookEvent(rawValue: $0)?.label ?? $0, count: byEvent[$0]?.count ?? 0) }
-        emptyEvents = known.count - events.filter { known.contains($0) }.count
-        groups = HooksPresentation.groups(entries, home: home).filter { filter == nil || filter == $0.event }
+        groups = HooksPresentation.groups(entries, home: home)
         sections = HooksPresentation.sections(snapshot, home: home)
-        fileCount = HooksPresentation.fileCount(snapshot)
     }
-
-    func row(_ entry: HookEntry, showScope: Bool) -> HookRowValue { HooksPresentation.row(entry, home: home, showScope: showScope) }
 
     /// "This Mac · ~/.shepherd/hooks.json", "payments · .claude/settings.json".
     func sourceLabel(_ entry: HookEntry) -> String { HooksPresentation.sourceLabel(entry, home: home) }
-
-    nonisolated static func relative(_ path: String, to root: String) -> String { HooksPresentation.relative(path, to: root) }
 
     func entry(hash: String) -> HookEntry? { snapshot?.entries.first { $0.hash == hash } }
     func entry(slot: String) -> HookEntry? { snapshot?.entries.first { $0.slot == slot } }
 
     /// A space's hooks, its files (the three the board lists, and any other there), and how many of
     /// This Mac's also run there.
-    func space(_ root: String) -> (groups: [HookEventGroup], files: [HookFileRow], macCount: Int, loaded: Bool) {
-        guard let snapshot else { return ([], [], 0, false) }
+    func space(_ root: String) -> (groups: [HookEventGroup], files: [HookFileRow], macCount: Int) {
+        guard let snapshot else { return ([], [], 0) }
         let root = self.root(root)
         let entries = snapshot.entries.filter { $0.scope.root == root }
         let groups = HooksPresentation.groups(entries, home: home, showScope: false).filter { HookEvent(rawValue: $0.event) != nil }
         let sources = snapshot.sources.filter { $0.scope.root == root }
         let main = [".shepherd/hooks.json", ".claude/settings.json", ".codex/hooks.json"]
-        let files = sources.filter { main.contains(Self.relative($0.path, to: root)) || $0.state != .notFound }.map { source in
+        let files = sources.filter { main.contains(HooksPresentation.relative($0.path, to: root)) || $0.state != .notFound }.map { source in
             var row = HooksPresentation.fileRow(source, home: home)
             if source.state == .notFound { row.state = "not in this space" }
             return row
         }
         let mac = snapshot.entries.count { $0.scope == .mac && $0.runs }
-        return (groups, files, mac, !sources.isEmpty)
+        return (groups, files, mac)
     }
 
     // MARK: Changes

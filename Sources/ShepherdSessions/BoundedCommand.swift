@@ -51,6 +51,11 @@ public enum BoundedCommand {
                     // history and only keep the unwritten part of stdin. The exchange
                     // callback bounds each received record, rather than the whole session.
                     streamInput: (() throws -> Data)? = nil,
+                    // Streaming mode: a non-blocking descriptor the owner writes to when
+                    // the mailbox changes or the leader exits. With it the loop sleeps until
+                    // there is news, or until `wakeBy`, the owner's next deadline.
+                    wake: Int32? = nil,
+                    wakeBy: (() -> ContinuousClock.Instant?)? = nil,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
@@ -129,6 +134,7 @@ public enum BoundedCommand {
         // next input (empty while waiting for a full reply), or nil when the exchange is done.
         var input = input ?? Data()
         var written = 0, inputOpen = true, outputOpen = true, errorsOpen = true, leaderExited = false
+        let wakeFD = streamInput == nil ? -1 : wake ?? -1
         while true {
             try Task.checkCancellation()
             if let streamInput {
@@ -148,9 +154,20 @@ public enum BoundedCommand {
             if leaderExited && !outputOpen && !errorsOpen { break }
             var fds = [pollfd(fd: outputOpen ? outputFD : -1, events: Int16(POLLIN), revents: 0),
                        pollfd(fd: errorsOpen ? errorFD : -1, events: Int16(POLLIN), revents: 0),
-                       pollfd(fd: inputOpen && written < input.count ? inputFD : -1, events: Int16(POLLOUT), revents: 0)]
-            let ready = poll(&fds, nfds_t(fds.count), 20)
+                       pollfd(fd: inputOpen && written < input.count ? inputFD : -1, events: Int16(POLLOUT), revents: 0),
+                       pollfd(fd: wakeFD, events: Int16(POLLIN), revents: 0)]
+            var interval: Int32 = 20
+            if wakeFD >= 0 {
+                interval = -1
+                if let next = wakeBy?() {
+                    let left = ContinuousClock.now.duration(to: next).components
+                    // Rounded up, so a wait never ends just short of its deadline.
+                    interval = Int32(clamping: max(0, left.seconds * 1_000 + left.attoseconds / 1_000_000_000_000_000 + 1))
+                }
+            }
+            let ready = poll(&fds, nfds_t(fds.count), interval)
             if ready < 0 { if errno == EINTR { continue }; throw Failure.io(errno) }
+            if fds[3].revents != 0 { while Darwin.read(wakeFD, &buffer, buffer.count) > 0 {} }
             for i in 0..<2 where fds[i].revents != 0 {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {

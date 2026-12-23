@@ -30,7 +30,9 @@ extension FleetDispatch {
         let finder = self.finder
         let key = create.repoKey
         let viaBundle = create.snapshot?.repoBundle == true
+        beginWork(id)
         Task.detached(priority: .utility) { [weak self] in
+            defer { self?.queue.async { [weak self] in self?.endWork(id) } }
             finder.refresh(places)
             if let found = finder.locate(key) {
                 self?.queue.async { self?.acquired(id, create, path: found.path, made: false) }
@@ -66,7 +68,7 @@ extension FleetDispatch {
         }
         let job = FleetRepoClone(source: source, destination: destination.path)
         // Registered before it starts, so a Stop that comes in first ends it and the folder goes.
-        let registered = await onQueue { [self] in beginClone(id, job, destination.path) }
+        let registered = await queue.run { [self] in beginClone(id, job, destination.path) }
         guard registered else { return Self.discardClone(destination.path) }
         let origin = create.repo?.origin
         let outcome = job.run { [weak self] update in
@@ -162,6 +164,10 @@ extension FleetDispatch {
             from: FleetDispatchSender(hostID: record.parentHostID, hostName: record.parentHostName, agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snap.header, repo: snap.repo)
         let path = blobs.url(bundle.hash).path
-        Task.detached(priority: .utility) { [weak self] in await self?.clone(id, create, source: path, bundle: true) }
+        beginWork(id)
+        Task.detached(priority: .utility) { [weak self] in
+            await self?.clone(id, create, source: path, bundle: true)
+            self?.queue.async { [weak self] in self?.endWork(id) }
+        }
     }
 }

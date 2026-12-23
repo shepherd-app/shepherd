@@ -73,17 +73,4 @@ struct ModelSettingsSummaryTests {
         #expect(catalog.models.map(\.fast) == [true, false, false])
         #expect(ModelCatalog(Self.entries).models.map(\.fast) == [false, false, false], "a host that says nothing marks nothing")
     }
-
-
-    @Test func theSettingsPopoverMarksTheCurrentModelByTheThreadAndTheOthersByTheCatalog() {
-        let catalog = ModelCatalog(Self.entries, serviceTiers: Self.tiers)
-        let choices = ModelCatalog.settingsModels(catalog: catalog, current: "anthropic/claude-opus", recent: ["openai/gpt-5"],
-                                                  currentOffersFast: false)
-        #expect(choices.map(\.fast) == [false, true])
-        let swapped = ModelCatalog.settingsModels(catalog: catalog, current: "openai/gpt-5", recent: ["anthropic/claude-opus"],
-                                                  currentOffersFast: true)
-        #expect(swapped.map(\.fast) == [true, false])
-        let unlisted = ModelCatalog.settingsModels(catalog: catalog, current: "openai/gpt-5", recent: [], currentOffersFast: false)
-        #expect(unlisted.map(\.fast) == [false], "the thread says whether its own model offers Fast, whatever the catalog holds")
-    }
 }

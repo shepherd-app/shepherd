@@ -1,9 +1,11 @@
+import Observation
 import SwiftUI
 import AppKit
 import ShepherdUI
 import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Whether the pointer is over one message (a turn). The turn owns it, and only what shows its
 /// quiet details reads it: an agent turn's footer, or a user turn (just its bubbles). The
@@ -118,6 +120,7 @@ struct UserTurn: View, Equatable {
                                 CaptureCardHead(capture: capture, refs: bubble.imageRefs)
                             }
                         } else {
+                        // An Orchestrator's transcript records how many images a message carried, and no pictures.
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
                             if let command = bubble.command {
@@ -247,6 +250,31 @@ struct SentCommandLine: View {
     }
 }
 
+/// Whether the reader, or a jump to something inside it, opened a turn's "Worked for" fold. Never saved: a finished turn starts
+/// folded.
+@MainActor
+@Observable
+final class ThreadWorkFold {
+    var isOpen: Bool
+
+    init(isOpen: Bool = false) {
+        self.isOpen = isOpen
+    }
+}
+
+/// A thread's folds by row, so a row scrolled away and back stays open. One object per turn: opening one redraws only its turn.
+@MainActor
+final class ThreadWorkFolds {
+    private var folds: [String: ThreadWorkFold] = [:]
+
+    func fold(_ rowID: String) -> ThreadWorkFold {
+        if let fold = folds[rowID] { return fold }
+        let fold = ThreadWorkFold()
+        folds[rowID] = fold
+        return fold
+    }
+}
+
 /// One agent turn (SHThread board): thinking, prose, activity lines, the subagent record (where
 /// they started and where they finished), then, once it has finished, the changes card and the
 /// footer (shown while
@@ -289,8 +317,10 @@ struct AgentTurn: View, Equatable {
     /// The dispatches this thread sent, drawn where their `fleet_dispatch` calls are (FleetDispatch).
     @Environment(\.fleetThread) private var fleet
     @State private var openThinking: Set<String> = []
-    /// The reader opened the turn's "Worked for" fold. Never saved: a finished turn starts folded.
-    @State private var workOpen = false
+    /// The turn's fold as the thread holds it, so a jump into the turn can open it; nil where no thread does.
+    var threadFold: ThreadWorkFold? = nil
+    @State private var ownFold: ThreadWorkFold
+    private var workOpen: Bool { (threadFold ?? ownFold).isOpen }
     @State private var shown = TurnShown()
     @State private var hover: MessageHover
 
@@ -299,7 +329,7 @@ struct AgentTurn: View, Equatable {
          subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, review: ((String) -> Void)? = nil,
          recordedTurn: ChangesTurn? = nil, turnActions: TurnChangesActions? = nil,
          thinking: Bool = false, wait: NativeLiveWait = NativeLiveWait(), arriving: Bool = false, settled: Bool = true, footer: Bool = true,
-         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false) {
+         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false, threadFold: ThreadWorkFold? = nil) {
         self.presentation = presentation
         self.live = live
         self.subagents = subagents
@@ -317,7 +347,8 @@ struct AgentTurn: View, Equatable {
         self.cards = cards
         _hover = State(initialValue: hover ?? MessageHover())
         _openThinking = State(initialValue: openThinking)
-        _workOpen = State(initialValue: workOpen)
+        _ownFold = State(initialValue: ThreadWorkFold(isOpen: workOpen))
+        self.threadFold = threadFold
     }
 
     /// A transcript with no store behind it (the subagent inspector): the presentation is
@@ -331,6 +362,7 @@ struct AgentTurn: View, Equatable {
         lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.subagents == rhs.subagents
             && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking && lhs.wait == rhs.wait && lhs.recordedTurn == rhs.recordedTurn
             && lhs.footer == rhs.footer && lhs.cards == rhs.cards
+            && lhs.threadFold === rhs.threadFold
             && (lhs.turnActions == nil) == (rhs.turnActions == nil)
             && (lhs.retry == nil) == (rhs.retry == nil) && (lhs.review == nil) == (rhs.review == nil)
             && (lhs.subagentActions == nil) == (rhs.subagentActions == nil)
@@ -350,7 +382,7 @@ struct AgentTurn: View, Equatable {
             if fold != nil {
                 SHWorkedFor(nativeWorkedForText(startedAt: startedAt, endedAt: presentation.endedAt),
                             spokenTitle: nativeWorkedForSpokenText(startedAt: startedAt, endedAt: presentation.endedAt),
-                            isExpanded: $workOpen)
+                            isExpanded: Binding(get: { workOpen }, set: { (threadFold ?? ownFold).isOpen = $0 }))
             }
             ForEach(presentation.items) { item in
                 // Activity lines make their own entrances as they stream in. Live thinking

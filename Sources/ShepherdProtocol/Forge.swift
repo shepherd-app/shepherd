@@ -448,8 +448,6 @@ public struct ForgeSection: Codable, Hashable, Sendable, Identifiable {
         self.issues = issues
         self.error = error
     }
-
-    public var count: Int { pullRequests.count + issues.count }
 }
 
 /// One repository's pull requests or issues, by section.
@@ -475,6 +473,17 @@ public struct ForgeList: Codable, Hashable, Sendable {
     }
 
     public func section(_ id: ForgeSectionID) -> ForgeSection? { sections.first { $0.id == id } }
+
+    /// A browse's next page after `previous`'s results. An item updated between pages comes again on the next one: it keeps
+    /// its first place.
+    public func appendingResults(after previous: ForgeSection) -> ForgeList {
+        let found = section(.results) ?? ForgeSection(id: .results)
+        let pulls = Set(previous.pullRequests.map(\.id)), issues = Set(previous.issues.map(\.id))
+        var list = self
+        list.sections = [ForgeSection(id: .results, pullRequests: previous.pullRequests + found.pullRequests.filter { !pulls.contains($0.id) },
+                                      issues: previous.issues + found.issues.filter { !issues.contains($0.id) })]
+        return list
+    }
 }
 
 // MARK: - Details

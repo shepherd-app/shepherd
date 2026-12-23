@@ -251,8 +251,6 @@ extension SHDensity {
         self == .compact ? .shSans(12, weight) : .sh(.ui, weight: weight)
     }
     public var destinationIcon: CGFloat { self == .compact ? 13 : 15 }
-    /// A list row's glyph (an automation's bolt).
-    public var rowGlyph: CGFloat { self == .compact ? 11 : 13 }
     /// A destination's height at the current density scale.
     @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) + SHSidebarMetrics.destinationExtra }
 }
@@ -461,68 +459,6 @@ public struct SHSidebarDestination: View, Equatable {
 
 // MARK: Lists
 
-/// A list's header (SHNavigation, `SHSidebarSection`): "Needs you" in Geist 11.5 medium
-/// `lanternText` with its count in mono 10.5, or "Pinned" or "Recents" in `textTertiary`; in the project tree
-/// grouped by host, a host's name in `textTertiary` with "unreachable" in mono 10 `failed` while
-/// it is not connected (SidebarTree, `SHSidebarSection(host)`). Padded 14pt (10) above, 4pt
-/// below, and 8pt (6) at the sides.
-public struct SHSidebarSection: View, Equatable {
-    public enum Kind: Equatable, Sendable {
-        case needsYou(count: Int)
-        /// The threads the user pinned, above Recents (SidebarPinned).
-        case pinned
-        case recents
-        case host(String, unreachable: Bool)
-    }
-
-    let kind: Kind
-    @Environment(\.shDensity) private var density
-    @Environment(\.shSidebarRoomy) private var roomy
-
-    public init(_ kind: Kind) { self.kind = kind }
-
-    public nonisolated static func == (a: SHSidebarSection, b: SHSidebarSection) -> Bool { a.kind == b.kind }
-
-    public var body: some View {
-        let _ = SHRenderProbe.tick("sidebar.header")
-        let attention = if case .needsYou = kind { true } else { false }
-        let tone = attention ? Color.sh.lanternText : Color.sh.textTertiary
-        HStack(spacing: SH.Space.s) {
-            Text(title)
-                .font(.shSans(11.5, .medium))
-                .foregroundStyle(tone)
-                .lineLimit(1)
-            Spacer(minLength: SH.Space.xs)
-            switch kind {
-            case .needsYou(let count):
-                Text("\(count)")
-                    .font(.shMono(10.5))
-                    .foregroundStyle(tone)
-                    .monospacedDigit()
-                    .shContentTransition(.numeric())
-                    .shAnimation(.content, value: count)
-            case .host(_, unreachable: true):
-                Text("unreachable").font(.shMono(10)).foregroundStyle(.sh.failed).lineLimit(1).fixedSize()
-            case .pinned, .recents, .host:
-                EmptyView()
-            }
-        }
-        .padding(EdgeInsets(top: roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop, leading: density.sidebarRowPadding, bottom: SH.Space.xs,
-                            trailing: density.sidebarRowPadding))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private var title: String {
-        switch kind {
-        case .needsYou: "Needs you"
-        case .pinned: "Pinned"
-        case .recents: "Recents"
-        case .host(let name, _): name
-        }
-    }
-}
-
 private actor SidebarThumbnailCache {
     static let shared = SidebarThumbnailCache()
     private let images = NSCache<NSData, CGImage>()
@@ -595,6 +531,7 @@ public struct SHSidebarRow: View, Equatable {
             switch engine {
             case "pi": "Pi"
             case "kestrel": "Kestrel"
+            case "antigravity": "Antigravity"
             default: engine
             }
         }
@@ -618,8 +555,6 @@ public struct SHSidebarRow: View, Equatable {
         case elapsed(since: Date)
         /// Completion age, using the same bounded minute/hour schedule as elapsed time.
         case age(since: Date)
-        /// Measured activity, a 28 × 12 blue sparkline.
-        case activity([Double])
         /// A word in mono 10, `textTertiary` or its tone's color ("done", "failed").
         case text(String, tone: AgentState? = nil)
         /// A remote host's name as a tag: mono 10 `textTertiary` in a 1pt `lineSubtle` border.
@@ -764,7 +699,7 @@ public struct SHSidebarRow: View, Equatable {
             SHSidebarSubtitleView(subtitle: trailingSubtitle)
         }
         SHSidebarAccessoryView(accessory: accessory)
-            .shAnimation(.content, value: accessory.motionKey)
+            .shAnimation(.content, value: accessory)
     }
 
     // Groups spanning multiple spaces already supplied the space as a subtitle.
@@ -1016,32 +951,6 @@ private struct SHSidebarSubtitleView: View {
     }
 }
 
-/// The row dot: hollow while idle or queued, glowing while it needs you.
-struct SHSidebarDot: View {
-    let state: AgentState
-
-    /// A ZStack, so a hollow dot and a filled one cross-fade in one place.
-    var body: some View {
-        ZStack {
-            if state == .idle || state == .queued {
-                Circle().strokeBorder(Color.sh.textTertiary, lineWidth: 1)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-            } else {
-                SHStatusDot(state)
-            }
-        }
-    }
-}
-
-extension SHSidebarRow.Accessory {
-    /// The accessory as far as motion is concerned. A sparkline redrawn with new samples is not
-    /// a change to ease (its path does not animate), so every sparkline reads the same.
-    var motionKey: Self {
-        if case .activity = self { .activity([]) } else { self }
-    }
-}
-
 private struct SHSidebarAccessoryView: View {
     let accessory: SHSidebarRow.Accessory
     /// While the sidebar cannot be seen its clocks stop ticking, and start again when it shows.
@@ -1057,7 +966,7 @@ private struct SHSidebarAccessoryView: View {
 
     @ViewBuilder private var content: some View {
         switch accessory {
-        case .none, .activity:
+        case .none:
             // The boards draw nothing after a working thread: its section already says it works.
             EmptyView()
         case .reason(let text):

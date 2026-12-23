@@ -399,13 +399,17 @@ enum EngineSmoke {
         #expect(try files.contentsOfDirectory(atPath: home.path).isEmpty, "pi wrote nothing into HOME")
     }
 
+    /// A run's scratch folder, holding the user's home, a tmp and a project.
+    private static func runFolders(_ label: String) throws -> (URL, URL, URL, URL) {
+        let scratch = try makeScratchDirectory(label)
+        let folders = ["home", "tmp", "project"].map { scratch.appendingPathComponent($0, isDirectory: true) }
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        return (scratch, folders[0], folders[1], folders[2])
+    }
+
     static func runThroughLauncher(engine: BundledPiEngine) async throws {
-        let scratch = try makeScratchDirectory("engine-launcher")
+        let (scratch, userHome, temporary, project) = try runFolders("engine-launcher")
         let files = FileManager.default
-        let userHome = scratch.appendingPathComponent("home", isDirectory: true)
-        let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
-        let project = scratch.appendingPathComponent("project", isDirectory: true)
-        for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine), userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
@@ -464,12 +468,7 @@ enum EngineSmoke {
     /// Started the way the app starts an agent's pi (a login shell that `exec`s the launcher, which
     /// `exec`s node), an extension's connection comes from the pid the app spawned.
     static func runPeerProcess(engine: BundledPiEngine) async throws {
-        let scratch = try makeScratchDirectory("engine-peer")
-        let files = FileManager.default
-        let userHome = scratch.appendingPathComponent("home", isDirectory: true)
-        let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
-        let project = scratch.appendingPathComponent("project", isDirectory: true)
-        for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let (scratch, userHome, temporary, project) = try runFolders("engine-peer")
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine), userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
@@ -554,12 +553,8 @@ enum EngineSmoke {
     }
 
     static func runBuiltIns(engine: BundledPiEngine) async throws {
-        let scratch = try makeScratchDirectory("engine-builtins")
+        let (scratch, userHome, temporary, project) = try runFolders("engine-builtins")
         let files = FileManager.default
-        let userHome = scratch.appendingPathComponent("home", isDirectory: true)
-        let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
-        let project = scratch.appendingPathComponent("project", isDirectory: true)
-        for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                           userHome: userHome.path)
         try home.install()
@@ -596,12 +591,8 @@ enum EngineSmoke {
     }
 
     static func runMCP(engine: BundledPiEngine) async throws {
-        let scratch = try makeScratchDirectory("engine-mcp")
+        let (scratch, userHome, temporary, project) = try runFolders("engine-mcp")
         let files = FileManager.default
-        let userHome = scratch.appendingPathComponent("home", isDirectory: true)
-        let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
-        let project = scratch.appendingPathComponent("project", isDirectory: true)
-        for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                           userHome: userHome.path)
         try home.install()
@@ -656,12 +647,8 @@ enum EngineSmoke {
     }
 
     static func runSkills(engine: BundledPiEngine) async throws {
-        let scratch = try makeScratchDirectory("engine-skills")
+        let (scratch, userHome, temporary, project) = try runFolders("engine-skills")
         let files = FileManager.default
-        let userHome = scratch.appendingPathComponent("home", isDirectory: true)
-        let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
-        let project = scratch.appendingPathComponent("project", isDirectory: true)
-        for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
         func skill(_ folder: URL, _ name: String) throws {
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
             try "---\nname: \(name)\ndescription: The \(name) fixture skill.\n---\nDo nothing.\n"

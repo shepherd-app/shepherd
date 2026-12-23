@@ -163,9 +163,10 @@ extension ShepherdViewModel {
     /// sends it once the thread's pi serves, the way a send in an existing thread does (the pieces
     /// pinned, their copies kept, the record fenced for pi), with the prompt and the images as its
     /// words. It goes through the host, never the thread's store, which may not be connected yet.
-    /// A failure says so, and the prompt comes back into the thread's composer, so nothing typed is lost.
+    /// A failure says so, and the prompt, images and pieces come back into the thread's composer while it
+    /// holds nothing of its own, so nothing is lost and nothing typed since is mixed in or replaced.
     @discardableResult
-    func deliverOpeningDesignReferences(_ references: [NativeAttachedReference], text: String, images: [NativeImage],
+    func deliverOpeningDesignReferences(_ references: [NativeAttachedReference], text: String, attachments: ComposerAttachments,
                                         to agentID: AgentID) -> Task<Void, Never> {
         Task {
             defer {
@@ -178,13 +179,18 @@ extension ShepherdViewModel {
                     throw DesignReferenceFailure("A message carries at most \(DesignReferenceRecord.maxPerMessage) design references.")
                 }
                 try requireReferenceThread(agentID)
-                try await sendDirectly(references, text: text, images: images, to: agentID)
+                try await sendDirectly(references, text: text, images: attachments.images, to: agentID)
             } catch {
                 let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 sidebarOpeningTurns.remove(agentID)
                 remoteActionError = "The thread started, but its design didn't go: \(reason)"
                 let store = threadStores.store(for: agentID)
+                let input = threadStores.input(for: agentID)
+                let untouched = !store.hasDraft && input.attachments.isEmpty && input.capture == nil && input.preparingImages == 0
                 if store.draft.isEmpty, !text.isEmpty { store.draft = text }
+                guard untouched else { return }
+                for reference in references { store.attach(reference: reference) }
+                input.attachments.add(attachments.items.map { ($0.name, $0) }, clearingError: false)
             }
         }
     }

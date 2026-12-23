@@ -1,6 +1,8 @@
 import Foundation
 import Testing
+import ShepherdCore
 @testable import ShepherdSessions
+import ShepherdCore
 import ShepherdTestKit
 import ShepherdProtocol
 @testable import ShepherdApp
@@ -97,6 +99,134 @@ struct PaletteContentSearchTests {
         #expect(PaletteContentSearch.snippet(for: "long ago", inSessionAt: file, tailBudget: budget) == nil)
         #expect(PaletteContentSearch.snippet(for: "armadillo", inSessionAt: file, tailBudget: budget) == nil)
         #expect(PaletteContentSearch.snippet(for: "armadillo", inSessionAt: file) == "an armadillo from long ago")
+    }
+
+    /// A harness transcript line, as Kestrel and Muse write them: a bare message.
+    private func bare(_ role: String, _ texts: String...) throws -> String {
+        let message: [String: Any] = ["role": role, "content": texts.map { ["type": "text", "text": $0] }]
+        return String(decoding: try JSONSerialization.data(withJSONObject: message, options: .withoutEscapingSlashes), as: UTF8.self)
+    }
+
+    private func search(_ query: String, in lines: [String], decoded: inout Int) -> String? {
+        var count = 0
+        let snippet = PaletteContentSearch.snippet(for: query, inSessionLines: Data(lines.joined(separator: "\n").utf8), reading: { line in
+            count += 1
+            return PaletteContentSearch.bareMessage(line)
+        })
+        decoded = count
+        return snippet
+    }
+
+    @Test func aHarnessTranscriptDecodesOnlyTheLinesThatHoldTheQuery() throws {
+        let filler = String(repeating: "noise ", count: 200)
+        var lines = try (0..<200).map { try bare($0.isMultiple(of: 2) ? "toolResult" : "assistant", "\(filler)\($0)") }
+        lines.insert(try bare("user", "an older quokka"), at: 20)
+        lines.insert(try bare("assistant", "a newer quokka"), at: 120)
+        var decoded = 0
+        #expect(search("quokka", in: lines, decoded: &decoded) == "a newer quokka")
+        #expect(decoded == 1)
+        #expect(search("pangolin", in: lines, decoded: &decoded) == nil)
+        #expect(decoded == 0)
+    }
+
+    @Test func aHarnessMatchOutsideWhatWasSaidGoesOnToAnOlderOne() throws {
+        let lines = [
+            try bare("user", "where is the quokka"),
+            try bare("toolResult", "quokka.md"),
+            #"{"role":"assistant","content":[{"type":"thinking","thinking":"quokka"},{"type":"toolCall","id":"1","name":"read","arguments":{"path":"quokka"}}]}"#,
+        ]
+        var decoded = 0
+        #expect(search("quokka", in: lines, decoded: &decoded) == "where is the quokka")
+        #expect(search("quokka.md", in: lines, decoded: &decoded) == nil)
+    }
+
+    @Test(arguments: ["docs/plan", "CAFÉ", #"say "hi""#, #"back\slash"#])
+    func aHarnessQueryIsFoundAsTheWritersEscapeIt(query: String) throws {
+        let lines = [try bare("user", #"Docs/Plan at the café: say "hi" to back\slash"#)]
+        var decoded = 0
+        #expect(search(query, in: lines, decoded: &decoded) != nil)
+    }
+
+    /// Transcripts imported before Muse's writer kept `/` as it is still hold it as `\/`.
+    @Test func aSlashIsFoundInALineThatEscapesIt() throws {
+        let message: [String: Any] = ["role": "user", "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        let imported = String(decoding: try JSONSerialization.data(withJSONObject: message), as: UTF8.self)
+        #expect(imported.contains(#"docs\/plan"#))
+        let lines = [imported, try bare("assistant", "Reading src/main now")]
+        var decoded = 0
+        #expect(search("docs/plan", in: lines, decoded: &decoded) == "Start from docs/plan today")
+        #expect(search("src/main", in: lines, decoded: &decoded) == "Reading src/main now")
+        #expect(search("docs/other", in: lines, decoded: &decoded) == nil)
+    }
+
+    @Test func aConversationImportedIntoMuseKeepsItsSlashes() throws {
+        let home = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let seed = home.appendingPathComponent("seed.json")
+        let message: [String: Any] = ["role": "user", "timestamp": 1.0, "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        try JSONSerialization.data(withJSONObject: ["messages": [message]]).write(to: seed)
+        let history = try MuseHistory(home: home, session: "imported", seed: seed)
+        try history.bind("native")
+        let written = try String(contentsOf: history.file, encoding: .utf8)
+        #expect(written.contains("docs/plan"))
+        #expect(!written.contains(#"\/"#))
+        #expect(KestrelSessionFile.snippet(for: "docs/plan", transcript: history.file) == "Start from docs/plan today")
+    }
+
+    @Test func aConversationMovedToCodexKeepsItsSlashesAndIsSearched() async throws {
+        let home = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let seed = home.appendingPathComponent("seed.json")
+        let message: [String: Any] = ["role": "user", "timestamp": 1.0, "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        try JSONSerialization.data(withJSONObject: ["messages": [message]]).write(to: seed)
+        let conversation = try CodexConversation(home: home, session: "imported", seed: seed)
+        let written = try String(contentsOf: conversation.transcript.file, encoding: .utf8)
+        #expect(!written.contains(#"\/"#))
+        let agent = AgentID()
+        let matches = await PaletteContentSearch.search(query: "docs/plan", agents: [(agent, "imported", "/work")],
+                                                        sessionsRoot: home.appendingPathComponent("pi"), adapters: [(home, [agent])])
+        #expect(matches.map(\.agentID) == [agent] && matches.first?.snippet == "Start from docs/plan today")
+    }
+
+    @Test func aConversationMovedToAntigravityKeepsItsSlashesAndIsSearched() async throws {
+        let home = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let seed = home.appendingPathComponent("seed.json")
+        let message: [String: Any] = ["role": "user", "timestamp": 1.0, "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        try JSONSerialization.data(withJSONObject: ["messages": [message]]).write(to: seed)
+        let history = try AntigravityHistory(home: home, session: "imported", cwd: "/work", seed: seed)
+        try history.bind("native")
+        let written = try String(contentsOf: history.file, encoding: .utf8)
+        #expect(!written.contains(#"\/"#))
+        let agent = AgentID()
+        let matches = await PaletteContentSearch.search(query: "docs/plan", agents: [(agent, "imported", "/work")],
+                                                        sessionsRoot: home.appendingPathComponent("pi"), adapters: [(home, [agent])])
+        #expect(matches.map(\.agentID) == [agent] && matches.first?.snippet == "Start from docs/plan today")
+    }
+
+    @Test func aHarnessMessagesBlocksAreReadAsOneWithoutItsFence() throws {
+        var decoded = 0
+        #expect(search("quokka", in: [try bare("assistant", "first block", "a quokka")], decoded: &decoded)
+            == "first block a quokka")
+        let record = DesignReferenceRecord(ref: "shepherd-design-ref://local/d1/A.dc.html#2:0/1@4", design: "Checkout funnel",
+                                           boardTitle: "A", elementLabel: "Pay now")
+        let text = try #require(DesignReferenceFence.fenced([record], nonce: "0123456789ab")) + "Build the pay button"
+        let lines = [try bare("user", text)]
+        #expect(search("Checkout", in: lines, decoded: &decoded) == nil)
+        #expect(search("pay button", in: lines, decoded: &decoded) == "Build the pay button")
+    }
+
+    @Test func aHarnessTranscriptsTailDropsItsPartialFirstLine() throws {
+        let directory = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("session.harness-transcript")
+        let old = try bare("user", "an armadillo from long ago")
+        let recent = try bare("user", "a pangolin just now")
+        try Data((old + "\n" + recent + "\n").utf8).write(to: file)
+        let budget = recent.utf8.count + 12
+        #expect(KestrelSessionFile.snippet(for: "pangolin", transcript: file, tailBudget: budget) == "a pangolin just now")
+        #expect(KestrelSessionFile.snippet(for: "long ago", transcript: file, tailBudget: budget) == nil)
+        #expect(KestrelSessionFile.snippet(for: "armadillo", transcript: file) == "an armadillo from long ago")
     }
 
     private func jsonString(_ text: String) throws -> String {

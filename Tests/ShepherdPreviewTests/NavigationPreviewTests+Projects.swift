@@ -134,9 +134,7 @@ extension PreviewTests {
                 }
                 .frame(width: AppLayout.sidebarDefaultWidth)
                 VStack(alignment: .leading, spacing: AppLayout.sidebarRowSpacing) {
-                    SHSidebarSection(.host("This Mac", unreachable: false))
                     SHProjectRow("shepherd", count: 5, expanded: false, rollup: .waiting, toggle: {}, newThread: {}) { EmptyView() }
-                    SHSidebarSection(.host("orbit", unreachable: true))
                     SHProjectRow("shepherd", count: 2, expanded: false, dimmed: true, toggle: {}, newThread: nil) { EmptyView() }
                     SHProjectRow("case-battles-release-monitor", count: 1, expanded: false, missing: true, toggle: {}, newThread: nil) { EmptyView() }
                 }

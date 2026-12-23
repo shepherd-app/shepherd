@@ -134,10 +134,14 @@ struct FleetPreviewTests {
         }
     }
 
-    func joinAFleetOpeningTheCode() async throws {
+    /// The model's host is away, so each sheet's own request for a code fails.
+    func aCodeThatCannotBeOpened() async throws {
         let model = Self.model(peers: [])
-        try await Preview.render("fleet-join-opening", size: CGSize(width: 600, height: 380)) {
+        try await Preview.render("fleet-join-failed", size: CGSize(width: 600, height: 380), ready: { model.joinProblem != nil }) {
             FleetJoinView(model: model) {}.padding(SH.Space.xxl).frame(width: 600, height: 380).background(Color.sh.scrim)
+        }
+        try await Preview.render("fleet-add-device-failed", size: CGSize(width: 600, height: 280), ready: { model.deviceCodeProblem != nil }) {
+            FleetDeviceSheet(model: model) {}.padding(SH.Space.xxl).frame(width: 600, height: 280).background(Color.sh.scrim)
         }
     }
 

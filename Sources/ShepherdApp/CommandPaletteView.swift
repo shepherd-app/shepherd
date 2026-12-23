@@ -25,15 +25,23 @@ struct CommandPaletteView: View {
             items: vm.paletteItems + (files?.root == root ? files?.items ?? [] : []),
             run: { vm.runPaletteItem($0) },
             close: { vm.showCommandPalette = false },
-            contentSearch: { query, existing in
+            contentSearch: { query, existing, deliver in
                 let targets = vm.paletteSearchTargets
                 let root = vm.pi.sessionsRoot
                 let kestrel = Set(vm.state.agents.filter { $0.engine == .kestrel }.map(\.id))
+                let muse = Set(vm.state.agents.filter { $0.engine == .muse }.map(\.id))
+                let codex = Set(vm.state.agents.filter { $0.engine == .codex }.map(\.id))
+                let claude = Set(vm.state.agents.filter { $0.engine == .claude }.map(\.id))
+                let antigravity = Set(vm.state.agents.filter { $0.engine == .antigravity }.map(\.id))
                 let matches = await PaletteContentSearch.search(query: query, agents: targets, sessionsRoot: root,
-                                                                kestrel: (KestrelEngine.appHome, kestrel))
-                guard !Task.isCancelled else { return [] }
-                let local = vm.paletteContentRows(matches: matches, excluding: existing)
-                return local + (await vm.remoteContentRows(query: query, excluding: existing))
+                                                                kestrel: (KestrelEngine.appHome, kestrel),
+                                                                adapters: [(MuseSessionFile.home(beside: vm.pi.home), muse),
+                                                                           (CodexSessionFile.home(beside: vm.pi.home), codex),
+                                                                           (AntigravitySessionFile.home(beside: vm.pi.home), antigravity)],
+                                                                claude: (ClaudeHarness(support: vm.pi.home.deletingLastPathComponent()), claude))
+                guard !Task.isCancelled else { return }
+                deliver(vm.paletteContentRows(matches: matches, excluding: existing))
+                await vm.searchRemoteContent(query: query, excluding: existing, deliver: deliver)
             },
             initialScope: vm.commandPaletteScope
         )
@@ -50,11 +58,15 @@ struct CommandPaletteView: View {
 
 /// The palette itself, independent of the view model so it renders in tests.
 struct PaletteCard: View {
+    /// A transcript search: query, ids already shown, and where to hand rows as they are found.
+    /// Each delivery adds to the rows before it.
+    typealias ContentSearch = @MainActor (String, Set<String>, @escaping @MainActor @Sendable ([PaletteItem]) -> Void) async -> Void
+
     let items: [PaletteItem]
     let run: (PaletteItem) -> Void
     let close: () -> Void
     /// Transcript search: rows for agents whose conversation matched (excluding ids already shown).
-    var contentSearch: ((String, Set<String>) async -> [PaletteItem])?
+    var contentSearch: ContentSearch?
     var initialQuery = ""
     /// The scope it opens in: All for ⌘K, Go to for ⌘P.
     var initialScope: PaletteItem.Scope = .all
@@ -75,14 +87,14 @@ struct PaletteCard: View {
 
     /// `highlight` lets a test move the highlight as ↑↓ and hover do.
     init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
-         contentSearch: ((String, Set<String>) async -> [PaletteItem])? = nil, initialQuery: String = "",
+         contentSearch: ContentSearch? = nil, initialQuery: String = "",
          initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil) {
         self.init(items: items, run: run, close: close, contentSearch: contentSearch,
                   initialQuery: initialQuery, initialScope: initialScope, highlight: highlight, probe: nil)
     }
 
     init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
-         contentSearch: ((String, Set<String>) async -> [PaletteItem])? = nil, initialQuery: String = "",
+         contentSearch: ContentSearch? = nil, initialQuery: String = "",
          initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil, probe: PaletteDerivationProbe?) {
         self.items = items
         self.run = run
@@ -144,16 +156,21 @@ struct PaletteCard: View {
             if scope.includes(.conversations), contentSearchTask == nil { scheduleContentSearch() }
             refreshResults()
         }
-        .onChange(of: contentRows) { refreshResults() }
+        .onChange(of: contentRows) { refreshResults(followingHighlight: true) }
         // The retained seed supplies the first results from these items.
-        .onChange(of: items) { refreshResults() }
+        .onChange(of: items) { refreshResults(followingHighlight: true) }
         .onKeyPress(.upArrow) {
             highlight.move(to: max(0, highlight.index - 1))
+            SHRowSpeech.voiceOver.say { spokenRow }
             return .handled
         }
         .onKeyPress(.downArrow) {
             highlight.move(to: min(max(0, results.rows.count - 1), highlight.index + 1))
+            SHRowSpeech.voiceOver.say { spokenRow }
             return .handled
+        }
+        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
+            spokenRow ?? Self.emptyText(query: query, searching: searching)
         }
         .onKeyPress(.tab) {
             let all = PaletteItem.Scope.allCases
@@ -169,6 +186,12 @@ struct PaletteCard: View {
     }
 
     // MARK: Results
+
+    private var spokenRow: String? {
+        guard results.rows.indices.contains(highlight.index) else { return nil }
+        let item = results.rows[highlight.index]
+        return SHRowSpeech.palette(title: item.title, context: item.subtitle)
+    }
 
     private var resultsList: some View {
         #if DEBUG
@@ -205,8 +228,13 @@ struct PaletteCard: View {
         }
     }
 
-    private func refreshResults() {
-        results = PaletteResults(items: items, query: query, scope: scope, contentRows: contentRows, probe: probe).following(results)
+    /// `followingHighlight`: rows come and go above the highlight as threads work, so it stays with
+    /// its row, not its place; a row that left gives it back to the top, so ↵ never runs a neighbor.
+    private func refreshResults(followingHighlight: Bool = false) {
+        let highlighted = followingHighlight && results.rows.indices.contains(highlight.index) ? results.rows[highlight.index].id : nil
+        let next = PaletteResults(items: items, query: query, scope: scope, contentRows: contentRows, probe: probe).following(results)
+        results = next
+        if let highlighted { highlight.move(to: next.rows.firstIndex { $0.id == highlighted } ?? 0) }
     }
 
     #if DEBUG
@@ -244,9 +272,11 @@ struct PaletteCard: View {
             defer { if !Task.isCancelled { searching = false } }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            let rows = await contentSearch(trimmed, existing)
-            guard !Task.isCancelled else { return }
-            contentRows = rows
+            await contentSearch(trimmed, existing) { rows in
+                // Appended, never sorted in, so rows already shown don't move as more arrive.
+                guard !Task.isCancelled else { return }
+                contentRows += rows
+            }
         }
     }
 

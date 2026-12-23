@@ -136,6 +136,22 @@ struct FleetMCPHooksSpacesSyncTests {
         #expect(a.servers()["postgres"] != nil && b.servers()["postgres"] != nil)
     }
 
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var times: Int { lock.withLock { count } }
+        func note() { lock.withLock { count += 1 } }
+    }
+
+    /// Running threads watch pi's derived file, so the host is told to write it again.
+    @Test func aSyncedServerIsReportedToTheHostThatWritesPisFile() async throws {
+        let told = Told()
+        let (a, b) = try await Self.pair(before: { _, b in b.server.onMCPServersSynced = { told.note() } })
+        defer { a.stop(); b.stop() }
+        try a.mcp.update { $0.upsert(Self.postgres) }
+        try await eventually("Mac mini's host to hear of postgres") { b.servers()["postgres"] != nil && told.times > 0 }
+    }
+
     // MARK: Hooks
 
     @Test func aHookAndItsSwitchSyncThroughShepherdsOwnHooksFile() async throws {
@@ -158,6 +174,36 @@ struct FleetMCPHooksSpacesSyncTests {
         try await eventually("Mac mini to lose the hook") { b.hooks().isEmpty }
         #expect(try a.server.hooks.settingsStore.read().off == [hash])
         #expect(try b.server.hooks.settingsStore.read().off == [there.hash])
+    }
+
+    /// Turning a hook back on is each Mac's own choice: the other Mac keeps its off, and never publishes it back.
+    @Test(arguments: [false, true])
+    func aHookTurnedBackOnStaysOnThoughTheOtherMacKeepsItOff(readded: Bool) async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let writer = HookFileWriter(settings: a.server.hooks.settingsStore)
+        let draft = HookDraft(event: "PreToolUse", matcher: "Bash", handler: .command("./scripts/check.sh", timeout: 10))
+        let hash = try writer.add(draft, to: a.hooksFile)
+        try await eventually("Mac mini to have the hook") { b.hooks().count == 1 }
+        try a.server.hooks.settingsStore.setOn(hash, false)
+        try await eventually("Mac mini's hook to be off") { b.hooks().first?.on == false }
+
+        if readded {
+            try writer.delete(try #require(a.hooks().first))
+            try await eventually("Mac mini to lose the hook") { b.hooks().isEmpty }
+            try writer.add(draft, to: a.hooksFile)
+        }
+        try a.server.hooks.settingsStore.setOn(hash, true)
+        let unit = FleetHooksSource.kind + FleetHooksSource.id(event: draft.event, matcher: draft.matcher, handler: draft.handler.raw)
+        try await eventually("Mac mini to hear it is on, and to have the hook") {
+            guard case .value(let value)? = b.server.fleetSyncWinner(unit)?.change else { return false }
+            return value.contains(#""on":true"#) && b.hooks().count == 1
+        }
+        // Mac mini looks at its files again, and what it says after that reaches the first Mac.
+        try b.server.hooks.settingsStore.setReader(.codex, false)
+        try await eventually("Mac mini's look to reach MacBook Pro") { (try? a.server.hooks.settingsStore.read())?.readers.codex == false }
+        #expect(a.hooks().first?.on == true, "the switch stays where it was turned on")
+        #expect(b.hooks().first?.on == false)
     }
 
     @Test func theSourcesSwitchesSyncAndHooksOfOtherToolsDoNot() async throws {

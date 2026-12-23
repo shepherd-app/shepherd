@@ -1,9 +1,12 @@
 import Foundation
 import ShepherdProtocol
+import ShepherdRemote
+import ShepherdSessions
 import ShepherdTestSupport
 import SwiftUI
 import Testing
 @testable import ShepherdApp
+@testable import ShepherdSessions
 
 /// The Settings split (SplitRail, SplitPiEngine, SplitTools, SplitAgents, SplitKestrel, SplitSpace, SplitSearch): Shepherd's
 /// own settings on its pages, each harness's on its page under Harnesses, with Kestrel on so the pages note what it lacks.
@@ -42,6 +45,83 @@ extension SettingsPreviewTests {
                                      size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
                 HarnessAccountSettings(vm: workspace.vm, engine: .muse, preview: rows)
             }
+        }
+    }
+
+    /// Settings ▸ Codex: before it is installed, with an update, one that can't run, and each way it is signed in.
+    @Test(arguments: ["missing", "old", "signed-out", "usage", "key"])
+    func codexAccounts(_ state: String) async throws {
+        let workspace = try PreviewWorkspace(), npm = try CodexReleaseServer()
+        defer { workspace.stop(); npm.stop() }
+        npm.publish("0.155.0")
+        let root = workspace.dir.appendingPathComponent("harnesses"), folder = root.appendingPathComponent("codex")
+        if state != "missing" {
+            let version = state == "old" ? "0.140.0" : "0.154.0"
+            let binary = folder.appendingPathComponent("versions/\(version)/bin/codex")
+            try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n".utf8).write(to: binary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+        }
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: workspace.defaults,
+                                     installer: HarnessInstaller(root: root, catalog: root, key: Data(),
+                                                                 codex: .init(base: npm.base, verify: { _ in }))) { _, _ in }
+        workspace.vm.settings.harnessManager = manager
+        manager.refresh()
+        if state != "missing" { try await eventuallyOnMain("the latest release") { manager.state("codex").available == "0.155.0" } }
+        let now = Date().timeIntervalSince1970
+        var chatgpt = HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .signedIn, detail: "ChatGPT Plus")
+        chatgpt.usageObservedAt = now
+        chatgpt.usage = [.init(name: "5-hour", usedPercent: 38, resetsAt: now + 3600),
+                         .init(name: "Week", usedPercent: 16, resetsAt: now + 172800)]
+        let signedOut = HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .notSignedIn)
+        let noKey = HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn)
+        let key = HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .apiKey, detail: "Saved in Shepherd")
+        var old = signedOut
+        old.problem = CodexDiscovery(found: .tooOld(version: "0.140.0")).unavailableReason
+        let rows: [String: [HostProviderStatus]] = ["old": [old, noKey], "signed-out": [signedOut, noKey],
+                                                    "usage": [chatgpt, noKey], "key": [signedOut, key]]
+        try await Preview.render("settings-codex-" + state, size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
+            HarnessAccountSettings(vm: workspace.vm, engine: .codex, preview: rows[state])
+                .padding(AppLayout.settingsWideSides)
+                .frame(width: 740, height: AppLayout.settingsModalHeight, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
+    /// Settings ▸ Antigravity: before it is installed, then as the installed one stands. 1.6.3 is Google's latest, on loopback.
+    @Test(arguments: ["not-installed", "too-old", "signed-out", "on", "another-mac"])
+    func antigravity(_ state: String) async throws {
+        let workspace = try PreviewWorkspace(), google = try AntigravityReleaseServer()
+        defer { workspace.stop(); google.stop() }
+        google.publish("1.6.3")
+        let version = state == "too-old" ? "1.4.8" : "1.6.2", root = workspace.dir.appendingPathComponent("harnesses")
+        if state != "not-installed" {
+            let folder = root.appendingPathComponent("antigravity"), tree = folder.appendingPathComponent("versions/\(version)")
+            _ = try StubAgy(in: tree, version: version)
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+        }
+        let settings = workspace.vm.settings
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: workspace.defaults,
+                                     installer: HarnessInstaller(root: root, catalog: root, key: Data(),
+                                                                 antigravity: .init(base: google.base, verify: { _ in }))) { _, _ in }
+        settings.harnessManager = manager
+        manager.refresh()
+        if state != "not-installed" { try await eventuallyOnMain("the latest release") { manager.state("antigravity").available == "1.6.3" } }
+        let ready = state != "not-installed" && state != "too-old", another = state == "another-mac"
+        let problem = ready ? nil : state == "too-old" ? "Antigravity 1.4.8 is too old. Update it to 1.6.1 or later." : AntigravityPresentation.notInstalled
+        let account = HostProviderStatus(id: "google", name: "Google", badge: "Subscription",
+                                         auth: state == "on" ? .signedIn : .notSignedIn, detail: ready ? "1.6.2" : nil, problem: problem)
+        let harness = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: state == "on", installed: ready)
+        try await Preview.render("settings-antigravity-\(state)", size: CGSize(width: 740, height: 560)) {
+            SettingsPage(title: another ? "Antigravity on Studio" : "Antigravity") {
+                if !another { HarnessInstallationCard(manager: manager, settings: settings, id: "antigravity") }
+                AntigravityCard(state: AntigravityPresentation(account: account, harness: another ? nil : harness, host: another ? "Studio" : AntigravityPresentation.thisMac),
+                                installation: another ? nil : state != "not-installed")
+            }
+            .padding(AppLayout.settingsWideSides)
+            .frame(width: 740, height: 560, alignment: .topLeading)
+            .background(Color.sh.bgWindow)
         }
     }
 

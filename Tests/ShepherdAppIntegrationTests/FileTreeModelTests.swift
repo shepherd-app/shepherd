@@ -231,12 +231,12 @@ struct FileTreeModelTests {
     // MARK: - /var vs /private/var alias
 
     @Test func privateVarAliasContainmentWorks() async throws {
-        // /tmp is /private/tmp on macOS. Use it to verify alias handling.
-        let root = try makeScratchDirectory("ftree")
+        // /var is /private/var on macOS. Use it to verify alias handling, which needs a folder on the system disk.
+        let root = try makeScratchDirectory("ftree", on: .system)
+        defer { try? FileManager.default.removeItem(at: root) }
         let filePath = root.appendingPathComponent("alias-test.txt").path
         try "ok".write(toFile: filePath, atomically: true, encoding: .utf8)
 
-        // The scratch dir is under /tmp which is /private/tmp.
         // canonicalRealpath should resolve consistently with F_GETPATH.
         let model = await FileTreeModel(rootPath: root.path)
         await model.loadRoot()
@@ -244,7 +244,8 @@ struct FileTreeModelTests {
 
         let content = await model.selectedContent
         let resolved = await model.resolvedRoot
-        #expect(content != nil, "File under /tmp alias should be readable (resolvedRoot: \(resolved))")
+        #expect(resolved == "/private" + root.path, "the root must be opened by its other spelling")
+        #expect(content != nil, "File under /var alias should be readable (resolvedRoot: \(resolved))")
     }
 
     // MARK: - Refresh parent-first ordering

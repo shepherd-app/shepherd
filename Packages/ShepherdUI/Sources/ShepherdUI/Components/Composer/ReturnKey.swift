@@ -51,6 +51,32 @@ public enum SHReturnKey {
     }
 }
 
+/// What a hardware keyboard's key does in the touch composer's field, decided apart from the field. nil leaves the key to
+/// the field (a new line, a tab) or to the composer's own shortcuts (⌘↩ steers).
+public enum SHComposerKey: Equatable, Sendable {
+    public enum Key: Equatable, Sendable { case enter, tab, escape }
+
+    /// What the Send button does: queues while pi works, sends while it is idle.
+    case send
+    /// Picks the open list's first match, as a tap on it does; with no match the key is taken and ignored.
+    case pickFirst
+    /// Closes the open list until the draft changes.
+    case closeList
+
+    /// `composing` is whether an input method has marked text; `listOpen` whether the slash list or the @ picker is open,
+    /// which keeps ↩ from sending a draft that is not a message yet.
+    public static func action(_ key: Key, modifiers: EventModifiers, composing: Bool, listOpen: Bool) -> SHComposerKey? {
+        if composing { return nil }
+        switch key {
+        case .enter:
+            guard modifiers.isDisjoint(with: [.command, .control]), SHReturnKey.action(modifiers: modifiers) == .submit else { return nil }
+            return listOpen ? .pickFirst : .send
+        case .tab: return listOpen && modifiers.isEmpty ? .pickFirst : nil
+        case .escape: return listOpen && modifiers.isEmpty ? .closeList : nil
+        }
+    }
+}
+
 #if canImport(AppKit)
 extension SHReturnKey {
     /// The text view holding the keyboard in the key window: the field editor of the field a key

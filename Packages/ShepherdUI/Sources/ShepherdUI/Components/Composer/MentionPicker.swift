@@ -85,6 +85,12 @@ public struct SHMentionRow: Identifiable, Equatable, Sendable {
         self.state = state
     }
 
+    /// What its row is labelled.
+    public var spokenLabel: String {
+        if kind == .thread { return [title, state?.label.lowercased(), subtitle].compactMap(\.self).joined(separator: ", ") }
+        return (crumbs + [title]).joined(separator: ", ") + (subtitle.map { ", \($0)" } ?? "")
+    }
+
     /// The row's height in the list.
     var height: CGFloat { kind == .thread ? SHThreadMetrics.touchable(SHMentionMetrics.threadRowHeight) : SHMentionMetrics.rowHeight }
 }
@@ -125,6 +131,17 @@ public enum SHMentionEmpty: Equatable, Sendable {
     /// Designs can't be attached here, and why ("Design references go to projects on this Mac."):
     /// a quiet note, choosing nothing.
     case unavailable(String)
+
+    /// Its line, as the picker says it.
+    public var words: String {
+        switch self {
+        case .nothingMatches(let query, _): "Nothing matches “\(query)”"
+        case .noDesigns: "No designs yet."
+        case .loading: "Loading designs"
+        case .failed: "Couldn’t load designs"
+        case .unavailable(let note): note
+        }
+    }
 }
 
 /// The @ picker (MentionPicker): 6pt inside the popover's surface, section labels, and 48pt rows
@@ -380,7 +397,7 @@ struct SHMentionRowView: View, Equatable {
                 Text(subtitle).font(.sh(.caption)).foregroundStyle(sh.textSecondary).lineLimit(1).layoutPriority(1)
             }
         }
-        .accessibilityLabel([row.title, row.state?.label.lowercased(), row.subtitle].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(row.spokenLabel)
         .accessibilityHint("Links this thread in the message")
     }
 
@@ -437,7 +454,7 @@ struct SHMentionRowView: View, Equatable {
             }
         }
         .opacity(row.hostOffline ? M.offlineOpacity : 1)
-        .accessibilityLabel((row.crumbs + [row.title]).joined(separator: ", ") + (row.subtitle.map { ", \($0)" } ?? ""))
+        .accessibilityLabel(row.spokenLabel)
         .accessibilityHint(row.trailing == .drill ? "Shows what is inside" : "Adds it to the message")
     }
 

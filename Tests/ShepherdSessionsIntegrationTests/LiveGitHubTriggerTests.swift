@@ -11,14 +11,14 @@ struct LiveGitHubTriggerTests {
     @Test func readsARealRepository() async throws {
         let repo = try #require(ProcessInfo.processInfo.environment["SHEPHERD_LIVE_GITHUB"])
         let ghPath = ProcessInfo.processInfo.environment["SHEPHERD_LIVE_GH"]
-        let items = try await AutomationTriggers.Source.gh(ghPath: ghPath).activity(repo)
+        let items = try await AutomationTriggers.Source.gh(ghPath: ghPath).activity(repo, Date())
         #expect(!items.isEmpty)
         #expect(items.allSatisfy { $0.repo == repo && $0.number > 0 })
         #expect(items.contains { $0.isPullRequest && $0.headOID != nil })
         print("LIVE items", items.count, "events", items.reduce(0) { $0 + $1.events.count })
         // A repository gh can't see pauses rather than retries.
         do {
-            _ = try await AutomationTriggers.Source.gh(ghPath: ghPath).activity("bailycase/definitely-not-a-repo-\(UUID().uuidString.prefix(6))")
+            _ = try await AutomationTriggers.Source.gh(ghPath: ghPath).activity("bailycase/definitely-not-a-repo-\(UUID().uuidString.prefix(6))", Date())
             Issue.record("a missing repository should fail")
         } catch let error as AutomationTriggers.SourceError {
             #expect(error.permanent, "\(error)")

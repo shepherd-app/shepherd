@@ -109,18 +109,20 @@ private struct SHTouchPrimary: View {
 }
 
 /// A few choices in one capsule (`gt-seg`): 36pt on the selected fill, the chosen one a raised pill on the lift. An option's `note`
-/// ("5", "1 failed") follows its title in tertiary.
+/// ("5", "1 failed") follows its title in tertiary; one that `failed` has a red dot in the note's place, and the note stays spoken.
 public struct SHTouchSegments<Value: Hashable>: View {
     public struct Option: Identifiable {
         let value: Value
         let title: String
         let note: String?
+        let failed: Bool
         public var id: Value { value }
 
-        public init(value: Value, title: String, note: String? = nil) {
+        public init(value: Value, title: String, note: String? = nil, failed: Bool = false) {
             self.value = value
             self.title = title
             self.note = note
+            self.failed = failed
         }
     }
 
@@ -151,12 +153,15 @@ public struct SHTouchSegments<Value: Hashable>: View {
                         Text(option.title)
                             .font(.shSans(M.segmentText, .medium))
                             .foregroundStyle(selected ? sh.textPrimary : sh.textSecondary)
-                        if let note = option.note {
+                        if option.failed {
+                            SHStatusDot(.failed)
+                        } else if let note = option.note {
                             Text(note).font(.shSans(M.segmentText)).foregroundStyle(sh.textTertiary)
                         }
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .padding(.horizontal, SH.Space.xs)
                     .frame(maxWidth: .infinity, minHeight: height)
                     .background {
                         Capsule().fill(sh.bgRaised)

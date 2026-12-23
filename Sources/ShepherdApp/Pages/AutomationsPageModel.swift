@@ -201,8 +201,6 @@ struct AutomationsPageDetail: Equatable {
 struct AutomationsPageModel: Equatable {
     /// The table, after the filter.
     var rows: [AutomationsPageRow] = []
-    /// Every automation on every host, before the filter.
-    var total = 0
     var filter = ""
     var detail: AutomationsPageDetail?
     /// Says why the table is empty.
@@ -249,7 +247,6 @@ struct AutomationsPageModel: Equatable {
         }
         let selected = kept.first { $0.key == selection }?.key ?? kept.first?.key
         var model = AutomationsPageModel()
-        model.total = shared.rows.count
         model.filter = filter
         model.allPaused = allPaused
         let saved = Dictionary(hosts.flatMap { host in
@@ -336,13 +333,9 @@ struct AutomationsPageModel: Equatable {
             return LoopListColumns(isGoal: false, goal: "One thread per event", trigger: triggerKind(automation.trigger).0,
                                    triggerGlyph: fallbackGlyph)
         }
-        let latest = LoopWords.values(record?.readings ?? []).last
-        let goal = LoopWords.goalState(spec, cycles: record?.cycles ?? [], readings: record?.readings ?? [])
-        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now)
-        return LoopListColumns(isGoal: true, goal: spec.goal, now: latest.map { LoopWords.number($0.value) },
-                               nowUnit: latest == nil ? nil : spec.metric?.unit, trigger: LoopWords.trigger(automation),
-                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph,
-                               last: record == nil ? nil : last, lastTone: tone)
+        let line = LoopGoalLine.make(spec, record: record, now: now)
+        return LoopListColumns(isGoal: true, goal: line.goal, now: line.now, nowUnit: line.unit, trigger: LoopWords.trigger(automation),
+                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph, last: line.last, lastTone: line.lastTone)
     }
 
     /// Where a loop's threads run, as the list says it: its host's name ("This Mac", "build-01"), the
@@ -378,17 +371,10 @@ struct AutomationsPageModel: Equatable {
         if let cycle {
             card.cycleTitle = "Cycle \(cycle.number), " + LoopWords.started(cycle, now: now).prefix(1).lowercased()
                 + LoopWords.started(cycle, now: now).dropFirst()
-            let solved = cycle.suggestions.first { suggestion in cycle.options.contains { $0.suggestionID == suggestion.id } }
             card.steps = LoopWords.steps(cycle, now: now).map { cell in
                 let record = cycle.steps.last { $0.step == cell.step }
                 let took = record.flatMap { record in record.endedAt.map { LoopWords.duration($0 - record.startedAt) } }
-                var word = cell.word
-                if cell.state == .done, cell.step == .suggest, !cycle.suggestions.isEmpty {
-                    word = cycle.suggestions.count == 1 ? "1 suggestion" : "\(cycle.suggestions.count) suggestions"
-                } else if cell.state == .done, cell.step == .solutions, let solved {
-                    let count = cycle.options.count { $0.suggestionID == solved.id }
-                    word = "\(count) option\(count == 1 ? "" : "s") for “\(solved.title)”"
-                }
+                let word = cell.state == .done ? LoopWords.outcome(cell.step, of: cycle) ?? cell.word : cell.word
                 return LoopCardModel.Step(title: cell.title, word: word, took: cell.state == .done ? took : nil,
                                           attention: cell.attention, later: cell.state == .later)
             }
@@ -498,14 +484,6 @@ struct AutomationsPageModel: Equatable {
         return parts.joined(separator: " · ")
     }
 
-    static func gateWords(_ gate: AutomationAuthorGate) -> String {
-        switch gate {
-        case .collaborators: "Collaborators"
-        case .contributors: "Contributors"
-        case .anyone: "Anyone"
-        }
-    }
-
     /// The table's Last run: the run's word with its time ("Finished, 6h ago").
     static func lastRun(_ row: AutomationListRow, runsKnown: Bool) -> SHRunOutcome? {
         // Until the runs are read, a row without a run knows only whether it is on: an off one says "Off".
@@ -602,7 +580,7 @@ extension AutomationsPageDetail {
             for (index, item) in triggers.enumerated() {
                 trigger.append(.init(label: triggers.count == 1 ? "GitHub" : "GitHub \(index + 1)", value: Page.githubFact(item), mono: false))
             }
-            trigger.append(.init(label: "Who", value: Page.gateWords(automation.authorGate), mono: false))
+            trigger.append(.init(label: "Who", value: AutomationTriggerText.gate(automation.authorGate), mono: false))
             if let checked = status?.lastCheckedAt {
                 trigger.append(.init(label: "Checked", value: SHDuration.text(now.timeIntervalSince1970 - checked) + " ago", mono: false))
             }

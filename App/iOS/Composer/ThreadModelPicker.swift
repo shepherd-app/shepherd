@@ -42,10 +42,10 @@ struct ThreadModelPicker: View {
                 switch style {
                 case .sheet:
                     HarnessModelSheet(picker: picker, models: models, current: current, host: host?.id, settings: settings,
-                                      modelEnabled: canChangeModel, choose: choose, openSettings: openSettings)
+                                      modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, retry: retry)
                 case .popover:
                     HarnessModelPopover(picker: picker, models: models, current: current, host: host?.id, settings: settings,
-                                        modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, close: close)
+                                        modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, retry: retry, close: close)
                 }
             }
         }
@@ -128,6 +128,12 @@ struct ThreadModelPicker: View {
             guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
             failure = String(describing: error)
         }
+    }
+
+    /// Try again. With no answer the page stays as it is.
+    private func retry() async {
+        guard let host, let listing = await ComposerStates.shared.retryListing(for: host), !Task.isCancelled else { return }
+        adopt(listing)
     }
 
     private func adopt(_ source: ModelListing) {

@@ -4,7 +4,7 @@
 
   "ask"    emits a confirm extension_ui_request and waits for the response (also as the last
            paragraph, after an executor's Project context)
-  "hang"   never responds (timeout path)
+  "hang"   never responds (timeout path), nor does "hang $tidy"
   "$b-mode" anywhere a word starts becomes "/skill:b-mode" in the user message, as Shepherd's status extension's input
            handler rewrites a skill named that way (shepherd-status.ts `skillSigils`); the prompt sent stays as written
   "preflight-compact" compacts before answering a prompt, held by preflight-go then
@@ -58,6 +58,7 @@
   "widgets-clear" clears the status and widget from "widgets"
   "select" emits a select extension_ui_request (no timeout) and waits
   "ask-same" two selects in the same words at once ("same-1", "same-2"); answering the second ends the run
+  "ask-hook" a select that asks to add a hook, as shepherd-hooks.ts asks it
   "ask-choice" a select of three options, the first "(Recommended)" with a line under each
   "ask-input" / "ask-editor" an input (with a placeholder) or an editor (with a prefill)
   "ask-short" / "ask-long" an ask_user tool call (with a `short` reason, or without one) whose
@@ -82,7 +83,8 @@
            fails ("529 overloaded") the first time and answers "Recovered: <text>" after that;
            "flaky-hold" also waits for the file `flaky-go` before replying
   "limit"  a "flaky" turn whose failure is Anthropic's usage limit (a 429 rate_limit_error from
-           provider "anthropic"), which pi doesn't retry here
+           provider "anthropic"), which pi doesn't retry here; "limit again" hits it again when the
+           turn is continued
   "stall"  a turn that sends its request and hears nothing back until `abort`, which ends it
            with an aborted reply, as pi ends a request it stopped
   "/shepherd-retry <ms>" Shepherd's Retry, as the status extension runs it in pi: pi answers
@@ -869,6 +871,10 @@ def empty_reply_turn(prompt):
 FLAKY = {"failed": False}
 
 
+USAGE_LIMIT = ('429 {"type":"error","error":{"type":"rate_limit_error",'
+               '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+
+
 def flaky_turn(message):
     """A "flaky" turn: the user message persisted at its message_end, as pi does, then a reply
     that fails the first time any flaky turn runs."""
@@ -939,8 +945,7 @@ time.sleep(25)
         final = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 overloaded",
                  "timestamp": now_ms()}
         if text.startswith("limit"):
-            final.update(provider="anthropic", errorMessage='429 {"type":"error","error":{"type":"rate_limit_error",'
-                         '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+            final.update(provider="anthropic", errorMessage=USAGE_LIMIT)
     else:
         final = {"role": "assistant", "content": [{"type": "text", "text": f"Recovered: {text}"}], "stopReason": "stop",
                  "timestamp": now_ms()}
@@ -979,6 +984,8 @@ def recover_checkpoint_turn(operation_id):
         wait_for_file("flaky-go")
     final = {"role": "assistant", "content": [{"type": "text", "text": "Recovered: " + text_of(original)}],
              "stopReason": "stop", "timestamp": max(now_ms(), MESSAGES[-1].get("timestamp", 0) + 1)}
+    if text_of(original).startswith("limit again"):
+        final.update(content=[], stopReason="error", provider="anthropic", errorMessage=USAGE_LIMIT)
     MESSAGES.append(final)
     emit({"type": "message_end", "message": final})
     emit({"type": "turn_end", "message": final, "toolResults": []})
@@ -1655,7 +1662,7 @@ def load_extensions():
 
 
 def startup():
-    global messages_file
+    global messages_file, goal_file
     try:
         with open("stub-pi-startup.json") as f:
             config = json.load(f)
@@ -1675,6 +1682,10 @@ def startup():
     # "sessionIdFromArgs": names its conversation by the `--session-id` it was started with, as pi does.
     if config.get("sessionIdFromArgs") and "--session-id" in sys.argv[1:-1]:
         STATE["sessionId"] = sys.argv[sys.argv.index("--session-id") + 1]
+    # "goalFile": as $STUB_PI_GOAL_FILE, for a pi the host launches itself.
+    if isinstance(config.get("goalFile"), str) and not goal_file:
+        goal_file = config["goalFile"]
+        threading.Thread(target=watch_goal, daemon=True).start()
     # "noThinkingLevels": a model that sets no reasoning level (pi answers an empty set), so the composer draws no level chip.
     if config.get("noThinkingLevels"):
         os.environ["STUB_PI_THINKING_LEVELS"] = "{\"*\": []}"
@@ -2041,7 +2052,7 @@ for raw in sys.stdin.buffer:
             continue
         if prompt_gate := os.environ.get("STUB_PI_PROMPT_GATE"):
             wait_for_file(prompt_gate, timeout=60.0)
-        if message == "hang":
+        if message in ("hang", "hang $tidy"):
             continue
         if message == "die":
             sys.stderr.write("stub-pi: dying\n")
@@ -2070,7 +2081,23 @@ for raw in sys.stdin.buffer:
                 publish_goal()
             if action == "status":
                 publish_goal()
+            if goal and action == "resume" and os.path.exists("goal-resume-run"):
+                # The controller's kickoff: a resumed goal starts a run of its own, with no prompt from the host.
+                goal = dict(goal, state="working", revision=goal.get("revision", 1) + 1)
+                publish_goal()
+                RUN["active"] = True
+                respond(cmd, t)
+                RUN["thread"] = threading.Thread(target=agent_run, args=(("tools:1 resumed", [], now_ms()),), daemon=True)
+                RUN["thread"].start()
+                continue
+            # The cwd file `goal-kickoff` makes a resume start a turn, as the extension's does.
+            kickoff = action == "resume" and os.path.exists("goal-kickoff")
+            if kickoff:
+                emit({"type": "agent_start"})
             respond(cmd, t)
+            if kickoff:
+                emit({"type": "agent_end", "messages": [], "willRetry": False})
+                emit({"type": "agent_settled"})
             continue
         if message.startswith("/session-name"):
             # An extension command, as pi runs one: at once, even while streaming, with no turn and no
@@ -2161,6 +2188,12 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_start"})
             for id in ("same-1", "same-2"):
                 emit({"type": "extension_ui_request", "id": id, "method": "select", "title": "Run it?", "options": ["Yes", "No"]})
+        elif message == "ask-hook":
+            pending_ui = "hook-1"
+            card = {"name": "Format", "event": "PostToolUse", "command": "npx prettier --write", "scopes": {"mac": "/h/hooks.json"}}
+            emit({"type": "agent_start"})
+            emit({"type": "extension_ui_request", "id": "hook-1", "method": "select",
+                  "title": "shepherd.hook.proposal\n" + json.dumps(card), "options": ["Add to this Mac", "Not now"]})
         elif message == "ask-choice":
             pending_ui = "uuid-7"
             emit({"type": "agent_start"})

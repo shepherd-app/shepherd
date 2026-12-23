@@ -38,7 +38,8 @@ deferral off. `Tests/Extensions/context-tools.json` records each tool's verdict.
 Kestrel always has codemode. With deferral on (not for design agents or Project coordinators),
 `KestrelDeferred` lists families in one instruction line and a script reads arguments with
 `await tools.describe_tool({name})`. Check this mapping when changing a shared tool; the Pi guard won't
-catch a Kestrel tool becoming direct.
+catch a Kestrel tool becoming direct. `hook_propose` is direct on Kestrel although Pi defers it: its card
+waits on the person, and a script runs for 30 seconds unless it asks for more.
 
 ## Clearing
 

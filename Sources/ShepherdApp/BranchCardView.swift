@@ -209,7 +209,7 @@ extension BranchCardOverlay {
                              move: { finish(.moveToCheckout($0, $1)) },
                              newBranch: { finish(.newBranch) }, fetch: fetch, close: { picking = nil })
         case .base:
-            BranchPickerMenu(prompt: "Search for a base branch", selected: store.status?.git.base.map { "origin/\($0)" }, load: handle.branches,
+            BranchPickerMenu(prompt: "Search for a base branch", choosingBase: true, selected: store.status?.git.base.map { "origin/\($0)" }, load: handle.branches,
                              choose: { finish($0.map(BranchCardAction.changeBase)) }, fetch: fetch, close: { picking = nil })
         }
     }

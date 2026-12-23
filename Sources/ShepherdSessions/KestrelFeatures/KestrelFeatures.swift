@@ -24,6 +24,21 @@ final class KestrelFeatures {
     let sessionID: String
     let cwd: String
     let environment: [String: String]
+    /// The harness these run for: Muse Code, Codex and Antigravity share them, without Kestrel's gates.
+    var harness: String { environment["SHEPHERD_HARNESS_ENGINE"] ?? AgentEngine.kestrel.rawValue }
+    /// Muse Code, Codex and Antigravity are served by an adapter with no gates that hold a run (`HarnessSupport` says
+    /// which hooks that leaves out), which reports the person's messages itself.
+    var adapterWithoutGates: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
+    /// How a sentence names it.
+    var harnessName: String {
+        switch AgentEngine(rawValue: harness) {
+        case .claude: "Claude Code"
+        case .muse: "Muse Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        default: "Kestrel"
+        }
+    }
     let queue: DispatchQueue
     weak var session: RPCSession?
     weak var thread: RPCThreadState?
@@ -49,7 +64,17 @@ final class KestrelFeatures {
     private var asked: [String: Handoff.Call] = [:]
     /// Gates Kestrel waits on the host's answer to.
     private var gates: Set<String> = []
+    /// Prompts Kestrel holds while their hooks run, by gate id: what each says, and what the thread's start added to it.
+    struct HeldPrompt {
+        var text: String
+        var start: [KestrelRow] = []
+    }
+    private(set) var held: [String: HeldPrompt] = [:]
     private var dialogs: [String: (DialogAnswer) -> Void] = [:]
+    /// The calls a PreToolUse hook's verdict is still wanted for, and a hook's ask about one while it waits on the person.
+    /// Kestrel gives up on a call (a Codemode script's time ran out) without a word about its gate.
+    private var deciding: Set<String> = []
+    private var hookAsks: [String: (dialog: String, expired: () -> Void)] = [:]
     /// Questions the build before this one asked, open in the thread before anything here waits on them again (their pictures
     /// may still be read), and what a person answered in that time.
     private var carried: Set<String> = []
@@ -70,8 +95,8 @@ final class KestrelFeatures {
                                  home: HookCatalog.home(fallback: userHome))
         }
         if environment[GoalExtension.environmentKey] == "1" {
-            goal = KestrelGoal(features: self, file: stateDirectory.appendingPathComponent("goals", isDirectory: true)
-                .appendingPathComponent(sessionID + ".json"), enabled: environment["SHEPHERD_GOALS_ENABLED"] == "1")
+            goal = KestrelGoal(features: self, file: KestrelGoal.file(stateDirectory: stateDirectory, sessionID: sessionID),
+                               enabled: environment["SHEPHERD_GOALS_ENABLED"] == "1")
         }
         if environment["SHEPHERD_NEEDS_NAME"] == "1" {
             namer = KestrelNamer(features: self, models: environment["SHEPHERD_TEXT_GENERATION_MODELS"] ?? "",
@@ -91,7 +116,7 @@ final class KestrelFeatures {
         var tools: [RPCHostTool] = []
         if asks { tools.append(KestrelAsk.tool) }
         if goal != nil { tools += KestrelGoal.tools }
-        if let hooks, hooks.proposes { tools.append(KestrelHooks.proposeTool) }
+        if let hooks, hooks.proposes { tools.append(hooks.proposal) }
         return tools
     }
 
@@ -125,7 +150,40 @@ final class KestrelFeatures {
     func cancel(id: String) {
         asked[id] = nil
         calls.removeValue(forKey: id)?()
+        // A proposal's test is asked about under the host call's own id.
+        endCalls { $0 == id }
     }
+
+    /// A PreToolUse hook runs for `callID`.
+    func hookDeciding(_ callID: String) { deciding.insert(callID) }
+
+    /// Its verdict is given.
+    func hookDecided(_ callID: String) {
+        deciding.remove(callID)
+        hookAsks[callID] = nil
+    }
+
+    /// A hook's ask about `callID`; `expired` instead, or later, when the call ends before anyone answers.
+    func askAboutCall(_ callID: String, title: String, options: [String], expired: @escaping () -> Void,
+                      reply: @escaping (DialogAnswer) -> Void) {
+        guard deciding.contains(callID) else { expired(); return }
+        let dialog = "hook-ask-\(UUID().uuidString)"
+        hookAsks[callID] = (dialog, expired)
+        openDialog(id: dialog, method: "select", title: title, options: options, reply: reply)
+    }
+
+    private func endCalls(where ended: (String) -> Bool) {
+        for callID in deciding.filter(ended) {
+            deciding.remove(callID)
+            // With none, the hook still runs: its ask finds the call gone.
+            guard let ask = hookAsks.removeValue(forKey: callID) else { continue }
+            withdrawDialog(id: ask.dialog)
+            ask.expired()
+        }
+    }
+
+    /// Whether Kestrel still waits for `id`'s answer.
+    func isWaiting(_ id: String) -> Bool { calls[id] != nil }
 
     /// A proposed hook's test is done: its card now waits on the person.
     func tested(_ id: String, _ result: [String: JSONValue]) { asked[id]?.tested = result }
@@ -180,6 +238,13 @@ final class KestrelFeatures {
         return out
     }
 
+    /// What this build offers and tells the model may differ from what the one that handed the thread over last sent.
+    /// Only what changed is sent.
+    func republish() {
+        publishTools()
+        publishInstructions()
+    }
+
     /// What the model is not offered now: the deferred tools, and a goal's tools while no goal runs.
     private func publishTools() {
         var hidden = Set(deferred.keys)
@@ -231,10 +296,12 @@ final class KestrelFeatures {
         }
         publishTools()
         publishInstructions()
-        send("set_settle_gate", ["enabled": .bool(true)])
-        send("set_input_gate", ["enabled": .bool(true)])
-        if hooks != nil {
-            send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
+        if !adapterWithoutGates {
+            send("set_settle_gate", ["enabled": .bool(true)])
+            send("set_input_gate", ["enabled": .bool(true)])
+            if hooks != nil {
+                send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
+            }
         }
         goal?.restore()
         hooks?.sessionStart()
@@ -359,9 +426,18 @@ final class KestrelFeatures {
                 }
             }
             guard let hooks else { carryOn([]); return }
-            hooks.prompt(text) { [weak self] rows, handled in
-                if handled { self?.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array(rows.map(\.json))]) }
-                else { carryOn(rows) }
+            held[id] = HeldPrompt(text: text)
+            hooks.afterStart { [weak self] start in
+                guard let self, self.held[id] != nil else { return }
+                self.held[id]?.start = start
+                self.hooks?.prompt(text) { [weak self] rows, handled in
+                    // Gone: Stop answered this prompt while its hooks still ran.
+                    guard let self, self.held.removeValue(forKey: id) != nil else { return }
+                    guard handled else { carryOn(start + rows); return }
+                    // Kestrel only shows a handled prompt's rows; what the thread's start added stays the model's to read.
+                    self.post(start, deliverAs: self.running ? "context" : nil)
+                    self.respond("input_gate", id: id, ["action": .string("handled"), "messages": .array(rows.map(\.json))])
+                }
             }
         case "mcp_credential":
             // A remote MCP server's sign-in, which may need pi's renewal: never on the session's queue.
@@ -376,6 +452,20 @@ final class KestrelFeatures {
             }
         default:
             respond(kind, id: id, [:])
+        }
+    }
+
+    /// Stop while a prompt waits on its hooks. Kestrel's abort lets a held prompt through, so each is answered `handled`
+    /// ahead of the abort and goes back to the thread's queue. A start hook still running posts its own rows when it ends.
+    private func stopHeld() {
+        guard !held.isEmpty else { return }
+        hooks?.stopWaiting()
+        let stopped = held
+        held.removeAll()
+        for (id, prompt) in stopped {
+            post(prompt.start, deliverAs: running ? "context" : nil)
+            respond("input_gate", id: id, ["action": .string("handled"), "messages": .array([])])
+            thread?.reclaimHeld(prompt.text)
         }
     }
 
@@ -411,6 +501,10 @@ final class KestrelFeatures {
             running = true
         case .agentSettled:
             running = false
+            endCalls { _ in true }
+        // A Codemode script's calls are named "<the script's call>.<n>" and end with it.
+        case .toolExecutionEnd(let id, _, _, _, _):
+            endCalls { $0 == id || $0.hasPrefix(id + ".") }
         default:
             break
         }
@@ -440,6 +534,9 @@ final class KestrelFeatures {
             }
             answer(RPCResponse(command: "prompt", success: true))
             return true
+        case .abort:
+            stopHeld()
+            return false
         default:
             return false
         }
@@ -479,10 +576,11 @@ final class KestrelFeatures {
     }
 
     /// A row in the thread, as a pi extension's custom message: shown, and read by the model when `context` says.
-    func post(_ rows: [KestrelRow], triggerTurn: Bool = false) {
+    func post(_ rows: [KestrelRow], triggerTurn: Bool = false, deliverAs: String? = nil) {
         for row in rows {
             var fields = row.json.objectFields
             if triggerTurn { fields["triggerTurn"] = .bool(true) }
+            if let deliverAs { fields["deliverAs"] = .string(deliverAs) }
             send("custom_message", fields)
         }
     }
@@ -508,7 +606,7 @@ final class KestrelFeatures {
         guard !ended, let thread else { reply(.cancelled); return }
         carried.remove(id)
         if let answer = early.removeValue(forKey: id) {
-            queue.async { reply(answer) }
+            later { reply(answer) }
             return
         }
         dialogs[id] = reply
@@ -529,11 +627,23 @@ final class KestrelFeatures {
         thread?.handle(.extensionUIRequest(request))
     }
 
-    /// Runs `work` off the session's queue and hands its result back on it.
+    /// Runs its body on the session's queue, holding these features until it returns, or not at all once they are gone.
+    /// The hooks, goal and namer read them unowned, and their thread can be let go on another queue while a body runs.
+    var later: (@escaping () -> Void) -> Void {
+        return { [weak self, queue] body in
+            queue.async {
+                guard let self else { return }
+                withExtendedLifetime(self) { body() }
+            }
+        }
+    }
+
+    /// Runs `work` off the session's queue and hands its result back on it (`later`).
     func offQueue<T>(_ work: @escaping () -> T, then: @escaping (T) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async { [queue] in
+        let later = self.later
+        DispatchQueue.global(qos: .userInitiated).async {
             let value = work()
-            queue.async { then(value) }
+            later { then(value) }
         }
     }
 }

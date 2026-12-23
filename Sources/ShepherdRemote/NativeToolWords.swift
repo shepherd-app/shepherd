@@ -104,12 +104,12 @@ public enum NativeToolWords {
         "fleet_cancel": w({ _ in "Cancelling remote work" }, { _ in "Cancelled remote work" }, { _ in "Couldn’t cancel the remote work" }, { "Cancelled \($0) jobs" }),
         "fleet_close": w({ _ in "Closing remote work" }, { _ in "Closed remote work" }, { _ in "Couldn’t close the remote work" }, { "Closed \($0) jobs" }),
         // Automations, hooks, notices, questions
-        "automation_list": w({ _ in "Listing automations" }, { _ in "Listed automations" }, { _ in "Couldn’t list automations" }, times("Listed automations")),
-        "automation_create": w({ _ in "Creating an automation" }, { s in "Created" + (s.map { " “\($0)”" } ?? " an automation") }, { _ in "Couldn’t create the automation" }, { "Created \($0) automations" }),
-        "automation_update": w({ _ in "Updating an automation" }, { _ in "Updated an automation" }, { _ in "Couldn’t update the automation" }, { "Updated \($0) automations" }),
-        "automation_delete": w({ _ in "Deleting an automation" }, { _ in "Deleted an automation" }, { _ in "Couldn’t delete the automation" }, { "Deleted \($0) automations" }),
-        "automation_start": w({ _ in "Starting an automation" }, { _ in "Started an automation" }, { _ in "Couldn’t start the automation" }, { "Started \($0) automations" }),
-        "automation_stop": w({ _ in "Stopping an automation" }, { _ in "Stopped an automation" }, { _ in "Couldn’t stop the automation" }, { "Stopped \($0) automations" }),
+        "automation_list": w({ _ in "Listing loops" }, { _ in "Listed loops" }, { _ in "Couldn’t list loops" }, times("Listed loops")),
+        "automation_create": w({ _ in "Creating a loop" }, { s in "Created" + (s.map { " “\($0)”" } ?? " a loop") }, { _ in "Couldn’t create the loop" }, { "Created \($0) loops" }),
+        "automation_update": w({ _ in "Updating a loop" }, { _ in "Updated a loop" }, { _ in "Couldn’t update the loop" }, { "Updated \($0) loops" }),
+        "automation_delete": w({ _ in "Deleting a loop" }, { _ in "Deleted a loop" }, { _ in "Couldn’t delete the loop" }, { "Deleted \($0) loops" }),
+        "automation_start": w({ _ in "Starting a loop" }, { _ in "Started a loop" }, { _ in "Couldn’t start the loop" }, { "Started \($0) loops" }),
+        "automation_stop": w({ _ in "Stopping a loop" }, { _ in "Stopped a loop" }, { _ in "Couldn’t stop the loop" }, { "Stopped \($0) loops" }),
         // Loops
         "loop_list": w({ _ in "Listing loops" }, { _ in "Listed loops" }, { _ in "Couldn’t list loops" }, times("Listed loops")),
         "loop_read": w({ _ in "Reading a loop" }, { _ in "Read a loop" }, { _ in "Couldn’t read the loop" }, { "Read \($0) loops" }),
