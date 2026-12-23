@@ -13,8 +13,8 @@
 
 No variable picks the host: every launch is a client of whoever owns `<support>/server.lock` (the
 background service), else of its own `Shepherd --host --supervised` child. No variable turns a standard
-build into the managed-engine trial. No build looks for a harness on `PATH`. Pi starts enabled and Kestrel
-disabled; Muse Code, Claude Code and Antigravity turn on when they are installed.
+build into the managed-engine trial. Pi starts enabled, Kestrel disabled; Muse Code, Claude
+Code, Codex and Antigravity turn on when they are installed.
 
 ## Set by the host or app for agents
 
@@ -24,6 +24,16 @@ The app sets these and never reads them from the user's environment.
 
 - `SHEPHERD_HARNESSES`: enabled harness IDs at launch, comma-separated; the host rechecks for
   `agent_spawn`.
+- The Codex adapter (`Shepherd --codex-rpc`) gets `SHEPHERD_CODEX_*`: the access level, binary,
+  home, session, model and what the thread starts with. A missing or unknown access level means
+  restricted. `codex` itself gets none of them, no `SHEPHERD_*` value, and no `OPENAI_API_KEY`,
+  `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`; its `CODEX_HOME` is `<support>/codex`. It gets the login
+  shell's `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (and their lowercase forms), and
+  `SSH_AUTH_SOCK` only in a thread with full access. A proxy's address can hold a password, so never log
+  one or put it in an argument. Only the commands it runs get `SHEPHERD_OWNED_THREAD` and
+  `SHEPHERD_OWNED_BASH` (below), which the adapter names in codex's `shell_environment_policy.set`, never
+  in codex's own environment.
+  `SHEPHERD_CODEX_CHILD` lets Pi's children extension launch a Codex model.
 - `SHEPHERD_KESTREL_CHILD`: with Kestrel on, lets Pi's children extension launch a Kestrel model.
 - Kestrel gets `SHEPHERD_AGENT_ID`, `SHEPHERD_SOCKET` and `SHEPHERD_HARNESS_SESSION`.
   `SHEPHERD_HOST_TOOLS=1` marks host-provided tools, not permission to act for a thread. A Kestrel side
@@ -59,7 +69,10 @@ The app sets these and never reads them from the user's environment.
   groups. Managed Bash adds `SHEPHERD_OWNED_BASH` per call. A subagent inherits the thread marker and
   gets one Bash scope per launch attempt. Only an explicit child or workflow cancel, or a Stop that
   aborts the child, sweeps that attempt; other child exits leave escaped jobs for thread teardown. User
-  hooks and terminal tabs get neither marker.
+  hooks and terminal tabs get neither marker. A Codex thread's commands carry its adapter's thread
+  marker and one Bash scope per launch, a Codex subagent's its attempt. With both, a command is found
+  when its thread closes, and one still running keeps its idle agent on the old engine after an
+  in-place host update.
 - The sign-in bridge alone gets `SHEPHERD_USAGE_EXTENSION=1`, while Settings ▸ Pi ▸ Subscription usage
   is on.
 

@@ -59,6 +59,7 @@ struct RPCSessionTests {
             case .toolExecutionEnd: "tool_execution_end"
             case .queueUpdate: "queue_update"
             case .extensionUIRequest: "extension_ui_request"
+            case .dialogWithdrawn: "extension_ui_withdraw"
             case .extensionError: "extension_error"
             case .compactionStart: "compaction_start"
             case .compactionEnd: "compaction_end"

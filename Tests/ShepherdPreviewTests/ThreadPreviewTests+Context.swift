@@ -46,6 +46,19 @@ extension ThreadPreviewTests {
         }
     }
 
+    /// A Codex thread's ring: the provider's own count, with no instructions to compact by.
+    @Test func codexContext() async throws {
+        let context = NativeThreadContext(tokens: 42_000, window: 200_000, supportsCompactInstructions: false, split: Self.contextSplit)
+        var snapshot = Self.withContext(ActivityThreads.idle, context)
+        snapshot.model = "codex:openai/gpt-6"
+        let fixture = ThreadFixture(snapshot)
+        defer { fixture.store.stop() }
+        try await Preview.render("thread-codex-context", size: CGSize(width: 1180, height: 900),
+                                 ready: { fixture.store.ready && fixture.store.contextDetails != nil }) {
+            fixture.thread(contextDetailsOpen: true)
+        }
+    }
+
     /// ContextDetails: the Main thread with the ring's details open above it (the split, the
     /// three largest items, the footnote, Compact now…).
     func contextDetails() async throws {

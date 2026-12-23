@@ -30,13 +30,15 @@ struct CommandPaletteView: View {
                 let root = vm.pi.sessionsRoot
                 let kestrel = Set(vm.state.agents.filter { $0.engine == .kestrel }.map(\.id))
                 let muse = Set(vm.state.agents.filter { $0.engine == .muse }.map(\.id))
+                let codex = Set(vm.state.agents.filter { $0.engine == .codex }.map(\.id))
                 let claude = Set(vm.state.agents.filter { $0.engine == .claude }.map(\.id))
                 let antigravity = Set(vm.state.agents.filter { $0.engine == .antigravity }.map(\.id))
                 let matches = await PaletteContentSearch.search(query: query, agents: targets, sessionsRoot: root,
                                                                 kestrel: (KestrelEngine.appHome, kestrel),
-                                                                muse: (MuseSessionFile.home(beside: vm.pi.home), muse),
-                                                                claude: (ClaudeHarness(support: vm.pi.home.deletingLastPathComponent()), claude),
-                                                                antigravity: (AntigravitySessionFile.home(beside: vm.pi.home), antigravity))
+                                                                adapters: [(MuseSessionFile.home(beside: vm.pi.home), muse),
+                                                                           (CodexSessionFile.home(beside: vm.pi.home), codex),
+                                                                           (AntigravitySessionFile.home(beside: vm.pi.home), antigravity)],
+                                                                claude: (ClaudeHarness(support: vm.pi.home.deletingLastPathComponent()), claude))
                 guard !Task.isCancelled else { return }
                 deliver(vm.paletteContentRows(matches: matches, excluding: existing))
                 await vm.searchRemoteContent(query: query, excluding: existing, deliver: deliver)

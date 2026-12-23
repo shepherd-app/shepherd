@@ -69,8 +69,7 @@ struct AntigravityDistribution: Sendable {
     }
 
     func download(_ release: AntigravityRelease, to file: URL) async throws {
-        try Data().write(to: file, options: .withoutOverwriting)
-        _ = try await HarnessDownload.fetch(release.archive, limit: Self.archiveLimit, output: FileHandle(forWritingTo: file))
+        try await HarnessDownload.fetch(release.archive, limit: Self.archiveLimit, to: file)
     }
 
     /// Puts the checked program in `tree` as `agy`. The archive calls it `antigravity`.

@@ -63,6 +63,27 @@ configuration from a space's `.pi/`. The home folder is never treated as a space
 The boundaries below are deliberate. A report about one should show behavior outside what is
 described here, or a way around the protection it states.
 
+### Codex threads
+
+- Shepherd downloads `codex` itself, from OpenAI's package on npm's registry and only when you ask. It
+  checks the published checksum and size, and runs only that copy, only when it carries OpenAI's Developer
+  ID signature. It never runs npm or an install script, and never looks for a copy you installed.
+- Its `CODEX_HOME` is `<support>/codex` (mode `0700`), with its own sign-in and its MCP servers'
+  sign-ins kept in files there, never in the Keychain. Codex threads don't use the sign-in, settings or history in `~/.codex`, except the hooks Shepherd
+  reads while the `.codex` reader in Settings ▸ Hooks is on. Keys, `CODEX_HOME` and `SHEPHERD_*`
+  values from your environment are not passed to it.
+- **Ordinary threads run with full access and ask for no approval**, on start and on resume: Codex
+  may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
+  On a managed Mac, Codex may give such a thread less access than Shepherd asked for. Shepherd then shows
+  a notice in the thread, and still allows whatever Codex asks for without asking you.
+- Restricted threads (automations, loop steps, threads started by another thread or Mac, Project and
+  design threads) use Codex's workspace sandbox with network off, and ask you before going past it.
+  Side chats are read-only. Helpers are read-only or limited to the workspace, are never given full
+  access, and never ask: what would need approval is refused. None of these is given your SSH agent.
+- The project's own `.codex` configuration, hooks and rules are not loaded by Codex
+  (the folder is marked untrusted). Shepherd's own hooks still follow the settings above.
+- Questions meant for you are still shown.
+
 ### The local extension socket
 
 pi extensions report to the app over a Unix socket, `shepherd.sock` in Shepherd's support

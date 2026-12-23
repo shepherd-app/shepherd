@@ -75,6 +75,9 @@ extension SettingsCatalog {
         case .claude:
             [.row("Claude Code", ["engine", "agent", "harness", "Anthropic", "install", "update"]),
              .row("Subscriptions", ["login", "sign in", "sign out"]), .row("API keys"), .row("Add an API key")]
+        case .codex:
+            [.row("Codex", ["engine", "agent", "harness", "OpenAI", "install", "full access"]), .row("Subscription", ["usage", "limits", "login"]),
+             .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add API key")]
         case .antigravity:
             [.row("Antigravity", ["engine", "agent", "harness", "Google", "Gemini", "agy", "install"]),
              .row("Google", ["login", "sign in", "account", "full access"]), .row("Check again")]
@@ -186,6 +189,8 @@ extension SettingsCatalog {
              .row("Add an API key"), .row("Remove")]
         case .claude:
             [.row("Claude Code"), .row("Subscriptions"), .row("Sign in"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
+        case .codex:
+            [.row("Codex"), .row("Subscription"), .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
         case .antigravity:
             [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["sign in", "account", "full access"]), .row("Check again")]
         case .muse:

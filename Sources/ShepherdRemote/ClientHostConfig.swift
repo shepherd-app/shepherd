@@ -35,12 +35,13 @@ public struct MCPEditor: Equatable, Sendable {
 @Observable
 public final class ClientHostConfig {
     public enum Page: String, Hashable, Sendable {
-        case mcp, subagents, providers, extensions, kestrel, muse, claude, antigravity
+        case mcp, subagents, providers, extensions, kestrel, muse, claude, codex, antigravity
 
         public static func accounts(for engine: AgentEngine) -> Self {
             switch engine {
             case .muse: .muse
             case .claude: .claude
+            case .codex: .codex
             case .antigravity: .antigravity
             case .kestrel: .kestrel
             default: .providers
@@ -52,6 +53,7 @@ public final class ClientHostConfig {
             case .kestrel: "kestrel"
             case .muse: "muse"
             case .claude: "claude"
+            case .codex: "codex"
             case .antigravity: "antigravity"
             default: nil
             }
@@ -65,11 +67,11 @@ public final class ClientHostConfig {
     public var kestrel: [UUID: [HostProviderStatus]] { accounts[.kestrel] ?? [:] }
     public var muse: [UUID: [HostProviderStatus]] { accounts[.muse] ?? [:] }
     public var claude: [UUID: [HostProviderStatus]] { accounts[.claude] ?? [:] }
-
+    public var codex: [UUID: [HostProviderStatus]] { accounts[.codex] ?? [:] }
+    public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
     public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
         page == .providers ? providers[host.id] : accounts[page]?[host.id]
     }
-    public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
@@ -103,7 +105,7 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
-        for page in [Page.kestrel, .muse, .claude, .antigravity] {
+        for page in [Page.kestrel, .muse, .claude, .codex, .antigravity] {
             accounts[page]?[host] = nil
             accountRead[page]?[host] = nil
         }
@@ -137,7 +139,7 @@ public final class ClientHostConfig {
             if accounts[page]?[host.id] == nil { problems[host.id] = nil }
         } else { readID = nil }
         let request: RemoteHostInventoryRequest = switch page {
-        case .kestrel, .muse, .claude, .antigravity: .harnessAccounts(harness: page.rawValue)
+        case .kestrel, .muse, .claude, .codex, .antigravity: .harnessAccounts(harness: page.rawValue)
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -223,12 +225,12 @@ public final class ClientHostConfig {
         var accountPage: Page?
         if case .harnessAccount(let harness, _, _) = request {
             guard host.serves(RemoteProtocol.harnessAccountsCapability),
-                  let page = [Page.kestrel, .muse, .claude, .antigravity].first(where: { $0.harness == harness }) else { return nil }
+                  let page = [Page.kestrel, .muse, .claude, .codex, .antigravity].first(where: { $0.harness == harness }) else { return nil }
             accountPage = page
         }
         let page: Page? = switch request {
         case .providerSignIn, .providerAccount(_, .add): .providers
-        case .harnessAccount(_, _, .signIn): accountPage
+        case .harnessAccount(_, _, let action) where action.startsSignIn: accountPage
         case .mcpSignIn: .mcp
         default: nil
         }
@@ -255,7 +257,7 @@ public final class ClientHostConfig {
             case .extensions(let value): extensions[host.id] = value
             case .signIn(let value):
                 if let page { loginPage[host.id] = page }
-                if case .harnessAccount(_, let provider, .signIn) = request { harnessLoginProvider[host.id] = provider }
+                if case .harnessAccount(_, let provider, let action) = request, action.startsSignIn { harnessLoginProvider[host.id] = provider }
                 if let login = loginPage[host.id], value.phase == .done { accountRead[login]?[host.id] = nil }
                 signIns[host.id] = value
             case .worktreeStorage, .mcpEntry, .subagent: break
@@ -312,11 +314,15 @@ public final class ClientHostConfig {
             if signIns[host.id]?.id == progress.id { signIns[host.id] = nil }
             return
         }
-        if page == .muse || page == .claude, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
+        if [.muse, .claude, .codex].contains(page), let current = progress(on: host, page: page),
+           current.phase == .starting || current.phase == .waiting {
             // The device approval expired before the host reported a result. Release its
             // pending login and let the client dismiss the system authentication sheet.
             await cancelSignIn(on: host)
-            if signIns[host.id] == nil, !forgotten.contains(host.id) { problems[host.id] = page == .claude ? "Claude Code sign-in timed out. Try again." : "Muse Code sign-in timed out. Try again." }
+            if signIns[host.id] == nil, !forgotten.contains(host.id) {
+                let name = page == .codex ? "ChatGPT" : page == .claude ? "Claude Code" : "Muse Code"
+                problems[host.id] = "\(name) sign-in timed out. Try again."
+            }
         } else if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 

@@ -113,8 +113,8 @@ extension RPCThreadState {
             completion(.failure(code: "unsupported", message: "Antigravity compacts on its own."))
             return
         }
-        if usesMuseContext, text?.isEmpty == false {
-            completion(.failure(code: "unsupported", message: "Muse Code doesn’t support custom compaction instructions."))
+        if nativeContextPolicy, text?.isEmpty == false {
+            completion(.failure(code: "unsupported", message: "\(usesCodexContext ? "Codex" : "Muse Code") doesn’t support custom compaction instructions."))
             return
         }
         guard compactingRun == nil else {
@@ -143,7 +143,7 @@ extension RPCThreadState {
 
     // MARK: - The context
 
-    /// Muse Code and Antigravity report their own context. Pi supplies a reserve and a keep-recent policy instead.
+    /// Muse Code, Codex, Claude Code and Antigravity report their own context. Pi supplies a reserve and a keep-recent policy instead.
     func updateContext() {
         let model = self.model
         if !nativeContextPolicy && (settingsFor == nil || settingsFor?.model != model) {

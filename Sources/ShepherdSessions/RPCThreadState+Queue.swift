@@ -879,9 +879,10 @@ extension RPCThreadState {
         guard prompt.hasPrefix("/") else { return nil }
         let name = prompt.dropFirst().prefix { !$0.isWhitespace }
         if name == "shepherd-goal" { return .failure(code: "invalid", message: "This is a host control command. Use /goal.") }
-        // Neither adapter can hold a run for a goal; without this, /goal would reach the model as ordinary words.
-        if name == "goal", usesMuseContext { return .failure(code: "unsupported", message: "Goals don’t work on Muse Code yet. Send your message without /goal.") }
-        if name == "goal", usesAntigravityContext { return .failure(code: "unsupported", message: "Goals don’t work on Antigravity yet. Send your message without /goal.") }
+        // These adapters can't hold a run for a goal; without this, /goal would reach the model as ordinary words.
+        if name == "goal", let harness = usesMuseContext ? "Muse Code" : usesCodexContext ? "Codex" : usesAntigravityContext ? "Antigravity" : nil {
+            return .failure(code: "unsupported", message: "Goals don’t work on \(harness) yet. Send your message without /goal.")
+        }
         if name == "goal", !goalsEnabled { return .failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.") }
         if hiddenCommands.contains(String(name)) {
             return .failure(code: "unsupported", message: "/\(name) is disabled. Turn it back on in Settings ▸ Slash commands.")
@@ -972,7 +973,7 @@ extension RPCThreadState {
         for text in added {
             let exact = unboundSteers.first { id in items.first { $0.entry.id == id }?.promptText == text }
             // pi expands a template or skill before queueing it.
-            let expanded = unboundSteers.first { id in items.first { $0.entry.id == id }?.entry.text.hasPrefix("/") == true }
+            let expanded = unboundSteers.first { id in items.first { $0.entry.id == id }.map { Self.mayBeRewritten($0.entry.text) } == true }
             guard let id = exact ?? expanded, let index = items.firstIndex(where: { $0.entry.id == id }) else { continue }
             items[index].piText = text
             unboundSteers.removeAll { $0 == id }

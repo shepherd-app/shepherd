@@ -244,13 +244,16 @@ struct KestrelLaunchTests {
     }
 
     @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
-        // Antigravity's row says what was found on this Mac (`AntigravityHarnessTests`).
-        #expect(AgentHarnesses.rows(switched: [:]).filter { $0.id != "antigravity" } == [
+        // Codex's and Antigravity's rows say what was found on this Mac (`CodexHarnessTests`, `AntigravityHarnessTests`).
+        func rows(_ switched: [String: Bool]) -> [HostSettings.Harness] {
+            AgentHarnesses.rows(switched: switched).filter { !["codex", "antigravity"].contains($0.id) }
+        }
+        #expect(rows([:]) == [
             HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
             HostSettings.Harness(id: "claude", name: "Claude Code", note: "Not installed", on: false, installed: false),
             HostSettings.Harness(id: "kestrel", name: "Kestrel", note: KestrelEngine.version, on: false),
         ])
-        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).filter { $0.id != "antigravity" }.map(\.on) == [false, false, true])
+        #expect(rows(["pi": false, "kestrel": true]).map(\.on) == [false, false, true])
     }
 
     /// A fork, a side chat, a thread moved here, an automation's run and a design's agent continue or start on Kestrel like

@@ -988,6 +988,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case toolExecutionEnd(toolCallId: String, toolName: String, result: RPCToolResult?, isError: Bool, parentToolCallId: String? = nil)
     case queueUpdate(steering: [String], followUp: [String])
     case extensionUIRequest(RPCExtensionUIRequest)
+    /// A harness's adapter takes back a question no one answered: its card goes.
+    case dialogWithdrawn(id: String)
     case extensionError(extensionPath: String?, event: String?, error: String)
     /// `reason`: manual, threshold, or overflow.
     case compactionStart(reason: String?)
@@ -1099,6 +1101,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             )
         case "extension_ui_request":
             self = .extensionUIRequest(try RPCExtensionUIRequest(from: decoder))
+        case "extension_ui_withdraw":
+            self = .dialogWithdrawn(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "")
         case "extension_error":
             self = .extensionError(
                 extensionPath: try c.decodeIfPresent(String.self, forKey: .extensionPath),

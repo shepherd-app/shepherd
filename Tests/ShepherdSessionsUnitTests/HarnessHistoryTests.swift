@@ -155,6 +155,25 @@ struct HarnessHistoryTests {
         #expect(HarnessHistory.seed(transcript: transcript).map { String(decoding: $0, as: UTF8.self).contains(HarnessHistory.noteType) } == false)
     }
 
+    /// A Codex reply keeps Codex's name in pi's session, so pi never takes it for its own, and Codex's own compaction
+    /// stands in for nothing there.
+    @Test func aCodexReplyKeepsItsNameAndItsPrivateCompactionStaysBehind() throws {
+        let root = try makeScratchDirectory("harness-history")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let transcript = root.appendingPathComponent("t.harness-transcript")
+        try jsonl([["role": "user", "content": [["type": "text", "text": "start"]], "timestamp": 1_000.0],
+                   ["role": "assistant", "api": "codex:app-server", "content": [["type": "text", "text": "done"]], "timestamp": 1_001.0],
+                   ["role": "compactionSummary", "summary": "Codex compacted the conversation.", "opaque": true, "timestamp": 1_002.0]])
+            .write(to: transcript)
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "c1", cwd: cwd, sessionsRoot: root, model: nil) == 2)
+        let file = try #require(PiSessionFile.file(sessionID: "c1", cwd: cwd, sessionsRoot: root))
+        let written = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        #expect(written.contains("codex:app-server") && !written.contains("kestrel:codex"))
+        #expect(!written.contains("Codex compacted"))
+    }
+
     /// A level the new model's list leaves out is moved to one it takes; a model the list says nothing of keeps it.
     @Test func aMovedThreadsLevelIsOneItsNewModelTakes() {
         let listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: nil, thinkingLevels: ["acme/large": ["off", "high"]])

@@ -268,6 +268,7 @@ const idSchema = Type.String({ minLength: 1, maxLength: 80 });
 export function childLaunch({ run, bridge, inherited = [], parentEnv = process.env, relay = [] }) {
   if (run.engine === "claude") return claudeChildLaunch(run, parentEnv);
   if (run.engine === "muse") return museChildLaunch(run, parentEnv);
+  if (run.engine === "codex") return codexChildLaunch(run, parentEnv);
   if (run.engine === "kestrel") return kestrelChildLaunch({ run, parentEnv });
   if (run.engine && run.engine !== "pi") throw Error(`Unknown helper harness: ${run.engine}.`);
   const env = { ...parentEnv };
@@ -354,9 +355,12 @@ function claudeChildLaunch(run, parentEnv) {
 }
 
 const MUSE_PREFIX = "muse:";
+const CODEX_PREFIX = "codex:";
+// Muse Code and Codex helpers run behind Shepherd's adapter: no pi tools, and nothing they ask.
+function usesAdapter(engine) { return engine === "muse" || engine === "codex"; }
 function childSessionFile(dir, engine) {
   if (engine === "claude") return path.join(dir, "messages.jsonl");
-  return path.join(dir, engine === "muse" ? "sessions/session.harness-transcript" : engine === "kestrel" ? "session.harness-transcript" : "session.jsonl");
+  return path.join(dir, usesAdapter(engine) ? "sessions/session.harness-transcript" : engine === "kestrel" ? "session.harness-transcript" : "session.jsonl");
 }
 function museSetup(model, parentEnv) {
   let setup;
@@ -367,31 +371,68 @@ function museSetup(model, parentEnv) {
   if (!/^muse:meta\/[a-zA-Z0-9_.-]{1,256}$/.test(model)) throw Error("Choose a Muse Code model as muse:meta/id.");
   return setup;
 }
-// Match ChildLauncher.museCommand: only the two tool sets MSP can enforce, and never the parent's MCP or credentials.
-function museChildLaunch(run, parentEnv) {
-  const { command, binary, home } = museSetup(run.model, parentEnv);
+// The two tool sets an adapter's sandbox can enforce (ChildLauncher.adapterReadOnly): true for the read-only one.
+function adapterReadOnly(run, harness) {
   const tools = new Set(run.tools);
   const matches = names => tools.size === names.length && names.every(name => tools.has(name));
   const readOnly = matches(ROLES.scout.tools);
   if ((!readOnly && !matches(ROLES.worker.tools)) || run.extensions?.length || run.skills?.length || run.cliCommand ||
       run.inheritProjectContext === false || run.systemPromptMode === "replace") {
-    throw Error("Muse Code requires the standard read-only or worker tools, project context and an appended prompt, without Pi extensions or skills. Choose a built-in profile or another harness.");
+    throw Error(`${harness} requires the standard read-only or worker tools, project context and an appended prompt, without Pi extensions or skills. Choose a built-in profile or another harness.`);
   }
-  const env = { SHEPHERD_CHILD: "1", SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
-    SHEPHERD_MUSE_SESSION: "session", SHEPHERD_MUSE_MODEL: run.model.slice("muse:meta/".length), SHEPHERD_MUSE_THINKING: run.thinking,
-    MUSE_HOME: home, MUSE_SHELL_DROP_META_API_KEY: "1" };
+  return readOnly;
+}
+function adapterEnvironment(run, parentEnv) {
+  const env = { SHEPHERD_CHILD: "1" };
   for (const key of ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL"]) if (parentEnv[key]) env[key] = parentEnv[key];
-  for (const kind of ["CONFIG", "STATE", "DATA", "CACHE"]) env[`XDG_${kind}_HOME`] = path.join(home, kind.toLowerCase());
   if (parentEnv.SHEPHERD_OWNED_THREAD && run.attempt) {
     env.SHEPHERD_OWNED_THREAD = parentEnv.SHEPHERD_OWNED_THREAD;
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
+  return env;
+}
+function adapterInstructions(run, parentEnv, name) {
+  const prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
+  const file = path.join(run.dir, name);
+  fs.writeFileSync(file, `${prompt}\n\n${kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR)}`, { mode: 0o600 });
+  return file;
+}
+// Match ChildLauncher.museCommand: only the two tool sets MSP can enforce, and never the parent's MCP or credentials.
+function museChildLaunch(run, parentEnv) {
+  const { command, binary, home } = museSetup(run.model, parentEnv);
+  const readOnly = adapterReadOnly(run, "Muse Code");
+  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
+    SHEPHERD_MUSE_SESSION: "session", SHEPHERD_MUSE_MODEL: run.model.slice("muse:meta/".length), SHEPHERD_MUSE_THINKING: run.thinking,
+    MUSE_HOME: home, MUSE_SHELL_DROP_META_API_KEY: "1" };
+  for (const kind of ["CONFIG", "STATE", "DATA", "CACHE"]) env[`XDG_${kind}_HOME`] = path.join(home, kind.toLowerCase());
   if (readOnly) env.SHEPHERD_MUSE_READ_ONLY = "1";
   if (run.seed) env.SHEPHERD_MUSE_SEED = run.seed;
-  const prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
-  env.SHEPHERD_MUSE_INSTRUCTIONS = path.join(run.dir, "muse-prompt.md");
-  fs.writeFileSync(env.SHEPHERD_MUSE_INSTRUCTIONS, `${prompt}\n\n${kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR)}`, { mode: 0o600 });
+  env.SHEPHERD_MUSE_INSTRUCTIONS = adapterInstructions(run, parentEnv, "muse-prompt.md");
   return { command, args: ["--muse-rpc"], env };
+}
+
+function codexSetup(model, parentEnv) {
+  let setup;
+  try { setup = JSON.parse(parentEnv.SHEPHERD_CODEX_CHILD); } catch { /* not enabled */ }
+  if (![setup?.command, setup?.binary, setup?.home].every(value => typeof value === "string" && path.isAbsolute(value))) {
+    throw Error("Enable and install Codex before starting a Codex helper.");
+  }
+  if (!/^codex:openai\/[a-zA-Z0-9_.-]{1,256}$/.test(model)) throw Error("Choose a Codex model as codex:openai/id.");
+  return setup;
+}
+// Match ChildLauncher.codexCommand: never full access, and never the parent's MCP, keys or SSH agent.
+function codexChildLaunch(run, parentEnv) {
+  const { command, binary, home } = codexSetup(run.model, parentEnv);
+  const readOnly = adapterReadOnly(run, "Codex");
+  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_CODEX_ACCESS: readOnly ? "readOnly" : "restricted",
+    SHEPHERD_CODEX_BINARY: binary, SHEPHERD_CODEX_HOME: home, SHEPHERD_CODEX_CHILD_DIR: run.dir, SHEPHERD_CODEX_SESSION: "session",
+    SHEPHERD_CODEX_MODEL: run.model.slice("codex:openai/".length), SHEPHERD_CODEX_THINKING: run.thinking };
+  for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
+    for (const key of [name, name.toLowerCase()]) if (parentEnv[key]) env[key] = parentEnv[key];
+  }
+  if (run.seed) env.SHEPHERD_CODEX_SEED = run.seed;
+  env.SHEPHERD_CODEX_INSTRUCTIONS = adapterInstructions(run, parentEnv, "codex-prompt.md");
+  return { command, args: ["--codex-rpc"], env };
 }
 
 // ---- Helpers on Kestrel (a `kestrel:provider/id` model) ----
@@ -1151,7 +1192,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   const fileChanges = (run) => [...(run.files ?? new Map())].slice(0, 32).map(([path, diff]) => ({ path, ...diff }));
   // The child's pi session id from its JSONL header (first line only; cached once read).
   const sessionID = (run) => {
-    if (run.engine === "muse" || run.engine === "claude") return "session";
+    if (usesAdapter(run.engine) || run.engine === "claude") return "session";
     if (run.sessionID) return run.sessionID;
     let fd; try {
       fd = fs.openSync(run.sessionFile, "r"); const head = Buffer.alloc(4096); const n = fs.readSync(fd, head, 0, 4096, 0);
@@ -1680,17 +1721,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       if (proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: proc.pid, token: run.token });
       save(run);
       const state = await command(run, "get_state", {}, 20_000);
-      // Muse opens the selected model before answering get_state. Its tool modes are enforced at launch.
-      const muse = run.engine === "muse";
-      if (muse && state?.sessionFile !== run.sessionFile) throw Error("Muse Code did not open the helper's isolated session.");
-      const catalog = muse ? undefined : await command(run, "get_available_models");
-      const harness = muse ? "Muse Code" : run.engine === "claude" ? "Claude Code" : run.engine === "kestrel" ? "Kestrel" : "Pi";
+      // An adapter opens the selected model before answering get_state. Its tool modes are enforced at launch.
+      const adapter = usesAdapter(run.engine);
+      const harness = { muse: "Muse Code", codex: "Codex", claude: "Claude Code", kestrel: "Kestrel" }[run.engine] ?? "Pi";
+      if (adapter && state?.sessionFile !== run.sessionFile) throw Error(`${harness} did not open the helper's isolated session.`);
+      const catalog = adapter ? undefined : await command(run, "get_available_models");
       const expected = run.engine && run.engine !== "pi" ? run.model.slice(run.engine.length + 1) : run.model;
-      const missingTools = muse ? [] : run.tools.filter((name) => !run.availableTools?.includes(name));
+      const missingTools = adapter ? [] : run.tools.filter((name) => !run.availableTools?.includes(name));
       if (missingTools.length) throw Error(`Tools unavailable in child ${harness}: ${missingTools.join(", ")}. Supply their explicit local extension providers.`);
       if (!state?.model || `${state.model.provider}/${state.model.id}` !== expected
-        || (!muse && !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected))) {
-        if (muse || run.engine === "claude") throw Error(`${harness} did not open the requested helper model ${expected}.`);
+        || (!adapter && !catalog?.models?.some((model) => `${model.provider}/${model.id}` === expected))) {
+        if (adapter || run.engine === "claude") throw Error(`${harness} did not open the requested helper model ${expected}.`);
         // The parent could resolve it; the helper's own harness can't. Its catalog is what names the providers it has.
         throw new Error(`Model ${expected} is unavailable in isolated ${harness}. ${modelNotFound(expected, catalog?.models ?? [], { where: `the helper's ${harness}` })} Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.`);
       }
@@ -1968,11 +2009,16 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       claudeSetup(named, process.env);
       return { engine: "claude", model: { provider: "anthropic", id: named.slice(CLAUDE_PREFIX.length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
-    if (requestedModel.startsWith("antigravity:")) throw Error("Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Kestrel or Muse Code model.");
+    if (requestedModel.startsWith("antigravity:")) throw Error("Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model.");
     if (requestedModel.startsWith(MUSE_PREFIX)) {
       const named = requestedModel.replace(THINKING_SUFFIX, "");
       museSetup(named, process.env);
       return { engine: "muse", model: { provider: "meta", id: named.slice("muse:meta/".length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
+    }
+    if (requestedModel.startsWith(CODEX_PREFIX)) {
+      const named = requestedModel.replace(THINKING_SUFFIX, "");
+      codexSetup(named, process.env);
+      return { engine: "codex", model: { provider: "openai", id: named.slice("codex:openai/".length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
     // A Kestrel model runs the helper on Kestrel, which checks it can (KestrelLaunch.model) as it starts.
     if (requestedModel.startsWith(KESTREL_PREFIX)) {
@@ -2087,7 +2133,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         if (run.context === "fork" && engine !== "pi") {
           // Each adapter starts from the parent's messages in its own handoff format.
           const { messages, omittedInFlight } = forkMessages(ctx.sessionManager);
-          const jsonSeed = engine === "muse" || engine === "claude";
+          const jsonSeed = usesAdapter(engine) || engine === "claude";
           run.seed = path.join(dir, jsonSeed ? "fork.json" : "fork.jsonl"); run.omittedInFlight = omittedInFlight;
           fs.writeFileSync(run.seed, jsonSeed ? JSON.stringify({ messages }) : messages.map((m) => JSON.stringify(m)).join("\n") + (messages.length ? "\n" : ""), { mode: 0o600 });
         } else if (run.context === "fork") Object.assign(run, forkSession(ctx.sessionManager, cwd, run.sessionFile));
@@ -2095,7 +2141,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           const sm = SessionManager.inMemory(cwd);
           fs.writeFileSync(run.sessionFile, JSON.stringify(sm.getHeader()) + "\n", { mode: 0o600 });
         }
-        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_PACE_RULE}${engine !== "muse" && engine !== "claude" && run.tools.includes("bash") && !run.cliCommand ? ` ${CHILD_WAIT_RULE}` : ""}\n${engine === "muse" ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : CHILD_ASK_RULE}\n`, { mode: 0o600 });
+        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_PACE_RULE}${!usesAdapter(engine) && engine !== "claude" && run.tools.includes("bash") && !run.cliCommand ? ` ${CHILD_WAIT_RULE}` : ""}\n${usesAdapter(engine) ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : CHILD_ASK_RULE}\n`, { mode: 0o600 });
         const { dir: _dir, output: _output, files: _files, ...descriptor } = run;
         pi.appendEntry("shepherd-child", descriptor);
         run.starting = launch(run, cli?.prompt ?? queueInput?.text ?? params.task, signal, {
@@ -2245,6 +2291,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.engine === "muse") {
       if (!fs.existsSync(path.join(run.dir, "sessions/session.msp.json"))) throw Error("The Muse Code helper's session binding is missing. Start a new helper.");
       delete run.seed; // Fork history was imported on the first launch.
+    }
+    if (run.engine === "codex") {
+      if (!fs.existsSync(path.join(run.dir, "sessions/session.codex.json"))) throw Error("The Codex helper's session binding is missing. Start a new helper.");
+      delete run.seed;
     }
     checkScope(projectScope);
     run.projectScope = projectScope;

@@ -77,18 +77,12 @@ struct MuseHarness: AgentHarness {
     }
 
     func transcript(sessionID: String, cwd: String) -> URL? {
-        guard Self.validID(sessionID) else { return nil }
-        let file = home.appendingPathComponent("sessions/\(sessionID).harness-transcript")
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        AdapterSession.transcript(sessionID: sessionID, home: home)
     }
 
-    /// A fork's or side chat's conversation: what Muse keeps of the thread, copied into a new Pi session, which the new
-    /// thread's Muse takes as its history at its first start. Nil when Muse has nothing said.
+    /// `AdapterSession.fork`.
     func fork(sessionID: String, cwd: String, sessionsRoot: URL) throws -> String? {
-        guard let file = transcript(sessionID: sessionID, cwd: cwd), HarnessHistory.seed(transcript: file) != nil else { return nil }
-        let child = UUID().uuidString.lowercased()
-        guard try HarnessHistory.appendToPi(transcript: file, sessionID: child, cwd: cwd, sessionsRoot: sessionsRoot, model: nil) > 0 else { return nil }
-        return child
+        try AdapterSession.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot, home: home)
     }
 
     static func environment(home: URL, inherited: [String: String]) -> [String: String] {
@@ -142,16 +136,12 @@ struct MuseHarness: AgentHarness {
             env["SHEPHERD_MUSE_MCP"] = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch)
         }
         if agent.coordinatorFor == nil {
-            var sections = [KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome)]
-            if agent.sideChatOf == nil && env["SHEPHERD_PANES"] != "0" { sections.append(KestrelLaunch.threadRules) }
             if !launch.skillDirectories.isEmpty {
                 env["SHEPHERD_MUSE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             }
-            let prompt = sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
-            if !prompt.isEmpty {
-                let file = home.appendingPathComponent("prompts/\(session).md")
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try PiHome.write(Data(prompt.utf8), to: file, mode: 0o600)
+            if let file = try AdapterSession.instructionsFile(cwd: cwd, launch: launch,
+                                                              threadRules: agent.sideChatOf == nil && env["SHEPHERD_PANES"] != "0",
+                                                              home: home, session: session) {
                 env["SHEPHERD_MUSE_INSTRUCTIONS"] = file.path
             }
         }

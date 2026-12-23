@@ -41,9 +41,9 @@ final class HarnessSwitchPending {
 ///   request (pi's status extension parks there, as for an update; Kestrel holds on `hold_at_boundary`). A run that
 ///   ends first moves as an idle one. The move then saves an active checkpoint, so the other harness continues the
 ///   same turn without a new message (restart recovery: `get_restart_recovery`, `resume_session`). A harness that can't
-///   continue a turn (`AgentHarness.continuesInterruptedTurns`: Claude Code, Muse, Antigravity) takes the thread only once
-///   the run has ended, as does any move from an engine that holds at no boundary (Claude Code, Antigravity). A working
-///   goal, which would keep the run going, lets it end and goes on after the move.
+///   continue a turn (`AgentHarness.continuesInterruptedTurns` is false) takes the thread only once the run has
+///   ended, as does any move from an engine that holds at no boundary (every harness but Pi and Kestrel). A working goal,
+///   which would keep the run going, lets it end and goes on after the move.
 /// - If the other harness can't start, the thread goes back to the one it was on, the turn and queue continuing there,
 ///   and says why in the thread.
 ///

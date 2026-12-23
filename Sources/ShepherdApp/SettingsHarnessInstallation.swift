@@ -5,8 +5,7 @@ import SwiftUI
 extension HarnessInstallState {
     func detail(for id: String) -> String {
         if id == "muse", version == nil, !busy { return "Download directly from Meta" }
-        if id == "claude", version == nil, !busy { return "Download the latest release directly from Anthropic" }
-        if id == "antigravity", version == nil, !busy { return "Download the latest release directly from Google" }
+        if let maker = HarnessManager.makers[id]?.maker, version == nil, !busy { return "Download the latest release directly from \(maker)" }
         return downloadDetail
     }
 

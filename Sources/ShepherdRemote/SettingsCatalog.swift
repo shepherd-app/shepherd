@@ -18,7 +18,7 @@ public enum SettingsCatalog {
     public enum Page: String, CaseIterable, Hashable, Sendable {
         // The list's order, then the pages under another.
         case general, appearance, keyboard
-        case pi, kestrel, muse, claude, antigravity, models, agents, instructions, skills, tools, hooks
+        case pi, kestrel, muse, claude, codex, antigravity, models, agents, instructions, skills, tools, hooks
         case spaces, git, apps, fleet
         case advanced, experiments
         case profiles, slashCommands
@@ -32,6 +32,7 @@ public enum SettingsCatalog {
             case .kestrel: "Kestrel"
             case .muse: "Muse Code"
             case .claude: "Claude Code"
+            case .codex: "Codex"
             case .antigravity: "Antigravity"
             case .models: "Models"
             case .agents: "Agents"
@@ -67,7 +68,7 @@ public enum SettingsCatalog {
     public static func pageGroups(on platform: Platform) -> [(title: String?, pages: [Page])] {
         let groups: [(title: String?, pages: [Page])] = [
             (nil, [.general, .appearance, .keyboard]),
-            ("Harnesses", [.pi, .kestrel, .muse, .claude, .antigravity]),
+            ("Harnesses", [.pi, .kestrel, .muse, .claude, .codex, .antigravity]),
             ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
             ("Work", [.spaces, .git, .apps, .fleet]),
             (nil, [.advanced, .experiments]),

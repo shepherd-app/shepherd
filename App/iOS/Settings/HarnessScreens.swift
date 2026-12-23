@@ -17,6 +17,7 @@ extension SettingsStore {
 
     var showsMuse: Bool { settingsHost?.supports(.harnesses) == true && harness("muse") != nil }
 
+    var showsCodex: Bool { settingsHost?.supports(.harnesses) == true && harness("codex") != nil }
     var showsAntigravity: Bool { settingsHost?.supports(.harnesses) == true && harness("antigravity") != nil }
 
     /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
@@ -68,22 +69,46 @@ struct PiScreen: View {
     }
 }
 
-/// A harness's switch, then its subscriptions and API keys.
+/// A harness's switch, then its subscriptions and API keys. Codex's page can name its own Mac, as a picker does, and says
+/// how its threads run and where its sign-in is kept.
 struct HarnessAccountScreen: View {
     let engine: AgentEngine
+    var hostID: UUID? = nil
     @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let store = SettingsStore.of(hosts)
         let name = HarnessModelPicker.name(of: engine)
-        // As on MuseScreen: a sign-in keeps the page on its Mac while the browser has the phone.
-        let target = store.hostConfig.signingHost(in: store.hosts, page: .accounts(for: engine)) ?? store.settingsHost
+        // As on MuseScreen: a sign-in keeps the page on its Mac while the browser has the phone. A named Mac that went away
+        // is never swapped for another.
+        let target: SettingsHost? = if let hostID { store.hosts.first { $0.id == hostID } }
+            else { store.hostConfig.signingHost(in: store.hosts, page: .accounts(for: engine)) ?? store.settingsHost }
+        let entry = target.flatMap { store.hostSettings.settings(of: $0)?.harnesses.first { $0.id == engine.rawValue } }
         SettingsPageScaffold(name, store: store) {
-            HarnessSwitchSection(store: store, harness: engine.rawValue, name: name, target: target)
-            if let entry = target.flatMap({ store.hostSettings.settings(of: $0) })?.harnesses.first(where: { $0.id == engine.rawValue }), entry.installed != false {
-                HarnessAccountSections(store: store, target: target, engine: engine)
-                if let footnote = HarnessSupport.gapSentence(harness: entry) { SettingsFootnote(footnote) }
+            if let target {
+                HarnessSwitchSection(store: store, harness: engine.rawValue, name: name, target: target)
+                if engine == .codex {
+                    VStack(alignment: .leading, spacing: SH.Space.xs) {
+                        SettingsFootnote(CodexAccount.access)
+                        SettingsFootnote(CodexAccount.home)
+                    }
+                }
+                if let entry, entry.installed != false {
+                    HarnessAccountSections(store: store, engine: engine, target: target).id(target.id)
+                    if let footnote = HarnessSupport.gapSentence(harness: entry) { SettingsFootnote(footnote) }
+                } else if engine == .codex, let entry {
+                    SettingsFootnote(CodexAccount.unavailable(note: entry.note, host: target.name))
+                    if entry.note != CodexAccount.notInstalled {
+                        Button("Check again") { Task { await store.refresh() } }.buttonStyle(.shTouchPill)
+                    }
+                }
+            } else {
+                SettingsFootnote(hostID == nil ? "Add a host in Settings ▸ Fleet to see this." : "Reconnect to the Mac that runs \(name).")
             }
+        }
+        // The Mac looks for codex after it answers, then says what it found: whether it is there, and which version.
+        .task(id: target.flatMap { store.mobileHost($0.id)?.modelCatalogID }) {
+            if engine == .codex, let target { await store.hostSettings.refresh(target) }
         }
     }
 }
@@ -106,10 +131,11 @@ struct HarnessSwitchSection: View {
                         }
                         .disabled(entry.installed == false || !host.serves(RemoteProtocol.harnessesCapability))
                     }
-                    if entry.installed == false {
-                        SettingsFootnote("Install \(entry.name) on \(host.name) in Shepherd Settings before signing in.")
-                    } else {
+                    if entry.installed != false {
                         SettingsFootnote("Existing threads keep working when disabled.")
+                    } else if harness != AgentEngine.codex.rawValue {
+                        // Codex's page says what its Mac needs in its own words.
+                        SettingsFootnote("Install \(entry.name) on \(host.name) in Shepherd Settings before signing in.")
                     }
                 } else if harness != "pi", store.hostSettings.settings(of: host) != nil {
                     // Settings read, and this host doesn't run it.
@@ -128,7 +154,7 @@ struct HarnessSwitchSection: View {
 
     /// The installed version belongs to the Mac, not to this client.
     static func note(_ entry: HostSettings.Harness, host: SettingsHost, several: Bool) -> String? {
-        if ["kestrel", "muse", "claude"].contains(entry.id), entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
+        if ["kestrel", "muse", "claude", "codex"].contains(entry.id), entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
         let parts = [entry.note, several ? host.name : ""].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -182,14 +208,21 @@ enum HarnessAccounts {
         if provider.auth == .expired { return "Sign in again" }
         return provider.id == "openai" ? "Sign in with ChatGPT" : "Sign in"
     }
+
+    /// What VoiceOver reads for it, which names the provider once.
+    static func subscriptionActionLabel(_ provider: HostProviderStatus) -> String {
+        let action = subscriptionAction(provider)
+        if provider.auth == .signedIn { return "\(action) of \(provider.name)" }
+        return action.contains(" with ") ? action : "\(action) with \(provider.name)"
+    }
 }
 
-/// Subscriptions and API keys: each subscription signs in or out on the host (its page opens here, then its code or
+/// A harness's subscriptions and API keys: each subscription signs in or out on the host (its page opens here, then its code or
 /// address goes back); keys show only once set, with Add an API key for the rest.
 private struct HarnessAccountSections: View {
     let store: SettingsStore
-    let target: SettingsHost?
     let engine: AgentEngine
+    let target: SettingsHost
     private var harnessName: String { HarnessModelPicker.name(of: engine) }
     private var page: ClientHostConfig.Page { .accounts(for: engine) }
     @State private var keyFor: String?
@@ -223,7 +256,8 @@ private struct HarnessAccountSections: View {
                     ForEach(subscriptions) { provider in
                         let signedIn = provider.auth == .signedIn
                         HStack(spacing: SH.Space.s) {
-                            SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.subscriptionLine(provider), subtitleMono: false,
+                            SettingsRow(provider.name, subtitle: provider.problem ?? line(HarnessAccounts.subscriptionLine(provider), provider, among: providers),
+                                        subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
                                         chevron: false, wrapsText: true)
                             if editable {
@@ -234,7 +268,7 @@ private struct HarnessAccountSections: View {
                                 .buttonStyle(.settingsLink)
                                 .fixedSize()
                                 .disabled(busy)
-                                .accessibilityLabel(signedIn ? "Sign out of \(provider.name)" : "\(HarnessAccounts.subscriptionAction(provider)) with \(provider.name)")
+                                .accessibilityLabel(HarnessAccounts.subscriptionActionLabel(provider))
                                 .padding(.trailing, SH.Space.l)
                             }
                         }
@@ -247,7 +281,8 @@ private struct HarnessAccountSections: View {
                 SHListCard {
                     ForEach(keys) { provider in
                         HStack(spacing: SH.Space.s) {
-                            SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.keyLine(provider, harnessName: harnessName), subtitleMono: false,
+                            SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.keyLine(provider, harnessName: harnessName),
+                                        subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : nil,
                                         trailing: provider.auth == .environment ? .value("Environment") : .none, chevron: false)
                             if editable, provider.auth == .apiKey {
@@ -268,7 +303,8 @@ private struct HarnessAccountSections: View {
                                 Button(provider.name) { key = ""; keyFor = provider.id }
                             }
                         } label: {
-                            SettingsRow("Add an API key")
+                            SettingsRow("Add an API key", subtitle: addable.lazy.compactMap { replaces($0, among: providers) }.first,
+                                        subtitleMono: false, wrapsText: true)
                         }
                         .buttonStyle(.shRow(radius: 0))
                         .disabled(busy)
@@ -284,13 +320,21 @@ private struct HarnessAccountSections: View {
         }
     }
 
+    private func replaces(_ provider: HostProviderStatus, among providers: [HostProviderStatus]) -> String? {
+        engine == .codex ? CodexAccount.replaces(provider, among: providers) : nil
+    }
+
+    private func line(_ text: String, _ provider: HostProviderStatus, among providers: [HostProviderStatus]) -> String {
+        [text, replaces(provider, among: providers)].compactMap { $0 }.joined(separator: "\n")
+    }
+
     /// One key, in a secure field. It goes to the host in one request and is not kept here.
     private func keyForm(provider: String, name: String, config: ClientHostConfig, host: SettingsHost) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
             Text("API key for \(name)")
                 .font(.sh(.ui, weight: .semibold))
                 .foregroundStyle(Color.sh.textPrimary)
-            SecureField("Key, or $VARIABLE set on the host", text: $key)
+            SecureField(engine == .codex ? "OpenAI API key" : "Key, or $VARIABLE set on the host", text: $key)
                 .privacySensitive()
                 .textFieldStyle(SHTextFieldStyle(mono: true))
                 .autocorrectionDisabled()

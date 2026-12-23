@@ -24,10 +24,21 @@ final class KestrelFeatures {
     let sessionID: String
     let cwd: String
     let environment: [String: String]
-    /// The harness these run for: Muse Code and Antigravity share them, without Kestrel's gates.
+    /// The harness these run for: Muse Code, Codex and Antigravity share them, without Kestrel's gates.
     var harness: String { environment["SHEPHERD_HARNESS_ENGINE"] ?? AgentEngine.kestrel.rawValue }
-    /// Its adapter can't hold a run, and reports the person's messages itself.
-    var ungated: Bool { harness == AgentEngine.muse.rawValue || harness == AgentEngine.antigravity.rawValue }
+    /// Muse Code, Codex and Antigravity are served by an adapter with no gates that hold a run (`HarnessSupport` says
+    /// which hooks that leaves out), which reports the person's messages itself.
+    var adapterWithoutGates: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
+    /// How a sentence names it.
+    var harnessName: String {
+        switch AgentEngine(rawValue: harness) {
+        case .claude: "Claude Code"
+        case .muse: "Muse Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        default: "Kestrel"
+        }
+    }
     let queue: DispatchQueue
     weak var session: RPCSession?
     weak var thread: RPCThreadState?
@@ -284,8 +295,7 @@ final class KestrelFeatures {
         }
         publishTools()
         publishInstructions()
-        // These adapters have no gates (`HarnessSupport` says which hooks that leaves out).
-        if !ungated {
+        if !adapterWithoutGates {
             send("set_settle_gate", ["enabled": .bool(true)])
             send("set_input_gate", ["enabled": .bool(true)])
             if hooks != nil {
@@ -595,7 +605,7 @@ final class KestrelFeatures {
         guard !ended, let thread else { reply(.cancelled); return }
         carried.remove(id)
         if let answer = early.removeValue(forKey: id) {
-            queue.async { reply(answer) }
+            later { reply(answer) }
             return
         }
         dialogs[id] = reply
@@ -616,11 +626,23 @@ final class KestrelFeatures {
         thread?.handle(.extensionUIRequest(request))
     }
 
-    /// Runs `work` off the session's queue and hands its result back on it.
+    /// Runs its body on the session's queue, holding these features until it returns, or not at all once they are gone.
+    /// The hooks, goal and namer read them unowned, and their thread can be let go on another queue while a body runs.
+    var later: (@escaping () -> Void) -> Void {
+        return { [weak self, queue] body in
+            queue.async {
+                guard let self else { return }
+                withExtendedLifetime(self) { body() }
+            }
+        }
+    }
+
+    /// Runs `work` off the session's queue and hands its result back on it (`later`).
     func offQueue<T>(_ work: @escaping () -> T, then: @escaping (T) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async { [queue] in
+        let later = self.later
+        DispatchQueue.global(qos: .userInitiated).async {
             let value = work()
-            queue.async { then(value) }
+            later { then(value) }
         }
     }
 }

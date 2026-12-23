@@ -260,7 +260,7 @@ struct AntigravityThreadTests {
         let kept = AntigravitySessionFile.transcript(sessionID: session, cwd: cwd, home: home)
         #expect(KestrelSessionFile.transcriptText(file: kept) == "user: pick a day\n\nassistant: Friday it is")
         let found = await PaletteContentSearch.search(query: "friday", agents: [(agent.id, session, cwd)],
-                                                      sessionsRoot: root, antigravity: (home, [agent.id]))
+                                                      sessionsRoot: root, adapters: [(home, [agent.id])])
         #expect(found.map(\.agentID) == [agent.id])
     }
 

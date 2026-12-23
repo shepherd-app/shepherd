@@ -38,15 +38,17 @@ struct OnboardingPreviewTests {
         }
     }
 
-    /// Choosing harnesses before and after Antigravity is installed, then its sign-in before the host has looked again.
+    /// Choosing harnesses before and after Codex and Antigravity are installed, then its sign-in before the host has looked again.
     @Test func harnesses() async throws {
-        let world = try PreviewWorkspace(), google = try AntigravityReleaseServer()
-        defer { world.stop(); google.stop() }
+        let world = try PreviewWorkspace(), google = try AntigravityReleaseServer(), npm = try CodexReleaseServer()
+        defer { world.stop(); google.stop(); npm.stop() }
         google.publish("1.6.2")
+        npm.publish("0.154.0")
         let root = world.dir.appendingPathComponent("harnesses"), vm = world.vm
         let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: world.defaults,
                                      installer: HarnessInstaller(root: root, catalog: root, key: Data(),
-                                                                 antigravity: .init(base: google.base, verify: { _ in }))) { _, _ in }
+                                                                 antigravity: .init(base: google.base, verify: { _ in }),
+                                                                 codex: .init(base: npm.base, verify: { _ in }))) { _, _ in }
         vm.settings.harnessManager = manager
         let model = vm.onboarding
         model.begin(managedPiInstalled: false)
@@ -57,6 +59,8 @@ struct OnboardingPreviewTests {
         try await render("harnesses")
         manager.install("antigravity")
         try await eventuallyOnMain("Antigravity installed") { manager.state("antigravity").version != nil && !manager.state("antigravity").busy }
+        manager.install("codex")
+        try await eventuallyOnMain("Codex installed") { manager.state("codex").version != nil && !manager.state("codex").busy }
         try await render("harnesses-installed")
         model.next()
         try await render("sign-in-antigravity-checking")

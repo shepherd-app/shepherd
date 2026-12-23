@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSessions
 import ShepherdTestSupport
 import SwiftUI
 import Testing
@@ -44,6 +45,47 @@ extension SettingsPreviewTests {
                                      size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
                 HarnessAccountSettings(vm: workspace.vm, engine: .muse, preview: rows)
             }
+        }
+    }
+
+    /// Settings ▸ Codex: before it is installed, with an update, one that can't run, and each way it is signed in.
+    @Test(arguments: ["missing", "old", "signed-out", "usage", "key"])
+    func codexAccounts(_ state: String) async throws {
+        let workspace = try PreviewWorkspace(), npm = try CodexReleaseServer()
+        defer { workspace.stop(); npm.stop() }
+        npm.publish("0.155.0")
+        let root = workspace.dir.appendingPathComponent("harnesses"), folder = root.appendingPathComponent("codex")
+        if state != "missing" {
+            let version = state == "old" ? "0.140.0" : "0.154.0"
+            let binary = folder.appendingPathComponent("versions/\(version)/bin/codex")
+            try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n".utf8).write(to: binary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+        }
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: workspace.defaults,
+                                     installer: HarnessInstaller(root: root, catalog: root, key: Data(),
+                                                                 codex: .init(base: npm.base, verify: { _ in }))) { _, _ in }
+        workspace.vm.settings.harnessManager = manager
+        manager.refresh()
+        if state != "missing" { try await eventuallyOnMain("the latest release") { manager.state("codex").available == "0.155.0" } }
+        let now = Date().timeIntervalSince1970
+        var chatgpt = HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .signedIn, detail: "ChatGPT Plus")
+        chatgpt.usageObservedAt = now
+        chatgpt.usage = [.init(name: "5-hour", usedPercent: 38, resetsAt: now + 3600),
+                         .init(name: "Week", usedPercent: 16, resetsAt: now + 172800)]
+        let signedOut = HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .notSignedIn)
+        let noKey = HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn)
+        let key = HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .apiKey, detail: "Saved in Shepherd")
+        var old = signedOut
+        old.problem = CodexDiscovery(found: .tooOld(version: "0.140.0")).unavailableReason
+        let rows: [String: [HostProviderStatus]] = ["old": [old, noKey], "signed-out": [signedOut, noKey],
+                                                    "usage": [chatgpt, noKey], "key": [signedOut, key]]
+        try await Preview.render("settings-codex-" + state, size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
+            HarnessAccountSettings(vm: workspace.vm, engine: .codex, preview: rows[state])
+                .padding(AppLayout.settingsWideSides)
+                .frame(width: 740, height: AppLayout.settingsModalHeight, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
         }
     }
 

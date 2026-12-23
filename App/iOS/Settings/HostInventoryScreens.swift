@@ -639,7 +639,10 @@ struct HostSignInPanel: View {
                             .textSelection(.enabled)
                         SettingsFootnote("Enter this code on the page.")
                     }
-                    if let address = progress.authorizationURL.flatMap(URL.init(string:)) {
+                    if page == .codex, progress.deviceCode != nil { SettingsFootnote(CodexAccount.deviceHelp) }
+                    // A paired host names the address: Codex's opens only on OpenAI's own sites.
+                    if let address = page == .codex ? CodexAccount.verificationURL(progress.authorizationURL)
+                        : progress.authorizationURL.flatMap(URL.init(string:)) {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
                             .buttonStyle(.shTouchPill(.primary))
                     }

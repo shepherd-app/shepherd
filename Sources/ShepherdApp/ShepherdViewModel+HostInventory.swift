@@ -18,6 +18,7 @@ struct HostStores {
     var kestrel = KestrelAccountStore.app()
     var muse = MuseAccountStore.app()
     var claude = ClaudeAccountStore.app()
+    var codex = CodexAccountStore.app()
     var antigravity = AntigravityAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
@@ -40,6 +41,10 @@ struct HostStores {
         }
         muse.didChange = { [weak server] in
             server?.invalidateHarnessModels(.muse)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        codex.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.codex)
             server?.settingsChanged(.harnessAccounts)
         }
         antigravity.didChange = { [weak server] in
@@ -90,7 +95,7 @@ struct HostStores {
                 return
             }
             guard agent?.runsOnPi != false else { return }
-            guard agent?.engine != .muse else { return }
+            guard agent?.engine != .muse, agent?.engine != .codex else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }
@@ -115,6 +120,7 @@ struct HostStores {
         case .harnessAccounts(let harness):
             if harness == "claude" { return .providers(await claude.inventory()) }
             if harness == "muse" { return .providers(await muse.inventory()) }
+            if harness == "codex" { return .providers(await codex.inventory()) }
             if harness == "antigravity" { return .providers(await antigravity.inventory()) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return .providers(await kestrel.inventory())

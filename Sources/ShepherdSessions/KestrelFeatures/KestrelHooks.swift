@@ -257,10 +257,11 @@ final class KestrelHooks {
     }
 
     /// Runs the hooks of `event` that match `name`, together, and merges what they say. `completion` comes on the
-    /// session's queue. The files are read afresh each time, as pi's runtime reads them, off the queue.
+    /// session's queue, unless the thread's features are gone by then. The files are read afresh each time, as pi's runtime
+    /// reads them, off the queue.
     func fire(_ event: HookEvent, _ extra: [String: JSONValue], name: String? = nil, detail: String? = nil,
               completion: @escaping (Merged) -> Void) {
-        let catalog = self.catalog, root = self.root, environment = hookEnvironment, queue = features.queue
+        let catalog = self.catalog, root = self.root, environment = hookEnvironment, later = features.later
         var input: [String: JSONValue] = ["session_id": .string(features.sessionID), "transcript_path": .string(""),
                                           "cwd": .string(features.cwd), "hook_event_name": .string(event.rawValue)]
         input.merge(extra) { $1 }
@@ -279,9 +280,9 @@ final class KestrelHooks {
                     awaited.append(entry)
                 }
             }
-            guard !awaited.isEmpty else { queue.async { completion(Merged()) }; return }
+            guard !awaited.isEmpty else { later { completion(Merged()) }; return }
             let status = awaited.lazy.compactMap { $0.handler.statusMessage }.first { !$0.isEmpty }
-            if let status { queue.async { self?.showWorking(status) } }
+            if let status { later { self?.showWorking(status) } }
             var results = [Result](repeating: Result(), count: awaited.count)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: awaited.count) { index in
@@ -295,8 +296,8 @@ final class KestrelHooks {
                 }
                 lock.withLock { results[index] = result }
             }
-            queue.async {
-                guard let self else { completion(Merged()); return }
+            later {
+                guard let self else { return }
                 if status != nil { self.doneWorking() }
                 completion(self.merge(event, awaited, results, detail: detail))
             }
@@ -572,8 +573,8 @@ final class KestrelHooks {
     func notify(reason: String, message: String) {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
             guard let self else { return }
-            // Muse Code's or Antigravity's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
-            self.features.post(merged.rows, deliverAs: self.features.ungated ? "context" : nil)
+            // An adapter's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
+            self.features.post(merged.rows, deliverAs: self.features.adapterWithoutGates ? "context" : nil)
         }
     }
 
@@ -581,8 +582,8 @@ final class KestrelHooks {
         switch event {
         case .agentStart:
             ranThisRun = []
-        // An ungated harness's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
-        case .extensionUIRequest(let request) where features.ungated && OrchestratorTurn.isDialog(request):
+        // An adapter's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
+        case .extensionUIRequest(let request) where features.adapterWithoutGates && OrchestratorTurn.isDialog(request):
             notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }
@@ -620,12 +621,7 @@ final class KestrelHooks {
         guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
         guard !features.unattended else { answer("No one can approve a hook here.", true); return }
         guard HarnessSupport.runs(event, harness: features.harness) else {
-            let name = switch AgentEngine(rawValue: features.harness) {
-            case .claude: "Claude Code"
-            case .antigravity: "Antigravity"
-            default: "Muse Code"
-            }
-            answer("\(event.rawValue) hooks don’t run on \(name), so none was tested or added.", true)
+            answer("\(event.rawValue) hooks don’t run on \(features.harnessName), so none was tested or added.", true)
             return
         }
         if let damaged = damaged() {

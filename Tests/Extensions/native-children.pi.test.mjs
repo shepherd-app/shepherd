@@ -91,7 +91,7 @@ test("time asleep is not a helper's silence", () => {
 test("only a pi helper takes Pause", () => {
   assert.equal(mod.pauseRefusal({ engine: "pi" }), undefined);
   assert.equal(mod.pauseRefusal({}), undefined);
-  for (const engine of ["kestrel", "muse", "claude"]) assert.match(mod.pauseRefusal({ engine }), /can’t pause/);
+  for (const engine of ["kestrel", "muse", "claude", "codex"]) assert.match(mod.pauseRefusal({ engine }), /can’t pause/);
 });
 
 test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {
@@ -940,7 +940,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(requests.length, beforeUnsupported);
       await assert.rejects(h.call("start", { task: "must not run", model: "fixture/parent-only-model", role: "scout" }), /unavailable in isolated Pi/);
       await assert.rejects(h.call("start", { task: "must not run", model: "antigravity:google/fixture", role: "scout" }),
-        /Helpers can't run on Antigravity yet\. Pass a Pi, Claude Code, Kestrel or Muse Code model\./);
+        /Helpers can't run on Antigravity yet\. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model\./);
       assert.equal(requests.length, beforeUnsupported);
       h.ctx.modelRegistry.getAll = priorCatalog;
     });
@@ -1360,6 +1360,36 @@ test("a Muse helper gets an isolated session, only its profile's permissions and
     assert.throws(() => launch({ tools: ["read"] }), /standard read-only or worker/);
     assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
     assert.throws(() => launch({ model: "muse:fixture/example" }), /muse:meta/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a Codex helper never gets full access, its parent's keys or its MCP, and never asks", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-child-"));
+  try {
+    fs.writeFileSync(path.join(dir, "prompt.md"), "Find evidence.");
+    const setup = { command: "/fixture/Shepherd", binary: "/fixture/bin/codex", home: "/fixture/codex" };
+    const parentEnv = { PATH: "/usr/bin", SHEPHERD_CODEX_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock",
+      SHEPHERD_CODEX_MCP: "parent-only", SHEPHERD_CODEX_ACCESS: "full", OPENAI_API_KEY: "not-inherited", CODEX_HOME: "/fixture/theirs",
+      SHEPHERD_INSTRUCTIONS_DIR: dir, SSH_AUTH_SOCK: "/fixture/agent", HTTPS_PROXY: "http://proxy.fixture", no_proxy: "localhost" };
+    const run = { model: "codex:openai/example", engine: "codex", tools: ["read", "grep", "find", "ls"], cwd: dir, dir, thinking: "high", seed: path.join(dir, "fork.json") };
+    const launch = (changes = {}) => mod.childLaunch({ run: { ...run, ...changes }, bridge: source, parentEnv });
+    const { command, args, env } = launch();
+    assert.equal(command, setup.command);
+    assert.deepEqual(args, ["--codex-rpc"]);
+    assert.equal(env.SHEPHERD_CODEX_BINARY, setup.binary);
+    assert.equal(env.SHEPHERD_CODEX_HOME, setup.home);
+    assert.equal(env.SHEPHERD_CODEX_CHILD_DIR, dir);
+    assert.equal(env.SHEPHERD_CODEX_MODEL, "example");
+    assert.equal(env.SHEPHERD_CODEX_SEED, run.seed);
+    assert.equal(env.SHEPHERD_CODEX_ACCESS, "readOnly");
+    assert.equal(launch({ tools: [...run.tools, "bash", "edit", "write"] }).env.SHEPHERD_CODEX_ACCESS, "restricted");
+    for (const key of ["SHEPHERD_SOCKET", "SHEPHERD_CODEX_MCP", "SHEPHERD_CODEX_CHILD", "OPENAI_API_KEY", "CODEX_HOME", "SSH_AUTH_SOCK", "HTTP_PROXY"]) assert.equal(env[key], undefined, key);
+    assert.equal(env.HTTPS_PROXY, "http://proxy.fixture");
+    assert.equal(env.no_proxy, "localhost");
+    assert.match(fs.readFileSync(env.SHEPHERD_CODEX_INSTRUCTIONS, "utf8"), /^Find evidence/);
+    assert.throws(() => launch({ tools: ["read"] }), /Codex requires the standard read-only or worker/);
+    assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
+    assert.throws(() => launch({ model: "codex:fixture/example" }), /codex:openai/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

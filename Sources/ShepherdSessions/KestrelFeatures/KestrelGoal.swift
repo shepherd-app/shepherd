@@ -232,11 +232,15 @@ final class KestrelGoal {
     private func scheduleRest() {
         cancelRest()
         guard resting, let until = goal?.restingUntil, let id = goal?.id else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.goal?.id == id, self.resting else { return }
-            self.restTimer = nil
-            // Busy: the run in progress settles into a continuation of its own.
-            self.endRest(start: !self.features.running)
+        let work = DispatchWorkItem { [weak self, weak features] in
+            // Held until the rest has ended (`KestrelFeatures.later`).
+            guard let features else { return }
+            withExtendedLifetime(features) {
+                guard let self, self.goal?.id == id, self.resting else { return }
+                self.restTimer = nil
+                // Busy: the run in progress settles into a continuation of its own.
+                self.endRest(start: !features.running)
+            }
         }
         restTimer = work
         features.queue.asyncAfter(deadline: .now() + max(0, (until - Self.now) / 1000), execute: work)
@@ -503,7 +507,7 @@ final class KestrelGoal {
             publish()
             if pendingKickoff, enabled, active, !yielding {
                 // The run that held it has settled: the host's running flag clears after this event.
-                features.queue.async { [weak self] in self?.kickoff() }
+                features.later { [weak self] in self?.kickoff() }
             }
         case .toolExecutionStart(let id, let name, _, _):
             toolCalls += 1

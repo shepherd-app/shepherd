@@ -104,6 +104,7 @@ struct OnboardingView: View {
                 case .signIn:
                     if model.signInHarness == "claude" { harnessSignIn(.claude) }
                     else if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    else if model.signInHarness == "codex" { harnessSignIn(.codex) }
                     else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
                     else if model.signInHarness == "antigravity" { antigravitySignIn }
                     else { signIn }
@@ -303,7 +304,7 @@ struct OnboardingView: View {
 
     private func harnesses(_ manager: HarnessManager) -> some View {
         let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
-            : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic or Antigravity from Google."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic, Codex from OpenAI or Antigravity from Google."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
@@ -418,12 +419,16 @@ struct OnboardingView: View {
                                 if row.isSignedIn {
                                     Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                                 } else {
-                                    Button(engine == .muse ? "Sign in with Meta" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    Button(engine == .muse ? "Sign in with Meta" : engine == .codex ? "Sign in with ChatGPT" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                         .accessibilityLabel("Sign in to \(row.name)")
                                 }
                             }
                         }
                         if engine == .muse { SettingsNote(text: MuseAccount(host: "this Mac").sharing) }
+                        if engine == .codex {
+                            SettingsNote(text: CodexAccount.access)
+                            SettingsNote(text: CodexAccount.home)
+                        }
                         let keys = rows.filter { $0.badge == "API key" }
                         if !keys.isEmpty {
                             OnboardingRow(title: "Use an API key") {

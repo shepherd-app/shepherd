@@ -71,6 +71,7 @@ extension FleetDispatch {
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
         // Its conversation is bound to this Mac: refused before anything is stopped for the move.
         if agent.engine == .muse { return "Switch this Muse Code thread to Pi before moving it to another Mac." }
+        if agent.engine == .codex { return "Switch this Codex thread to Pi before moving it to another Mac." }
         if agent.engine == .claude { return "Switch this Claude Code thread to Pi before moving it to another Mac." }
         if agent.engine == .antigravity { return "Switch this Antigravity thread to Pi before moving it to another Mac." }
         return nil

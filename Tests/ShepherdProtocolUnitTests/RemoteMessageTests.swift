@@ -598,6 +598,14 @@ enum RemoteSamples {
 
 @Suite("Remote requests")
 struct RemoteRequestTests {
+    /// Codex's browser sign-in is a new case: the earlier three keep their encodings.
+    @Test(arguments: [(HarnessAccountAction.signIn, #"{"signIn":{}}"#), (.signOut, #"{"signOut":{}}"#),
+                      (.saveKey("k"), #"{"saveKey":{"_0":"k"}}"#), (.signInInBrowser, #"{"signInInBrowser":{}}"#)])
+    func harnessAccountActionsKeepTheirEncodings(action: HarnessAccountAction, json: String) throws {
+        #expect(String(decoding: try JSONEncoder().encode(action), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(HarnessAccountAction.self, from: Data(json.utf8)) == action)
+    }
+
     @Test func legacyFleetBranchFactsDecodeWithoutCheckoutStatus() throws {
         let json = #"{"branch":"fleet/checkout-notes","head":"abc","ahead":1,"pushed":true,"filesChanged":2,"insertions":3,"deletions":4}"#
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: Data(json.utf8))

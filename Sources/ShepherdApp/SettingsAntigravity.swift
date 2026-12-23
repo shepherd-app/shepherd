@@ -65,7 +65,7 @@ extension ShepherdViewModel {
     func checkAntigravity(on host: SettingsHost, remote: Bool = false) async {
         await harnessAccountConfig.perform(.harnessAccount(harness: "antigravity", provider: "google", action: .check), on: host)
         // This app keeps its own look at agy, which its switch and pickers follow.
-        if !remote { await settings.lookForAntigravity(force: true) }
+        if !remote { await settings.look(at: AntigravityDiscovery.shared, force: true) }
     }
 }
 

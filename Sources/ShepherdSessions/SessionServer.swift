@@ -958,7 +958,9 @@ public final class SessionServer: @unchecked Sendable {
     let harnessOffer: HarnessOffer
     /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
     /// a built engine and a scratch folder.
-    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
+    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()] {
+        didSet { if let codex = harnesses[.codex] as? CodexHarness { harnessOffer.codex = codex.discovery } }
+    }
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -1634,7 +1636,8 @@ public final class SessionServer: @unchecked Sendable {
         // The reply closure holds the server weakly. Keep it alive through each queued reply.
         switch input.request {
         case .hostSettings(let id, let request):
-            // Another process may have installed or removed agy, so a read of the settings looks again.
+            // Another process may have installed or removed codex or agy, so a read of the settings looks again.
+            refreshCodex()
             refreshAntigravity()
             if case .change(let change) = request, let capability = change.capability,
                !input.offeredCapabilities().contains(capability) {
@@ -1752,9 +1755,11 @@ public final class SessionServer: @unchecked Sendable {
         }
         invalidateHarnessModels(.muse)
         invalidateHarnessModels(.claude)
+        invalidateHarnessModels(.codex)
         invalidateHarnessModels(.antigravity)
         settingsChanged(.harnessAccounts)
-        // Says so again once the new one has been verified.
+        // Each says so again once the new one has been verified.
+        refreshCodex()
         refreshAntigravity()
     }
 
@@ -1841,6 +1846,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         #endif
         harnesses[.muse] = MuseHarness(home: MuseSessionFile.home(beside: pi.home))
+        harnesses[.codex] = CodexHarness(home: CodexSessionFile.home(beside: pi.home), discovery: offer.codex)
         harnesses[.antigravity] = AntigravityHarness(home: AntigravityHarness.home(beside: pi.home), discovery: offer.antigravity)
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
         self.modelCatalog = {
@@ -1897,6 +1903,8 @@ public final class SessionServer: @unchecked Sendable {
         self.designSystems = DesignSystemStore(directory: stateURL.deletingLastPathComponent()
             .appendingPathComponent("design-systems", isDirectory: true))
         installChanges()
+        // A client that read the settings before the first look has a row that says nothing of codex yet.
+        offer.codexChanged = { [weak self] in self?.settingsChanged(.harnessAccounts) }
         // This Mac's app follows every app's run (Settings › Apps, the header, the output tab).
         apps.onChange = { [weak self] states in
             let processes = AppTools.processes(states)
@@ -2641,8 +2649,17 @@ public final class SessionServer: @unchecked Sendable {
     public func setHarnesses(_ switched: [String: Bool]) {
         if harnessOffer.set(switched) {
             settingsChanged(.harnessAccounts)
+            refreshCodex()
             refreshAntigravity()
         }
+    }
+
+    /// Looks at the installed codex again, off every queue a client waits on. What a look finds changed is told by
+    /// `HarnessOffer.codexChanged`.
+    public func refreshCodex() {
+        guard let harness = harnesses[.codex] as? CodexHarness else { return }
+        let discovery = harness.discovery
+        DispatchQueue.global(qos: .utility).async { discovery.refresh() }
     }
 
     /// Looks at the installed agy again, off every queue a client waits on, and says so when what it finds has changed.
@@ -2775,6 +2792,7 @@ public final class SessionServer: @unchecked Sendable {
             if !repair && refreshesModelCatalog { pi.catalog.refreshDaily() }
             // Read ahead: the first read waits on a login shell, and a turn's first prompt waits on its snapshot.
             DispatchQueue.global(qos: .utility).async { _ = LoginShell.path }
+            refreshCodex()
             refreshAntigravity()
         } catch {
             queue.sync {
@@ -10210,9 +10228,7 @@ public final class SessionServer: @unchecked Sendable {
         let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
-        if let deleted, let home = deleted.engine == .muse ? (harnesses[.muse] as? MuseHarness)?.home
-            : deleted.engine == .antigravity ? (harnesses[.antigravity] as? AntigravityHarness)?.home
-            : (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
+        if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
             let sessionID = deleted.effectivePiSessionID
             await Task.detached { KestrelSessionFile.removeLaunchFiles(sessionID: sessionID, home: home) }.value
         } else if let deleted, deleted.engine == .claude, let claude = harnesses[.claude] as? ClaudeHarness {
@@ -11705,9 +11721,9 @@ public final class SessionServer: @unchecked Sendable {
                 throw ProjectFileError("no_such_directory", missing)
             }
             let root = pi.sessionsRoot
-            // A Claude Code or Antigravity thread's own files are keyed by thread, not checkout: only an earlier pi
-            // conversation moves, when there is one.
-            let allowMissing = agent.engine == .claude || agent.engine == .antigravity
+            // A Claude Code, Codex or Antigravity thread's own files are keyed by thread, not checkout, and each start names
+            // the folder: only an earlier pi conversation moves, when there is one.
+            let allowMissing = agent.engine == .claude || agent.engine == .codex || agent.engine == .antigravity
                 || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
             // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
             let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
@@ -11940,6 +11956,7 @@ public final class SessionServer: @unchecked Sendable {
             let cwd = params.cwd
             thread.usesClaudeContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.claude.rawValue
             thread.usesMuseContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.muse.rawValue
+            thread.usesCodexContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.codex.rawValue
             thread.usesAntigravityContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.antigravity.rawValue
             thread.compactionSettings = { model in PiConfig.compactionSettings(model: model, cwd: cwd, in: piDirectory) }
             // pi is idle and nothing continues (the run a done was held across has settled, or the
@@ -12060,8 +12077,9 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
-                let stateDirectory = (params.env?["SHEPHERD_MUSE_HOME"] == nil ? nil : (harnesses[.muse] as? MuseHarness)?.home)
-                    ?? (params.env?["SHEPHERD_ANTIGRAVITY_HOME"] == nil ? nil : (harnesses[.antigravity] as? AntigravityHarness)?.home)
+                let adapter = ["SHEPHERD_MUSE_HOME": AgentEngine.muse, "SHEPHERD_CODEX_HOME": .codex, "SHEPHERD_ANTIGRAVITY_HOME": .antigravity]
+                    .first { params.env?[$0.key] != nil }?.value
+                let stateDirectory = adapterHome(of: adapter)
                     ?? kestrelStateDirectory
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],

@@ -41,9 +41,7 @@ public struct ClaudeRelease: Sendable, Equatable {
     }
 
     func download(to file: URL) async throws {
-        try Data().write(to: file, options: .withoutOverwriting)
-        let handle = try FileHandle(forWritingTo: file)
-        _ = try await HarnessDownload.fetch(url, limit: bytes, output: handle)
+        try await HarnessDownload.fetch(url, limit: bytes, to: file)
     }
 }
 
@@ -189,6 +187,12 @@ extension HarnessCatalog {
 }
 
 extension HarnessDownload {
+    /// Into a new file.
+    static func fetch(_ url: URL, limit: Int, to file: URL) async throws {
+        try Data().write(to: file, options: .withoutOverwriting)
+        _ = try await fetch(url, limit: limit, output: FileHandle(forWritingTo: file))
+    }
+
     static func fetch(_ url: URL, limit: Int, output: FileHandle?) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]

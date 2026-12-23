@@ -94,8 +94,13 @@ extension SessionServer {
         // may take another installed harness by default. Refuse a missing engine before adding its tab.
         var config = config
         let asked = config.model.map { AgentEngine.parse($0).engine } ?? .pi
+        // Until the first look for codex or agy ends its switch reads as off, and an automation can fire before then.
+        if asked == .codex {
+            let discovery = harnessOffer.codex
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
         if asked == .antigravity {
-            // Until the first look at agy ends its switch reads as off, and an automation can fire before then.
             let discovery = harnessOffer.antigravity
             let found = await Task.detached { discovery.refresh() }.value
             if let reason = found.reason { throw AgentStartFailure(message: reason) }

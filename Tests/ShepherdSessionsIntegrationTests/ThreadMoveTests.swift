@@ -61,6 +61,23 @@ struct ThreadMoveTests {
         #expect(try Data(contentsOf: file).suffix(body.count) == body)
     }
 
+    /// Its conversation is in its harness's own files, by thread, so there is no session file of pi's to find.
+    @Test(arguments: [AgentEngine.claude, .codex, .antigravity])
+    func aThreadWhoseHarnessKeepsItsConversationMovesWithoutOneOfPis(_ engine: AgentEngine) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: h.dir.path)
+        var saved = Fixture.agent(in: space)
+        saved.agent.engine = engine
+        saved.agent.piSessionID = "thread-a"
+        saved.agent.lastActiveAt = Date().timeIntervalSince1970
+        try await h.seed(Fixture.workspace([saved], space: space))
+        let other = try await destination(h)
+        try await h.server.moveThread(saved.agent.id, to: other.id)
+        #expect(h.server.state.agents.first?.spaceID == other.id)
+        #expect(h.server.state.tabs.first?.layout.firstLeaf.cwd == PiSessionFolder.realPath(other.path))
+    }
+
     @Test func aMessageWaitingForThePiToStartPreventsMovingUntilItIsDelivered() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

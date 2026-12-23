@@ -1,0 +1,397 @@
+import Foundation
+
+/// A question `codex app-server` is waiting on, and the card that asks the person.
+struct CodexQuestion {
+    enum Kind {
+        /// Allow once or reject: what Codex is told for each, and when the question is taken back.
+        case approval(allow: CodexFrame, reject: CodexFrame)
+        /// `item/tool/requestUserInput`, one card a question.
+        case input(questions: [CodexFrame], answers: CodexFrame)
+        /// An MCP server's form, one card a field.
+        case form(server: String, message: String, fields: [CodexField], values: CodexFrame)
+        /// An MCP server's address for the person to open.
+        case address
+    }
+
+    /// Codex's request id, answered once.
+    let request: Any
+    /// The answer when nobody will give one: a Stop, the end of a turn. Never an approval.
+    let cancellation: CodexFrame
+    var kind: Kind
+    /// The card shown now.
+    var dialog = ""
+
+    var key: String { Self.key(request) }
+    static func key(_ id: Any) -> String { (id as? String).map { "s" + $0 } ?? "n\(id)" }
+}
+
+/// One field of an MCP form the thread's cards can ask.
+struct CodexField {
+    enum Kind { case text, number, integer, choice([(label: String, value: String)]), flag }
+    let name: String
+    let label: String
+    let detail: String
+    let required: Bool
+    let kind: Kind
+
+    /// Nil when the cards cannot ask this form: a list, a nested object, too much of either.
+    static func fields(_ schema: Any?) -> [CodexField]? {
+        guard let schema = schema as? CodexFrame, let properties = schema["properties"] as? CodexFrame,
+              properties.count <= 16 else { return nil }
+        let required = schema["required"] as? [String] ?? []
+        var fields: [CodexField] = []
+        // A JSON object has no order: what must be answered comes first, then by name.
+        for name in properties.keys.sorted(by: { (required.contains($0) ? 0 : 1, $0) < (required.contains($1) ? 0 : 1, $1) }) {
+            guard let property = properties[name] as? CodexFrame, let type = property["type"] as? String else { return nil }
+            let kind: Kind
+            switch type {
+            case "boolean": kind = .flag
+            case "number": kind = .number
+            case "integer": kind = .integer
+            case "string":
+                if let options = property["oneOf"] as? [CodexFrame] {
+                    let choices: [(label: String, value: String)] = options.compactMap { option in
+                        (option["const"] as? String).map { (label: option["title"] as? String ?? $0, value: $0) }
+                    }
+                    guard choices.count == options.count else { return nil }
+                    kind = .choice(choices)
+                } else if let values = property["enum"] as? [String] {
+                    let names = property["enumNames"] as? [String]
+                    kind = .choice(values.indices.map { (label: names?.count == values.count ? names![$0] : values[$0], value: values[$0]) })
+                } else {
+                    kind = .text
+                }
+            default: return nil
+            }
+            if case .choice(let choices) = kind,
+               choices.isEmpty || choices.count > 32 || choices.contains(where: { $0.label.count > 512 }) || Set(choices.map { $0.label }).count != choices.count { return nil }
+            fields.append(CodexField(name: name, label: property["title"] as? String ?? name,
+                                     detail: property["description"] as? String ?? "", required: required.contains(name), kind: kind))
+        }
+        return fields
+    }
+
+    /// A form has no way to mark a secret, so one that reads like a secret is never asked in a plain field.
+    var secret: Bool {
+        "\(name) \(label)".range(of: #"password|passwd|passphrase|secret|token|credential|api[ _-]?key|private[ _-]?key"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+extension CodexBridge {
+    /// How an approval Codex asks for is settled: never in the person's name where nobody is asked.
+    private enum Policy { case approve, ask, refuse }
+
+    private var policy: Policy {
+        if configuration.helper { return .refuse }
+        return switch configuration.access {
+        case .full: .approve
+        case .restricted: .ask
+        case .readOnly: .refuse
+        }
+    }
+
+    /// What an approval lets Codex do.
+    private struct Request {
+        let tool: String
+        /// The command, files or permissions themselves.
+        let action: String
+        /// Where, why and with what reach.
+        let context: [String]
+        /// Set when the request doesn't say what it is for: it is said, and can only be rejected.
+        var unclear: String?
+    }
+
+    func serverRequest(_ method: String, id: Any, _ params: CodexFrame) throws {
+        let legacy = method == "applyPatchApproval" || method == "execCommandApproval"
+        let thread = params[legacy ? "conversationId" : "threadId"] as? String
+        func line(_ name: String, _ key: String) -> String { (params[key] as? String).map { "\(name): \($0)" } ?? "" }
+        let approval: (request: Request, allow: CodexFrame, reject: CodexFrame, cancel: CodexFrame)?
+        switch method {
+        case "item/commandExecution/requestApproval":
+            // Absent from an older Codex, which only asks about commands.
+            let kind = params["kind"] as? String ?? "command", input = kind == "writeStdin"
+            let command = params["command"] as? String ?? ""
+            let network = params["networkApprovalContext"] as? CodexFrame, host = network?["host"] as? String ?? ""
+            let more = (params["additionalPermissions"] as? CodexFrame ?? [:]).filter { !($0.value is NSNull) }
+            var request = Request(tool: input ? "send input to a running command" : "bash", action: command, context: [
+                line("Folder", "cwd"),
+                host.isEmpty ? "" : "Network: \((network?["protocol"] as? String).map { "\($0)://" } ?? "")\(host)",
+                more.isEmpty ? "" : "More access: \(Self.json(more))",
+                line("Reason", "reason"),
+            ])
+            if kind != "command", !input {
+                request.unclear = "Codex asked for something Shepherd doesn't know (\(Self.clip(kind, 80))), so it can only be rejected."
+            } else if command.isEmpty, input || host.isEmpty {
+                request.unclear = "Codex didn't say what it wants to \(input ? "send" : "run"), so it can only be rejected."
+            }
+            approval = (request, ["decision": "accept"], ["decision": "decline"], ["decision": "cancel"])
+        case "item/fileChange/requestApproval":
+            // The request names no files; the item that asks already did.
+            let item = params["itemId"] as? String ?? ""
+            let files = (itemCalls[item] ?? []).map { String($0.dropFirst(item.count + 1)) }
+            approval = (Request(tool: "edit", action: files.joined(separator: "\n"), context: [
+                "Folder: \(configuration.cwd)", line("Also asks to write under", "grantRoot"), line("Reason", "reason"),
+            ]), ["decision": "accept"], ["decision": "decline"], ["decision": "cancel"])
+        case "item/permissions/requestApproval":
+            let asked = (params["permissions"] as? CodexFrame ?? [:]).filter { !($0.value is NSNull) }
+            let none: CodexFrame = ["permissions": CodexFrame(), "scope": "turn"]
+            approval = (Request(tool: "permissions", action: Self.json(asked), context: [
+                line("Folder", "cwd"), line("Reason", "reason"), "Allowing it lasts until this turn ends.",
+            ]), ["permissions": asked, "scope": "turn"], none, none)
+        case "applyPatchApproval", "execCommandApproval":
+            let patch = method == "applyPatchApproval"
+            let action = patch ? (params["fileChanges"] as? CodexFrame ?? [:]).keys.sorted().joined(separator: "\n")
+                : (params["command"] as? [String] ?? []).joined(separator: " ")
+            var request = Request(tool: patch ? "edit" : "bash", action: action, context: [
+                line("Folder", "cwd"), line("Also asks to write under", "grantRoot"), line("Reason", "reason"),
+            ])
+            if action.isEmpty { request.unclear = "Codex didn't say what it wants to \(patch ? "change" : "run"), so it can only be rejected." }
+            approval = (request, ["decision": "approved"],
+                        ["decision": ["denied": ["rejection": "Not allowed in this thread."]]], ["decision": "abort"])
+        case "mcpServer/elicitation/request", "item/tool/requestUserInput":
+            approval = nil
+        default:
+            return try unsupported(method, id: id)
+        }
+        // Only this thread's own questions are answered.
+        guard let thread, thread == threadID else { return try unsupported(method, id: id, say: false) }
+        // One for a turn that is over or being stopped gets no card and no approval.
+        let asking = params["turnId"] as? String
+        let over = asking.map { hasEnded($0) || $0 == stoppedTurn } ?? false
+
+        if let approval {
+            let question = CodexQuestion(request: id, cancellation: approval.cancel,
+                                         kind: .approval(allow: approval.allow, reject: approval.reject))
+            if over { return try reply(id, approval.cancel) }
+            return try decide(question, approval.request)
+        }
+        if method == "item/tool/requestUserInput" { return try ask(id, params, over: over) }
+        try elicit(id, params, over: over)
+    }
+
+    private func decide(_ question: CodexQuestion, _ request: Request) throws {
+        guard case .approval(let allow, let reject) = question.kind else { return }
+        switch policy {
+        case .approve: try reply(question.request, allow)
+        case .refuse: try reply(question.request, reject)
+        case .ask:
+            let title = "Codex: \(request.tool)", context = request.context.filter { !$0.isEmpty }
+            let whole = ([request.action] + context).filter { !$0.isEmpty }.joined(separator: "\n")
+            // Only what the person can read whole may be allowed.
+            let refusal = request.unclear ?? (Self.fits(whole) && title.count <= Self.titleLimit ? nil
+                : "This is too long to show whole, so it can only be rejected.")
+            guard let refusal else {
+                return try show(question, ["method": "select", "title": title, "message": whole, "options": ["Reject", "Allow once"]])
+            }
+            var question = question
+            question.kind = .approval(allow: reject, reject: reject)
+            let shown = [refusal] + context.map { Self.clip($0, 1_000) } + [request.action]
+            try show(question, ["method": "select", "title": title, "options": ["Reject"],
+                                "message": shown.filter { !$0.isEmpty }.joined(separator: "\n")])
+        }
+    }
+
+    private static let titleLimit = 1_000, messageLimit = 8_000
+    /// Whether a card shows `message` whole, within the host's own limit too.
+    private static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
+
+    private func ask(_ id: Any, _ params: CodexFrame, over: Bool) throws {
+        let none: CodexFrame = ["answers": CodexFrame()]
+        let questions = params["questions"] as? [CodexFrame] ?? []
+        // The host stops a helper that opens a card.
+        if over || configuration.helper || questions.isEmpty { return try reply(id, none) }
+        if questions.contains(where: { $0["isSecret"] as? Bool == true }) {
+            try reply(id, none)
+            return try notice("Codex asked for a secret, which Shepherd can't take here, so the question was declined.")
+        }
+        try next(CodexQuestion(request: id, cancellation: none, kind: .input(questions: questions, answers: [:])))
+    }
+
+    private func elicit(_ id: Any, _ params: CodexFrame, over: Bool) throws {
+        func action(_ action: String, _ content: Any = NSNull()) -> CodexFrame {
+            ["action": action, "content": content, "_meta": NSNull()]
+        }
+        let server = params["serverName"] as? String ?? "MCP server"
+        let message = params["message"] as? String ?? ""
+        let meta = params["_meta"] as? CodexFrame
+        if meta?["codex_approval_kind"] as? String == "mcp_tool_call", params["mode"] as? String == "form",
+           CodexField.fields(params["requestedSchema"])?.isEmpty == true {
+            // Codex's own prompt before a tool call, which has nothing to fill in. No `persist`, so it is never remembered.
+            let question = CodexQuestion(request: id, cancellation: action("cancel"),
+                                         kind: .approval(allow: action("accept"), reject: action("decline")))
+            if over { return try reply(id, action("cancel")) }
+            let arguments = (meta?["tool_params"] as? CodexFrame).map(Self.json) ?? ""
+            return try decide(question, Request(tool: server, action: [message, arguments].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                                  context: []))
+        }
+        if over { return try reply(id, action("cancel")) }
+        if configuration.helper { return try reply(id, action("decline")) }
+        if params["mode"] as? String == "url" {
+            guard let address = params["url"] as? String, address.utf8.count <= 4096,
+                  ["http", "https"].contains(URL(string: address)?.scheme?.lowercased() ?? "") else {
+                try reply(id, action("decline"))
+                return try notice("The MCP server \(Self.clip(server, 64)) asked to open an address Shepherd can't show, so it was declined.")
+            }
+            // Shepherd opens nothing: the person has the whole address, and says when they have opened it.
+            return try show(CodexQuestion(request: id, cancellation: action("cancel"), kind: .address),
+                            ["method": "select", "title": "Codex: \(server) asks you to open an address",
+                             "message": [Self.clip(message, 2_000), address].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                             "options": ["Decline", "I opened it"]])
+        }
+        guard let fields = CodexField.fields(params["requestedSchema"]), !fields.contains(where: \.secret) else {
+            try reply(id, action("decline"))
+            return try notice("The MCP server \(Self.clip(server, 64)) asked for something Shepherd can't take here, so it was declined.")
+        }
+        try next(CodexQuestion(request: id, cancellation: action("cancel"),
+                               kind: .form(server: server, message: message, fields: fields, values: [:])))
+    }
+
+    /// The next card of a question with several parts, or its answer once every part has one.
+    private func next(_ question: CodexQuestion) throws {
+        switch question.kind {
+        case .input(let questions, let answers):
+            guard let current = questions.first(where: { answers[$0["id"] as? String ?? ""] == nil }) else {
+                return try reply(question.request, ["answers": answers])
+            }
+            let options = current["options"] as? [CodexFrame] ?? []
+            let labels = options.compactMap { $0["label"] as? String }
+            var card: CodexFrame = ["title": current["question"] as? String ?? "Codex"]
+            card["message"] = options.compactMap { option -> String? in
+                guard let label = option["label"] as? String, let detail = option["description"] as? String,
+                      !detail.isEmpty else { return nil }
+                return "\(label): \(detail)"
+            }.joined(separator: "\n")
+            card["method"] = "input"
+            if labels.isEmpty {
+                card["placeholder"] = "Enter an answer"
+            } else if current["isOther"] as? Bool == true {
+                // Buttons over a field for the person's own words.
+                card["options"] = labels
+                card["placeholder"] = "Or enter your own answer"
+            } else {
+                card["method"] = "select"
+                card["options"] = labels
+            }
+            try show(question, card)
+        case .form(let server, let message, let fields, let values):
+            guard !fields.isEmpty else {
+                return try show(question, ["method": "select", "title": "Codex: \(server)", "message": message,
+                                           "options": Self.fits(message) ? ["Decline", "Accept"] : ["Decline"]])
+            }
+            guard let field = fields.first(where: { values[$0.name] == nil }) else {
+                let content = values.filter { !($0.value is NSNull) }
+                return try reply(question.request, ["action": "accept", "content": content, "_meta": NSNull()])
+            }
+            var card: CodexFrame = ["method": "input", "title": "Codex: \(server): \(field.label)",
+                                    "message": [message, field.detail].filter { !$0.isEmpty }.joined(separator: "\n")]
+            switch field.kind {
+            case .choice(let choices):
+                card["method"] = "select"
+                card["options"] = choices.map { $0.label }
+            case .flag:
+                card["method"] = "select"
+                card["options"] = ["Yes", "No"]
+            case .text: card["placeholder"] = field.required ? "Enter a value" : "Optional"
+            case .number, .integer: card["placeholder"] = field.required ? "Enter a number" : "Optional number"
+            }
+            try show(question, card)
+        case .approval, .address: break
+        }
+    }
+
+    private func show(_ question: CodexQuestion, _ card: CodexFrame) throws {
+        var question = question
+        question.dialog = UUID().uuidString.lowercased()
+        questions.append(question)
+        var frame = card
+        frame["type"] = "extension_ui_request"
+        frame["id"] = question.dialog
+        // A card past the host's size limit cannot be answered.
+        frame["title"] = Self.clip(card["title"] as? String ?? "Codex", Self.titleLimit)
+        if let message = card["message"] as? String { frame["message"] = message.isEmpty ? nil : Self.clip(message, Self.messageLimit) }
+        if let options = card["options"] as? [String] { frame["options"] = options.prefix(32).map { Self.clip($0, 512) } }
+        try host(frame)
+    }
+
+    /// The person's answer. One for a card that is gone does nothing.
+    func answer(_ frame: CodexFrame) throws {
+        guard let id = frame["id"] as? String, let index = questions.firstIndex(where: { $0.dialog == id }) else { return }
+        var question = questions.remove(at: index)
+        let value = frame["cancelled"] as? Bool == true ? nil : frame["value"] as? String
+        switch question.kind {
+        case .approval(let allow, let reject):
+            try reply(question.request, value == "Allow once" ? allow : reject)
+        case .address:
+            let action = value == nil ? "cancel" : value == "I opened it" ? "accept" : "decline"
+            try reply(question.request, ["action": action, "content": NSNull(), "_meta": NSNull()])
+        case .input(let asked, var answers):
+            guard let value, let current = asked.first(where: { answers[$0["id"] as? String ?? ""] == nil }),
+                  let key = current["id"] as? String else { return try reply(question.request, question.cancellation) }
+            answers[key] = ["answers": [value]]
+            question.kind = .input(questions: asked, answers: answers)
+            try next(question)
+        case .form(let server, let message, let fields, var values):
+            guard let value else { return try reply(question.request, question.cancellation) }
+            guard let field = fields.first(where: { values[$0.name] == nil }) else {
+                let action = value == "Accept" ? "accept" : "decline"
+                return try reply(question.request, ["action": action, "content": CodexFrame(), "_meta": NSNull()])
+            }
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            // NSNull marks a field left out; a value that does not parse is asked again.
+            if text.isEmpty, !field.required {
+                values[field.name] = NSNull()
+            } else {
+                switch field.kind {
+                case .text: values[field.name] = value
+                case .number:
+                    if let number = Double(text), number.isFinite { values[field.name] = number }
+                case .integer:
+                    if let number = Int(text) { values[field.name] = number }
+                case .flag: values[field.name] = value == "Yes"
+                case .choice(let choices):
+                    if let choice = choices.first(where: { $0.label == value }) { values[field.name] = choice.value }
+                }
+            }
+            question.kind = .form(server: server, message: message, fields: fields, values: values)
+            try next(question)
+        }
+    }
+
+    /// Codex settled a question without us: its card goes.
+    func resolved(_ request: Any) throws {
+        let key = CodexQuestion.key(request)
+        for question in questions where question.key == key { try host(["type": "extension_ui_withdraw", "id": question.dialog]) }
+        questions.removeAll { $0.key == key }
+    }
+
+    /// Stop, the end of a turn, a new session: every card goes, and Codex hears that nobody answered.
+    func withdrawQuestions() throws {
+        let open = questions
+        questions.removeAll()
+        for question in open {
+            // Codex may be gone already, which must not stop the turn from ending.
+            try? reply(question.request, question.cancellation)
+            try host(["type": "extension_ui_withdraw", "id": question.dialog])
+        }
+    }
+
+    private func reply(_ id: Any, _ result: CodexFrame) throws {
+        try server(["id": id, "result": result])
+    }
+
+    /// Anything else Codex asks is refused, and the thread says so: nothing is approved by silence.
+    private func unsupported(_ method: String, id: Any, say: Bool = true) throws {
+        try server(["id": id, "error": ["code": -32601, "message": "Method not found"] as CodexFrame])
+        if say, ready { try notice("Codex asked for something Shepherd can't do (\(Self.clip(method, 80))), so it was refused.") }
+    }
+
+    static func clip(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
+
+    private static func json(_ value: CodexFrame) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}

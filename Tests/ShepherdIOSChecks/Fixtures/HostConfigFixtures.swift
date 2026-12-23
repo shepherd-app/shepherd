@@ -29,6 +29,16 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "settings-muse-signed-in", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedIn),
                           routes: [.settings(.muse(host: nil))], tab: .settings),
+            // Codex: signed out, signed in with its usage (the key would replace it), too old and not installed on the host.
+            FixtureScreen(name: "settings-codex", hosts: FixtureData.configuredHosts(codex: FixtureData.codexSignedOut),
+                          routes: [.settings(.codex(host: FixtureData.studio))], tab: .settings),
+            FixtureScreen(name: "settings-codex-signed-in", hosts: FixtureData.configuredHosts(codex: FixtureData.codexSignedIn),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-codex-missing", hosts: FixtureData.configuredHosts(codex: [], codexNote: "Not installed"),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-codex-old",
+                          hosts: FixtureData.configuredHosts(codex: [], codexNote: "0.140.0, needs 0.154.0"),
+                          routes: [.settings(.codex(host: nil))], tab: .settings),
             // Settings ▸ Antigravity on Studio: on and signed in, signed out, too old and not installed.
             FixtureScreen(name: "settings-antigravity", hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.signedIn)),
                           routes: [.settings(.antigravity(host: FixtureData.studio))], tab: .settings,
@@ -123,6 +133,14 @@ extension FixtureData {
         HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey),
     ]
 
+    static let codexSignedOut = [
+        HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .notSignedIn),
+        HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn),
+    ]
+    static let codexSignedIn = [
+        HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .signedIn, detail: "ChatGPT Plus"),
+        HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn),
+    ]
     /// Antigravity's one row: a version for an agy that runs, or why none can.
     static func antigravity(_ auth: HostProviderStatus.Auth, problem: String? = nil) -> HostProviderStatus {
         HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: auth,
@@ -132,13 +150,20 @@ extension FixtureData {
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and
     /// an inventory of servers, profiles and accounts.
     static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut,
-                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, antigravity: HostProviderStatus? = nil,
+                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, codex: [HostProviderStatus]? = nil,
+                                codexNote: String = "0.154.0", antigravity: HostProviderStatus? = nil,
                                 without removed: [String] = []) -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             guard host.id == studio else { return host }
             var settings = hostSettings()
             if muse != nil { settings.harnesses.append(.init(id: "muse", name: "Muse Code", note: "1.2.3", on: true)) }
+            if codex != nil {
+                // A version alone is a codex threads can run on; anything longer says why they can't.
+                let installed = codexNote == "0.154.0"
+                settings.harnesses.removeAll { $0.id == "codex" }
+                settings.harnesses.append(.init(id: "codex", name: "Codex", note: codexNote, on: installed, installed: installed))
+            }
             if let antigravity {
                 let ready = antigravity.detail != nil
                 settings.harnesses.append(.init(id: "antigravity", name: "Antigravity", note: antigravity.detail ?? "Not installed",
@@ -159,6 +184,7 @@ extension FixtureData {
                     return .hostInventory(id: id, result: .providers(antigravity.map { [$0] } ?? []))
                 }
                 if case .harnessAccounts("muse") = inventory { return .hostInventory(id: id, result: .providers(muse ?? [])) }
+                if case .harnessAccounts("codex") = inventory { return .hostInventory(id: id, result: .providers(codex ?? [])) }
                 return .hostInventory(id: id, result: FixtureData.inventory(inventory, kestrel: kestrel))
             }
             return host

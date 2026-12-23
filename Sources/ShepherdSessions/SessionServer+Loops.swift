@@ -314,10 +314,13 @@ extension SessionServer {
         let pins = [stepModel, automation.model].compactMap { $0 }
         if !pins.isEmpty {
             // A pinned model that went away falls back (a step's to the loop's, the loop's to the default) rather than failing.
-            // Until the first look at agy ends its models read as gone too, and a missed run can fire before then.
-            let discovery = pins.contains { AgentEngine.parse($0).engine == .antigravity } ? harnessOffer.antigravity : nil
+            // Until the first look for codex or agy ends its models read as gone too, and a missed run can fire before then.
+            let pinned = Set(pins.map { AgentEngine.parse($0).engine })
+            let codex = pinned.contains(.codex) ? harnessOffer.codex : nil
+            let antigravity = pinned.contains(.antigravity) ? harnessOffer.antigravity : nil
             let known = await Task.detached { [self] in
-                discovery?.refresh()
+                codex?.refresh()
+                antigravity?.refresh()
                 return offeredModels().forNewThreads.models
             }.value
             model = pins.first { known.isEmpty || known.contains($0) } ?? model

@@ -432,7 +432,8 @@ extension ShepherdViewModel {
     /// know opens the page as it is.
     func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings, agentID: AgentID? = nil) {
         let agent = agentID.flatMap { id in latestState.agents.first { $0.id == id } } ?? selectedAgent
-        if (origin == .slash || origin == .agentCard), let engine = agent?.engine, [.kestrel, .muse, .claude, .antigravity].contains(engine) {
+        if (origin == .slash || origin == .agentCard), let engine = agent?.engine,
+           [.kestrel, .muse, .claude, .codex, .antigravity].contains(engine) {
             openHarnessSettings(engine)
             return
         }

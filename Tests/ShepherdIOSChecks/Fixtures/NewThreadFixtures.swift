@@ -81,6 +81,16 @@ extension FixtureCatalog {
                               }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
+            // Codex on beside pi: the picker opens on it, its models led by its id.
+            FixtureScreen(name: "newthread-models-codex", hosts: NewThreadFixtures.codexHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("codex:openai/gpt-6")
+                                  form.panel = .model
+                              }
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                          }),
             FixtureScreen(name: "newthread-picker-changes", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
                           prepare: { _ in
@@ -232,6 +242,23 @@ enum NewThreadFixtures {
             host.serviceTiers = ["openai-codex/gpt-6": ["standard", "fast"], "kestrel:openai-codex/gpt-6": ["standard", "fast"],
                                  "kestrel:openai-codex/gpt-6-astra": ["standard", "fast"]]
             host.thinkingLevels = Dictionary(uniqueKeysWithValues: kestrel.map { ($0, ["low", "medium", "high", "xhigh"]) })
+            return host
+        }
+    }
+
+    /// Studio with Codex on beside pi.
+    static func codexHosts() -> [FixtureHostData] {
+        hosts().enumerated().map { index, host in
+            guard index == 0 else { return host }
+            var host = host
+            let codex = ["codex:openai/gpt-6", "codex:openai/gpt-6-mini"]
+            host.enabledHarnesses = ["pi", "codex"]
+            host.models = ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"]
+            host.newThreadModels = host.models + codex
+            host.contexts = ["anthropic/claude-opus-5": "200K", "anthropic/claude-sonnet-5": "1M",
+                             "codex:openai/gpt-6": "400K", "codex:openai/gpt-6-mini": "400K"]
+            host.serviceTiers = ["codex:openai/gpt-6": ["standard", "fast"]]
+            host.thinkingLevels = Dictionary(uniqueKeysWithValues: codex.map { ($0, ["low", "medium", "high", "xhigh"]) })
             return host
         }
     }

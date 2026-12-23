@@ -31,7 +31,8 @@ public enum HarnessSupport {
     /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
-        case ("muse", .hooks), ("muse", .goals), ("antigravity", .hooks), ("antigravity", .goals): true
+        case ("muse", .hooks), ("muse", .goals), ("codex", .hooks), ("codex", .goals),
+             ("antigravity", .hooks), ("antigravity", .goals): true
         default: false
         }
     }
@@ -46,11 +47,11 @@ public enum HarnessSupport {
     }
 
     /// The harnesses that run only the hooks the host fires from a thread's own events.
-    private static let partialHooks: Set<String> = ["muse", "antigravity"]
+    private static let partialHooks: Set<String> = ["muse", "codex", "antigravity"]
 
-    /// Whether `harness` runs hooks on `event`. Muse Code and Antigravity run only the ones the host fires from a thread's own
-    /// events; the rest need gates that hold the run, which their adapters don't have. Claude Code and Antigravity compact on
-    /// their own and never tell the host.
+    /// Whether `harness` runs hooks on `event`. Muse Code, Codex and Antigravity run only the ones the host fires from a
+    /// thread's own events; the rest need gates that hold the run, which their adapters don't have. Claude Code and
+    /// Antigravity compact on their own and never tell the host.
     public static func runs(_ event: HookEvent, harness id: String) -> Bool {
         switch event {
         case .sessionStart, .sessionEnd, .notification: true
@@ -67,7 +68,7 @@ public enum HarnessSupport {
 
     private static func hooksGap(_ harness: HostSettings.Harness) -> String? {
         switch harness.id {
-        case "muse":
+        case "muse", "codex":
             "On \(harness.name), only thread start, thread end, compaction and notification hooks run. "
                 + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
         case "antigravity":
@@ -89,7 +90,7 @@ public enum HarnessSupport {
     }
 
     /// "Not on Kestrel yet" (or "Not on Kestrel or Codex yet") while a harness that lacks `feature` is on; nil otherwise.
-    /// Muse Code and Antigravity run some hooks, so theirs reads "Partly on Muse Code".
+    /// Muse Code, Codex and Antigravity run some hooks, so theirs reads "Partly on Muse Code".
     public static func note(_ feature: HarnessFeature, among harnesses: [HostSettings.Harness]) -> String? {
         let names = lacking(feature, among: harnesses)
         guard !names.isEmpty else { return nil }

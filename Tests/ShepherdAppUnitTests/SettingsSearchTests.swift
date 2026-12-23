@@ -49,6 +49,7 @@ struct SettingsSearchTests {
         ("claude code", .hooks, [".claude/settings.json"]),
         ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
+        ("full access", .codex, ["Codex"]),
         ("where they live", .subagents, ["Folder"]),
         ("agy", .antigravity, ["Antigravity"]),
     ] as [(String, SettingsSection, [String])])
@@ -143,7 +144,7 @@ struct SettingsSearchTests {
 
     /// The saved page values are the app's own and never change with the catalog's.
     @Test func savedPagesKeepTheirValues() {
-        #expect(SettingsSection.allCases.map(\.rawValue) == ["general", "appearance", "keyboard", "pi", "kestrel", "muse", "claude", "antigravity", "models", "agents",
+        #expect(SettingsSection.allCases.map(\.rawValue) == ["general", "appearance", "keyboard", "pi", "kestrel", "muse", "claude", "codex", "antigravity", "models", "agents",
                                                              "instructions", "skills", "tools", "hooks", "projects", "worktrees", "apps", "fleet",
                                                              "advanced", "experiments", "subagents", "piSlashCommands"])
         for section in SettingsSection.allCases { #expect(SettingsSection(section.page) == section) }

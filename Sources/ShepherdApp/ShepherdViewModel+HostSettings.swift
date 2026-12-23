@@ -174,8 +174,10 @@ enum HostSettingsMapping {
         case .threadGroupsEnabled(let on): app.threadGroupsEnabled = on
         case .harness(let id, let on):
             guard app.harnessRows.contains(where: { $0.id == id }) else { return nil }
-            // An installed agy that can't run stays off, and the client hears why.
-            if on, id == AgentEngine.antigravity.rawValue, AntigravityDiscovery.shared.isBroken { return AntigravityDiscovery.shared.unavailableReason }
+            // An installed codex or agy that can't run stays off, and the client hears why.
+            if on, AppSettings.isBroken(id) {
+                return id == AgentEngine.codex.rawValue ? CodexDiscovery.shared.unavailableReason : AntigravityDiscovery.shared.unavailableReason
+            }
             app.harnesses[id] = on
         case .loopsEnabled:
             // The Loops experiment's switch, from a client of its releases: Loops are always on now.

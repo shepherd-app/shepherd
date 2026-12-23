@@ -12,8 +12,13 @@ final class MuseToolChannel {
     private var peer: FileHandle?
     private var authenticated = false
     var descriptor: Int32 { (peer ?? listener).fileDescriptor }
+    private let executable: URL?
+    private let trusts: (Int32) -> Bool
 
-    init() throws {
+    /// Tests stand a script in for the signed helper, and for the check that it is one.
+    init(executable: URL? = Bundle.main.executableURL, trusts: @escaping (Int32) -> Bool = LocalPeer.isTrusted) throws {
+        self.executable = executable
+        self.trusts = trusts
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw MuseFailure("Could not start Shepherd's tools.") }
         listener = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -31,18 +36,18 @@ final class MuseToolChannel {
     deinit { unlink(path) }
 
     func server() throws -> MuseFrame {
-        guard let executable = Bundle.main.executableURL else { throw MuseFailure("Could not locate Shepherd's tools.") }
+        guard let executable else { throw MuseFailure("Could not locate Shepherd's tools.") }
         return ["transport": "stdio", "command": executable.path, "args": [ShepherdToolServer.argument],
                 "framing": "lineDelimitedJson", "env": [Self.pathKey: path, Self.nonceKey: nonce]]
     }
 
     /// Called on the adapter's poll thread only. A refused peer never displaces a live connection.
-    /// `depth` is how far below `parent` the helper may be: 1 is a direct child. A test passes its own `trusted`.
-    func acceptIfListening(parent: pid_t, depth: Int = 1, trusted: (Int32) -> Bool = { LocalPeer.isTrusted($0) }) -> Bool {
+    /// `depth` is how far below `parent` the helper may be: 1 is a direct child. A test may pass its own `trusted`.
+    func acceptIfListening(parent: pid_t, depth: Int = 1, trusted: ((Int32) -> Bool)? = nil) -> Bool {
         guard peer == nil else { return false }
         let fd = accept(listener.fileDescriptor, nil, nil)
         guard fd >= 0 else { return true }
-        guard trusted(fd), let pid = SessionServer.peerProcessID(of: fd), Self.descends(pid, from: parent, within: depth) else {
+        guard (trusted ?? trusts)(fd), let pid = SessionServer.peerProcessID(of: fd), Self.descends(pid, from: parent, within: depth) else {
             close(fd)
             return true
         }

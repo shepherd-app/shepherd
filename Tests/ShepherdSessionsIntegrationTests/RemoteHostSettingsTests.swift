@@ -11,6 +11,8 @@ import ShepherdTestSupport
 @Suite("Remote host settings", .integrationTimeLimit)
 struct RemoteHostSettingsTests {
     @Test func harnessChangesReachOnlyClientsThatOptIn() async throws {
+        // This process's first look for Codex is a change of its own.
+        CodexDiscovery.shared.refresh()
         let host = try RemoteHost()
         defer { host.stop() }
         let mobile = try await host.typed(capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.harnessAccountsCapability])

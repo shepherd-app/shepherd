@@ -139,6 +139,8 @@ let package = Package(
             dependencies: ["ShepherdSessions", .product(name: "KestrelRPC", package: "kestrel")],
             path: "Tests/ShepherdKestrelEngine"
         ),
+        // The Codex adapter on its own, for the same reason.
+        .executableTarget(name: "shepherd-codex-adapter", dependencies: ["ShepherdSessions"], path: "Tests/ShepherdCodexAdapter"),
         .executableTarget(
             name: "shepherd-cli",
             dependencies: ["ShepherdCore", "ShepherdProtocol"],
@@ -174,14 +176,16 @@ let package = Package(
             dependencies: ["ShepherdCore", "ShepherdProtocol", "ShepherdRemote", "ShepherdSessions", "ShepherdTestKit",
                            .product(name: "ShepherdUI", package: "ShepherdUI")],
             path: "Tests/ShepherdTestSupport",
-            resources: [.copy("Resources/stub-pi.py"), .copy("Resources/stub-agy.py"), .copy("Resources/fake-pi-sdk.mjs")],
+            resources: [.copy("Resources/stub-pi.py"), .copy("Resources/stub-codex.py"), .copy("Resources/stub-agy.py"),
+                        .copy("Resources/fake-pi-sdk.mjs")],
             // SwiftPM's per-target test bundles load from <products>/<test>.xctest/Contents/MacOS,
             // but binary dependencies such as Sparkle.framework live in <products>.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../../.."],
                                           .when(platforms: [.macOS]))]
         ),
         .testTarget(name: "ShepherdSessionsIntegrationTests",
-                    dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport", "shepherd-kestrel-engine"]
+                    dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport", "shepherd-kestrel-engine",
+                                   "shepherd-codex-adapter"]
                         + (managedEngines ? ["ShepherdKestrelBridge", "ShepherdKestrelRuntime"] : []),
                     swiftSettings: engineSettings),
         .testTarget(
