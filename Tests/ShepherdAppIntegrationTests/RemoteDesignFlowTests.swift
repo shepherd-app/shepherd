@@ -290,7 +290,7 @@ struct RemoteDesignFlowTests {
         #expect(request.words.confirm == "Stop and delete")
         vm.confirmDesignSystemDelete(request)
         try await eventuallyOnMain("the build gone on the host") { !hostServer.state.designs.contains(where: \.buildsSystem) }
-        #expect(vm.designToast == nil)
+        #expect(vm.designToasts.isEmpty)
     }
 
     /// A PNG of random pixels: it barely compresses, so it outgrows one reply.

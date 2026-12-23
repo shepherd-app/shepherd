@@ -58,6 +58,33 @@ struct HarnessModelPickerTests {
         #expect(picker.rail(query: "claude op").map(\.count) == [nil, 2, 1], "each word typed matches on its own")
     }
 
+    /// Each harness's names title its rows and match a search; a model it names by id keeps the id, and two of a section's
+    /// models with one name are told apart by their ids.
+    @Test func rowsShowTheNamesEachHarnessGivesItsModels() {
+        var named = listing
+        named.names = ["anthropic/claude-opus-5": "Claude Opus 5", "kestrel:openai-codex/gpt-6": "GPT-6",
+                       "kestrel:openai-codex/gpt-6-mini": "GPT-6", "kestrel:anthropic/claude-opus-5": "Opus 5"]
+        let picker = Picker(listing: named.forNewThreads)
+        let pi = picker.sections(tab: .harness(.pi), current: nil)
+        #expect(pi.first?.rows.map(\.title) == ["Claude Opus 5"])
+        #expect(pi.first?.rows.first?.name == "Claude Opus 5")
+        #expect(pi.last?.rows.map(\.title) == ["anthropic/claude-opus-5"], "OpenRouter names none, so its row keeps its id")
+        let kestrel = picker.sections(tab: .harness(.kestrel), current: nil)
+        #expect(kestrel.first?.rows.map(\.title) == ["openai-codex/gpt-6", "openai-codex/gpt-6-mini"])
+        #expect(kestrel.first?.rows.allSatisfy { $0.name == nil } == true, "VoiceOver tells them apart too")
+        #expect(kestrel.last?.rows.map(\.title) == ["Opus 5"])
+        #expect(picker.rail(query: "opus 5").map(\.count) == [nil, 2, 1], "a search matches the name too")
+        #expect(picker.rail(query: "claude-opus").map(\.count) == [nil, 2, 1], "and still the id")
+    }
+
+    /// A thread on Kestrel lists its own models as Kestrel knows them, with Kestrel's names.
+    @Test func aHarnesssOwnListingKeepsItsNames() {
+        var named = listing
+        named.names = ["kestrel:openai-codex/gpt-6": "GPT-6", "anthropic/claude-opus-5": "Claude Opus 5"]
+        #expect(named.models(of: .kestrel).names == ["openai-codex/gpt-6": "GPT-6"])
+        #expect(named.models(of: .muse).names == nil)
+    }
+
     @Test func recentCoversEveryHarnessNewestFirst() {
         let recent = ["kestrel:openai-codex/gpt-6", "gone/model", "anthropic/claude-opus-5"]
         let sections = picker.sections(tab: .recent, recent: recent, current: nil)

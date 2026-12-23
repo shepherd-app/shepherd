@@ -236,6 +236,7 @@ struct AppearanceScreen: View {
     @Environment(MobileAppearance.self) private var appearance
 
     var body: some View {
+        @Bindable var appearance = appearance
         SettingsPageScaffold("Appearance") {
             SHListCard {
                 ForEach(MobileAppearance.Mode.allCases) { mode in
@@ -258,6 +259,13 @@ struct AppearanceScreen: View {
                 }
             }
             SettingsFootnote("System follows this device's appearance. Shepherd on a Mac keeps its own.")
+            SettingsCard {
+                SettingsControlRow("Edited files", note: "Show the files a reply edited, with Review, at the end of it.") {
+                    Toggle("Edited files", isOn: $appearance.showsEditedFiles)
+                        .toggleStyle(.settingsSwitch)
+                        .labelsHidden()
+                }
+            }
         }
     }
 }

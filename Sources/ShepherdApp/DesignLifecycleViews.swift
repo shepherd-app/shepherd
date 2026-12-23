@@ -224,27 +224,42 @@ struct DesignImportDialog: View {
 
 // MARK: The toast
 
-/// The toast over the main column's bottom (UndoToast, DeleteFailedToast): Undo while the host
-/// holds the design, or Try again. Nothing in it counts down.
+/// Keep the overlay out of the transcript's layout and the composer's responder chain.
+/// An open design hosts these rows in its own stack alongside Jump Back and references.
 struct DesignToastLayer: View {
+    var vm: ShepherdViewModel
+    let overPage: Bool
+
+    private var hasCanvas: Bool {
+        if let remote = vm.selectedRemoteAgent {
+            return vm.remoteInspectingAgent != remote && vm.remoteDesign(drawnBy: remote) != nil
+        }
+        return vm.shownDesign?.buildsSystem == false
+    }
+
+    var body: some View {
+        // The stack stays while it is empty: a toast that mounted with its container would not slide in.
+        SHToastStack {
+            if overPage == (vm.shownDestination != nil), overPage || !hasCanvas { DesignToastRows(vm: vm) }
+        }
+        .padding(.trailing, overPage || vm.isSidePaneWide ? 0 : vm.sidePaneReserve)
+        .shAnimation(.sheet, value: vm.designToasts.map(\.id))
+    }
+}
+
+struct DesignToastRows: View {
     var vm: ShepherdViewModel
 
     var body: some View {
-        ZStack {
-            if let toast = vm.designToast {
-                let words = toast.words
-                SHUndoToast(tone: toast.isFailure ? .failed : .done,
-                            message: Text("\(words.before)\(Text(toast.name).fontWeight(.semibold))\(words.after)"),
-                            actionTitle: toast.actionTitle,
-                            action: { vm.performDesignToast(toast) }, dismiss: { vm.designToast = nil })
-                    .padding(.horizontal, SH.Space.xl)
-                    .padding(.bottom, SHDesignsHomeMetrics.toastBottom)
-                    .id(toast.id)
-                    .shTransition(.sheet, edge: .bottom)
-            }
+        ForEach(vm.designToasts) { toast in
+            let words = toast.words
+            SHUndoToast(tone: toast.isFailure ? .failed : .done,
+                        message: Text("\(words.before)\(Text(toast.name).fontWeight(.semibold))\(words.after)"),
+                        actionTitle: toast.actionTitle,
+                        action: { vm.performDesignToast(toast) },
+                        dismiss: { vm.dismissDesignToast(toast) })
+                .shTransition(.sheet, edge: .top)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .shAnimation(.sheet, value: vm.designToast?.id)
     }
 }
 

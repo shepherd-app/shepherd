@@ -259,7 +259,7 @@ struct LocalClientTests {
 
         vm.performDesignMenu(.delete, on: .local(id))
         try await eventuallyOnMain("the host to delete it") { !host.server.state.designs.contains { $0.id == id } }
-        let toast = try #require(vm.designToast)
+        let toast = try #require(vm.designToasts.first)
         vm.performDesignToast(toast)
         try await eventuallyOnMain("Undo to bring it back on the host") { host.server.state.designs.contains { $0.id == id } }
         #expect(idle.state.designs.isEmpty, "nothing reached the idle in-process server")

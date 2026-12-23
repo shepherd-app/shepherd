@@ -105,8 +105,7 @@ public enum SHReferenceMetrics {
     public static let toastGlyph: CGFloat = 14
     public static let toastTextSize: CGFloat = 13
     public static let toastClose: CGFloat = 24
-    /// The toast sits this far above the canvas's bottom edge.
-    public static let toastBottom: CGFloat = 22
+
     // The agent's line
     public static let detailRowHeight: CGFloat = 18
     public static let detailRowGap: CGFloat = 3

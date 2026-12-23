@@ -23,7 +23,7 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, model) = AgentEngine.parse(selection)
-        return HarnessModelPicker.name(of: engine) + " · " + model
+        return HarnessModelPicker.name(of: engine) + " · " + (listing.name(of: selection) ?? ModelNames.shared.name(of: selection) ?? model)
     }
 
     static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {
@@ -157,7 +157,7 @@ final class MobileHarnessPicker {
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model)
+                                  name: AgentEngine.parse($0.id).model, spoken: $0.name)
             })
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
@@ -414,7 +414,7 @@ struct HarnessModelSheet: View {
         }
         .buttonStyle(.shRow(selected: false, radius: 0))
         .disabled(!modelEnabled)
-        .accessibilityLabel(row.name + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
+        .accessibilityLabel(row.spoken + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }
 

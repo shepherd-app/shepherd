@@ -95,7 +95,7 @@ struct LoopSummarySections: View {
             LoopSummaryRow(row: loop.limitsRow(maxConcurrent: form.maxConcurrent), page: .limits)
             LoopSummaryRow(row: LoopEditorRow("Runs on", detail: form.workspace == .worktree ? "A new worktree each step" : "The folder",
                                               value: loop.placement == .auto ? "Auto across the Fleet" : "Its host"), page: .runsOn)
-            LoopSummaryRow(row: loop.stepModelsRow, page: .stepModels)
+            LoopSummaryRow(row: loop.stepModelsRow(names: ModelNames.shared.lookup), page: .stepModels)
         } header: {
             Text("Run")
         } footer: {

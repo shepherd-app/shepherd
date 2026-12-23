@@ -37,7 +37,7 @@ extension ShepherdViewModel {
         AutomationsPageModel.make(hosts: automationHosts, runs: automationRunsByKey, selection: automationsPageSelection,
                                   filter: automationsPageFilter, pending: remoteAutomationsPending,
                                   triggers: automationTriggersByKey, allPaused: automationTriggersAllPaused,
-                                  runProblems: automationRunProblems, loops: loopsPageInput, now: now)
+                                  runProblems: automationRunProblems, loops: loopsPageInput, now: now, names: ModelNames.shared.lookup)
     }
 
     /// The Loops list's loops and digest.
@@ -53,11 +53,13 @@ extension ShepherdViewModel {
             hosts: automationHosts, runs: automationRunsByKey, selection: automationsPageSelection,
             filter: automationsPageFilter, pending: remoteAutomationsPending,
             triggers: automationTriggersByKey, allPaused: automationTriggersAllPaused,
-            runProblems: automationRunProblems, loops: loopsPageInput, minute: Int(now.timeIntervalSince1970 / 60))
+            runProblems: automationRunProblems, loops: loopsPageInput, minute: Int(now.timeIntervalSince1970 / 60),
+            names: ModelNames.shared.lookup)
         if let cached = automationsPageCache, cached.inputs == inputs { return cached.model }
         let model = AutomationsPageModel.make(hosts: inputs.hosts, runs: inputs.runs, selection: inputs.selection,
                                               filter: inputs.filter, pending: inputs.pending, triggers: inputs.triggers,
-                                              allPaused: inputs.allPaused, runProblems: inputs.runProblems, loops: inputs.loops, now: now)
+                                              allPaused: inputs.allPaused, runProblems: inputs.runProblems, loops: inputs.loops, now: now,
+                                              names: inputs.names)
         automationsPageCache = (inputs, model)
         return model
     }
@@ -214,5 +216,7 @@ struct AutomationsPageInputs: Equatable {
     var loops: LoopsPageInput
     /// The minute its relative times were worded in.
     var minute: Int
+    /// What the run threads' models are called (`ModelNames`).
+    var names: ModelNameLookup
 }
 

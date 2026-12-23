@@ -14,7 +14,7 @@ enum SettingsSearch {
         .general: ["Questions and approvals", "Failures", "Finished work",
                    "Only when I’m away from my Mac", "Live Activities",
                    "Muted threads", "Send from"],
-        .appearance: ["System", "Light", "Dark"],
+        .appearance: ["System", "Light", "Dark", "Edited files"],
         .models: ["Model", "Thinking", "Speed",
                   "Text generation model", "Image reading model"],
         .agents: ["Send queued messages", "Threads can start threads", "Where they work",

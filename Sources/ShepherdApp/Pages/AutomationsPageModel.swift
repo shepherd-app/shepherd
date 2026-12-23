@@ -236,11 +236,11 @@ struct AutomationsPageModel: Equatable {
     /// first (absent until read). `selection` falls back to the first row the filter keeps;
     /// `pending` automations have a change on its way, so their controls wait. `models` are the
     /// run threads' models where a host says (`Agent.model`). `now`, `timeZone` and `locale`
-    /// word the dates (tests fix them).
+    /// word the dates (tests fix them). `names` name the models as their harnesses do (`ModelNames`).
     static func make(hosts: [AutomationHost], runs: [AutomationKey: [AutomationRun]], selection: AutomationKey?,
                      filter: String, pending: Set<AutomationKey> = [], triggers: [AutomationKey: AutomationTriggerStatus] = [:],
                      allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], loops: LoopsPageInput = LoopsPageInput(), now: Date = Date(),
-                     timeZone: TimeZone = .current, locale: Locale = .current) -> AutomationsPageModel {
+                     timeZone: TimeZone = .current, locale: Locale = .current, names: ModelNameLookup = .none) -> AutomationsPageModel {
         let shared = AutomationsModel(hosts: hosts, runs: runs)
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         let kept = query.isEmpty ? shared.rows : shared.rows.filter { row in
@@ -288,10 +288,10 @@ struct AutomationsPageModel: Equatable {
         if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
             let host = hosts.first { $0.id == selected.host }
-            model.detail = Self.detail(detail, host: host, busy: pending.contains(selected))
+            model.detail = Self.detail(detail, host: host, busy: pending.contains(selected), names: names)
             if let automation = saved[selected], let host, automation.isTriggered {
                 model.detail?.addTrigger(automation, host: host, runs: runs[selected], status: triggers[selected],
-                                         allPaused: allPaused, now: now, timeZone: timeZone, locale: locale)
+                                         allPaused: allPaused, now: now, timeZone: timeZone, locale: locale, names: names)
             }
             // A damaged history outranks a trigger's own banner: nothing starts until it is fixed.
             if let problem = detail.runsProblem {
@@ -537,7 +537,7 @@ struct AutomationsPageModel: Equatable {
         return stamp[..<space] + "," + stamp[space...]
     }
 
-    static func detail(_ detail: AutomationDetail, host: AutomationHost?, busy: Bool) -> AutomationsPageDetail {
+    static func detail(_ detail: AutomationDetail, host: AutomationHost?, busy: Bool, names: ModelNameLookup = .none) -> AutomationsPageDetail {
         let row = detail.row
         let local = row.key.host == PageHost.localID
         let place = local ? "this Mac" : row.hostName
@@ -549,7 +549,7 @@ struct AutomationsPageModel: Equatable {
         // The model its run's thread uses, where the host says.
         let runAgent = row.run.flatMap { run in host?.state.agents.first { $0.id == run.agent } }
         if let model = runAgent?.model, !model.isEmpty {
-            facts.append(.init(label: "Model", value: model, mono: false))
+            facts.append(.init(label: "Model", value: names.name(of: model) ?? model, mono: false))
         }
         let runs = detail.runs.map { run in
             AutomationsPageRun(id: run.id, started: Self.comma(run.started), word: run.word, state: state(run.tone),
@@ -578,7 +578,8 @@ extension AutomationsPageDetail {
     /// A triggered automation's detail: what starts it and where its runs go, its trigger's
     /// state, what waits, and its runs as an inbox.
     mutating func addTrigger(_ automation: Automation, host: AutomationHost, runs: [AutomationRun]?,
-                             status: AutomationTriggerStatus?, allPaused: Bool, now: Date, timeZone: TimeZone, locale: Locale) {
+                             status: AutomationTriggerStatus?, allPaused: Bool, now: Date, timeZone: TimeZone, locale: Locale,
+                             names: ModelNameLookup = .none) {
         typealias Page = AutomationsPageModel
         triggered = true
         let thread: String? = if case .thread(let id) = automation.destination {
@@ -611,7 +612,7 @@ extension AutomationsPageDetail {
         trigger.append(.init(label: "Limits", value: "\(AutomationTriggerText.limits(automation.limits))\(today)",
                              mono: false))
         if automation.model != nil || automation.thinking != nil || automation.serviceTier != nil {
-            let pins = [automation.model ?? "default", automation.thinking.map { "thinking " + $0.title.lowercased() },
+            let pins = [automation.model.map { names.name(of: $0) ?? $0 } ?? "default", automation.thinking.map { "thinking " + $0.title.lowercased() },
                         automation.serviceTier.map { "speed " + $0.title.lowercased() }].compactMap { $0 }
             facts.removeAll { $0.label == "Model" }
             trigger.append(.init(label: "Model", value: pins.joined(separator: " · "), mono: false))

@@ -68,6 +68,30 @@ extension PreviewTests {
         return (workspace, agents)
     }
 
+    @Test func sidebarProjectIcons() async throws {
+        let (workspace, agents) = try await populatedWorkspace()
+        defer { workspace.stop() }
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 48, pixelsHigh: 48, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let graphics = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        NSColor.systemTeal.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: 48, height: 48), xRadius: 12, yRadius: 12).fill()
+        NSColor.white.setFill()
+        let mountain = NSBezierPath()
+        mountain.move(to: NSPoint(x: 6, y: 12))
+        mountain.line(to: NSPoint(x: 24, y: 39))
+        mountain.line(to: NSPoint(x: 42, y: 12))
+        mountain.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let logo = try #require(bitmap.representation(using: .png, properties: [:]))
+        workspace.vm.state.sidebarIcons = [agents[0].spaceID.rawValue: logo]
+        try await Preview.render("sidebar-project-icons", size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 760)) {
+            SidebarView(vm: workspace.vm).shDensity(.standard)
+        }
+    }
+
     /// The sidebar at each row density (SHNavigation's Standard and Compact samples).
     @Test(arguments: SHDensity.allCases)
     func sidebar(density: SHDensity) async throws {

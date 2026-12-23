@@ -1133,6 +1133,8 @@ struct RemoteReplyTests {
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
                 withoutImages: ["openai/gpt-5"]),
+        .models(id: 15, models: ["anthropic/claude-4"], defaultModel: nil, newThreadModels: ["anthropic/claude-4", "kestrel:openai/gpt-5"],
+                names: ["anthropic/claude-4": "Claude 4", "kestrel:openai/gpt-5": "GPT-5"]),
         .spaceAdded(id: 6, spaceID: S.space),
         .agentCreated(id: 7, agentID: S.agent),
         .automationResult(id: 22, result: .runs(S.runs)),
@@ -1244,8 +1246,26 @@ struct RemoteReplyTests {
 
     static let wireSamples = samples + additionalWireSamples
 
+    private static let iconState: ShepherdState = {
+        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
+        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
+        return state
+    }()
+    private static let iconReplies: [RemoteReply] = [.state(id: 1, state: iconState), .stateChanged(state: iconState)]
+
     // Exact NDJSON cannot pin the order of this multi-member Set.
     static let roundTripOnly = [suggestionsWithMultipleFiles]
+
+    @Test func sidebarIconsTravelInFetchAndPushButNotSavedState() throws {
+        let state = Self.iconState
+        var legacy = state
+        legacy.sidebarIcons = nil
+        for reply in Self.iconReplies {
+            #expect(try Wire.roundTrip(reply) == reply)
+        }
+        #expect(state.persisted == legacy)
+        #expect(try JSONDecoder().decode(ShepherdState.self, from: JSONEncoder().encode(legacy)).sidebarIcons == nil)
+    }
 
     @Test(arguments: wireSamples + roundTripOnly)
     func roundTripsThroughNDJSON(_ reply: RemoteReply) throws {
@@ -1267,6 +1287,7 @@ struct RemoteReplyTests {
         samples += S.configResults.map { .hostConfig(id: 1, result: $0) }
         samples += ForgeSamples.wireReplies + RemoteDesignSamples.wireReplies + RemoteDesignSamples.pushes
         samples += ProjectsSamples.wireReplies + LogicalProjectsSamples.wireReplies
+        samples += iconReplies
         samples += BrowserTunnelTests.frames.map(RemoteReply.tunnel)
         samples += BrowserDriveTests.pushes.map(RemoteReply.browserDrive)
         samples += NativeProjectActionWireTests.wireReplies
@@ -1703,7 +1724,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1829,6 +1850,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.nativeInterruptCapability == "native.interrupt.v1")
         #expect(RemoteProtocol.nativeServiceTierCapability == "native.serviceTier.v1")
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
+        #expect(RemoteProtocol.nativeReplyImagesCapability == "native.replyImages.v1")
         #expect(RemoteProtocol.designsCapability == "designs.v1")
         #expect(RemoteProtocol.designMarkupCapability == "design.markup.v1")
         #expect(RemoteProtocol.designDeleteCapability == "design.delete.v1")

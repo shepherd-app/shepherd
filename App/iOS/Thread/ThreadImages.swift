@@ -185,3 +185,37 @@ struct ReceivedImages: View {
         .accessibilityLabel("\(refs.count) image\(refs.count == 1 ? "" : "s") from the agent")
     }
 }
+
+extension SHProsePictures {
+    /// The pictures of a turn whose host serves the files its prose shows; nil when it names none.
+    @MainActor init?(_ images: [NativeReplyImage]) {
+        guard !images.isEmpty else { return nil }
+        self.init(key: images) { image in
+            images.firstIndex { $0.source == image.source }.map { AnyView(ReplyPicture(images: images, index: $0, alt: image.alt).id(images[$0].imageID)) }
+        }
+    }
+}
+
+/// An image in the agent's prose, from a file on its host: at the size the Mac that has the file draws it (`SHProseImageView`),
+/// its place held from the size the snapshot names. Pressing it opens the viewer on the turn's pictures.
+private struct ReplyPicture: View {
+    let images: [NativeReplyImage]
+    let index: Int
+    let alt: String
+    @Environment(\.viewImages) private var view
+
+    private static func fileName(_ source: String) -> String {
+        let name = (source as NSString).lastPathComponent
+        return name.removingPercentEncoding ?? name
+    }
+
+    var body: some View {
+        let image = images[index]
+        ThreadImageThumb(ref: image.ref, name: alt.isEmpty ? Self.fileName(image.source) : alt,
+                         size: SHThreadImageMetrics.box(width: image.width, height: image.height,
+                                                        widest: SHThreadMetrics.proseImageMaxWidth, tallest: SHThreadMetrics.proseImageMaxHeight),
+                         radius: SH.Radius.m) {
+            view(ThreadImageSet(refs: images.map(\.ref), names: images.map { Self.fileName($0.source) }, origin: "From the agent"), index)
+        }
+    }
+}

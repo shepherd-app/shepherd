@@ -14,6 +14,19 @@ struct ModelSettingsSummaryTests {
     }
 
 
+    /// The button shows what the model's harness calls it, in each size; a name two providers share keeps its provider.
+    @Test func theButtonShowsTheModelsNameWhereItsHarnessGivesOne() {
+        func named(shortened: Bool = false, qualified: Bool = false) -> String {
+            ModelSettingsSummary(model: "anthropic/claude-opus-4-5-20251101", thinking: nil, thinkingOffered: false, speed: .standard,
+                                 speedOffered: false, shortenedName: shortened, qualified: qualified, displayName: "Claude Opus 4.5").name
+        }
+        #expect(named() == "Opus 4.5")
+        #expect(named(shortened: true) == "Opus 4.5")
+        #expect(named(qualified: true) == "Opus 4.5 · Anthropic")
+        #expect(summary(speed: .standard, model: "anthropic/claude-opus-4-5-20251101", shortened: true).name == "Opus 4.5-20251101",
+                "without a name the id is spelled the same way and keeps its release")
+    }
+
     /// An agent can keep Fast for when it comes back to a model that takes it: on a model with no
     /// raised tier the button shows nothing of it.
     @Test func aModelWithoutAFastTierNeverShowsTheBolt() {
@@ -37,11 +50,12 @@ struct ModelSettingsSummaryTests {
     }
 
     @Test(arguments: [
-        ("anthropic/claude-opus-4-5", false, "claude-opus-4-5"),
-        ("anthropic/claude-sonnet-4-5-20250929", true, "claude-sonnet-4-5"),
-        ("anthropic/claude-sonnet-4-5-20250929", false, "claude-sonnet-4-5-20250929"),
+        ("anthropic/claude-opus-4-5", false, "Opus 4.5"),
+        ("anthropic/claude-sonnet-4-5-20250929", true, "Sonnet 4.5-20250929"),
+        ("anthropic/claude-sonnet-4-5-20250929", false, "Sonnet 4.5-20250929"),
+        ("provider/other-20250929", true, "other"),
     ] as [(String, Bool, String)])
-    func aNarrowRowDropsAReleaseDateFromTheName(model: String, shortened: Bool, name: String) {
+    func compactClaudeNamesKeepTheirReleaseWhileOtherNarrowNamesDropIt(model: String, shortened: Bool, name: String) {
         #expect(summary(speed: .standard, model: model, shortened: shortened).name == name)
     }
 
