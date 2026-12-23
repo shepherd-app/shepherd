@@ -145,13 +145,13 @@ struct NewDesignPage: View {
             if draft.host == nil {
                 Button { openModels() } label: {
                     // The harness leads the chip on its own ("Kestrel gpt-6"), as on New thread: the name is the model as its harness knows it.
-                    SHModelSettingsLabel(model: draft.listing?.names?[draft.model] ?? NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
+                    SHModelSettingsLabel(model: ModelNames.shared.name(of: draft.model) ?? NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
                                          thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title,
                                          harness: draft.harnessName)
                 }
                 .buttonStyle(.shComposerChip(active: menu == .settings))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
-                .help(draft.model.isEmpty ? "Model settings: the default" : "Model settings: \(draft.listing?.names?[draft.model] ?? draft.model)")
+                .help(draft.model.isEmpty ? "Model settings: the default" : "Model settings: \(draft.model)")
             }
             if draft.starting {
                 SHBusyLabel("Starting…")

@@ -105,6 +105,10 @@ struct FleetSyncTests {
         }
 
         func syncStatus() async throws -> FleetSyncStatus { try #require(try await read().sync) }
+
+        func syncDiagnostics() -> String {
+            server.queue.sync { server.fleet?.syncEngine.sessionDiagnostics() ?? "no fleet" }
+        }
     }
 
     static let agents = FleetUnit.instruction(.agents)
@@ -366,8 +370,17 @@ struct FleetSyncTests {
         // The mini's replaced copy is in its history, and the sync line says so.
         let kept = try await b.local.instructions(.fetch).history.filter { $0.file == .agents }
         #expect(kept.contains { $0.summary == "Synced from MacBook Pro" } && kept.count >= 2, "the mini's own save is still in its Settings history beside the synced one")
-        try await eventually("the notice on the mini's sync line") {
-            try await b.syncStatus().notice == "Replaced AGENTS.md with MacBook Pro's. The old copy is in its history."
+        do {
+            try await eventually("the notice on the mini's sync line") {
+                try await b.syncStatus().notice == "Replaced AGENTS.md with MacBook Pro's. The old copy is in its history."
+            }
+        } catch {
+            let units = b.server.fleetSyncUnits().sorted().map { unit in
+                "\(unit): \(b.server.fleetSyncHistory(unit).map { "\($0.reason) \($0.macName) seq \($0.seq)" })"
+            }
+            let notice = try? await b.syncStatus().notice
+            Issue.record("notice: \(notice ?? "none"); history: \(units)")
+            throw error
         }
         #expect(try await a.syncStatus().notice == nil, "the reference replaced nothing")
         let replaced = b.server.fleetSyncHistory(Self.agents)
@@ -482,8 +495,16 @@ struct FleetSyncTests {
         #expect(back.server.fleetSyncWinner(FleetHostSetting.defaultModel.unit)?.change == .value("null"),
                 "the setting A cleared while B was gone came over the snapshot")
         try await a.waitForLink(to: back)
-        try await eventually("both in sync") {
-            try await [a.syncStatus(), back.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+        do {
+            try await eventually("both in sync") {
+                try await [a.syncStatus(), back.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+            }
+        } catch {
+            for mac in [a, back] {
+                let peers = (try? await mac.syncStatus().peers.map { "\($0.name) \($0.state)" }) ?? []
+                Issue.record("\(mac.name): \(peers); \(mac.syncDiagnostics())")
+            }
+            throw error
         }
     }
 
@@ -549,6 +570,56 @@ struct FleetSyncTests {
         }
         #expect(a.server.fleetSyncWinner(Self.agents) == b.server.fleetSyncWinner(Self.agents))
         #expect(b.server.fleetSyncWinner(Self.agents) == c.server.fleetSyncWinner(Self.agents))
+    }
+
+    /// A peer's own hello can state the fold before its snapshot reply is read. The reply then changes nothing, which is
+    /// not a refusal: the peer holds the fold.
+    @Test func aSnapshotThePeerAlreadyStatedIsNotARefusal() async throws {
+        let dir = try makeScratchDirectory("sync")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "fleet-snapshot-test")
+        let (mac, peer) = (UUID(), UUID())
+        let sync = try FleetSync(queue: queue, directory: dir, mac: mac, name: { "A" })
+        defer { queue.sync { sync.stop() } }
+        let (base, held) = queue.sync {
+            _ = sync.store.appendLocal(unit: "setting:test.snapshot", change: .value("1"), seed: false, name: "A")
+            sync.store.setKnownPeers([peer])
+            sync.store.noteAck(peer, sync.store.vector)
+            sync.store.compact(now: Date())
+            return (sync.store.base, sync.store.vector)
+        }
+        try #require(base == held && !base.seqs.isEmpty, "everything is folded, so a peer holding nothing takes a snapshot")
+
+        let snapshots = Locked(0)
+        let scripted = try LoopbackServer { fd in
+            func reply(_ reply: RemoteReply) { LoopbackServer.writeAll(fd, (try? NDJSON.encode(reply)) ?? Data()) }
+            while let line = FleetPairingTests.readLine(fd) {
+                guard let request = try? NDJSON.decode(RemoteRequest.self, from: line) else { continue }
+                switch request {
+                case .hello(let id, _, _, _, _):
+                    reply(.helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                   capabilities: [RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability]))
+                case .fleetSync(let id, .hello):
+                    reply(.fleetSyncReply(id: id, reply: .state(vector: FleetVersionVector())))
+                case .fleetSync(let id, .snapshotChunk(let fold, _, _)):
+                    snapshots.withValue { $0 += 1 }
+                    // The peer's hello is served before the answer below is even sent.
+                    queue.sync { _ = sync.serve(.hello(vector: fold), from: peer) }
+                    reply(.fleetSyncReply(id: id, reply: .state(vector: fold)))
+                default: break
+                }
+            }
+        }
+        defer { scripted.stop() }
+        let client = RemoteHostClient()
+        _ = try await client.connect(host: "127.0.0.1", port: scripted.port, token: "scripted", clientName: "A", fetchesState: false)
+        defer { client.disconnect() }
+        queue.sync { sync.linkUp(peer: peer, client: client) }
+
+        try await eventually("the peer to be in sync") {
+            queue.sync { sync.status(peers: [(hostID: peer, name: "B", connected: true)]).peers.first?.state == .inSync }
+        }
+        #expect(snapshots.current == 1)
     }
 
     // MARK: An old Mac (no fleet.sync.compact.v1)

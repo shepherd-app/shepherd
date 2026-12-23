@@ -66,6 +66,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-card-legacy", hosts: ChangesFixture.previewThread(FixtureData.thread(turn: nil)), routes: [thread]),
             // The iPad thread's card on its own (iPadThread with the ledger's turn).
             FixtureScreen(name: "changes-card", hosts: ChangesFixture.hosts(), routes: [thread]),
+            // Settings ▸ Appearance ▸ Edited files off.
+            FixtureScreen(name: "changes-card-hidden", hosts: ChangesFixture.hosts(), routes: [thread], prepare: { $0.appearance.showsEditedFiles = false }),
         ]
     }
 }

@@ -63,6 +63,8 @@ extension SessionServer {
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
+        // The agent's process from before an update is about to be taken up: a second one would share its conversation.
+        guard await enqueueValue({ self.pendingAdoption == nil }) else { return nil }
         guard !creatingAgents.contains(agentID), spawn.handOff || !switchingHarness.contains(agentID),
               let agent = state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
               let tab = state.tabs.first(where: { $0.id == agent.tabID }),

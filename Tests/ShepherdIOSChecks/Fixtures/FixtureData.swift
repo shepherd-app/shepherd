@@ -49,6 +49,9 @@ struct FixtureHostData {
     /// Answers hello as a host that doesn't know the token does: `shared_token_retired` ("Pair again"), then it closes.
     var refusesToken = false
     var models: [String] = ["anthropic/claude-opus", "anthropic/claude-sonnet", "openai/gpt-5"]
+    /// What each harness calls its models (`ModelListing.names`); nil answers as an older host does.
+    var names: [String: String]? = ["anthropic/claude-opus": "Claude Opus", "anthropic/claude-sonnet": "Claude Sonnet",
+                                    "openai/gpt-5": "GPT-5"]
     /// What New thread's picker offers where another harness is on (`ModelListing.newThreadModels`); nil is pi alone.
     var newThreadModels: [String]? = nil
     var enabledHarnesses: [String]? = nil
@@ -60,7 +63,6 @@ struct FixtureHostData {
     var serviceTiers: [String: [String]]? = nil
     /// The context sizes `listModels` gives the pickers' rows (`ModelListing.contexts`).
     var contexts: [String: String]? = nil
-    var modelNames: [String: String]? = nil
     /// The models `listModels` says take no images; nil answers as an older host does.
     var withoutImages: [String]? = nil
     /// The model `listModels` names as the host's default; nil is the first listed.

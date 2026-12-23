@@ -10,26 +10,10 @@ import ShepherdTestSupport
 /// design agents remain scoped to their own design.
 @Suite("Design agent", .integrationTimeLimit)
 struct DesignAgentTests {
-    /// A space with a design, its agent, and an agent scoped to a different design.
-    private func workspace(_ h: ScratchServer) async throws -> (design: DesignID, drawer: AgentID, stranger: AgentID) {
-        let space = Fixture.space()
-        let designID = DesignID()
-        var drawer = Fixture.agent(in: space, name: "Checkout funnel")
-        drawer.agent.designID = designID
-        var stranger = Fixture.agent(in: space, name: "another design agent")
-        stranger.agent.designID = DesignID()
-        try await h.seed(Fixture.workspace([drawer, stranger], space: space))
-        _ = try await h.server.createDesign(Design(id: designID, name: "Checkout funnel",
-                                                   agentID: drawer.agent.id, createdAt: 1_000))
-        await drainMainQueue()
-        h.broadcasts.withValue { $0.removeAll() }
-        return (designID, drawer.agent.id, stranger.agent.id)
-    }
-
     @Test func anAgentsBoardWriteReachesTheFilesAndOneBroadcast() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, _) = try await workspace(h)
+        let (design, drawer, _) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
 
         try agent.send(.designRead(id: 1, agentID: drawer, designID: design, path: nil))
@@ -70,7 +54,7 @@ struct DesignAgentTests {
     @Test func aWriteBasedOnAnOldRevisionIsRefused() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, _) = try await workspace(h)
+        let (design, drawer, _) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
         _ = try await h.server.writeDesignBoard(design, path: try DesignTests.path("A.dc.html"),
                                                 source: DesignTests.board(), baseRevision: nil)
@@ -168,7 +152,7 @@ struct DesignAgentTests {
     @Test func designAgentsCannotReachOtherDesigns() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, stranger) = try await workspace(h)
+        let (design, drawer, stranger) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
         let board = DesignTests.board()
 
@@ -189,7 +173,7 @@ struct DesignAgentTests {
     @Test func badBoardsAndPathsAreAnsweredNotDropped() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, _) = try await workspace(h)
+        let (design, drawer, _) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
 
         try agent.send(.designWriteBoard(id: 1, agentID: drawer, designID: design, path: "../escape.dc.html", source: DesignTests.board(),

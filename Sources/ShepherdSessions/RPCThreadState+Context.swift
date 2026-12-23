@@ -53,7 +53,7 @@ extension RPCThreadState {
     static let imageTokens = 2_100
 
     /// A compaction this host saw finish.
-    struct CompactionNote: Equatable {
+    struct CompactionNote: Equatable, Codable {
         var summary: String
         var reason: NativeCompactionReason
         var before: Int?

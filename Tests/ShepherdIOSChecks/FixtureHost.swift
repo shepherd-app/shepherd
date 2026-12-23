@@ -215,7 +215,7 @@ final class FixtureHost: @unchecked Sendable {
             return [.models(id: id, models: data.models, defaultModel: data.defaultModel ?? data.models.first, withoutThinking: data.withoutThinking,
                             thinkingLevels: data.thinkingLevels, serviceTiers: data.serviceTiers, contexts: data.contexts,
                             withoutImages: data.withoutImages, newThreadModels: data.newThreadModels,
-                            enabledHarnesses: data.enabledHarnesses, names: data.modelNames)]
+                            enabledHarnesses: data.enabledHarnesses, names: data.names)]
         case .fleetRead(let id) where data.fleet != nil:
             note("fleetRead")
             return [.fleetResult(id: id, result: FleetResult(snapshot: data.fleet!))]

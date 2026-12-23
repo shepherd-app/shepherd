@@ -329,9 +329,29 @@ public struct NativeModelSection: Equatable, Identifiable, Sendable {
 }
 
 public enum NativeModelChoices {
-    public static func searchKey(_ id: String, name: String?) -> String {
-        guard let name else { return id.lowercased() }
-        return (id + " " + name).lowercased()
+    /// Only picker selections encode the harness (Pi uses a bare key). A running
+    /// thread's model is local to its engine and must never be used here.
+    public static func selectedHarness(_ selection: String?) -> AgentEngine? {
+        guard let selection, !selection.isEmpty else { return nil }
+        return AgentEngine.parse(selection).engine
+    }
+
+    /// A display-only spelling. Keep variants, release dates and nested model paths distinct.
+    public static func composerName(_ name: String) -> String {
+        guard name.hasPrefix("claude-") else { return name }
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count >= 4, ["opus", "sonnet", "haiku"].contains(parts[1]),
+              [parts[2], parts[3]].allSatisfy({ !$0.isEmpty && $0.count <= 2 && $0.allSatisfy { $0.isASCII && $0.isNumber } })
+        else { return name }
+        let suffix = parts.dropFirst(4).map { "-" + $0 }.joined()
+        return "\(parts[1].capitalized) \(parts[2]).\(parts[3])" + suffix
+    }
+
+    /// A composer chip's model, beside its harness's mark: the name its harness gives it without the "Claude" family
+    /// ("Claude Opus 5.6" → "Opus 5.6"), else the id spelled the same way (`composerName`).
+    public static func chipTitle(_ model: String, name: String?) -> String {
+        guard let name else { return composerName(shortName(AgentEngine.parse(model).model)) }
+        return name.hasPrefix("Claude ") ? String(name.dropFirst("Claude ".count)) : name
     }
 
     /// "provider/model" → "model".
@@ -354,6 +374,9 @@ public enum NativeModelChoices {
         return name.isEmpty ? model : name
     }
 
+    /// A model as people read it: the name its harness gives it (`ModelListing.names`), else the id after its provider.
+    public static func title(_ model: String, name: String?) -> String { name ?? shortName(model) }
+
     /// "provider/model" → "provider" ("Other" without one).
     public static func provider(_ model: String) -> String {
         guard let slash = model.firstIndex(of: "/") else { return "Other" }
@@ -375,8 +398,8 @@ public enum NativeModelChoices {
     /// typed appears in the id, ignoring case), each with its line from `thinking` (`thinkingLines`).
     /// The current model is marked, and listed even when the host's catalog lacks it.
     public static func sections(_ models: [String], current: String?, query: String = "",
-                                thinking: [String: String] = [:], names: [String: String]? = nil) -> [NativeModelSection] {
-        // Each word typed must appear in the name or id: ids join words with hyphens, people type spaces.
+                                thinking: [String: String] = [:]) -> [NativeModelSection] {
+        // Each word typed must appear in the id: ids join words with hyphens, people type spaces.
         let words = query.lowercased().split(separator: " ").map(String.init)
         var ids = models
         if let current, !ids.contains(current) { ids.insert(current, at: 0) }
@@ -384,11 +407,11 @@ public enum NativeModelChoices {
         var byProvider: [String: [NativeModelChoice]] = [:]
         var seen: Set<String> = []
         for id in ids where seen.insert(id).inserted {
-            let key = searchKey(id, name: names?[id])
+            let key = id.lowercased()
             guard words.allSatisfy({ key.contains($0) }) else { continue }
             let provider = provider(id)
             if byProvider[provider] == nil { order.append(provider) }
-            byProvider[provider, default: []].append(NativeModelChoice(id: id, title: names?[id] ?? shortName(id), thinking: thinking[id],
+            byProvider[provider, default: []].append(NativeModelChoice(id: id, title: shortName(id), thinking: thinking[id],
                                                                        isCurrent: id == current))
         }
         return order.map { NativeModelSection(title: $0, models: byProvider[$0] ?? []) }

@@ -87,7 +87,6 @@ struct ThreadHeader: View, Equatable {
                     }
             }
         } trailing: {
-            ThreadGoalHeader(store: store)
             if let apps {
                 ThreadAppsButton(apps: apps, run: runApp, stop: stopApp, restart: restartApp, output: appOutput, edit: editApps)
             }
@@ -169,10 +168,11 @@ struct BranchChipMenu: View {
         } label: {
             SHComposerBranchLabel(branch: branch.branch, changes: branch.changedFiles,
                                   checkout: branch.kind == .checkout, host: branch.host)
+                .foregroundStyle(Color.sh.textSecondary)
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(.shComposerChip())
+        .buttonStyle(.shBar)
         .fixedSize(horizontal: false, vertical: true)
         .help(branch.help(directory: directory.map { ($0 as NSString).abbreviatingWithTildeInPath }))
         .accessibilityLabel(SHBranchChip.accessibilityLabel(kind: branch.kind == .worktree ? .worktree : .checkout, branch: branch.branch,

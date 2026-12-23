@@ -21,21 +21,12 @@ struct TerminalModel: Equatable {
     /// Tabs asked for that the host has not made yet: they have no shell to type into.
     let startingIDs: Set<PaneID>
     let selected: TerminalPanelTab?
-    let panel: MobileTerminals.Panel
     /// The tab strip's items.
     let items: [SHTerminalTab]
 
     /// The tab on screen, its session and how far its news has got: it is marked seen whenever
     /// that changes.
     let seenMark: TerminalSeenMark
-
-    /// A tab not on screen printed, or one exited: the header toggle's dot.
-    var hasNews: Bool {
-        items.contains { item in
-            if case .exited = item.activity { return true }
-            return item.activity == .unseen
-        }
-    }
 
     /// `onScreen`: the selected tab is showing (the iPad panel is open, or the iPhone's screen is
     /// up), so its output is seen.
@@ -62,28 +53,14 @@ struct TerminalModel: Equatable {
                     tab.leaf.sessionID.map({ terminals.hasUnseen(ref, session: $0) }) == true {
                 state = .unseen
             } else { state = .idle }
-            return SHTerminalTab(id: tab.id.rawValue, title: Self.title(activity: activity[tab.id], session: session, pane: tab.leaf),
+            return SHTerminalTab(id: tab.id.rawValue, title: TerminalPanel.title(activity: activity[tab.id], pane: tab.leaf, shellTitle: session?.title),
                                  host: host?.name, activity: state)
         }
         return TerminalModel(ref: ref, hostName: host?.name ?? "the host", connected: host?.connectedClient != nil,
                              canChangeTerminals: host?.supports(RemoteProtocol.paneControlCapability) == true,
                              layout: layout, thread: thread, tabs: tabs, layoutPanes: layoutPanes,
-                             startingIDs: Set(tabs.map(\.id).filter { overlay.isPending($0) }), selected: selected, panel: panel, items: items,
+                             startingIDs: Set(tabs.map(\.id).filter { overlay.isPending($0) }), selected: selected, items: items,
                              seenMark: TerminalPanel.seenMark(selected: selected, onScreen: onScreen, activity: activity))
-    }
-
-    /// The running command ("make dev"), else the program at the prompt ("zsh"), else the
-    /// shell's own title, else the folder it started in.
-    @MainActor private static func title(activity: RemoteTerminalActivity?, session: MobileTerminalSession?, pane: LeafPane?) -> String {
-        if let title = pane?.title, !title.isEmpty { return title }
-        if let command = activity?.command, !command.isEmpty { return String(command.prefix(40)) }
-        if let process = activity?.process, !process.isEmpty { return process }
-        if let title = session?.title { return String(title.prefix(40)) }
-        if let cwd = pane?.cwd, !cwd.isEmpty {
-            let name = (cwd as NSString).lastPathComponent
-            if !name.isEmpty, name != "/" { return name }
-        }
-        return "Terminal"
     }
 
     func tab(for id: String) -> TerminalPanelTab? { tabs.first { $0.id.rawValue == id } }

@@ -2,7 +2,7 @@ import Foundation
 
 /// The same whitespace rules as RPCContentBlock.normalizedThinking, visiting only new text.
 /// Keep the last grapheme open: a later chunk can extend it with a combining mark or LF.
-struct StreamingThinking {
+struct StreamingThinking: Codable {
     private var text = ""
     private var tail = ""
     private var leading = ""

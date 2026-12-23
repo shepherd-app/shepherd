@@ -33,6 +33,8 @@ struct ThreadComposer: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(MobileNavigator.self) private var navigator
+    /// The thread's details card lists its subagents (TDPhoneB, TDPad), so no tray docks here.
+    @Environment(\.subagentsInDetailsCard) private var subagentsInCard
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
     @Environment(\.composerBottomPadding) private var composerBottomPadding
@@ -78,7 +80,6 @@ struct ThreadComposer: View {
         let store = project?.store ?? threads.store(for: ref)
         let state = project?.composer ?? ComposerStates.shared.state(for: ref)
         let host = hosts.host(ref.host)
-        let needsModels = conversation?.model?.lead == nil && (offersModel(store) || store.thinking != nil)
         // A Project's conversation takes a message before its coordinator exists or while it is off: the owner starts it.
         let live = (project?.enabled ?? true) && (conversation != nil || store.isLive) && host?.phase.isConnected == true
         let wide = sizeClass == .regular
@@ -141,7 +142,7 @@ struct ThreadComposer: View {
             // A Project conversation's waiting messages are its owner's, drawn in the transcript: no native queue here.
             if conversation == nil, store.dialogs.isEmpty {
                 // A design's chat draws the pill alone (iPadDesign): the subagents are on the thread's own screen.
-                if !designChat, store.hasTray {
+                if !designChat, store.hasTray, !subagentsInCard {
                     SHDockStack(size: wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
                         SubagentTraySection(ref: project?.helpersThread ?? ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
                     } queue: {
@@ -255,9 +256,9 @@ struct ThreadComposer: View {
         .onChange(of: store.ready && store.supportedActions.contains("send") ? acceptsImages(store) : nil, initial: true) { _, takes in
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
-        // Names are useful even for a model without a thinking level.
-        .task(id: needsModels ? host?.modelCatalogID : nil) {
-            if needsModels { await state.loadModels(host: host) }
+        // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
+        .task(id: ModelsAsk(session: host?.modelCatalogID, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
+            if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
         }
         .sheet(isPresented: Binding(get: { presentation.showingContext }, set: { presentation.showingContext = $0 }).whenActive(detailActive)) {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }
@@ -277,15 +278,10 @@ struct ThreadComposer: View {
                           project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings)
     }
 
-    private func chipModel(_ store: NativeThreadStore, state: ComposerState) -> String? {
-        let engine = project?.engine ?? hosts.agent(ref)?.engine ?? .pi
-        if let model = conversation?.model {
-            guard let id = model.modelID(store, engine: engine) else { return "Default model" }
-            let listing = model.lead == nil ? state.models : model.lead?.catalog
-            return listing?.names?[id] ?? id
-        }
-        let id = ProjectConversationModel.liveModel(store, engine: engine)
-        return id.flatMap { state.models?.names?[$0] } ?? store.model
+    /// Asks the catalog again for a new connection, or once the thread reports a thinking level.
+    private struct ModelsAsk: Hashable {
+        var session: UUID?
+        var thinking: Bool
     }
 
     private func offersModel(_ store: NativeThreadStore) -> Bool {
@@ -341,11 +337,15 @@ struct ThreadComposer: View {
         // A narrow column (iPhone Duo's, beside its rail), or a phone-width one with dictation's mic, has no room for the words beside
         // the buttons: the words take the whole width over a row of them (DuoComposerA), the + and the mic at the left, the model with
         // its thinking level, the ring and the action at the right. It stays two rows while empty, so the first keystroke moves nothing.
-        let stacked = narrow || (dictates && compact)
+        // A suggested prompt needs that room on a phone too (SuggestBPhone); the card keeps its rows until the suggestion goes, so using
+        // or typing over it moves nothing.
+        let suggests = project == nil && !designChat && live
+        let stacked = narrow || (compact && (dictates || (suggests && store.suggestedPrompt != nil)))
+        let suggestion = suggests && state.attachments.isEmpty && state.pendingImports == 0 ? store.composerSuggestion : nil
         // A command draft shows in mono while its list is open (iPadPortrait).
         let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
         let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
-                              dictation: listening?.display)
+                              dictation: listening?.display, suggestion: listening == nil ? suggestion : nil, suggestionFills: stacked)
         let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
         // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
         let micLeads = stacked && plus.drawn
@@ -354,7 +354,9 @@ struct ThreadComposer: View {
             if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: chipModel(store, state: state),
+                let engine = project?.engine ?? hosts.agent(ref).map { $0.engine ?? .pi }
+                ModelChip(harness: conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
+                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true
@@ -421,13 +423,16 @@ struct ThreadComposer: View {
     // MARK: Parts
 
     private func field(store: NativeThreadStore, state: ComposerState, live: Bool, placeholder: String, command: Bool = false,
-                       style: SHTextStyle = .body, dictation: DictationDisplay? = nil) -> some View {
+                       style: SHTextStyle = .body, dictation: DictationDisplay? = nil,
+                       suggestion: String? = nil, suggestionFills: Bool = false) -> some View {
         @Bindable var bindable = store
         let paste: (([NSItemProvider]) -> Void)? = live && acceptsImages(store) ? { providers in state.attach(providers: providers) } : nil
         let composer = dictationComposer(store: store, state: state)
         return ComposerTextView(text: $bindable.draft, placeholder: placeholder, focused: $focused, style: command ? .code : style,
                                 label: "Message to agent", pasteImages: paste, dictation: dictation, caret: dictationCaret,
-                                presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil)
+                                presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil,
+                                suggestion: suggestion, suggestionFills: suggestionFills,
+                                useSuggestion: { if let suggestion { store.draft = suggestion } })
             // ⌘/ (Focus Composer). A question in the field's place keeps the keyboard: no field, so nothing to focus.
             .onChange(of: presentation.focusRequest) { _, _ in if detailActive { focused = true } }
     }

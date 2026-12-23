@@ -97,9 +97,8 @@ public enum SHQuestionBoardMetrics {
     /// The description under a title: 12.5 on an 18pt line (GXQuestion `.d`).
     public static let descriptionSize: CGFloat = 12.5
     public static let descriptionLineSpacing: CGFloat = 3
-    /// The title's 1pt drop and the "Recommended" tag's 8pt lead.
+    /// The title's 1pt drop.
     public static let bodyTop: CGFloat = 1
-    public static let recommendedLead: CGFloat = SH.Space.m
     /// Skip and Answer: 30pt pills, 12pt and 14pt at the sides, 6pt apart; the footer 6pt under the rows.
     public static let buttonHeight: CGFloat = 30
     public static let skipPadding: CGFloat = SH.Space.l

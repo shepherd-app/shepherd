@@ -43,11 +43,8 @@ struct NativeThreadStoreQueueTests {
 
     /// What the store showed each time it asked the host for a snapshot after a change.
     private func queueSeenAtEachPull(_ store: NativeThreadStore, _ host: FakeHost) -> () -> [[String]] {
-        var seen: [[String]] = []
-        host.onRequest = { request in
-            if case .snapshot = request { seen.append(store.queue.map(\.text)) }
-        }
-        return { seen }
+        let seen = queueWithStatesSeenAtEachPull(store, host)
+        return { seen().map { $0.map(\.text) } }
     }
 
     /// The same, with the state each message showed in.

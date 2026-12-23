@@ -416,10 +416,44 @@ struct FleetNestingTests {
         #expect(built.done.isEmpty)
     }
 
+    @Test func nestedSpaceFollowsTheImmediateStarterEvenWhenTheTreeIsFlat() {
+        let other = Space(name: space.name, path: "/tmp/another-checkout")
+        let root = agent("Review", .working, in: space)
+        var child = started("Audit", by: root)
+        child.spaceID = other.id
+        var same = started("Verify", by: child, depth: 2, at: 21)
+        same.spaceID = other.id
+        same.worktreePath = "/tmp/verification"
+        same.engine = .kestrel
+        let back = started("Report", by: child, depth: 2, at: 22)
+        var input = source(local: [root, child, same, back])
+        input.local.spaces.append(other)
+        let rows = lists(input, open: [SidebarSent.foldKey(.local(root.id))]).working
+        #expect(rows.map(\.title) == ["Review", "Audit", "Verify", "Report"])
+        #expect(rows.map { $0.context?.space } == [space.name, other.name, nil, space.name])
+        #expect(rows.first { $0.title == "Verify" }?.context?.engine == "kestrel")
+    }
+
+    /// Space ids differ between Macs, so the repository decides; without one the project is shown rather than guessed.
+    @Test(arguments: [("github.com/acme/web", "github.com/acme/web", true), ("github.com/acme/web", "github.com/acme/docs", false), (nil, nil, false)] as [(String?, String?, Bool)])
+    func aChildOnAnotherMacHidesItsProjectOnlyForTheSameRepository(here: String?, there: String?, hidden: Bool) {
+        let sender = agent("Speed up checkout CI", .working, in: space)
+        var child = started("Split slow UI tests", by: sender)
+        child.spaceID = remoteSpace.id
+        var input = source(local: [sender], hosts: [host([child])])
+        input.local.spaces[0].repoKey = here
+        input.hosts[0].state.spaces[0].repoKey = there
+        let rows = lists(input).working
+        #expect(rows.map(\.title) == ["Speed up checkout CI", "Split slow UI tests"])
+        #expect(rows.map { $0.context?.space } == [space.name, hidden ? nil : remoteSpace.name])
+    }
+
     @Test func aThreadAThreadStartedOnAnotherHostNestsUnderItThere() {
         let sender = agent("Speed up checkout CI", .working, in: remoteSpace)
-        let child = started("Split slow UI tests", by: sender)
+        var child = started("Split slow UI tests", by: sender)
+        child.spaceID = remoteSpace.id
         let built = lists(source(local: [], hosts: [host([sender, child])]))
+        #expect(built.working.map { $0.context?.space } == [remoteSpace.name, nil])
         #expect(built.working.map(\.title) == ["Speed up checkout CI", "Split slow UI tests"])
         #expect(built.working.last?.sentRoot == .remote(RemoteAgentRef(hostID: Self.miniLink, agentID: sender.id)))
     }

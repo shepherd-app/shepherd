@@ -326,25 +326,18 @@ public struct DesignCommentFence: Codable, Hashable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        return "\(Self.preamble)\n<design-comment nonce=\"\(nonce)\">\n\(json)\n</design-comment nonce=\"\(nonce)\">\n\n"
+        return "\(Self.preamble)\n" + NonceFence.wrap(json, tag: "design-comment", nonce: nonce) + "\n"
     }
 
     /// `text` starts with a comment's fence.
     public static func opens(_ text: String) -> Bool {
-        text.hasPrefix(preamble + "\n<design-comment nonce=\"")
+        NonceFence.opens(text, preamble: preamble, tag: "design-comment")
     }
 
     /// The fence a message starts with, and the words after it; nil when it starts with none.
     public static func parse(_ message: String) -> (fence: DesignCommentFence, text: Substring)? {
-        let head = preamble + "\n<design-comment nonce=\""
-        guard message.hasPrefix(head) else { return nil }
-        let rest = message.dropFirst(head.count)
-        let nonce = rest.prefix { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
-        guard nonce.count == 12, rest.dropFirst(12).hasPrefix("\">\n") else { return nil }
-        let body = rest.dropFirst(15)
-        let close = "\n</design-comment nonce=\"\(nonce)\">\n\n"
-        guard let end = body.range(of: close),
-              let fence = try? JSONDecoder().decode(DesignCommentFence.self, from: Data(body[..<end.lowerBound].utf8)) else { return nil }
-        return (fence, body[end.upperBound...])
+        guard let found = NonceFence.parseOne(message, preamble: preamble, tag: "design-comment"),
+              let fence = try? JSONDecoder().decode(DesignCommentFence.self, from: Data(found.body.utf8)) else { return nil }
+        return (fence, found.rest)
     }
 }

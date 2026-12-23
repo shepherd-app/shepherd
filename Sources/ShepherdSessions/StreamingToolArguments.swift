@@ -10,7 +10,7 @@ import ShepherdProtocol
 /// A string still open when the fragments pause is kept as far as it got (a path being typed
 /// reads "src/big"); an escape that is not finished is not, so the value never holds half of one.
 /// Malformed JSON keeps whatever came before it.
-struct StreamingToolArguments {
+struct StreamingToolArguments: Codable {
     /// The arguments an activity line reads (`NativeActivityCall`).
     static let fields: Set<String> = ["path", "command", "pattern", "query", "url"]
     /// A field is kept up to this many bytes: the line shows its first line, and the row stays
@@ -35,13 +35,13 @@ struct StreamingToolArguments {
         return bytes / step * step
     }
 
-    private enum Phase { case beforeKey, afterKey, beforeValue, inValue }
-    private enum Reading: Equatable {
+    private enum Phase: Codable { case beforeKey, afterKey, beforeValue, inValue }
+    private enum Reading: Equatable, Codable {
         case key
         /// A string value, the field it is kept in (nil: skipped).
         case value(String?)
     }
-    private enum Escape { case none, backslash, unicode(digits: Int, value: UInt32) }
+    private enum Escape: Codable { case none, backslash, unicode(digits: Int, value: UInt32) }
 
     /// Open `{` and `[`; the call's own object is depth 1.
     private var depth = 0

@@ -14,8 +14,9 @@ printf '\nextension MobileHost { func enablePushFixture() { capabilities.insert(
 sources=("$work/MobileHosts.swift" Sources/ShepherdApp/Thread/ComposerMentions.swift)
 while IFS= read -r file; do sources+=("$file"); done < <(find App/iOS App/Glance App/NotificationContent App/FilesShared -name '*.swift' ! -path 'App/NotificationContent/NotificationViewController.swift' ! -path 'App/iOS/App/ShepherdIOSApp.swift' ! -path 'App/iOS/Hosts/MobileHosts.swift' | sort)
 # FluidAudio's C wrappers (ShepherdSpeech's dependency) are clang modules its Swift module names: their headers come from
-# the package checkout beside the products. The objects are what the iOS target links (build-fixture-app.sh links the same).
+# the package checkout: beside the products when they were built elsewhere, else this worktree's own. The objects are what the iOS target links (build-fixture-app.sh links the same).
 checkouts="$products/../../../SourcePackages/checkouts/FluidAudio/Sources"
+[[ -d "$checkouts" ]] || checkouts=.build/checkouts/FluidAudio/Sources
 wrappers=()
 for wrapper in MachTaskSelfWrapper FastClusterWrapper; do
     [[ -d "$checkouts/$wrapper/include" ]] && wrappers+=(-I "$checkouts/$wrapper/include")
@@ -25,7 +26,7 @@ xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sd
     "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdUI.o" \
     "$products/SwiftTerm.o" "$products/DesignSurfaceKit.o" \
     "$products/ShepherdSpeech.o" "$products/FluidAudio.o" "$products/FastClusterWrapper.o" "$products/MachTaskSelfWrapper.o" -lc++ \
-    "${sources[@]}" Tests/ShepherdIOSChecks/PushTests.swift -o "$work/PushChecks"
+    "${sources[@]}" Tests/ShepherdIOSChecks/FakeFleetMacs.swift Tests/ShepherdIOSChecks/PushTests.swift -o "$work/PushChecks"
 codesign --force --sign - "$work/PushChecks"
 simctl=(xcrun simctl)
 [[ -n "${SHEPHERD_SIMULATOR_SET:-}" ]] && simctl+=(--set "$SHEPHERD_SIMULATOR_SET")

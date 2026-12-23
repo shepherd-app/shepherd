@@ -71,8 +71,8 @@ public func nativeRunAgentName(_ run: ChildRun) -> String {
 }
 
 /// "claude-sonnet" from "anthropic/claude-sonnet".
-public func nativeModelTag(_ model: String) -> String {
-    model.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? model
+public func nativeModelTag(_ model: String, names: ModelNameLookup = .none) -> String {
+    names.name(of: model) ?? model.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? model
 }
 
 /// A path's file name ("Sources/A/B.swift" → "B.swift"); anything else as is.
@@ -150,10 +150,11 @@ public func nativeRunPhaseLabel(_ phase: NativeRunPhase) -> String {
     }
 }
 
-public func nativeRunSummary(_ run: ChildRun) -> NativeRunSummary {
+/// `names` names the run's model as its harness does (`ModelNames`).
+public func nativeRunSummary(_ run: ChildRun, names: ModelNameLookup = .none) -> NativeRunSummary {
     let (name, role) = nativeRunNames(run)
     let phase = nativeRunPhase(run)
-    let tags = [role, run.context, run.model.map(nativeModelTag)].compactMap { $0 }.filter { !$0.isEmpty }
+    let tags = [role, run.context, run.model.map { nativeModelTag($0, names: names) }].compactMap { $0 }.filter { !$0.isEmpty }
     let step = phase.isLive ? run.step.map { "step \($0.index) of \($0.total)" } : nil
     var summary = NativeRunSummary(
         id: run.id, runID: run.runID, name: name, role: role, tags: tags.isEmpty ? nil : tags.joined(separator: " · "),
@@ -344,9 +345,10 @@ public func nativeRunGroupStatus(_ runs: [ChildRun]) -> String? {
 /// The run header's mono line: its secondary role, then a live run's model, thinking, turns
 /// and tokens; a finished run's model and turns, then "done 11:02" in the state's color.
 /// `withRole: false` where the head already names the run by its role (the iPad's "worker").
-public func nativeRunInspectorMeta(_ run: ChildRun, withRole: Bool = true, timeZone: TimeZone = .current) -> (meta: String, accent: String?) {
+public func nativeRunInspectorMeta(_ run: ChildRun, withRole: Bool = true, timeZone: TimeZone = .current,
+                                   names: ModelNameLookup = .none) -> (meta: String, accent: String?) {
     var parts = [withRole ? nativeRunNames(run).role : nil].compactMap { $0 }
-    if let model = run.model { parts.append(nativeModelTag(model)) }
+    if let model = run.model { parts.append(nativeModelTag(model, names: names)) }
     if !run.isTerminal, let thinking = run.thinking, thinking != "off" { parts.append("thinking \(thinking)") }
     if let turns = run.turns { parts.append(nativeCount(turns, "turn")) }
     if !run.isTerminal, let tokens = run.tokens { parts.append("\(nativeCompactTokens(tokens)) tok") }

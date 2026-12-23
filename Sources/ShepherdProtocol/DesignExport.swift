@@ -247,14 +247,10 @@ public enum DesignBundle {
     public static func isAssetName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         guard let id = parts.first, (1...128).contains(id.utf8.count),
-              id.utf8.allSatisfy({ isWordByte($0) || $0 == UInt8(ascii: "-") }) else { return false }
+              id.utf8.allSatisfy({ DesignImport.isWordByte($0) || $0 == UInt8(ascii: "-") }) else { return false }
         guard parts.count == 2 else { return true }
         let ext = parts[1]
-        return (1...10).contains(ext.utf8.count) && ext.utf8.allSatisfy { isWordByte($0) && $0 != UInt8(ascii: "_") }
-    }
-
-    private static func isWordByte(_ b: UInt8) -> Bool {
-        (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || b == UInt8(ascii: "_")
+        return (1...10).contains(ext.utf8.count) && ext.utf8.allSatisfy { DesignImport.isWordByte($0) && $0 != UInt8(ascii: "_") }
     }
 
     private static let importPattern = try! NSRegularExpression(

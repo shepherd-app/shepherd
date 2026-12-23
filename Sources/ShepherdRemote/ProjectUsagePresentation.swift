@@ -27,7 +27,8 @@ public struct ProjectUsagePresentation: Equatable, Sendable {
     public var threads: [Line]
 
     /// `listed`: the tasks the Project page can open.
-    public init(_ usage: ProjectUsage, listed: Set<ProjectTaskID>) {
+    /// `names` name each model as its harness does (`ModelNames`); a model no listing named keeps its id.
+    public init(_ usage: ProjectUsage, listed: Set<ProjectTaskID>, names: ModelNameLookup = .none) {
         total = "\(Self.tokens(usage.tokens.total)) tokens"
         let cached = usage.tokens.cacheRead + usage.tokens.cacheWrite
         detail = ["\(Self.tokens(usage.tokens.input)) in", "\(Self.tokens(usage.tokens.output)) out",
@@ -36,7 +37,7 @@ public struct ProjectUsagePresentation: Equatable, Sendable {
         func share(_ tokens: ProjectUsage.Tokens) -> String {
             usage.tokens.total > 0 ? (Double(tokens.total) / Double(usage.tokens.total)).formatted(.percent.precision(.fractionLength(0))) : "0%"
         }
-        models = usage.models.map { .init(id: $0.model, isHelper: false, title: $0.model, detail: Self.cost($0.tokens.cost),
+        models = usage.models.map { .init(id: $0.model, isHelper: false, title: names.name(of: $0.model) ?? $0.model, detail: Self.cost($0.tokens.cost),
                                           tokens: Self.tokens($0.tokens.total), share: share($0.tokens)) }
         threads = usage.threads.flatMap { thread -> [Line] in
             let link = thread.taskID.flatMap { listed.contains($0) ? $0 : nil }

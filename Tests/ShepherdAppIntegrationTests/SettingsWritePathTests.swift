@@ -352,6 +352,7 @@ struct SettingsWritePathTests {
             probe(K.defaultThinking, \.defaultThinking, to: .high),
             probe(K.defaultServiceTier, \.defaultServiceTier, to: .fast),
             probe(K.textGenerationModel, \.textGenerationModel, to: "acme/text"),
+            flip(K.promptSuggestions, \.promptSuggestions),
             probe(K.visionModel, \.visionModel, to: "acme/vision"),
             next(K.queueDelivery, \.queueDelivery),
             flip(K.trimToolOutput, \.trimToolOutput),
@@ -418,6 +419,7 @@ struct SettingsWritePathTests {
             flip(K.implementOpensThread, \.implementOpensThread),
             flip(K.filesWordWrap, \.filesWordWrap),
             flip(K.filesMarkdownPreview, \.filesMarkdownPreview),
+            flip(K.showsEditedFiles, \.showsEditedFiles),
         ]
     }
 
@@ -428,7 +430,7 @@ struct SettingsWritePathTests {
     private static func changes(hostID: UUID, spaceID: String) -> [(String, HostSettingChange)] {
         func kind(_ change: HostSettingChange) {
             switch change {
-            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .visionModel, .namingModel, .compactAtPercent,
+            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .promptSuggestions, .visionModel, .namingModel, .compactAtPercent,
                  .queueDelivery, .goalCrossProviderEvaluation, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating,
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
@@ -445,6 +447,7 @@ struct SettingsWritePathTests {
             ("defaultServiceTier", .defaultServiceTier(.fast)),
             ("textGenerationModel", .textGenerationModel("acme/text")),
             ("namingModel", .namingModel("acme/naming")),
+            ("promptSuggestions", .promptSuggestions(false)),
             ("visionModel", .visionModel("acme/vision")),
             ("compactAtPercent", .compactAtPercent(80)),
             ("compactAtPercent.notOffered", .compactAtPercent(75)),
@@ -499,7 +502,7 @@ struct SettingsWritePathTests {
     private static func fleetWrites(hostID: UUID, spaceID: String) -> [(label: String, unit: String, value: String?)] {
         let hostValues: [String: String] = [
             "defaultModel": "\"acme/model-c\"", "defaultThinking": "\"low\"", "defaultServiceTier": "\"standard\"",
-            "textGenerationModel": "\"acme/text-c\"", "visionModel": "\"acme/vision-c\"", "compactAtPercent": "60",
+            "textGenerationModel": "\"acme/text-c\"", "promptSuggestions": "true", "visionModel": "\"acme/vision-c\"", "compactAtPercent": "60",
             "queueDelivery": "\"all\"", "worktreeBase": "\"fresh\"", "fetchBeforeCreating": "true", "generatePRDescriptions": "true",
             "closeOnMerge": "false", "worktreeDeleteAction": "\"removeWorktree\"", "fleetThreadsCanSend": "false", "fleetThreadCap": "7",
             "fleetAutoDispatch": "false", "fleetBatteryCountsHalf": "true", "fleetUncommitted": "\"sendThem\"", "designToolEnabled": "true",

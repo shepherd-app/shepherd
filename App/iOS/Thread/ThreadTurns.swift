@@ -141,6 +141,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     /// The Work cards among this turn's notes. Prose, including the live tail, always draws normally.
     var workEntries: [String: UUID] = [:]
     @Environment(\.orchestratorTranscript) private var orchestrator
+    /// Optional: a transcript drawn outside the app's scenes has none, and shows the card.
+    @Environment(MobileAppearance.self) private var appearance: MobileAppearance?
     var actions = AgentTurnActions()
     @ViewBuilder var proposalsView: () -> Proposals
     @Environment(MobileNavigator.self) private var navigator
@@ -180,7 +182,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             if proposals != nil, !live { proposalsView() }
             if thinking { LiveWaitLine(wait: wait) }
             if !live, !presentation.items.isEmpty {
-                if let changes { changesCard(changes) }
+                if let changes, appearance?.showsEditedFiles != false { changesCard(changes) }
                 if !presentation.endsInError { footer }
             }
         }
@@ -198,6 +200,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         case .prose(_, _, let prose):
             ProseView(prose: prose, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             // The proposals card stands for its call.
             let shown = proposals == nil ? bursts : bursts.filter { !$0.calls.allSatisfy { $0.name == "markup_propose" } }
@@ -305,7 +308,8 @@ struct QuestionRecordView: View {
 }
 
 /// Agent prose: parsed Markdown drawn by `SHAgentProse`, inline runs styled once per text
-/// (`SHProseInline`). A host's files are not on this device, so its images show as chips.
+/// (`SHProseInline`). A host's files are not on this device: the images it serves are fetched
+/// (`SHProsePictures`), and any other is a chip.
 struct ProseView: View, Equatable {
     let prose: NativeProse
     var writingFence = false

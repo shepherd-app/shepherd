@@ -3,6 +3,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
+import ShepherdSidebar
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -52,13 +53,13 @@ struct DesignLifecycleFlowTests {
         #expect(request.words.lines.first?.lead == "1 board")
         vm.confirmDesignDelete(request)
 
-        try await eventuallyOnMain("the toast, with the design gone") { vm.designToast != nil && !vm.state.designs.contains { $0.id == design.id } }
+        try await eventuallyOnMain("the toast, with the design gone") { !vm.designToasts.isEmpty && !vm.state.designs.contains { $0.id == design.id } }
         #expect(vm.shownDestination == .designs, "the window goes back to Designs")
         #expect(!vm.state.designs.contains { $0.id == design.id })
         #expect(!vm.state.agents.contains { $0.id == agent.id })
         #expect(!vm.designsPage.cards.contains { $0.id == design.id })
         #expect(!vm.sidebarLists.designs.contains { $0.id == .design(design.id) })
-        let toast = try #require(vm.designToast)
+        let toast = try #require(vm.designToasts.first)
         #expect(toast.name == design.name && !toast.isFailure)
         let server = app.server
         try await eventuallyAsync("the agent's process to stop") { await server.sessionInfo(sessionID: session)?.isAlive != true }
@@ -66,7 +67,7 @@ struct DesignLifecycleFlowTests {
         vm.performDesignToast(toast)
 
         try await eventuallyOnMain("the design back") { vm.state.designs.contains { $0.id == design.id } }
-        #expect(vm.designToast == nil)
+        #expect(vm.designToasts.isEmpty)
         #expect(vm.state.agents.contains { $0.id == agent.id && $0.designID == design.id }, "its agent and chat, back")
         #expect(vm.designsPage.cards.contains { $0.id == design.id })
         #expect(vm.sidebarLists.designs.contains { $0.id == .design(design.id) })
@@ -78,11 +79,97 @@ struct DesignLifecycleFlowTests {
         try await eventuallyOnMain("a fresh pi for it") { vm.state.session(boundTo: restored.paneID!) != nil }
 
         // After its "Don't ask again", Delete acts at once, Undo toast and all.
-        vm.designToast = nil
         vm.settings.skip(.deleteDesign, with: "Delete")
         vm.performDesignMenu(.delete, on: .local(design.id))
-        try await eventuallyOnMain("deleted without the dialog") { !vm.state.designs.contains { $0.id == design.id } && vm.designToast != nil }
+        try await eventuallyOnMain("deleted without the dialog") { !vm.state.designs.contains { $0.id == design.id } && !vm.designToasts.isEmpty }
         #expect(vm.designDeleteRequest == nil)
+    }
+
+    @Test func deletingTwoDesignsKeepsEachUndoBoundToItsOwnDesign() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await start(app)
+        let first = Design(name: "Checkout", createdAt: 1_000)
+        let second = Design(name: "Pricing", createdAt: 2_000)
+        for design in [first, second] {
+            _ = try await app.server.createDesign(design)
+            let ref = try #require(vm.hostDesign(design.id))
+            await vm.deleteDesign(.remote(ref), name: design.name)
+        }
+        #expect(vm.designToasts.map(\.name) == [second.name, first.name])
+        let newer = try #require(vm.designToasts.first)
+        let older = try #require(vm.designToasts.last)
+        vm.performDesignToast(older)
+        try await eventuallyOnMain("only the first design to return") {
+            vm.design(first.id) != nil && vm.design(second.id) == nil
+        }
+        #expect(vm.designToasts == [newer])
+        vm.performDesignToast(newer)
+        try await eventuallyOnMain("both designs restored") {
+            vm.design(first.id) != nil && vm.design(second.id) != nil
+        }
+        #expect(vm.designToasts.isEmpty)
+    }
+
+    @Test func retryAndDismissLeaveAnotherDesignsUndoAvailable() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.useNotices() }
+        }
+    }
+
+    private static func useNotices() async throws {
+        AccessibilityNode.enable()
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        app.settings.designToolEnabled = true
+        let space = Fixture.space(path: app.dir.path)
+        let thread = try await app.liveAgent("Checkout", in: space)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+        vm.designNetwork = .none
+        vm.selectAgent(thread.agent.id)
+        let store = vm.threadStores.store(for: thread.agent.id)
+        store.draft = "Show me the empty state"
+        let design = Design(name: "Composer harness identity", createdAt: 1_000)
+        _ = try await app.server.createDesign(design)
+        try await eventuallyOnMain("the design to appear") { vm.design(design.id) != nil }
+        let window = OffscreenWindow(size: CGSize(width: 1000, height: 680), dark: true, RootView(vm: vm))
+        defer { window.close() }
+        let ref = try #require(vm.hostDesign(design.id))
+        await vm.deleteDesign(.remote(ref), name: design.name)
+        let undo = try #require(vm.designToasts.first)
+        #expect(!undo.isFailure)
+        let offline = RemoteDesignRef(hostID: UUID(), designID: DesignID())
+        await vm.deleteDesign(.remote(offline), name: "Pricing")
+        let failure = try #require(vm.designToasts.last)
+        #expect(failure.isFailure)
+        try await eventuallyOnMain("both actions below the header") {
+            window.element("Undo") != nil && window.element("Try again") != nil
+        }
+        let button = try #require(window.element("Undo"))
+        let frame = window.window.convertFromScreen(button.frame)
+        let inset = window.window.frame.height - frame.maxY
+        #expect(inset >= AppLayout.headerHeight)
+        #expect(inset < window.window.frame.height / 2)
+        try window.press("Try again")
+        try await eventuallyOnMain("the offline retry to offer recovery again") {
+            // The one it replaces has finished leaving, so "Dismiss" names two buttons.
+            vm.designToasts.count == 2 && vm.designToasts.last != failure
+                && window.controls().count { $0.label == "Dismiss" } == 2
+        }
+        #expect(vm.designToasts.first == undo)
+        try window.press("Dismiss", nth: 1)
+        try await eventuallyOnMain("only Undo remains") {
+            vm.designToasts == [undo] && window.element("Try again") == nil
+        }
+        vm.performDesignToast(failure)
+        #expect(vm.designToasts == [undo], "a stale action must not clear a newer result")
+        try window.press("Undo")
+        try await eventuallyOnMain("the design to return and the notice to close") {
+            vm.design(design.id) != nil && vm.designToasts.isEmpty
+        }
+        #expect(vm.selectedAgentID == thread.agent.id)
+        #expect(store.draft == "Show me the empty state")
     }
 
     /// Deleted elsewhere (another device, through this host): the window showing it goes back to
@@ -209,7 +296,7 @@ struct DesignLifecycleFlowTests {
         vm.confirmDesignSystemDelete(request)
 
         try await eventuallyOnMain("the system gone") { vm.designSystems.summary("acme-web") == nil }
-        #expect(vm.designToast == nil)
+        #expect(vm.designToasts.isEmpty)
         let copy = try #require(app.server.designs.projectFolder(for: design.id)).appendingPathComponent("ds/acme-web/tokens.json")
         #expect(FileManager.default.fileExists(atPath: copy.path), "the design keeps its copy")
     }

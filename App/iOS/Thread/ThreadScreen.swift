@@ -29,6 +29,8 @@ struct ThreadScreen: View {
     @State private var visible = false
     /// The thread's height: the composer may take a share of it (`composerMaxHeight`).
     @State private var height: CGFloat = 0
+    /// The thread's width: wide enough, the details card docks at its right (`MobileLayout.detailsDockWidth`).
+    @State private var width: CGFloat = 0
     /// The screen's bottom safe-area inset around the composer: the home indicator's, or the keyboard's while it is up.
     @State private var bottomInset: CGFloat = 0
     /// The space's apps, for the header's Run (`ThreadAppsMenu`).
@@ -85,6 +87,12 @@ struct ThreadScreen: View {
         let besidePane = titleMaxWidth != nil && !verticalBars && sizeClass == .regular && !arranged
         let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly && navigator.padPath.isEmpty
             && navigator.sidePane.arranged != ref
+        // The thread details card (TDPhoneB, TDPad, TDDuo): docked at a wide thread's right, else a pill under the bar. The laptop
+        // pose keeps the composer's own tray under the fold.
+        let details = ThreadDetailsSource(ref: ref, store: store, host: host,
+                                          branch: agent.flatMap { AgentBranchLabel(agent: $0) })
+        let showsDetails = agent != nil && !arranged && details.shows
+        let docksDetails = showsDetails && width >= MobileLayout.detailsDockWidth
         Group {
             if arranged {
                 // The laptop pose (DuoLaptop): the transcript, or the terminal, above the fold; the composer under it.
@@ -110,6 +118,14 @@ struct ThreadScreen: View {
                     }
             }
         }
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            if docksDetails { ThreadDetailsDock(source: details).shTransition(.content) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsDetails && !docksDetails { ThreadDetailsPill(source: details).equatable().shTransition(.content) }
+        }
+        .environment(\.subagentsInDetailsCard, agent != nil && !arranged)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
                 HStack(spacing: SH.Space.m) {
@@ -197,6 +213,15 @@ struct ThreadScreen: View {
         .onDisappear { visible = false }
         .task(id: AppsKey(session: key.active ? key.session : nil, space: agent?.spaceID)) {
             await apps.watch(key.active && key.session != nil ? host?.connectedClient : nil, space: agent?.spaceID)
+        }
+        .task(id: key.active && agent.flatMap { AgentBranchLabel(agent: $0) } != nil ? key : nil) {
+            // The card's git: read while the thread is on screen, again each `BranchStatusStore.interval`.
+            guard key.active, agent.flatMap({ AgentBranchLabel(agent: $0) }) != nil else { return }
+            let status = BranchStatusStore.of(ref)
+            while !Task.isCancelled {
+                await status.load(host)
+                try? await Task.sleep(for: BranchStatusStore.interval)
+            }
         }
         .task(id: key) {
             // Through the thread's viewers: the same thread may be on screen in another window.
@@ -557,6 +582,7 @@ struct ThreadTranscript: View {
                     tailPin.asked(lander(proxy))
                 } : nil)
             }
+            .shThreadPeekOverlay()
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 tailHold.resume()
@@ -929,11 +955,11 @@ private struct ThreadGoalHeader: View {
         if let store {
             if let goal = store.goal, goal.isActive {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-                SHGoalHeaderPill(time: goal.timeLabel, clockStart: goal.clockStart)
+                SHGoalStatusText(time: goal.timeLabel, clockStart: goal.clockStart)
             }
         } else if let time {
             Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            SHGoalHeaderPill(time: time)
+            SHGoalStatusText(time: time)
         }
     }
 }

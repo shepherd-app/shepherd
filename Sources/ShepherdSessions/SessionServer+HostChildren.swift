@@ -10,7 +10,7 @@ extension SessionServer {
 
     /// Starts `agentID`'s runtime when its launch says the host runs its helpers, and registers it for its tools. Any queue.
     func startHostChildren(agentID: AgentID, env: [String: String], cwd: String, session: RPCSession, sessionQueue: DispatchQueue,
-                           threadMarker: String?, hostTools: ShepherdHostTools? = nil) -> HostChildren? {
+                           threadMarker: String?, hostTools: ShepherdHostTools? = nil, adopting: HostChildren.Handoff? = nil) -> HostChildren? {
         guard env[HostChildren.environmentKey] == "1", env["SHEPHERD_NATIVE_CHILDREN"] == "1",
               let owner = env[Self.harnessSessionKey], !owner.isEmpty else { return nil }
         let defaults: ChildProfiles.Defaults
@@ -91,6 +91,7 @@ extension SessionServer {
             designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
             kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
         HostChildren.register(runtime)
+        if let adopting { runtime.adopt(adopting) }
         HostChildren.noticeIO.async { runtime.restore() }
         return runtime
     }
