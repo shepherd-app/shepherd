@@ -301,7 +301,7 @@ struct KeybindingsTests {
     @Test func resettingOneActionKeepsTheOthers() {
         let keys = KeybindingsStore(store: Fixture.defaults())
         keys.assign(KeyChord(key: "k", command: true, option: true), to: .closeTerminal)
-        keys.assign(KeyChord(key: "u", command: true), to: .newAgent)
+        keys.assign(KeyChord(key: "y", command: true), to: .newAgent)
         keys.reset(.closeTerminal)
         #expect(keys.isDefault(.closeTerminal))
         #expect(!keys.isDefault(.newAgent))
@@ -311,7 +311,7 @@ struct KeybindingsTests {
         let store = Fixture.defaults()
         let keys = KeybindingsStore(store: store)
         keys.assign(KeyChord(key: "k", command: true, option: true), to: .closeTerminal)
-        keys.assign(KeyChord(key: "u", command: true), to: .newAgent)
+        keys.assign(KeyChord(key: "y", command: true), to: .newAgent)
         keys.resetAll()
         #expect(ShortcutAction.allCases.allSatisfy { keys.isDefault($0) })
         #expect(store.data(forKey: KeybindingsStore.defaultsKey) == nil)

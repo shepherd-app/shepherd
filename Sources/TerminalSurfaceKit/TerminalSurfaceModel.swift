@@ -648,8 +648,8 @@ extension TerminalConfiguration {
         "cmd+up", "cmd+down", "alt+cmd+up", "alt+cmd+down",
         // ⇧⌘↓/↑ Next and Previous Needing You · ⌥⇧⌘R Review Next.
         "shift+cmd+down", "shift+cmd+up", "alt+shift+cmd+r",
-        // ⌘/ Focus Composer.
-        "cmd+slash",
+        // ⌘/ Focus Composer · ⌘U Open Usage.
+        "cmd+slash", "cmd+u",
         // ⇧⌘S sidebar · ⇧⌘B side pane · ⇧⌘M model picker · ⌘. stop · ⌥⌘. stop all · ⌘I inspect.
         "shift+cmd+s", "shift+cmd+b", "shift+cmd+m", "cmd+period", "alt+cmd+period", "cmd+i",
         // ⇧⌘I Import Claude Design Project….

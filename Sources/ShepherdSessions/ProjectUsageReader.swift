@@ -1,7 +1,8 @@
 import Foundation
 import ShepherdCore
 
-/// A Project's spend from its threads' pi session files (`ProjectUsage`). Each file holds every provider call the thread made with
+/// A Project's spend from its threads' pi session files (`ProjectUsage`), and the records every Usage page read sums
+/// (`UsageDashboardReader`): pi's session files, a Kestrel thread's transcript and Muse Code's own runtime logs (`Format`). Each file holds every provider call the thread made with
 /// the usage the provider reported for it; this is the sum pi's own `get_session_stats` makes (assistant and tool-result messages,
 /// `usage` entries such as cache warming, and compaction and branch summaries), split by thread, helper and model.
 ///
@@ -17,6 +18,18 @@ enum ProjectUsageReader {
         var tokens: ProjectUsage.Tokens
         /// Milliseconds since the epoch, when the record says.
         var at: Double?
+        /// The native session a Muse Code runtime log's record belongs to; nil elsewhere.
+        var stream: String? = nil
+    }
+
+    /// What a file holds.
+    enum Format: Equatable, Sendable {
+        /// A pi session file: entries, each message under `message`.
+        case pi
+        /// A Kestrel transcript: one message a line, as `get_messages` gives it (`KestrelSessionFile`).
+        case transcript
+        /// Muse Code's runtime session log: an event a line, a model call's usage in each `model_completed`.
+        case muse
     }
 
     struct Helper {
@@ -42,9 +55,12 @@ enum ProjectUsageReader {
         var helpers: [(id: String, name: String)]
     }
 
-    /// Spend that pi records: the entries `AgentSession.getSessionStats` adds up.
-    static func records(_ data: Data) -> [Record] {
-        lines(data, containing: Data(#""usage""#.utf8)).compactMap { object in
+    /// Spend that pi records: the entries `AgentSession.getSessionStats` adds up. A transcript's lines are its messages; a Muse
+    /// log's are read by `museRecords`.
+    static func records(_ data: Data, format: Format = .pi) -> [Record] {
+        if format == .muse { return museRecords(data) }
+        return lines(data, containing: Data(#""usage""#.utf8)).compactMap { line in
+            let object: [String: Any] = format == .transcript ? ["type": "message", "message": line] : line
             let type = object["type"] as? String
             let usage: [String: Any]?, model: String, at: Double?, what: String
             switch type {
@@ -71,6 +87,32 @@ enum ProjectUsageReader {
             let stamp = at.map { String(format: "%.0f", $0) } ?? (object["id"] as? String ?? "")
             return Record(key: "\(what)|\(stamp)|\(model)|\(tokens.input)|\(tokens.output)|\(tokens.cacheRead)|\(tokens.cacheWrite)",
                           model: model, tokens: tokens, at: at)
+        }
+    }
+
+    /// The model calls in a Muse Code runtime log: each `model_completed` (or `automated_review_completed`) event's usage, its
+    /// cache counters part of its input tokens. Muse prices nothing, so a record's cost is 0. A call is the same call wherever it
+    /// is copied: its key is its run record's id.
+    static func museRecords(_ data: Data) -> [Record] {
+        lines(data, containing: Data(#""usage""#.utf8)).compactMap { object in
+            guard object["record_type"] as? String == "event",
+                  let payload = object["payload"] as? [String: Any],
+                  (object["payload_type"] ?? payload["payload_type"]) as? String == "runtime.session",
+                  let event = payload["event"] as? [String: Any],
+                  let kind = event["kind"] as? String, kind == "model_completed" || kind == "automated_review_completed",
+                  let usage = event["usage"] as? [String: Any] else { return nil }
+            let rawModel = (event["model"] as? String) ?? ((event["model"] as? [String: Any])?["model_id"] as? String)
+            let model = rawModel.flatMap { $0.isEmpty ? nil : ($0.contains("/") ? $0 : "meta/" + $0) } ?? "meta/unknown"
+            let cacheRead = count(usage["cache_read_tokens"] ?? usage["cached_input_tokens"] ?? usage["cached_tokens"])
+            let cacheWrite = count(usage["cache_write_tokens"])
+            let tokens = ProjectUsage.Tokens(input: max(0, count(usage["input_tokens"]) - cacheRead - cacheWrite),
+                                             output: count(usage["output_tokens"]), cacheRead: cacheRead, cacheWrite: cacheWrite)
+            guard tokens.total > 0 else { return nil }
+            let recordID = (payload["source_run_record_id"] as? String) ?? (object["id"] as? String)
+                ?? "\(number(object["recorded_at"]) ?? 0)|\(model)|\(tokens.input)|\(tokens.output)"
+            return Record(key: "muse|" + recordID, model: model, tokens: tokens,
+                          at: number(object["recorded_at"]).map { $0 / 1000 },
+                          stream: (object["stream"] as? [String: Any])?["id"] as? String)
         }
     }
 
@@ -114,7 +156,7 @@ enum ProjectUsageReader {
                 return spent
             }
             if !row.unavailable {
-                for list in thread.sessionRecords ?? thread.sessions.map(records) { row.tokens.add(count(list)) }
+                for list in thread.sessionRecords ?? thread.sessions.map({ records($0) }) { row.tokens.add(count(list)) }
                 row.helpers = thread.helpers.map { helper in
                     ProjectUsage.Helper(id: helper.id, name: helper.name,
                                         tokens: helper.records.map(count) ?? helper.session.map { count(records($0)) } ?? .init())

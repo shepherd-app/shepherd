@@ -52,6 +52,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case dictation
     /// A loop (LoopsList, LoopCycle): Loops in the nav, a loop's metric trigger, and the iPhone's tab.
     case loops
+    /// Usage (UsageA2): the Usage page in the nav, the command palette and the iPhone's entry. The boards draw no symbol of its own.
+    case usage
     /// Sync: re-sync a design or design system from its source, and a sign-in shared with your terminal pi. The same circling arrows as `loops`.
     case resync
     /// A loop's journal (LoopPhone's ••• menu, Journal): the outline book, the same as `skill`.
@@ -84,6 +86,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .dictation: "mic"
         case .loops, .resync: "arrow.triangle.2.circlepath"
         case .threadGroup, .designPage: "rectangle.stack"
+        case .usage: "chart.bar"
         }
     }
 

@@ -235,6 +235,7 @@ final class FleetSync: @unchecked Sendable {
         case "hook": "a hook"
         case "subagent": FleetUnit.name(of: unit) ?? unit
         case "space": "a space"
+        case "usagePrice": "the price of \(FleetUnit.name(of: unit) ?? unit)"
         case "credential": "the \(FleetUnit.name(of: unit) ?? unit) sign-in"
         case "mcpAuth": "an MCP sign-in"
         case "skill", "skillstate": "the \(FleetUnit.skillParts(of: unit)?.name ?? unit) skill"
