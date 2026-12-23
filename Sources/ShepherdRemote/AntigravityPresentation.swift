@@ -7,7 +7,7 @@ import ShepherdProtocol
 public struct AntigravityPresentation: Equatable, Sendable {
     public static let fullAccess = "Antigravity threads run with full access: they edit files and run commands without asking. "
         + "Deny rules in your own Antigravity settings still apply."
-    public static let restricted = "Automations and threads started by other agents ask first unless your own Antigravity settings allow it."
+    public static let restricted = "Loops and threads started by other agents ask first unless your own Antigravity settings allow it."
     public static let thisMac = "this Mac"
     /// The host's `problem` when Antigravity isn't installed. Nothing is broken then, so it isn't drawn as a problem.
     public static let notInstalled = "Install Antigravity in Settings ▸ Antigravity on this Mac."

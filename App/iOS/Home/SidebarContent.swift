@@ -9,7 +9,8 @@ import ShepherdSidebar
 /// `SHSidebarRow`) draw the same rows from the Mac's own derivation (`SidebarDerivation.destinations`, `SidebarDerivation.lists`,
 /// `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs, Projects (each with its status), Automations,
 /// Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
-/// `phone` adds what only the iPhone's list has: the Review queue row, and Needs you's way to its screen.
+/// `phone` adds what only the iPhone's list has: the Review queue row, Needs you's way to its screen, and the thread rows' swipes
+/// (`ThreadRowSwipes`).
 struct SidebarContent: View {
     var phone = false
     /// Scrolls the list to an item the hardware keyboard's cursor moved to, by the least distance (`PadSidebar`).
@@ -118,6 +119,8 @@ struct SidebarContent: View {
                                     }
                             }
                         }
+                        // Outside the card's fill, so it slides with its row; inside the card's gutter, so the actions end at its edge.
+                        .modifier(ThreadRowSwipes(thread: phone ? item.threadRef : nil))
                         .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                 }
             }

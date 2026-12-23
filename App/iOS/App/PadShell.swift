@@ -141,7 +141,8 @@ struct PadShell: View {
 }
 
 /// The laptop pose's thread (DuoLaptop): the whole window, its own stack, no split view around it (HIG: never an arrangement view
-/// inside a split view). Back returns to the split view; the thread, its draft and scroll are the navigator's, so nothing is lost.
+/// inside a split view). Back returns to the split view (from a file's diff above the fold, to the list of changes first); the thread, its draft and scroll are
+/// the navigator's, so nothing is lost.
 private struct PadArrangedThread: View {
     let ref: AgentRef
     @Environment(MobileNavigator.self) private var navigator
@@ -153,7 +154,7 @@ private struct PadArrangedThread: View {
                 .id(ref)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Back", systemImage: "chevron.left") { navigator.sidePane.arranged = nil }
+                        Button("Back", systemImage: "chevron.left") { navigator.arrangedBack() }
                     }
                 }
                 .mobileDestinations()

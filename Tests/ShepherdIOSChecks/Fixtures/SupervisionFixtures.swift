@@ -52,17 +52,27 @@ extension FixtureCatalog {
                     FixtureCheck.fail("Finishing review did not advance: queued=\(String(describing: queued)), phonePath=\(path), targets=\(targets), selected=\(String(describing: navigator.selectedThread))")
                 }
                 if navigator.layout == .pad {
-                    // Laptop pose: Changes is pushed over the arrangement, no pane beside it, and the queue advances from there.
+                    // Laptop pose: Changes is in the arrangement's switch, no pane beside it, and the queue advances from there.
                     navigator.popToRoot()
                     navigator.sidePane.isOpen = false
                     navigator.poseLaptop(true)
                     navigator.openReviewQueue(hosts: app.hosts)
                     if !navigator.finishQueuedReview(ref, hosts: app.hosts)
-                        || navigator.padPath != [.review(.changes(other, file: nil))] || navigator.sidePane.arranged != other {
-                        FixtureCheck.fail("Laptop pose: the review queue did not advance from the pushed Changes")
+                        || !navigator.padPath.isEmpty || !navigator.showsArrangedChanges(other) {
+                        FixtureCheck.fail("Laptop pose: the review queue did not advance from the arrangement's Changes")
                     }
-                    navigator.popToRoot()
-                    if navigator.queuedReview != nil { FixtureCheck.fail("Laptop pose: Back from Changes kept the review queue") }
+                    // The first thread's send answering now is not this thread's.
+                    navigator.finishArrangedReview(ref, hosts: app.hosts)
+                    if !navigator.showsArrangedChanges(other) || navigator.queuedReview != other {
+                        FixtureCheck.fail("Laptop pose: another thread's finished review left this one's Changes")
+                    }
+                    navigator.sidePane.arrangedTab = .transcript
+                    if navigator.queuedReview != nil { FixtureCheck.fail("Laptop pose: leaving Changes kept the review queue") }
+                    navigator.sidePane.arrangedTab = .terminal
+                    navigator.finishArrangedReview(other, hosts: app.hosts)
+                    if navigator.sidePane.arrangedTab != .terminal {
+                        FixtureCheck.fail("Laptop pose: a finished review took the Terminal chosen since")
+                    }
                     navigator.poseLaptop(false)
                     navigator.sidePane.arranged = nil
                 }

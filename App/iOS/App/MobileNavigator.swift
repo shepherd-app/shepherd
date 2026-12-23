@@ -61,7 +61,8 @@ final class MobileNavigator {
     private func phonePathChanged(_ tab: Tab) {
         // Back gestures write the path binding without going through open(_:).
         guard layout == .phone, tab == self.tab, let queuedReview,
-              !currentPhonePath.contains(.review(.changes(queuedReview, file: nil))) else { return }
+              !currentPhonePath.contains(.review(.changes(queuedReview, file: nil))),
+              !(currentPhonePath.contains(.thread(queuedReview)) && showsArrangedChanges(queuedReview)) else { return }
         self.queuedReview = nil
     }
 
@@ -107,8 +108,8 @@ final class MobileNavigator {
     var padPath: [MobileRoute] = [] {
         didSet {
             orchestratorPathChanged(from: oldValue, to: padPath)
-            // Back from the Changes an arrangement pushed leaves the review queue, as hiding the pane on them does.
-            guard let queuedReview, isArranged(queuedReview) else { return }
+            // Back from Changes pushed over an arrangement leaves the review queue, as hiding the pane on them does.
+            guard let queuedReview, isArranged(queuedReview), !showsArrangedChanges(queuedReview) else { return }
             let changes = { (route: MobileRoute) in route.sidePaneTab == .changes }
             if oldValue.contains(where: changes), !padPath.contains(where: changes) { self.queuedReview = nil }
         }
@@ -131,7 +132,17 @@ final class MobileNavigator {
     /// iPhone Duo folded into the laptop pose (`PadShell`): the thread on screen is arranged.
     @ObservationIgnored private(set) var padLaptop = false
     /// What the arrangement held above the fold when the book pose ended it, for the turn back (`poseLaptop`).
-    @ObservationIgnored private var bookReturn: (thread: AgentRef, terminal: Bool, screens: [MobileRoute], paneOnTerminal: Bool)?
+    @ObservationIgnored private var bookReturn: BookReturn?
+    private struct BookReturn {
+        var thread: AgentRef
+        var tab: ArrangedTab
+        var diff: String?
+        var screens: [MobileRoute]
+        /// What the pane showed that the fold could carry, so one opened since is told apart.
+        var pane: ArrangedTab?
+        /// A screen opened in the book pose that the fold's handler moved into the pane before the turn back got here.
+        var moved: MobileRoute?
+    }
     /// Issues & PRs shows a pull request beside its diff (iPadPRChanges): the sidebar steps aside.
     var padForgeDiff = false
     /// The side pane beside the thread on regular width, and the laptop arrangement.
@@ -380,6 +391,10 @@ final class MobileNavigator {
             tab = target
             if route.isTabRoot {
                 if !self[path: target].isEmpty { self[path: target] = [] }
+            } else if case .review(.changes(let thread, _)) = route, showsArrangedChanges(thread),
+                      self[path: target].last == .thread(thread) {
+                // A Duo shut from the laptop pose already draws them above the composer: no second screen of them over it.
+                _ = showAboveFold(route)
             } else if self[path: target].last != route {
                 self[path: target].append(route)
             }
@@ -387,8 +402,8 @@ final class MobileNavigator {
             // A thread's Changes, Terminal, Subagents, Files or Browser opens as the pane's tab
             // beside the thread, never as a screen over it; half open (iPhone Duo) with the pane
             // closed it is pushed over the thread, the sidebar kept on the fold's left (DuoBookChanges).
-            if let tab = route.sidePaneTab, let thread = route.thread, isArranged(thread) {
-                openArranged(route, tab: tab)
+            if route.sidePaneTab != nil, let thread = route.thread, isArranged(thread) {
+                openArranged(route)
             } else if let tab = route.sidePaneTab, let thread = route.thread, !padFolded || isPaneOpen(beside: thread) {
                 // Beside the thread on screen: the selection, or one pushed over the stack.
                 if padPath.last != .thread(thread) {
@@ -425,14 +440,52 @@ final class MobileNavigator {
         sidePane.isOpen && (padPath.last == .thread(thread) || (padPath.isEmpty && padSelection == thread))
     }
 
-    /// The arrangement holds the terminal itself; the other tools open over it, with Back.
-    private func openArranged(_ route: MobileRoute, tab: PadSidePaneTab) {
-        if tab == .terminal {
-            sidePane.arrangedTerminal = true
+    /// The arrangement holds Changes and the terminal itself; the other tools open over it, with Back.
+    private func openArranged(_ route: MobileRoute) {
+        if showAboveFold(route) {
             if !padPath.isEmpty { padPath = [] }
         } else if padPath.last != route {
             padPath.append(route)
         }
+    }
+
+    /// Picks `route` in the arrangement's switch; false for a screen the switch does not hold.
+    private func showAboveFold(_ route: MobileRoute) -> Bool {
+        switch route {
+        case .terminal:
+            sidePane.arrangedTab = .terminal
+        case .review(.changes):
+            sidePane.arrangedDiff = nil
+            sidePane.arrangedTab = .changes
+        case .review(.diff(_, let path)):
+            sidePane.arrangedDiff = path
+            sidePane.arrangedTab = .changes
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Whether `thread`'s Changes are what the arrangement holds above the composer.
+    func showsArrangedChanges(_ thread: AgentRef) -> Bool {
+        sidePane.arranged == thread && sidePane.arrangedTab == .changes
+    }
+
+    /// The arrangement's Back: from a file's diff to the list, else to the split view.
+    func arrangedBack() {
+        if sidePane.arrangedTab == .changes, sidePane.arrangedDiff != nil {
+            sidePane.arrangedDiff = nil
+        } else {
+            leaveArrangement()
+        }
+    }
+
+    /// The split view comes back, by Back or a command (`showingPane` where the command then opens the side pane). With
+    /// Changes above the fold that also leaves the review queue, unless the pane beside the thread still shows them.
+    func leaveArrangement(showingPane: Bool = false) {
+        let paneKeepsChanges = (sidePane.isOpen || showingPane) && sidePane.tab == .changes
+        if sidePane.arranged != nil, sidePane.arrangedTab == .changes, !paneKeepsChanges { queuedReview = nil }
+        sidePane.arranged = nil
     }
 
     /// The stack an Orchestrator's conversation is on: over the detail's root on iPad, the tab's on iPhone.
@@ -572,28 +625,35 @@ final class MobileNavigator {
         guard laptop else { return }
         if let left = bookReturn, left.thread == padSelection {
             bookReturn = nil
-            // A Terminal opened in the book pose goes above the fold, whatever was there before.
-            let opened = paneShowsTerminal && !left.paneOnTerminal
-            returnFromBook(terminal: left.terminal || opened, screens: left.screens)
+            returnFromBook(left)
             return
         }
-        // The fold carries the pane's tab above the composer: its terminal, else the transcript. A thread still arranged
-        // keeps what its capsule chose, as does the next thread opened in the pose.
+        // The fold carries the pane's tab above the composer: its Changes or terminal, else the transcript. A thread still arranged
+        // keeps what its switch chose, as does the next thread opened in the pose.
         if sidePane.arranged == nil || sidePane.arranged != padSelection {
-            sidePane.arrangedTerminal = paneShowsTerminal
+            sidePane.arrangedTab = paneAboveFold ?? .transcript
         }
         arrangeLaptop()
     }
 
-    private var paneShowsTerminal: Bool { sidePane.isOpen && sidePane.tab == .terminal }
+    /// The open pane's tab, where the arrangement's switch holds it too.
+    private var paneAboveFold: ArrangedTab? {
+        guard sidePane.isOpen else { return nil }
+        return switch sidePane.tab {
+        case .changes: .changes
+        case .terminal: .terminal
+        default: nil
+        }
+    }
 
     /// Held like a book, the split view is back (DuoBook), so the arrangement ends.
     func endArrangementForBook() {
         guard let arranged = sidePane.arranged else { return }
         // Read before the end, which moves the pushed screens into the pane.
-        let (terminal, screens) = (sidePane.arrangedTerminal, padPath)
+        var left = BookReturn(thread: arranged, tab: sidePane.arrangedTab, diff: sidePane.arrangedDiff, screens: padPath)
         sidePane.arranged = nil
-        if arranged == padSelection { bookReturn = (arranged, terminal, screens, paneShowsTerminal) }
+        left.pane = paneAboveFold
+        if arranged == padSelection { bookReturn = left }
     }
 
     /// The display is no longer half open: the next fold reads the pane afresh.
@@ -603,18 +663,31 @@ final class MobileNavigator {
 
     /// Turned back from the book pose: what was above the fold is again. The tool that was open over the thread comes back
     /// if the book pose still showed it, pushed or as the pane's tab. The pane stays as it is: closing it would leave Changes.
-    private func returnFromBook(terminal: Bool, screens: [MobileRoute]) {
-        sidePane.arrangedTerminal = terminal
-        // A Terminal pushed over the thread in the book pose is the arrangement's own, as in `openArranged`.
-        if padPath.last?.sidePaneTab == .terminal {
-            sidePane.arrangedTerminal = true
+    private func returnFromBook(_ left: BookReturn) {
+        // Changes or a Terminal opened in the book pose goes above the fold, whatever was there before.
+        let opened = paneAboveFold.flatMap { $0 == left.pane ? nil : $0 }
+        sidePane.arrangedTab = opened ?? left.tab
+        // Arranging clears the diff, so it is set after it.
+        func restoreDiff() {
+            if opened == nil { sidePane.arrangedDiff = left.diff }
+        }
+        // Pushed over the thread in the book pose, they are the arrangement's own, as in `openArranged`.
+        if let route = padPath.last, route.sidePaneTab == .changes || route.sidePaneTab == .terminal {
             padPath = []
             arrangeLaptop()
-        } else if let tool = screens.last?.sidePaneTab, padPath == screens || (padPath.isEmpty && sidePane.isOpen && sidePane.tab == tool) {
+            _ = showAboveFold(route)
+        } else if let tool = left.screens.last?.sidePaneTab, tool != .changes,
+                  padPath == left.screens || (padPath.isEmpty && sidePane.isOpen && sidePane.tab == tool) {
             sidePane.arranged = padSelection
-            padPath = screens
+            padPath = left.screens
+            restoreDiff()
         } else {
             arrangeLaptop()
+            if let route = left.moved, route.sidePaneTab == .changes, sidePane.isOpen, sidePane.tab == .changes {
+                _ = showAboveFold(route)
+            } else {
+                restoreDiff()
+            }
         }
     }
 
@@ -632,12 +705,16 @@ final class MobileNavigator {
         guard let pane = NavigationCarry.takePaneScreens(selection: padSelection, path: padPath) else { return }
         padPath = pane.path
         var route = pane.route
-        // The diff on screen can be past the file its route names, with a comment being written in it.
-        if case .review(.diff(let ref, let path)) = route, let step = reviewPresentation.state(for: ref).step, step.path == path,
-           let file = ReviewStores.shared.store(for: ref).entry(step.fileID) {
-            route = .review(.diff(ref, path: file.path))
-        }
+        if case .review(.diff(let ref, let path)) = route { route = .review(.diff(ref, path: diffReached(ref, from: path))) }
+        bookReturn?.moved = route
         showInPane(route, tab: pane.tab)
+    }
+
+    /// The file on screen in the diff opened at `path`: Next file can have moved it on, with a comment being written there.
+    func diffReached(_ ref: AgentRef, from path: String) -> String {
+        guard let step = reviewPresentation.state(for: ref).step, step.path == path,
+              let file = ReviewStores.shared.store(for: ref).entry(step.fileID) else { return path }
+        return file.path
     }
 
     /// The list at `root` drew its detail beside it, or was too narrow to.
@@ -688,6 +765,13 @@ final class MobileNavigator {
                 // It moved: a copy kept here would bring back a record closed on the wide layout.
                 projectsPath.removeAll(where: \.isOrchestrator)
             }
+            // Shut and reopened, Changes pushed over the arranged thread on the outer display are its switch's again, under a
+            // tool or not.
+            if let arranged = sidePane.arranged, arranged == padSelection {
+                let isChanges = { (route: MobileRoute) in route.sidePaneTab == .changes && route.thread == arranged }
+                for route in padPath.filter(isChanges) { _ = showAboveFold(route) }
+                padPath.removeAll(where: isChanges)
+            }
             takePaneScreens()
             self.layout = layout
         case .phone:
@@ -695,7 +779,16 @@ final class MobileNavigator {
             let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath,
                                                presented: presented?.route, detail: besideList)
             tab = carry.tab
-            self[path: carry.tab] = carry.path
+            var path = carry.path
+            // The outer display has no upper half for an open diff: it is pushed right over its thread, under any tool already
+            // there, Back returning to the list. None is left above the fold, where no Back would close it.
+            if let arranged = sidePane.arranged, let diff = sidePane.arrangedDiff {
+                if let thread = path.lastIndex(of: .thread(arranged)) {
+                    path.insert(.review(.diff(arranged, path: diff)), at: thread + 1)
+                }
+                sidePane.arrangedDiff = nil
+            }
+            self[path: carry.tab] = path
             self.layout = layout
             if let search = carry.search {
                 dismissPresented()
