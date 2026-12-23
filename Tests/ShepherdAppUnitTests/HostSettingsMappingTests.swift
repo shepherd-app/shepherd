@@ -35,11 +35,9 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).defaultModel == nil)
     }
 
-    @Test func aClientExplainsEveryBundledExtensionTheMacServes() {
-        for bundled in HostSettingsMapping.bundled {
-            #expect(HostSettingsPresentation.note(forBundled: bundled.id) != nil, "no note for \(bundled.id)")
-        }
-        #expect(HostSettingsPresentation.note(forBundled: "someday") == nil)
+    /// A switch the Mac serves is a row both apps draw, and a row's switch is one the Mac serves.
+    @Test func everyBundledSwitchTheMacServesHasOneRow() {
+        #expect(SettingsCatalog.Row.allCases.compactMap(\.bundled).sorted() == HostSettingsMapping.bundled.map(\.id).sorted())
     }
 
     /// Each Context switch (trim old tool output, defer rarely used tools, Codemode) is Settings ▸ Agents on the Mac and one

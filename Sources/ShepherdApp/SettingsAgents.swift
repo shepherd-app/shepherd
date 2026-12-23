@@ -23,33 +23,42 @@ struct AgentModelGroups: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
-            SettingsGroup(title: "Defaults for new threads") {
-                SettingsRow(title: "Model", subtitle: settings.defaultModel.isEmpty ? piDefaultModel.map { ModelNames.shared.name(of: $0) ?? $0 } : nil) {
-                    HarnessModelField(title: "Default model", selection: $settings.defaultModel,
-                                      resetTitle: "Use the agent’s default", onChoose: settings.preferNewThreadModel)
-                }
-                SettingsRow(title: "Thinking") {
-                    SHPopupMenu(settings.defaultThinking.title, minWidth: 0) {
-                        ForEach(ThinkingLevel.allCases, id: \.self) { level in
-                            Button(level.title) { settings.defaultThinking = level }
-                        }
+            SettingsCatalogGroup(.newThreads) { row in
+                switch row {
+                case .model:
+                    SettingsRow(row, hint: settings.defaultModel.isEmpty ? piDefaultModel.map { ModelNames.shared.name(of: $0) ?? $0 } : nil) {
+                        HarnessModelField(title: row.label, selection: $settings.defaultModel,
+                                          resetTitle: row.unsetTitle, onChoose: settings.preferNewThreadModel)
                     }
-                    .accessibilityLabel("Default thinking level")
-                }
-                SettingsRow(title: "Speed") {
-                    SHSegmentedPicker("Speed for new threads", selection: $settings.defaultServiceTier,
-                                      options: ServiceTier.allCases.map { ($0, $0.title) })
+                case .thinking:
+                    SettingsRow(row) {
+                        SHPopupMenu(settings.defaultThinking.title, minWidth: 0) {
+                            ForEach(SettingsCatalog.thinkingChoices, id: \.0) { level, title in
+                                Button(title) { settings.defaultThinking = level }
+                            }
+                        }
+                        .accessibilityLabel(row.label)
+                    }
+                case .speed:
+                    SettingsRow(row) {
+                        SHSegmentedPicker(row.label, selection: $settings.defaultServiceTier, options: SettingsCatalog.speedChoices)
+                    }
+                default: SettingsUndrawnRow(row: row)
                 }
             }
-            SettingsGroup(title: "Small jobs") {
-                SettingsRow(title: "Short text", subtitle: "Titles, commit messages and suggested prompts") {
-                    HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", job: .shortText, explicitHarness: true)
-                }
-                SettingsRow(title: "Suggested prompts", subtitle: "Shows a next prompt in the empty composer when a turn ends") {
-                    SettingsSwitch(label: "Suggested prompts", isOn: $settings.promptSuggestions)
-                }
-                SettingsRow(title: "Describe images for", subtitle: "Used when a thread’s model can’t see images") {
-                    HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, job: .imageReading, explicitHarness: true)
+            SettingsCatalogGroup(.smallJobs) { row in
+                switch row {
+                case .shortText:
+                    SettingsRow(row) {
+                        HarnessModelField(title: row.label, selection: $settings.textGenerationModel, resetTitle: row.unsetTitle, job: .shortText, explicitHarness: true)
+                    }
+                case .suggestedPrompts:
+                    SettingsRow(row) { SettingsSwitch(row, isOn: $settings.promptSuggestions) }
+                case .imageDescriptions:
+                    SettingsRow(row) {
+                        HarnessModelField(title: row.label, selection: $settings.visionModel, resetTitle: row.unsetTitle, imagesOnly: true, job: .imageReading, explicitHarness: true)
+                    }
+                default: SettingsUndrawnRow(row: row)
                 }
             }
         }
@@ -78,27 +87,28 @@ struct AgentSettings: View {
     }
 
     var body: some View {
-        SettingsPage(title: "Agents") {
-            SettingsGroup(title: "Queue") {
-                SettingsRow(title: "Send queued messages") {
-                    SHSegmentedPicker("When a turn ends, send the queue", selection: $settings.queueDelivery,
-                                      options: [(NativeQueueMode.oneAtATime, "One per turn"), (.all, "All at once")])
-                }
-            }
-            SettingsGroup(title: "Child threads") {
-                SettingsRow(title: "Threads can start threads", subtitle: "Up to three levels") {
-                    SettingsSwitch(label: "Threads can start threads", isOn: $settings.threadsStartThreads)
-                }
-                SettingsRow(title: "Where they work") {
-                    SHSegmentedPicker("Where they work", selection: $settings.subThreadPlace,
-                                      options: [(SpawnPlace.checkout, "Same checkout"), (.worktree, "New worktree")])
-                }
-            }
-            SettingsGroup(title: "Subagents") {
-                SettingsDrillRow(title: "Profiles", subtitle: profiles.isEmpty ? nil : profiles.joined(separator: ", "),
-                                 accessibilityName: HarnessSupport.note(.subagentProfiles, among: settings.harnessRows).map { "Profiles, \($0)" },
-                                 action: editProfiles) {
-                    HarnessGapNote(feature: .subagentProfiles, harnesses: settings.harnessRows)
+        SettingsPage(title: SettingsCatalog.Page.agents.title) {
+            ForEach(SettingsCatalog.groups(on: .agents)) { group in
+                SettingsCatalogGroup(group) { row in
+                    switch row {
+                    case .sendQueued:
+                        SettingsRow(row) {
+                            SHSegmentedPicker(row.label, selection: $settings.queueDelivery, options: SettingsCatalog.queueChoices)
+                        }
+                    case .threadsStartThreads:
+                        SettingsRow(row) { SettingsSwitch(row, isOn: $settings.threadsStartThreads) }
+                    case .threadPlace:
+                        SettingsRow(row) {
+                            SHSegmentedPicker(row.label, selection: $settings.subThreadPlace, options: SettingsCatalog.threadPlaceChoices)
+                        }
+                    case .profiles:
+                        SettingsDrillRow(title: row.title, subtitle: profiles.isEmpty ? nil : profiles.joined(separator: ", "),
+                                         accessibilityName: HarnessSupport.note(.subagentProfiles, among: settings.harnessRows).map { "\(row.title), \($0)" },
+                                         action: editProfiles) {
+                            HarnessGapNote(feature: .subagentProfiles, harnesses: settings.harnessRows)
+                        }
+                    default: SettingsUndrawnRow(row: row)
+                    }
                 }
             }
         }

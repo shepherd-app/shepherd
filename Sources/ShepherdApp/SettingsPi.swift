@@ -1,7 +1,9 @@
 import SwiftUI
 import ShepherdCore
 import ShepherdUI
+import ShepherdProtocol
 import ShepherdSessions
+import ShepherdRemote
 
 /// Settings ▸ Pi (SplitPiEngine): everything that is pi's own, on one page. Its switch, the accounts it runs on
 /// (Subscription usage ends Subscriptions), the extensions it loads and its / menu, how it manages its context and
@@ -31,7 +33,7 @@ struct PiSettings: View {
     static let shepherdPiID = "settings.pi.shepherdPi"
 
     var body: some View {
-        SettingsPage(title: "Pi") {
+        SettingsPage(title: SettingsCatalog.Page.pi.title) {
             if let manager = settings.harnessManager, manager.managesPi {
                 HarnessInstallationCard(manager: manager, settings: settings, id: "pi")
                 if let version = manager.state("pi").version {
@@ -47,13 +49,11 @@ struct PiSettings: View {
     @ViewBuilder private func preferences(managedVersion: String?) -> some View {
         Group {
             PiSignInSettings(yourPi: yourPi, auth: auth, openExtensions: openExtensions, openExtension: openExtension) {
-                SettingsRow(title: "Subscription usage", subtitle: "Weekly limits beside Anthropic and OpenAI Codex") {
-                    SettingsSwitch(label: "Subscription usage", isOn: $settings.piUsageExtension)
-                }
+                SettingsRow(.subscriptionUsage) { SettingsSwitch(.subscriptionUsage, isOn: $settings.piUsageExtension) }
             }
             ExtensionsSettingsGroup(model: yourPi, auth: auth)
-            SettingsGroup(title: "Slash commands") {
-                SettingsDrillRow(title: "Commands in the / menu", subtitle: slashSummary, value: "Manage", action: manageSlashCommands)
+            SettingsCatalogGroup(.slashCommands) { row in
+                SettingsDrillRow(title: row.title, subtitle: slashSummary, value: "Manage", action: manageSlashCommands)
             }
             .settingsScrollTarget(Self.slashCommandsID)
             SettingsGroup(title: "System prompt addendum", footnote: "Shared across Macs") {
@@ -81,37 +81,27 @@ struct PiContextSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Context and tools", footnote: "Applies on next launch.") {
-            SettingsRow(title: "Compact at") {
-                SHPopupMenu(Self.compactAtTitle(settings.compactAtPercent), minWidth: 0) {
-                    Button(Self.compactAtTitle(nil)) { settings.compactAtPercent = nil }
-                    ForEach(PiCompactionThreshold.choices, id: \.self) { percent in
-                        Button(Self.compactAtTitle(percent)) { settings.compactAtPercent = percent }
+        SettingsCatalogGroup(.context) { row in
+            switch row {
+            case .compactAt:
+                SettingsRow(row) {
+                    SHPopupMenu(settings.compactAtPercent.map { "\($0)%" } ?? row.unsetTitle, minWidth: 0) {
+                        ForEach(SettingsCatalog.compactAtChoices, id: \.0) { percent, title in
+                            Button(title) { settings.compactAtPercent = percent }
+                        }
                     }
+                    .accessibilityLabel(row.label)
+                    // macOS 27.2 drops a native menu button's label, so a group around it says the name too.
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(row.label)
                 }
-                .accessibilityLabel("Compact at")
-                // macOS 27.2 drops a native menu button's label, so a group around it says the name too.
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Compact at")
-            }
-            SettingsRow(title: "Trim old tool output") {
-                SettingsSwitch(label: "Trim old tool output from the model's context", isOn: $settings.trimToolOutput)
-            }
-            SettingsRow(title: "Load rarely used tools on demand") {
-                SettingsSwitch(label: "Defer rarely used tools", isOn: $settings.deferTools)
-            }
-            SettingsRow(title: "Codemode", subtitle: "Batch tool calls in one script") {
-                SettingsSwitch(label: "Codemode", isOn: $settings.codemode)
-            }
-            SettingsRow(title: "Load MCP tools on demand", subtitle: "Tool search or codemode for the servers in Tools") {
-                SettingsSwitch(label: "Load MCP tools on demand", isOn: $settings.piMCPExtension)
+            case .trimToolOutput: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.trimToolOutput) }
+            case .deferTools: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.deferTools) }
+            case .codemode: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.codemode) }
+            case .deferMCP: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piMCPExtension) }
+            default: SettingsUndrawnRow(row: row)
             }
         }
-    }
-
-    /// "Default", or "80%": the label for a Compact at choice.
-    private static func compactAtTitle(_ percent: Int?) -> String {
-        percent.map { "\($0)%" } ?? "Default"
     }
 }
 
@@ -183,33 +173,32 @@ struct NativeSubagentSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Subagents", footnote: "Explicit settings and profile values override these defaults.") {
-            SettingsRow(title: "Native subagents") {
-                SettingsSwitch(label: "Native subagents", isOn: $settings.piNativeSubagents)
-            }
-            SettingsRow(title: "Show subagent runs") {
-                SettingsSwitch(label: "Subagent display", isOn: $settings.subagentDisplay)
-            }
-            if settings.piNativeSubagents {
-                SettingsRow(title: "Run at most", subtitle: "Per parent, workflows included") {
-                    SHStepper("Concurrency", value: $settings.childConcurrency, in: 1...16)
-                }
-                SettingsRow(title: "Model") {
-                    HarnessModelField(title: "Subagent model", selection: $settings.childModel, resetTitle: "Inherit parent")
-                }
-                SettingsRow(title: "Thinking") {
-                    SHPopupMenu(settings.childThinking.isEmpty ? "Inherit parent" : settings.childThinking.capitalized, minWidth: 0) {
-                        Button("Inherit parent") { settings.childThinking = "" }
+        SettingsCatalogGroup(.subagents, shown: settings.catalogShown) { row in
+            switch row {
+            case .nativeSubagents: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piNativeSubagents) }
+            case .showSubagents: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.subagentDisplay) }
+            case .subagentLimit:
+                SettingsRow(row) { SHStepper(row.label, value: $settings.childConcurrency, in: HostSettings.SubagentDefaults.concurrencyRange) }
+            case .subagentModel:
+                SettingsRow(row) { HarnessModelField(title: row.label, selection: $settings.childModel, resetTitle: row.unsetTitle) }
+            case .subagentThinking:
+                SettingsRow(row) {
+                    SHPopupMenu(settings.childThinking.isEmpty ? row.unsetTitle : settings.childThinking.capitalized, minWidth: 0) {
+                        Button(row.unsetTitle) { settings.childThinking = "" }
                         Divider()
-                        ForEach(["off", "minimal", "low", "medium", "high", "xhigh", "max"], id: \.self) { level in
-                            Button(level.capitalized) { settings.childThinking = level }
+                        // The Mac's words here: "Xhigh", where `subagentThinkingChoices` says "Extra high".
+                        ForEach(ThinkingLevel.allCases, id: \.self) { level in
+                            Button(level.rawValue.capitalized) { settings.childThinking = level.rawValue }
                         }
                     }
-                    .accessibilityLabel("Subagent thinking")
+                    .accessibilityLabel(row.label)
                 }
-                SettingsRow(title: "Context") {
-                    SHSegmentedPicker("Context", selection: $settings.childContext, options: [("fresh", "Fresh"), ("fork", "Fork")])
+            case .subagentContext:
+                SettingsRow(row) {
+                    SHSegmentedPicker(row.label, selection: $settings.childContext,
+                                      options: SettingsCatalog.subagentContextChoices.map { ($0.0.rawValue, $0.1) })
                 }
+            default: SettingsUndrawnRow(row: row)
             }
         }
         .shAnimation(.disclosure, value: settings.piNativeSubagents)
