@@ -81,8 +81,6 @@ public enum SHGitMetrics {
     public static let noticePaddingTrailing: CGFloat = 6
     public static let noticeClose: CGFloat = 24
     public static let dismissGlyph: CGFloat = 10
-    /// The notices stand this far under the canvas's top edge.
-    public static let noticeTop: CGFloat = 14
     // The design agent's intro (.gdz-h, .gdz-p)
     public static let introTitleSize: CGFloat = 14
     public static let introSpacing: CGFloat = 10

@@ -101,7 +101,7 @@ struct SubagentTrayTests {
         #expect(tray.rows.map(\.id) == ["first", "second"])
         #expect(tray.rows.map(\.runID) == ["first", "second"])
         #expect(tray.rows.map(\.line) == [.result("Fixed the Mac client"), .result("Fixed the phone client")])
-        #expect([first, second].map(nativeRunSummary).map(\.result) == ["Fixed the Mac client.", "Fixed the phone client."])
+        #expect([first, second].map { nativeRunSummary($0) }.map(\.result) == ["Fixed the Mac client.", "Fixed the phone client."])
         second.needsAttention = true
         second.question = ChildQuestion(text: "Ship it?")
         let asking = NativeSubagentTray([second, first]).rows

@@ -104,6 +104,14 @@ final class ThreadFlowHost: @unchecked Sendable {
         case .send(_, _, let operation, let text, let delivery, let images, _, _, _):
             send(operation, text, delivery, images ?? [])
             return accepted(id, operation)
+        case .goal(_, _, let operation, .resume, _, _, _) where current().goal?.isResting == true:
+            change {
+                $0.goal?.restingUntil = nil
+                $0.goal?.waitingFor = nil
+                $0.goal?.revision += 1
+                $0.running = true
+            }
+            return accepted(id, operation)
         case .abort(_, _, let operation):
             change { $0.running = false; $0.provisional = [] }
             lock.withLock { generation += 1 }

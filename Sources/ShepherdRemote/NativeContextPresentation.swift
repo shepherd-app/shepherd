@@ -216,12 +216,13 @@ public struct NativeContextDetails: Equatable, Sendable {
     /// The parts under a row: at most this many.
     static let childLimit = 4
 
-    public init(context: NativeThreadContext, model: String?) {
+    /// `modelName` is what the model's harness calls it (`ModelNames`), shown in place of its id.
+    public init(context: NativeThreadContext, model: String?, modelName: String? = nil) {
         let window = context.window
         let windowText = window.map(nativeContextTokens)
         func fraction(_ tokens: Int) -> Double { window.map { $0 > 0 ? min(1, Double(tokens) / Double($0)) : 0 } ?? 0 }
         let split = context.split
-        let modelMeta = [model.map(nativeContextModelName), windowText].compactMap { $0 }.joined(separator: " · ")
+        let modelMeta = [modelName ?? model.map(nativeContextModelName), windowText].compactMap { $0 }.joined(separator: " · ")
         variant = split == nil ? .simple : .split
         title = "Context"
         meta = modelMeta.isEmpty ? nil : modelMeta

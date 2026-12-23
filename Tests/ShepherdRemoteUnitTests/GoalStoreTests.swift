@@ -7,6 +7,66 @@ import ShepherdProtocol
 @MainActor
 @Suite("Goal store controls")
 struct GoalStoreTests {
+    @Test func restingAndWakingKeepOnlyTheCurrentReplyUnfolded() async throws {
+        var build = Fixture.tool("bash", id: "build")
+        build.blocks = (0..<4).map { index in
+            NativeThreadBlock(kind: .unsupportedImage, text: "", imageID: "build|\(index)|aaaaaaaaaaaaaaaa", mimeType: "image/png")
+        }
+        let host = FakeHost(Fixture.snapshot(running: true, messages: [
+            Fixture.user("Earlier request"), Fixture.tool("read"), Fixture.assistant("Done."),
+            Fixture.user("Check the build"), Fixture.assistant("Started the build."), build,
+            Fixture.tool("goal_rest"), Fixture.assistant("Waiting for the build."),
+        ]))
+        host.snapshot.goal = NativeGoal(id: UUID().uuidString, text: "Check the build", state: .working)
+        let store = manualStore()
+        store.settlePause = { _ in }
+        let task = await start(store, host)
+        defer { task.cancel() }
+        let reply = try #require(store.rows.last)
+        #expect(reply.live)
+        let items = try #require(reply.presentation?.items)
+        #expect(items.contains { if case .images(_, let refs) = $0 { refs.count == 4 } else { false } })
+        let height = NativeRowHeight.row(reply)
+
+        host.snapshot.running = false
+        host.snapshot.goal?.restingUntil = 2_000_000_000_000
+        host.snapshot.revision += 1
+        await store.refresh()
+        await until { !store.settledRunning }
+        #expect(store.liveRow == nil && !store.showsThinking)
+        #expect(store.rows[1].presentation?.workFold(live: false) != nil)
+        func checkProgress(live: Bool) throws {
+            let current = try #require(store.rows.last)
+            let presentation = try #require(current.presentation)
+            #expect(current.id == reply.id)
+            #expect(current.live == live)
+            #expect(presentation.items.map(\.id) == items.map(\.id))
+            #expect(presentation.workFold(live: current.live) == nil)
+            #expect(store.estimatedHeight(lastRows: 1) == height)
+        }
+        try checkProgress(live: false)
+        // Wake now and timer expiry both clear the deadline before the next run can start.
+        host.snapshot.goal?.restingUntil = nil
+        host.snapshot.revision += 1
+        await store.refresh()
+        try checkProgress(live: false)
+        host.snapshot.running = true
+        host.snapshot.revision += 1
+        await store.refresh()
+        try checkProgress(live: true)
+
+        host.snapshot.running = false
+        host.snapshot.revision += 1
+        await store.refresh()
+        await until { !store.settledRunning }
+        #expect(store.rows.last?.presentation?.workFold(live: false) == nil)
+        host.snapshot.goal?.state = .met
+        host.snapshot.revision += 1
+        await store.refresh()
+        #expect(store.rows.last?.presentation?.workFold(live: false) != nil)
+        #expect(store.estimatedHeight(lastRows: 1) < height)
+    }
+
     @Test func pauseCanRunDuringWorkAndCarriesTheDisplayedGoalFence() async {
         let goal = NativeGoal(id: "00000000-0000-0000-0000-000000000001", revision: 4, text: "Tests pass", state: .checking)
         let value = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 1, running: true,

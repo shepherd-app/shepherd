@@ -20,10 +20,12 @@ enum SHProseLink {
 /// files are here) draws as a thumbnail within `proseImageMaxWidth` × `proseImageMaxHeight`,
 /// radius 8 with a hairline `lineSubtle` border, and opens in the default app on click. Anything
 /// else is a chip (the attachment chip's anatomy with the `photo` glyph): a remote URL is never
-/// fetched, only opened in the browser from its chip, and a file on another machine names itself.
+/// fetched, only opened in the browser from its chip, and a file on another machine names itself
+/// unless the app can bring its picture (`shProsePictures`).
 struct SHProseImageView: View {
     let image: SHProseImage
     @Environment(\.shProseFileRoot) private var root
+    @Environment(\.shProsePictures) private var pictures
     @Environment(\.shProseLinkRouter) private var router
     @Environment(\.displayScale) private var displayScale
     @State private var thumbnail: (url: URL, image: CGImage)?
@@ -49,6 +51,8 @@ struct SHProseImageView: View {
                 .help(url.path)
                 .accessibilityLabel(image.alt.isEmpty ? url.lastPathComponent : image.alt)
                 .accessibilityAddTraits(.isImage)
+            } else if case .unavailable = source, let picture = pictures?.view(image) {
+                picture
             } else {
                 chip(source)
             }

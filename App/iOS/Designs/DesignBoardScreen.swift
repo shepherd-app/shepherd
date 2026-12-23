@@ -534,6 +534,24 @@ private struct DesignBoardContent: View {
             .padding(.horizontal, MobileDesignLayout.cardInset + SH.Space.xs)
             .padding(.bottom, SH.Space.m)
         }
+        .overlay(alignment: .top) {
+            if let notice = model.notice {
+                Button { model.notice = nil } label: {
+                    Label(notice, systemImage: SHGlyph.resolved.symbolName).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(SH.Space.l)
+                        .shPopover(radius: SHPhoneDesignMetrics.cardRadius)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Dismiss")
+                .padding(.horizontal, MobileDesignLayout.gutter)
+                .padding(.top, SH.Space.l)
+                .task(id: notice) {
+                    guard (try? await Task.sleep(for: MobileDesignLayout.noticeLifetime)) != nil else { return }
+                    if model.notice == notice { model.notice = nil }
+                }
+            }
+        }
         .sheet(isPresented: Binding(get: { model.tweaking && model.tweak != nil }, set: { if !$0 { model.tweaking = false } })) {
             if let tweak = model.tweak {
                 PadDesignTweakPane(model: tweak, target: model.tweakTarget) {
@@ -624,19 +642,6 @@ private struct DesignBoardContent: View {
     /// The comment picked, or the one being written, over the board above the toolbar.
     @ViewBuilder private var cardLayer: some View {
         VStack(spacing: SH.Space.m) {
-            if let notice = model.notice {
-                Button { model.notice = nil } label: {
-                    Label(notice, systemImage: SHGlyph.resolved.symbolName).shText(.caption).foregroundStyle(Color.sh.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(SH.Space.l)
-                        .shPopover(radius: SHPhoneDesignMetrics.cardRadius)
-                }
-                .buttonStyle(.plain)
-                .task(id: notice) {
-                    try? await Task.sleep(for: MobileDesignLayout.noticeLifetime)
-                    if model.notice == notice { model.notice = nil }
-                }
-            }
             if let problem = model.problem {
                 Button { model.dismissProblem() } label: {
                     Text(problem).shText(.caption).foregroundStyle(Color.sh.failed)

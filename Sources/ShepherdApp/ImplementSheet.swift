@@ -263,13 +263,13 @@ struct DesignReferenceToast: Identifiable, Equatable {
     static let lifetime: Duration = .seconds(6)
 }
 
-/// The toast over a design's canvas, centered above its bottom edge.
+/// The toast over a design's canvas, centered below its header.
 struct DesignReferenceToastLayer: View {
     var vm: ShepherdViewModel
     let designID: DesignID
 
     var body: some View {
-        ZStack {
+        Group {
             if let toast = vm.referenceToast, toast.designID == designID {
                 Group {
                     switch toast.kind {
@@ -288,10 +288,8 @@ struct DesignReferenceToastLayer: View {
                                          dismiss: { vm.referenceToast = nil })
                     }
                 }
-                .padding(.horizontal, SH.Space.xl)
-                .padding(.bottom, SHReferenceMetrics.toastBottom)
                 .id(toast.id)
-                .shTransition(.sheet, edge: .bottom)
+                .shTransition(.sheet, edge: .top)
                 .task(id: toast.id) {
                     // Only a toast that stayed its time goes by itself; leaving the canvas keeps it.
                     guard (try? await Task.sleep(for: DesignReferenceToast.lifetime)) != nil else { return }
@@ -299,7 +297,5 @@ struct DesignReferenceToastLayer: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .shAnimation(.sheet, value: vm.referenceToast?.id)
     }
 }

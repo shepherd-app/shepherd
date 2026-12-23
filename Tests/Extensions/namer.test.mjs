@@ -143,7 +143,7 @@ test("the text generation model env names the candidate; the retired namer name 
 // The real namer behind a scratch socket that lists no siblings and records the names it is sent.
 // `complete` stands in for the model. `run` plays one pi run: agent_end for the attempt, then
 // agent_settled, which pi emits only once no retry or continuation is left.
-async function namerFixture(complete, native = false) {
+async function namerFixture(complete, { native = false, needsName = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-namer-"));
   const socketPath = path.join(dir, "s"), frames = [], sockets = [];
   const server = net.createServer((s) => {
@@ -168,12 +168,13 @@ async function namerFixture(complete, native = false) {
     s.on("end", () => { for (const line of buffer.trim().split("\n").filter(Boolean)) frames.push(JSON.parse(line)); });
   });
   await new Promise((resolve) => server.listen(socketPath, resolve));
-  const env = { SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath, SHEPHERD_NEEDS_NAME: "1",
+  const env = { SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: socketPath, SHEPHERD_NEEDS_NAME: needsName ? "1" : "0",
     SHEPHERD_TEXT_GENERATION_MODELS: native ? "kestrel:provider/mini" : "" };
   const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   const handlers = new Map(), calls = [];
+  const on = (event, handler) => handlers.set(event, handler);
   Object.assign(process.env, env);
-  try { install({ on: (event, handler) => handlers.set(event, handler) }); }
+  try { install({ on, events: { on } }); }
   finally { for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : process.env[k] = v; }
   const model = { provider: "fixture", id: "fixture" };
   let sessionID = "a", entries = [];
@@ -194,7 +195,11 @@ async function namerFixture(complete, native = false) {
     failed: { role: "assistant", content: [], stopReason: "error", errorMessage: "503 model overloaded" },
     // A relaunched pi whose session already holds this conversation.
     preload(messages) { entries.push(...messages.map((message) => ({ type: "message", message }))); },
-    start(prompt) { handlers.get("before_agent_start")({ prompt }, ctx); },
+    // The row an inline goal leaves in the session, as shepherd-goal.ts writes it.
+    preloadGoal(text) { entries.push({ type: "custom_message", customType: "shepherd.goal.set", content: "Goal set\n" + text, details: { goalID: "g", text } }); },
+    start(prompt, messageType = "user") { handlers.get("before_agent_start")({ prompt, messageType }, ctx); },
+    goal(text) { handlers.get("shepherd:goal-set:v1")(text); },
+    resume() { handlers.get("session_start")({ reason: "resume" }, ctx); },
     // One turn of the run: the assistant's message (text or tool calls) lands, then turn_end.
     turn(assistant) {
       entries.push({ type: "message", message: assistant });
@@ -227,7 +232,7 @@ async function namerFixture(complete, native = false) {
   };
 }
 test("a Kestrel title selection delegates both passes to the host, not the Pi registry", { timeout: 5000 }, async () => {
-  const f = await namerFixture(() => Promise.reject(new Error("unexpected Pi completion")), true);
+  const f = await namerFixture(() => Promise.reject(new Error("unexpected Pi completion")), { native: true });
   try {
     f.start("Fix the badge");
     await f.named(1);
@@ -244,6 +249,39 @@ const proposes = (title) => ({ content: [{ type: "toolCall", name: "propose_titl
 const quick = (name) => ({ type: "setAgentName", agentID: "fixture", name, sessionID: "a", provisional: true });
 const final = (name) => ({ type: "setAgentName", agentID: "fixture", name, sessionID: "a" });
 const reads = (file) => ({ role: "assistant", content: [{ type: "toolCall", id: file, name: "read", arguments: { path: file } }], stopReason: "toolUse" });
+
+test("an explicitly named thread spends no title calls on a goal", async () => {
+  const f = await namerFixture(() => Promise.resolve(proposes("Unexpected title")), { needsName: false });
+  try {
+    f.goal("Review totals");
+    f.settle();
+    await f.fence();
+    assert.equal(f.calls.length, 1, "only the fence");
+    assert.match(f.calls[0], /Task fence/);
+  } finally { await f.close(); }
+});
+
+test("goal controls never claim a title and subsequent goals and resumes do not rename the thread", async () => {
+  const f = await namerFixture((n) => Promise.resolve(proposes(n === 0 ? "Review totals" : "Review cart totals")));
+  try {
+    f.start("/goal");
+    f.start("/goal status");
+    f.start('/shepherd-goal {"action":"resume"}');
+    f.start("You rested", "custom");
+    f.goal("Review how the cart sums its items");
+    await f.named(1);
+    f.turn(f.text("I checked the sums"));
+    f.settle();
+    await f.named(2);
+    f.goal("Something else");
+    f.run("continue", f.text("Done"));
+    f.resume();
+    await f.fence();
+    assert.deepEqual(f.frames.slice(0, 2), [quick("Review totals"), final("Review cart totals")]);
+    assert.equal(f.calls.length, 3, "only the two title passes and the fence");
+    for (const call of f.calls.slice(0, 2)) assert.match(call, /<task>\nReview how the cart sums its items\n<\/task>/);
+  } finally { await f.close(); }
+});
 
 test("a run that failed does not give the second title, and the next run that settles does", { timeout: 5000 }, async () => {
   const f = await namerFixture((n) => Promise.resolve(proposes(n === 0 ? "Fix the badge" : "Fix sidebar badge")));
@@ -301,6 +339,18 @@ test("a relaunched pi keeps its first title and names again from the opening mes
   const f = await namerFixture(() => Promise.resolve(proposes("Fix sidebar badge")));
   try {
     f.preload([{ role: "user", content: "Fix the sidebar badge count" }, f.text("Looking")]);
+    f.run("continue", f.text("Fixed the sidebar badge"));
+    await f.named(1);
+    assert.equal(f.calls.length, 1, "no quick call for a follow-up");
+    assert.match(f.calls[0], /<task>\nFix the sidebar badge count\n<\/task>/);
+    assert.deepEqual(f.frames, [final("Fix sidebar badge")]);
+  } finally { await f.close(); }
+});
+
+test("a relaunched pi names an inline goal from its objective, not the follow-up", { timeout: 5000 }, async () => {
+  const f = await namerFixture(() => Promise.resolve(proposes("Fix sidebar badge")));
+  try {
+    f.preloadGoal("Fix the sidebar badge count");
     f.run("continue", f.text("Fixed the sidebar badge"));
     await f.named(1);
     assert.equal(f.calls.length, 1, "no quick call for a follow-up");
