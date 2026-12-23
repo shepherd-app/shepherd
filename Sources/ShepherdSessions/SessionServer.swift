@@ -8673,7 +8673,7 @@ public final class SessionServer: @unchecked Sendable {
             let prompt = dialog.map(NativeQuestionPrompt.init(dialog:))
             // A hook's consent has none: it is given in its thread, where the whole command shows.
             let consent = dialog.map(NativeHookPrompt.isConsent) ?? false
-            let words = consent ? NativeHookPrompt(dialog)?.readable.question ?? "A hook is waiting on you" : question
+            let words = consent ? NativeHookPrompt.spoken(dialog) : question
             sendPush(agentID: agentID, kind: .needsAnswer, preview: words,
                      detail: prompt.flatMap { !consent && $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
                      eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })

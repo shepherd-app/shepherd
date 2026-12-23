@@ -300,6 +300,21 @@ extension PushTests {
         fleet.dialogs = [NativeThreadDialog(id: "d4", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])]
         await taps.act("option:1", text: nil, payload: push(["options": ["Deploy", "Deploy"]], dialog: "d4", alert: "Deploy?"), thread: "thread:x")
         assert(fleet.answers["d4"] == .select(value: "Deploy\nto production"), "an option button answers by its number")
+        // A hook's consent is given in its thread: not from a push, nor from a widget or Live Activity drawn before that was so.
+        fleet.dialogs = [NativeThreadDialog(id: "d5", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow]),
+                         NativeThreadDialog(id: "d6", kind: .select, title: "Which key?", options: ["order_id", "payment_id"])]
+        func glance(_ option: String, dialog: String) async -> String? {
+            do {
+                try await GlanceBridge.answer(.select(value: option), dialogID: dialog, session: SHGlance.Session(piSessionID: "s", generation: "g1"),
+                                              host: hostID.uuidString, agent: UUID().uuidString, hosts: hosts)
+                return nil
+            } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
+        }
+        let refused = NotificationAnswer.Refusal.unanswerable.message
+        let byPush = await reply(NativeHookAsk.allow, to: push(dialog: "d5", alert: "A hook")), byGlance = await glance(NativeHookAsk.allow, dialog: "d5")
+        assert(byPush == refused && byGlance == refused && fleet.answers["d5"] == nil, "a hook is never approved outside its thread")
+        let beside = await glance("payment_id", dialog: "d6")
+        assert(beside == nil && fleet.answers["d6"] == .select(value: "payment_id"), "the question beside it still takes its answer: \(beside ?? "")")
         let kept = PushActions.failure(failure!, text: " order_id ", thread: "thread:x")
         assert(kept.body == "\(failure!)\nYour answer: order_id" && kept.threadIdentifier == "thread:x")
         print("PASS: push answers")

@@ -227,6 +227,11 @@ public enum NativeHookPrompt: Equatable, Sendable {
         isConsent(kind: dialog.kind.rawValue, title: dialog.title, options: dialog.options ?? [])
     }
 
+    /// A consent prompt in words for outside its thread; a card this build can't read still says what it is.
+    public static func spoken(_ dialog: NativeThreadDialog?) -> String {
+        NativeHookPrompt(dialog)?.readable.question ?? "A hook is waiting on you"
+    }
+
     public var dialogID: String {
         switch self {
         case .proposal(let proposal): proposal.dialogID

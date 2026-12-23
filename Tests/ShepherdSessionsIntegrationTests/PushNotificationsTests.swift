@@ -1031,7 +1031,6 @@ struct PushNotificationsTests {
         #expect(payloads.current[0]["preview"] == "Child asks: keep logs for 30 days?")
     }
 
-    /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
     /// A hook is agreed to in its thread, where the whole command shows: its push names it and offers no answer.
     @Test func aHooksPushNamesItAndOffersNoAnswer() async throws {
         let host = try ScratchServer.fresh()
@@ -1055,6 +1054,7 @@ struct PushNotificationsTests {
         #expect(!words.contains("shepherd.hook.proposal") && !words.contains("Add to this Mac"))
     }
 
+    /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
     @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
