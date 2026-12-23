@@ -683,18 +683,18 @@ struct AntigravityAdapterTests {
         #expect(ends(fixture) == [1, 1, 1])
     }
 
-    /// agy never says it compacted, so what a goal reads goes with every turn, and only the thread's own section does.
-    @Test func theThreadsOwnSectionGoesWithEveryTurn() throws {
+    /// agy never says it compacted, so what a goal reads goes with every turn, and only the goal's section does.
+    @Test func theGoalsSectionGoesWithEveryTurn() throws {
         let (fixture, bridge) = try gated()
-        for section in ["thread", "project"] {
+        for section in ["goal", "thread"] {
             try bridge.receiveHost(["type": "set_instructions", "id": section, "section": section, "text": "the \(section) words"])
         }
         try run(fixture, bridge)
         try end(fixture, bridge)
         try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
         let sent = fixture.prompts.map { $0.joined(separator: "\n") }
-        #expect(sent.map { $0.contains("the thread words") } == [true, true])
-        #expect(sent.map { $0.contains("the project words") } == [true, false])
+        #expect(sent.map { $0.contains("the goal words") } == [true, true])
+        #expect(sent.map { $0.contains("the thread words") } == [true, false])
     }
 
     @Test(arguments: [("refusal", "error"), ("cancelled", "aborted")])
@@ -751,6 +751,15 @@ struct AntigravityAdapterTests {
         #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "aborted")
         try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
         #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aWithdrawnGoalIsSaidOnce() throws {
+        let (fixture, bridge) = try gated()
+        try bridge.receiveHost(["type": "set_instructions", "id": "g", "section": "goal", "text": KestrelFeatures.goalWithdrawn])
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.map { $0.joined().contains(KestrelFeatures.goalWithdrawn) } == [true, false])
     }
 
     @Test func theHostsCommandsAreListedWithTheSkills() throws {

@@ -13,6 +13,10 @@ import ShepherdRemote
 final class KestrelFeatures {
     /// Its section of the thread's instructions (deferred tools, the running goal), beside a Project's (`ProjectLiveContext`).
     static let instructionsSection = "thread"
+    /// An adapter's harness takes the goal in a section of its own, which Antigravity is sent again with every turn.
+    static let goalSection = "goal"
+    /// What that section says once no goal runs: an adapter's harness keeps what it was sent in the conversation.
+    static let goalWithdrawn = "No goal is active now. Earlier Shepherd goal instructions in this conversation no longer apply."
     /// A dialog's answer, as `extension_ui_response` carries it.
     enum DialogAnswer: Equatable {
         case value(String)
@@ -215,6 +219,9 @@ final class KestrelFeatures {
     private var goalReminder = ""
     private var sentHidden: Set<String>?
     private var sentInstructions: String?
+    private var sentGoal: String?
+    /// The conversation may hold a goal's instructions.
+    private var goalSaid = false
 
     /// Shepherd's tools as Kestrel is offered them: deferred ones marked for Codemode (`SHEPHERD_DEFER_TOOLS`), with the
     /// tool that tells a script a deferred tool's arguments.
@@ -281,13 +288,25 @@ final class KestrelFeatures {
         publishInstructions()
     }
 
+    /// A saved goal's conversation may still hold its instructions.
+    func goalWasSaid() { goalSaid = true }
+
     private func publishInstructions() {
+        if adapterAsks { publishGoal() }
         let orchestrator = environment[OrchestratorExtension.environmentKey] == "1" ? OrchestratorExtension.spec.instructions : ""
-        let text = [orchestrator, KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let text = [orchestrator, KestrelDeferred.line(deferred), adapterAsks ? "" : goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard text != sentInstructions else { return }
         sentInstructions = text
         // Its own section: the Project's live context is another (`ProjectLiveContext`), so neither overwrites the other.
         send("set_instructions", ["text": .string(text), "section": .string(KestrelFeatures.instructionsSection)])
+    }
+
+    private func publishGoal() {
+        if !goalReminder.isEmpty { goalSaid = true }
+        let text = goalReminder.isEmpty && goalSaid ? Self.goalWithdrawn : goalReminder
+        guard text != sentGoal ?? "" else { return }
+        sentGoal = text
+        send("set_instructions", ["text": .string(text), "section": .string(Self.goalSection)])
     }
 
     /// `describe_tool`: a deferred tool's description and arguments, for a script about to call it.
@@ -351,6 +370,8 @@ final class KestrelFeatures {
         var contextWindow: Int?
         /// The adapter was given its gates; nil from a build that gave an adapter none.
         var gated: Bool?
+        var goalSaid: Bool?
+        var sentGoal: String?
     }
 
     /// Why they can't be handed over right now, nil when they can: a hook, a title or a sign-in this process is answering
@@ -365,7 +386,8 @@ final class KestrelFeatures {
     var handoff: Handoff {
         Handoff(running: running, calls: Array(asked.values), goal: goal?.handoff, hooks: hooks?.handoff, namer: namer?.handoff,
                 goalToolsShown: goalToolsShown, goalReminder: goalReminder, sentHidden: sentHidden, sentInstructions: sentInstructions,
-                contextWindow: contextWindow, gated: gated)
+                contextWindow: contextWindow, gated: gated,
+                goalSaid: goalSaid, sentGoal: sentGoal)
     }
 
     /// The questions an adopted thread shows from its first moment, before `adopt`: an answer to one is kept for it.
@@ -379,6 +401,8 @@ final class KestrelFeatures {
         goalReminder = saved.goalReminder
         sentHidden = saved.sentHidden
         sentInstructions = saved.sentInstructions
+        sentGoal = saved.sentGoal
+        goalSaid = saved.goalSaid ?? false
         contextWindow = saved.contextWindow
         gated = !adapterAsks || saved.gated == true
         if let goal, let kept = saved.goal { goal.adopt(kept) }

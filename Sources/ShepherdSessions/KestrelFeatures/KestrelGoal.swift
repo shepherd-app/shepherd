@@ -141,7 +141,7 @@ final class KestrelGoal {
         publish()
     }
 
-    private struct Record: Codable {
+    struct Record: Codable {
         var version = 1
         var goal: NativeGoal?
     }
@@ -152,9 +152,12 @@ final class KestrelGoal {
         stateDirectory.appendingPathComponent("goals", isDirectory: true).appendingPathComponent(sessionID + ".json")
     }
 
+    static func record(_ file: URL) -> Record? {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
+    }
+
     static func read(_ file: URL) -> NativeGoal? {
-        guard let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(Record.self, from: data),
-              let goal = record.goal, goal.isValid else { return nil }
+        guard let goal = record(file)?.goal, goal.isValid else { return nil }
         return goal
     }
 
@@ -413,7 +416,10 @@ final class KestrelGoal {
     func restore() {
         stopClock(); cancelRest(); pendingKickoff = false
         goal = nil; yielding = false; workOwner = nil; assistantTokens = 0; idleRuns = 0; questions.removeAll()
-        if var saved = Self.read(file) {
+        let record = Self.record(file)
+        // A restart pauses a goal and a clear forgets it: the conversation may still hold what was said of one.
+        if let record, record.goal?.state != .ready { features.goalWasSaid() }
+        if var saved = record?.goal, saved.isValid {
             saved.runningSince = nil
             saved.restingUntil = nil
             saved.waitingFor = nil

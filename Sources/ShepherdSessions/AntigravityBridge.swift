@@ -636,9 +636,10 @@ final class AntigravityBridge {
             return
         }
         let handoff = inFlight.contains(where: \.handoff) ? nil : history.handoff
-        // agy never says when it compacts, so the thread's own section, which holds a goal, goes with every turn.
+        // agy never says when it compacts, so a running goal goes with every turn.
         let due = instructions.filter { section, text in
-            !text.isEmpty && (sentInstructions[section] != text || section == KestrelFeatures.instructionsSection && (!running || continuation))
+            let repeats = section == KestrelFeatures.goalSection && text != KestrelFeatures.goalWithdrawn && (!running || continuation)
+            return !text.isEmpty && (sentInstructions[section] != text || repeats)
                 && !inFlight.contains { $0.sections[section] == text }
         }
         let message = custom && !continuation ? "" : frame["message"] as? String ?? ""
