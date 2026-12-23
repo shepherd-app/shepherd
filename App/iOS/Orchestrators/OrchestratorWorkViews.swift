@@ -61,7 +61,7 @@ struct OrchestratorWorkList: View {
                     if let rows = groups[section] {
                         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                             SettingsCaption(section.rawValue, count: rows.count)
-                            SettingsCard {
+                            SHListCard {
                                 ForEach(client.orderedWork(rows)) { row in
                                     OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in
                                         Button(action: open) {

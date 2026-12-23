@@ -25,7 +25,7 @@ struct ShepherdToolsSettings: View {
 
     var body: some View {
         SettingsGroup(title: "Shepherd tools") {
-            SettingsRow(title: "Terminals and agent tools", subtitle: "Panes, notifications, automations") {
+            SettingsRow(title: "Terminals and agent tools", subtitle: "Panes, notifications, loops") {
                 SettingsSwitch(label: "Terminals and agent tools", isOn: $settings.piPanesExtension)
             }
             SettingsRow(title: "Diff review") {

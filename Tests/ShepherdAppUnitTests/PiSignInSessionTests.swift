@@ -196,7 +196,7 @@ struct PiSignInSessionTests {
         store.noteTurnError("429 too many requests", provider: "openai-codex")
         #expect(store.expired == ["anthropic"], "a limit is not a sign-in failure")
         let card = NativeTurnError(text: message, provider: "anthropic", model: "claude-opus-4-5")
-        #expect(TurnErrorItem.offersSignIn(card))
-        #expect(!TurnErrorItem.offersSignIn(NativeTurnError(text: "529 overloaded", provider: "anthropic")))
+        #expect(card.offersSignIn)
+        #expect(!NativeTurnError(text: "529 overloaded", provider: "anthropic").offersSignIn)
     }
 }

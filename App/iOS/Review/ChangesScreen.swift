@@ -39,7 +39,7 @@ struct ChangesScreen: View {
                 ReviewLoadState(store: store) { store.refresh() }
                 if !store.entries.isEmpty {
                     ReviewSectionHead(title: "Files", note: "Tap a line in a diff to comment on it", shortNote: "Tap a line to comment")
-                    ReviewLazyCard(store.summaries) { summary in
+                    SHLazyListCard(store.summaries) { summary in
                         Button { navigator.open(.review(.diff(ref, path: summary.path))) } label: {
                             SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
                         }

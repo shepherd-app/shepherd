@@ -78,16 +78,34 @@ extension FixtureCatalog {
 
     /// The thread on screen; then its host's next hello goes unanswered and the app reconnects.
     static func reconnecting(_ app: MobileApp) async {
-        FixtureHost.running(FixtureData.studio)?.holdHello()
-        app.hosts.retry(FixtureData.studio)
-        await FixtureWindows.wait("connecting", seconds: 5) { app.hosts.host(FixtureData.studio)?.phase == .connecting }
-        try? await Task.sleep(for: .milliseconds(500))
+        let studio = FixtureData.studio
         SidebarAutomationsCheck.enableAccessibility()
-        try? await Task.sleep(for: .seconds(1))
-        let labels = SidebarAutomationsCheck.labels()
-        check(labels.contains { $0.hasPrefix("Reconnecting to Studio") }, "the notice says it is reconnecting")
-        check(labels.contains("Connecting…") && !labels.contains("Retry connection"), "the button waits while a try is under way")
-        check(!labels.contains { $0.contains("is offline") }, "a reconnect is not called offline")
+        func away() -> Bool {
+            let labels = SidebarAutomationsCheck.labels()
+            return labels.contains { $0.contains("stopped answering") || $0.hasPrefix("Reconnecting to Studio") } && labels.contains { $0.contains("Offline") }
+        }
+        // Back from the background, the Mac answering at once: nothing calls it away.
+        app.hosts.setForeground(false)
+        app.hosts.setForeground(true)
+        var flashed = false
+        for _ in 0..<40 where app.hosts.host(studio)?.phase != .connected {
+            flashed = flashed || away()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        check(!flashed && app.hosts.host(studio)?.phase == .connected, "a quick return does not call the Mac away")
+
+        // The Mac goes silent: its connection drops, and each try hangs. The bar and the title hold from the drop on.
+        FixtureHost.running(studio)?.holdHello()
+        FixtureHost.running(studio)?.dropConnections()
+        await FixtureWindows.wait("the bar", seconds: 10) { away() }
+        await FixtureWindows.wait("a try that hangs", seconds: 30) { app.hosts.host(studio)?.phase == .connecting }
+        var gone = 0
+        for _ in 0..<30 {
+            if !away() { gone += 1 }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        check(gone == 0, "the bar and Offline hold through a try that hangs (\(gone) of 30 looks without them)")
+        check(SidebarAutomationsCheck.labels().contains { $0.hasPrefix("Reconnecting to Studio") }, "the notice says it is reconnecting")
     }
 
     /// The thread on screen; then its host disconnects (as after a failed try).
@@ -95,9 +113,11 @@ extension FixtureCatalog {
         app.hosts.disconnect(FixtureData.studio)
         await FixtureWindows.wait("offline", seconds: 5) { app.hosts.host(FixtureData.studio)?.phase == .disconnected }
         SidebarAutomationsCheck.enableAccessibility()
-        try? await Task.sleep(for: .seconds(1))
+        // Said once it has lasted: a return to the app closes connections too.
+        await FixtureWindows.wait("the bar", seconds: 5) { SidebarAutomationsCheck.labels().contains { $0.contains("Studio stopped answering") } }
         let labels = SidebarAutomationsCheck.labels()
-        check(labels.contains { $0.contains("Studio is offline") } && labels.contains("Retry connection"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Studio stopped answering") } && labels.contains("Retry"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Offline") }, "the title does not call a thread it can't reach running")
     }
 
     /// iPad: preview, then another thread, then back and forth. Kept threads flip visibility:
