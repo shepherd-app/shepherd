@@ -291,6 +291,8 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
 - A paired device's new file (`fileCreate`, `ThreadFileSystem.create`) is one new text file in a
   folder inside the thread's folder, never over a name already taken.
 - Add child project creates one empty directory.
+- Choosing a space's icon (`SpaceIconFile`) writes `.shepherd/icon.png` in the space's folder, and
+  going back to the project's own removes that one file. Never through a link.
 - An explicit project folder transfer.
 - A shared design's own repository under `<designs>/.git/<id>/`.
 

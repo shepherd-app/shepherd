@@ -878,6 +878,11 @@ private final class Corpus {
         defer { app.server.advertisedCapabilities = offered }
         let old = try await connect(capabilities: Self.current)
         try await refuse("space-lifecycle/capability-not-offered", on: old) { .spaceLifecycle(id: $0, spaceID: space.id, action: .remove) }
+        // A space's icon is changed under the same rules.
+        try await refuse("space-icon/unknown-space", on: client) { .spaceIcon(id: $0, spaceID: unknownSpace, png: nil) }
+        try await refuse("space-icon/reserved-space", on: client) { .spaceIcon(id: $0, spaceID: reservedSpace.id, png: nil) }
+        try await refuse("space-icon/not-an-image", on: client) { .spaceIcon(id: $0, spaceID: space.id, png: Data("words".utf8)) }
+        try await refuse("space-icon/fleet-peer", on: peer) { .spaceIcon(id: $0, spaceID: space.id, png: nil) }
     }
 
     /// The Design tool is off until a client turns it on in the host's settings, as an iPhone does; then its import and catalog requests reach

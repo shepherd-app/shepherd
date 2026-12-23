@@ -34,9 +34,10 @@ struct MessageSpecTests {
         }
         // A paired device or this Mac's own app may change its host's spaces, a Mac in the fleet may not.
         if case .notFleetPeer = access(.spaceLifecycle) {} else { Issue.record("spaceLifecycle is for a device, never a fleet peer") }
+        if case .notFleetPeer = access(.spaceIcon) {} else { Issue.record("spaceIcon is for a device, never a fleet peer") }
         // Everything else is served to any authenticated connection.
         let special: Set<RemoteRequest.Kind> = [.fleetIdentify, .fleetPair, .fleetPairDevice, .hello, .fleetPeerAnswer,
-                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .projectRequest]
+                                                .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .spaceIcon, .projectRequest]
         for kind in Set(RemoteRequest.Kind.allCases).subtracting(special) { #expect(access(kind) == .authenticated) }
     }
 

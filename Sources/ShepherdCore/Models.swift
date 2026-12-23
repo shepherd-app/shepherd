@@ -805,6 +805,8 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     public var sidebarIcons: [String: Data]?
     /// Only on state pushes. A repeated revision reuses the connection's last thumbnails.
     public var sidebarIconRevision: UUID?
+    /// The spaces whose icon a person chose (`.shepherd/icon.png`), by ID; only in client snapshots.
+    public var chosenSpaceIcons: Set<String>?
     public var spaces: [Space]
     public var tabs: [Tab]
     public var agents: [Agent]
@@ -831,12 +833,13 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision, chosenSpaceIcons
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sidebarIconRevision = try c.decodeIfPresent(UUID.self, forKey: .sidebarIconRevision)
+        chosenSpaceIcons = try c.decodeIfPresent(Set<String>.self, forKey: .chosenSpaceIcons)
         sidebarIcons = try c.decodeIfPresent([String: Data].self, forKey: .sidebarIcons)
         spaces = try c.decode([Space].self, forKey: .spaces)
         tabs = try c.decode([Tab].self, forKey: .tabs)
@@ -868,11 +871,12 @@ extension ShepherdState {
     public var persisted: ShepherdState {
         let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.goalState != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil else { return self }
+        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
         var state = self
         state.projectSummaries = nil
         state.sidebarIcons = nil
         state.sidebarIconRevision = nil
+        state.chosenSpaceIcons = nil
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil

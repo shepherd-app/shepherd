@@ -101,6 +101,8 @@ public struct MessageSpec: Hashable, Sendable {
         .spaceAction: MessageSpec(.localOnly(refusal: "Only this Mac's own app changes its spaces.")),
         .spaceLifecycle: MessageSpec(.notFleetPeer(refusal: "Only this Mac's own app or a paired device changes its spaces."),
                                      requires: .offered(.spaceLifecycle, "Update Shepherd on the host to manage its spaces from here.")),
+        .spaceIcon: MessageSpec(.notFleetPeer(refusal: "Only this Mac's own app or a paired device changes its spaces."),
+                                requires: .offered(.spaceIcon, "Update Shepherd on the host to choose its spaces' icons from here.")),
         .projectRequest: MessageSpec(.localOnly(refusal: "Only this Mac's own app changes its spaces.")),
         .startThread: MessageSpec(.localOnly(refusal: "Only this Mac's own app starts threads this way.")),
         .focusThread: MessageSpec(.localOnly(refusal: "Only this Mac's own app says what it shows.")),

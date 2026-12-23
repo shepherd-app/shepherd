@@ -663,6 +663,13 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Saves a PNG as a space's icon, or with nil goes back to the project's own (`spaceIcon`; a paired device or this Mac's own app).
+    public func setSpaceIcon(_ png: Data?, spaceID: SpaceID) async throws {
+        try require(.spaceIcon, "Update Shepherd on the host to choose its spaces' icons from here.")
+        let reply = try await request { id in .spaceIcon(id: id, spaceID: spaceID, png: png) }
+        guard case .ok = reply else { throw Self.unexpected(reply, "unexpected spaceIcon reply") }
+    }
+
     /// Registers, edits or adds a child to one of the background host's spaces (`projectRequest`;
     /// this Mac's own app only). Returns the space.
     public func projectRequest(_ request: RemoteProjectRequest) async throws -> SpaceID {

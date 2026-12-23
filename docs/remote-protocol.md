@@ -125,6 +125,10 @@ A paired device, never a fleet member (`forbidden`), may send `spaceLifecycle`
 reserved, unknown or other host's space is `no_such_space`. Remove forgets the space and stops its
 agents; no folder or file is touched.
 
+Under the same rules, `spaceIcon` (`spaces.icon.v1`) carries a PNG the host saves as the space's
+`.shepherd/icon.png`, or none to remove that file. `ShepherdState.chosenSpaceIcons` lists the spaces
+whose icon was chosen this way. A link or special file at that path is `unsafe_path`.
+
 `projects.v1`/`v2` is the **space** feature, not logical Projects:
 
 - `projects.v1` hosts inventory native `.pi` configuration, `projects.v2` hosts `.shepherd`. Current

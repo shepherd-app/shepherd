@@ -22,19 +22,7 @@ extension FixtureCatalog {
         }
         let fleet = HomeFixtureData.fleet()
         var icons = FixtureData.hosts()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let logo = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48), format: format).pngData { _ in
-            UIColor.systemTeal.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 48, height: 48), cornerRadius: 12).fill()
-            UIColor.white.setFill()
-            let mountain = UIBezierPath()
-            mountain.move(to: CGPoint(x: 6, y: 36))
-            mountain.addLine(to: CGPoint(x: 24, y: 9))
-            mountain.addLine(to: CGPoint(x: 42, y: 36))
-            mountain.fill()
-        }
-        icons[0].state.sidebarIcons = [FixtureData.shepherdSpace.id.rawValue: logo]
+        icons[0].state.sidebarIcons = [FixtureData.shepherdSpace.id.rawValue: HomeFixtureData.logo]
         var family = ThreadFixtures.hosts()[0]
         family.state.automations = []
         family.state.agents.removeAll { $0.id == FixtureData.dock }
@@ -721,4 +709,22 @@ enum HomeFixtureData {
         check(app.navigator.presented?.route == .search(.delete(ref)) && app.hosts.host(ref.host)?.agent(ref.agent) != nil,
               "Delete asks first: the thread is still there")
     }
+}
+
+extension HomeFixtureData {
+    /// A space's icon as a host sends it: a 48px PNG.
+    static let logo: Data = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48), format: format).pngData { _ in
+            UIColor.systemTeal.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 48, height: 48), cornerRadius: 12).fill()
+            UIColor.white.setFill()
+            let mountain = UIBezierPath()
+            mountain.move(to: CGPoint(x: 6, y: 36))
+            mountain.addLine(to: CGPoint(x: 24, y: 9))
+            mountain.addLine(to: CGPoint(x: 42, y: 36))
+            mountain.fill()
+        }
+    }()
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdUI
 
 struct ProjectSettingsDetail: View {
@@ -11,6 +12,10 @@ struct ProjectSettingsDetail: View {
     /// This Mac's hooks, for a local space's Hooks drill-in; nil on a remote host's space (none).
     var hooks: HooksModel? = nil
     var openHooks: () -> Void = {}
+    /// The space's icon; nil on a host that can't change it.
+    var icon: SpaceIconFacts? = nil
+    var chooseIcon: () -> Void = {}
+    var resetIcon: () -> Void = {}
     /// Rename… and Remove… for a space Shepherd lists (nil for a folder it only found).
     var rename: (() -> Void)? = nil
     var remove: (() -> Void)? = nil
@@ -163,8 +168,15 @@ struct ProjectSettingsDetail: View {
                 SettingsGroup(title: "Harness settings") {
                     ForEach(piDrills, id: \.label) { drillRow($0) }
                 }
-                if rename != nil || remove != nil {
+                if icon != nil || rename != nil || remove != nil {
                     SettingsGroup(title: "") {
+                        if let icon {
+                            SettingsRow(title: "Icon", subtitle: icon.source) {
+                                SHSpaceIcon(space: icon.name, png: icon.png, size: AppLayout.spaceSettingsIcon).accessibilityHidden(true)
+                                Button("Choose…", action: chooseIcon).buttonStyle(.sh(.secondary, size: .s))
+                                if icon.chosen { Button("Reset", action: resetIcon).buttonStyle(.sh(.secondary, size: .s)) }
+                            }
+                        }
                         if let rename {
                             SettingsRow(title: "Rename space") { Button("Rename…", action: rename).buttonStyle(.sh(.secondary, size: .s)) }
                         }

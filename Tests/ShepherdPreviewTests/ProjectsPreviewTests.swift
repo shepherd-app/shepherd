@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdUI
 import ShepherdTestSupport
@@ -170,6 +171,37 @@ struct ProjectsPreviewTests {
         try await Preview.renderMatrix("projects-detail-\(category.rawValue)", size: CGSize(width: 1440, height: 900)) {
             RootView(vm: world.vm)
         }
+    }
+
+    /// Settings ▸ Spaces' Icon row, with an icon found in the project and with one chosen.
+    @Test(arguments: ["found", "chosen", "none"])
+    func icon(state: String) async throws {
+        let world = try await ProjectsPreviewWorld(detail: true)
+        defer { world.stop() }
+        let project = try #require(world.vm.projects.rows.first { $0.project.name == "payments" })
+        let root = URL(fileURLWithPath: project.project.directory)
+        let app = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../App").standardizedFileURL
+        if state != "none" {
+            try FileManager.default.createDirectory(at: root.appending(path: "App"), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: app.appending(path: "AppIcon.icon"), to: root.appending(path: "App/AppIcon.icon"))
+        }
+        var drawn: Data?
+        if state == "chosen" {
+            drawn = try #require(NSImage(size: NSSize(width: 256, height: 256), flipped: false) { rect in
+                NSColor.systemOrange.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 16, dy: 16), xRadius: 56, yRadius: 56).fill()
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: rect.insetBy(dx: 80, dy: 80)).fill()
+                return true
+            }.tiffRepresentation.flatMap { SpaceIconImage.png($0) })
+        }
+        // Has the host look again, as choosing or resetting an icon does.
+        try await world.local.server.setSpaceIcon(drawn, on: try #require(project.project.projectID))
+        await world.vm.projects.open(project)
+        try await eventuallyOnMain("the space's icon") {
+            world.vm.spaceIcon(host: nil) { $0.path == root.path }.map { ($0.facts.png != nil) == (state != "none") } ?? false
+        }
+        try await Preview.renderMatrix("projects-icon-\(state)", size: CGSize(width: 980, height: 1500)) { SettingsView(vm: world.vm) }
     }
 
     @Test(arguments: ["inherit", "on", "off", "missing", "invalid", "long"])

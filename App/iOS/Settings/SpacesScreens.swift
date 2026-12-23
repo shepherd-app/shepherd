@@ -221,6 +221,9 @@ private struct SpaceOverview: View {
                     }
                     SettingsFootnote("Extensions run code on the space’s host.")
                 }
+                if let connection {
+                    SpaceIconRow(store: connection.store, hostID: connection.hostID, directory: model.directory)
+                }
             } else if model.busy {
                 SHBusyLabel("Loading…").frame(maxWidth: .infinity)
             }

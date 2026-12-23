@@ -511,6 +511,9 @@ final class ShepherdViewModel {
     /// Rename target for a space (alert in RootView). Display-only rename;
     /// the checkout path never changes.
     var spaceRenameTarget: SpaceID?
+    /// The space Choose Image… sets the icon of, and whether its file panel is up.
+    var spaceIconTarget: SpaceIconTarget?
+    var pickingSpaceIcon = false
     /// Space whose New Worktree sheet is open (sheet in RootView).
     var worktreeSheetTarget: SpaceID?
     /// Worktree agent pending delete confirmation (alert in RootView) —
