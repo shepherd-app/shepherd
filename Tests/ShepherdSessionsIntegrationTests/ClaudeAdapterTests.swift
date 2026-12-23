@@ -179,6 +179,26 @@ struct ClaudeAdapterTests {
         #expect(try Data(contentsOf: f.root.appendingPathComponent("messages.jsonl")).isEmpty)
     }
 
+    /// Claude Code reports its own subagents' work under the call that started them; none of it is the thread's.
+    @Test func aSubagentsWordsAndCallsAreNotTheThreads() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{}}]}}'
+        echo '{"type":"stream_event","parent_tool_use_id":"agent","event":{"index":0,"delta":{"type":"text_delta","text":"inside"}}}'
+        echo '{"type":"assistant","parent_tool_use_id":"agent","message":{"content":[{"type":"text","text":"inside"},{"type":"tool_use","id":"render","name":"Bash","input":{}}]}}'
+        echo '{"type":"user","parent_tool_use_id":"agent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"render","content":"ok"}]}}'
+        echo '{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"agent","content":"done"}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        #expect(try f.events("tool_execution_start").map { $0["toolCallId"] as? String } == ["agent"])
+        #expect(try f.events("message_update").isEmpty)
+        #expect(try !String(contentsOf: f.root.appendingPathComponent("messages.jsonl"), encoding: .utf8).contains("inside"))
+    }
+
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac

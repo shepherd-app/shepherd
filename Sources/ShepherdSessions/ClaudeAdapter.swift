@@ -510,6 +510,8 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func consume(_ event: Frame) throws {
+        // Claude Code's own subagents report under the call that started them. Their words and calls aren't the thread's.
+        if event["parent_tool_use_id"] is String, ["assistant", "user", "stream_event"].contains(event["type"] as? String) { return }
         switch event["type"] as? String {
         case "control_request": hookCallback(event)
         case "rate_limit_event": ClaudeUsage.observe(event, environment: usageEnvironment)
