@@ -214,7 +214,12 @@ enum OrchestratorFixtures {
             TriggerFlowCheck.element("Work") != nil || TriggerFlowCheck.element(title, prefix: true) != nil
         }
         if TriggerFlowCheck.element(title, prefix: true) == nil {
+            // The main thread's own time, which a busy machine doesn't stretch: a push that sends SwiftUI around the covered screens
+            // spends seconds here.
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             await press(anyOf: ["Work"], "Work opens the list") { TriggerFlowCheck.element(title, prefix: true) != nil }
+            let spent = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
+            TriggerFlowCheck.check(spent < 1_500, "Work opens without a layout loop (\(spent) ms of main-thread time)")
         }
         await FixtureCheck.wait("the Work list rows are drawn", seconds: 8) { TriggerFlowCheck.element(title, prefix: true) != nil }
     }
@@ -343,6 +348,43 @@ enum OrchestratorFixtures {
                 await showWork(test.title)
                 TriggerFlowCheck.check(TriggerFlowCheck.element(replay.title, prefix: true) != nil, "the reported assignment is listed")
             }),
+            // The Mac turns Orchestrators off with Work pushed over the chat, which hears of nothing while it is covered.
+            FixtureScreen(name: "orchestrator-work-turned-off", hosts: [shortHost], tab: .projects, prepare: { app in
+                await openLead(app, lead, last: closing.id)
+                await showWork(test.title)
+                // An open Duo has room for Work beside the chat, so it pushes nothing.
+                let beside = UIDevice.current.userInterfaceIdiom == .phone && app.navigator.layout == .pad
+                TriggerFlowCheck.check(app.navigator.orchestratorPath.contains(.projects(.orchestratorWork(host: FixtureData.studio))) != beside,
+                                       beside ? "Work shows beside the chat" : "Work is pushed over the chat")
+                FixtureHost.running(FixtureData.studio)?.push(capabilities: shortHost.defaultCapabilities.filter { $0 != RemoteProtocol.orchestratorsCapability })
+                await FixtureCheck.wait("the host stops serving", seconds: 8) { app.orchestrators.session(FixtureData.studio) == nil }
+                await FixtureCheck.wait("its screens leave the stack", seconds: 8) {
+                    !app.navigator.orchestratorPath.contains { $0.isOrchestrator } && app.navigator.padOrchestratorHost == nil && transitionsSettled()
+                }
+                TriggerFlowCheck.check(TriggerFlowCheck.element(test.title, prefix: true) == nil, "no Work is left behind")
+            }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 760 : nil),
+            // iPad: a record opened in a narrow window and closed in a wide one is gone when it is narrow again.
+            FixtureScreen(name: "orchestrator-record-resized", hosts: [shortHost], tab: .projects, prepare: { app in
+                guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+                let navigator = app.navigator
+                @MainActor func resize(_ width: CGFloat, _ layout: MobileNavigator.Layout) async {
+                    FixtureWindows.shared.frameWidth = width
+                    await FixtureCheck.wait("the \(Int(width)) pt layout", seconds: 12) { navigator.layout == layout && transitionsSettled() }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                await openLead(app, lead, last: closing.id)
+                guard let client = app.orchestrators.session(FixtureData.studio)?.client else { FixtureCheck.fail("Missing Orchestrator client") }
+                client.inspect(replay.id)
+                await FixtureCheck.wait("the record is pushed", seconds: 8) { navigator.projectsPath.last == .projects(.orchestratorRecord(host: FixtureData.studio)) }
+                await resize(1000, .pad)
+                TriggerFlowCheck.check(navigator.padOrchestratorHost == FixtureData.studio && client.inspecting == replay.id, "the chat and its record came along")
+                client.inspect(nil)
+                navigator.openOverview()
+                await resize(500, .phone)
+                navigator.tab = .projects
+                try? await Task.sleep(for: .seconds(1))
+                TriggerFlowCheck.check(!navigator.projectsPath.contains(where: \.isOrchestrator), "nothing of it is left on the stack: \(navigator.projectsPath)")
+            }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 500 : nil),
             FixtureScreen(name: "orchestrator-older-evidence", hosts: [pagedHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
                 guard let client = app.orchestrators.session(FixtureData.studio)?.client else {

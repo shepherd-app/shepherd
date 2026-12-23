@@ -78,14 +78,14 @@ extension MobileNavigator {
         tab = saved.tab
         // A tab's root is never on its stack; a window saved with More or Automations pushed on
         // Home comes back on Home's root.
-        func kept(_ route: MobileRoute) -> Bool { known(route) && !route.isTabRoot }
+        func kept(_ route: MobileRoute) -> Bool { known(route) && !route.isTabRoot && !route.isOrchestrator }
         homePath = saved.homePath.filter(kept)
         designsPath = saved.designsPath.filter(kept)
         projectsPath = saved.projectsPath.filter(kept)
         automationsPath = saved.automationsPath.filter(kept)
         settingsPath = saved.settingsPath.filter(kept)
         padSelection = saved.padSelection.flatMap { hosts.contains($0.host) ? $0 : nil }
-        padPath = saved.padPath.filter(known)
+        padPath = saved.padPath.filter { known($0) && !$0.isOrchestrator }
         if let tab = saved.sidePane { sidePane.show(tab) }
         if layout == .pad { takePaneScreens() }
     }

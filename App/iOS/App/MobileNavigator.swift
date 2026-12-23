@@ -49,7 +49,12 @@ final class MobileNavigator {
     }
     var homePath: [MobileRoute] = [] { didSet { phonePathChanged(.home) } }
     var designsPath: [MobileRoute] = [] { didSet { phonePathChanged(.designs) } }
-    var projectsPath: [MobileRoute] = [] { didSet { phonePathChanged(.projects) } }
+    var projectsPath: [MobileRoute] = [] {
+        didSet {
+            phonePathChanged(.projects)
+            orchestratorPathChanged(from: oldValue, to: projectsPath)
+        }
+    }
     var automationsPath: [MobileRoute] = [] { didSet { phonePathChanged(.automations) } }
     var settingsPath: [MobileRoute] = [] { didSet { phonePathChanged(.settings) } }
 
@@ -101,6 +106,7 @@ final class MobileNavigator {
     /// Screens pushed over the detail's root.
     var padPath: [MobileRoute] = [] {
         didSet {
+            orchestratorPathChanged(from: oldValue, to: padPath)
             // Back from the Changes an arrangement pushed leaves the review queue, as hiding the pane on them does.
             guard let queuedReview, isArranged(queuedReview) else { return }
             let changes = { (route: MobileRoute) in route.sidePaneTab == .changes }
@@ -423,6 +429,31 @@ final class MobileNavigator {
         }
     }
 
+    /// The stack an Orchestrator's conversation is on: over the detail's root on iPad, the tab's on iPhone.
+    var orchestratorPath: [MobileRoute] {
+        get { layout == .pad ? padPath : projectsPath }
+        set { if layout == .pad { padPath = newValue } else { projectsPath = newValue } }
+    }
+
+    /// An Orchestrator's record left the stack by Back or by leaving the chat: it closes. Not when it only moved beside the chat.
+    @ObservationIgnored var closedOrchestratorRecord: ((UUID) -> Void)?
+    @ObservationIgnored private var carryingRecord = false
+
+    private func orchestratorPathChanged(from old: [MobileRoute], to new: [MobileRoute]) {
+        guard !carryingRecord, !old.isEmpty else { return }
+        for case .projects(.orchestratorRecord(let host)) in old where !new.contains(.projects(.orchestratorRecord(host: host))) {
+            closedOrchestratorRecord?(host)
+        }
+    }
+
+    func drillIntoOrchestrator(host: UUID, beside: Bool, inspecting: Bool) {
+        let path = NavigationCarry.drillIn(orchestratorPath, host: host, beside: beside, inspecting: inspecting)
+        guard path != orchestratorPath else { return }
+        carryingRecord = beside
+        orchestratorPath = path
+        carryingRecord = false
+    }
+
     /// Shows an Orchestrator's conversation: on iPad the detail (no thread selected, nothing pushed over it); on iPhone the tab's
     /// root, whose list opens it (`OrchestratorsScreen`).
     func openOrchestrator(host: UUID) {
@@ -448,11 +479,17 @@ final class MobileNavigator {
         if padSidebarOverlays { padColumns = .detailOnly }
     }
 
-    /// Leaves an Orchestrator's conversation for the overview (its host stopped serving it).
-    func closeOrchestrator() {
-        guard padOrchestratorHost != nil else { return }
-        padOrchestratorHost = nil
-        padColumns = .all
+    /// Leaves the Orchestrators of every host not in `serving`: their screens have nothing to show. iPad's overview takes the detail
+    /// back; the phone returns to what was under the chat.
+    func closeOrchestrators(except serving: Set<UUID>) {
+        let kept = { (path: [MobileRoute]) in path.filter { route in !route.isOrchestrator || route.host.map(serving.contains) ?? false } }
+        let phone = kept(projectsPath), pad = kept(padPath)
+        if phone != projectsPath { projectsPath = phone }
+        if pad != padPath { padPath = pad }
+        if let host = padOrchestratorHost, !serving.contains(host) {
+            padOrchestratorHost = nil
+            padColumns = .all
+        }
     }
 
     /// Shows `route` from outside the screen on show (a notification, a window's first route):
@@ -600,17 +637,28 @@ final class MobileNavigator {
         foldShowedSidebar = false
         bookReturn = nil
         keepComposerFocus()
+        // Moving the stack between layouts closes nothing on it.
+        carryingRecord = true
+        defer { carryingRecord = false }
         switch layout {
         case .pad:
             let carry = NavigationCarry.widen(tab: tab, path: currentPhonePath)
             padSelection = nil
             if let selection = carry.selection { padSelection = selection }
             padPath = carry.path
+            let orchestrator = NavigationCarry.takeOrchestrator(path: carry.path)
+            // As with the thread: what the phone left stays left.
+            padOrchestratorHost = orchestrator?.host
+            if let orchestrator {
+                padPath = orchestrator.path
+                // It moved: a copy kept here would bring back a record closed on the wide layout.
+                projectsPath.removeAll(where: \.isOrchestrator)
+            }
             takePaneScreens()
             self.layout = layout
         case .phone:
             padLaptop = false
-            let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route)
+            let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath, presented: presented?.route)
             tab = carry.tab
             self[path: carry.tab] = carry.path
             self.layout = layout

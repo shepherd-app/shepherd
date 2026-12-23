@@ -10,8 +10,6 @@ struct OrchestratorsScreen: View {
     @Environment(MobileOrchestrators.self) private var store
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.scenePhase) private var scenePhase
-    /// The host whose conversation this stack shows (phone). The lead itself is the client's selection.
-    @State private var pushed: UUID?
 
     var body: some View {
         let owners = store.listed
@@ -88,24 +86,24 @@ struct OrchestratorsScreen: View {
                 }
             }
         }
-        // The tab can stay visible for a second Mac after this one turns off.
-        .onChange(of: pushed.map { store.session($0) == nil } ?? false) { _, gone in
-            if gone { pushed = nil }
-        }
-        .navigationDestination(item: $pushed) { host in
-            OrchestratorLeadScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
-        }
+    }
+
+    private func show(_ host: UUID) {
+        guard navigator.layout == .phone else { return navigator.openOrchestrator(host: host) }
+        // From the list it opens on the chat, whatever record was open when it was last left.
+        store.session(host)?.client.inspect(nil)
+        navigator.open(.projects(.orchestrator(host: host)))
     }
 
     private func open(_ host: UUID, lead: OrchestratorID) {
         store.select(lead, host: host)
-        if navigator.layout == .pad { navigator.openOrchestrator(host: host) } else { pushed = host }
+        show(host)
     }
 
     private func startNew() {
         guard let host = store.owners.first(where: { $0.connected && $0.supported })?.id else { return }
         store.startNew(host: host)
-        if navigator.layout == .pad { navigator.openOrchestrator(host: host) } else { pushed = host }
+        show(host)
     }
 
     /// Why nothing is listed, in the order a person would fix it.
