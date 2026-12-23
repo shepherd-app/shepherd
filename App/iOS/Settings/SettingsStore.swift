@@ -52,6 +52,8 @@ final class SettingsStore {
         var id: UUID
         var name: String
         var session: UUID?
+        /// Changes with the host's word that its accounts did.
+        var accounts: UUID?
         var capabilities: Set<String>
     }
 
@@ -75,6 +77,15 @@ final class SettingsStore {
         skills = ClientSkills()
         track()
     }
+
+    /// The shipped app's: accounts stay on this device between launches, and a Mac's are read as it connects, ahead of their pages.
+    func keepAccounts(in cache: AccountListingCache) {
+        hostConfig.keep(in: cache)
+        readsAhead = true
+        for host in hosts where host.isConnected { hostConfig.readAccountsAhead(on: host) }
+    }
+
+    @ObservationIgnored private var readsAhead = false
 
     static func forget(host: UUID, in hosts: MobileHosts) {
         // Pending saves survive launches even if Settings has not been opened this launch.
@@ -246,7 +257,8 @@ final class SettingsStore {
     private func track() {
         let next = withObservationTracking {
             mobileHosts.hosts.map { host in
-                Input(id: host.id, name: host.name, session: host.phase == .connected ? host.session : nil, capabilities: host.capabilities)
+                Input(id: host.id, name: host.name, session: host.phase == .connected ? host.session : nil, accounts: host.modelCatalogID,
+                      capabilities: host.capabilities)
             }
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }
@@ -255,6 +267,10 @@ final class SettingsStore {
         let connected = next.contains { input in
             input.session != nil && !inputs.contains { $0.id == input.id && $0.session == input.session }
         }
+        // A new connection, or a host that says its accounts changed.
+        let changed = next.filter { input in
+            input.session != nil && !inputs.contains { $0.id == input.id && $0.session == input.session && $0.accounts == input.accounts }
+        }.map(\.id)
         inputs = next
         hosts = mobileHosts.hosts.map { host in
             SettingsHost(id: host.id, name: host.name, client: host.connectedClient, capabilities: host.capabilities)
@@ -263,5 +279,6 @@ final class SettingsStore {
         hooks.use(hosts)
         spaceDialogs.keep(shownIn: hosts)
         if watchers > 0, connected { Task { await refresh() } }
+        for host in hosts where readsAhead && changed.contains(host.id) { hostConfig.readAccountsAhead(on: host) }
     }
 }

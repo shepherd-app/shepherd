@@ -167,6 +167,9 @@ final class RemoteHostStore {
         /// while there is a client, empty while there is none.
         let hubSlot = BrowserTunnelHubSlot()
         @ObservationIgnored fileprivate var reconnectTask: Task<Void, Never>?
+        /// The read of its models under way (`readModels`), and whether they may have changed since it began.
+        @ObservationIgnored fileprivate var modelsRead: Task<Void, Never>?
+        @ObservationIgnored fileprivate var modelsStale = false
         @ObservationIgnored fileprivate var reconnectDelay: Duration = .seconds(1)
         /// A reconnect waits out its backoff.
         @ObservationIgnored fileprivate(set) var retryPending = false
@@ -409,6 +412,8 @@ final class RemoteHostStore {
     @ObservationIgnored var onDropError: ((String) -> Void)?
     /// A host connected (again): what waits on it can go now (Settings ▸ Instructions' sync).
     @ObservationIgnored var onHostConnected: ((UUID) -> Void)?
+    @ObservationIgnored var onHarnessAccountsChanged: ((UUID) -> Void)?
+    @ObservationIgnored var onHostRemoved: ((UUID) -> Void)?
     /// A Mac of the fleet refused this app's token (`Connection.tokenRefused`): `FleetConnections` gets the app a new one.
     @ObservationIgnored var onFleetTokenRefused: (() -> Void)?
     /// This app's build, compared with the background host's (`BackgroundHostClient.asksToDrain`).
@@ -453,6 +458,7 @@ final class RemoteHostStore {
     /// The background host on this Mac, when the app is its client.
     var localHost: Connection? { allConnections.first(where: \.isLocalHost) }
 
+    private let knownListings: KnownModels
     private let defaults: UserDefaults
     private let childRefreshInterval: Duration
     private let keepAliveInterval: Duration
@@ -504,7 +510,8 @@ final class RemoteHostStore {
     }
 
     init(defaults: UserDefaults = .standard, childRefreshInterval: Duration = .seconds(3), connects: Bool = true,
-         keepAliveInterval: Duration = .seconds(30), keepAliveTimeout: TimeInterval = 20) {
+         keepAliveInterval: Duration = .seconds(30), keepAliveTimeout: TimeInterval = 20, models: ModelListingCache = .none) {
+        knownListings = KnownModels(cache: models)
         self.keepAliveInterval = keepAliveInterval
         self.keepAliveTimeout = keepAliveTimeout
         self.defaults = defaults
@@ -556,6 +563,7 @@ final class RemoteHostStore {
         var config = connection.config
         if config.host != host || config.port != port || config.token != token {
             config.bindingID = UUID()
+            knownListings.forget(id)
         }
         if config.host != host || config.port != port {
             config.routes = []
@@ -611,6 +619,8 @@ final class RemoteHostStore {
             pane.phase = .failed("host removed")
         }
         connection.panes.removeAll()
+        knownListings.forget(id)
+        onHostRemoved?(id)
         persist()
     }
 
@@ -724,6 +734,7 @@ final class RemoteHostStore {
                         connection.startKeepAlive(client: client, every: keepAliveInterval, timeout: keepAliveTimeout)
                     }
                     connection.reconnectDelay = .seconds(1)
+                    self.readModels(connection)
                     self.onHostConnected?(connection.id)
                     self.onProjectExecutorConnected?(.remote(hostID: connection.config.id, bindingID: connection.config.bindingID))
                     return
@@ -755,6 +766,10 @@ final class RemoteHostStore {
         }
         client.onSettingsChanged = { [weak self, weak connection] page in
             guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
+            if page == .harnessAccounts {
+                self?.readModels(connection)
+                self?.onHarnessAccountsChanged?(connection.id)
+            }
             // Account notifications only invalidate the visible page; it reads from its own host.
             if connection.isLocalHost || page == .harnessAccounts { self?.onLocalSettingsChanged?(page) }
         }
@@ -1051,7 +1066,38 @@ final class RemoteHostStore {
 
     /// The host's pi model ids and default (remote model picker).
     func listModels(hostID: UUID, retryFailed: Bool = false) async throws -> ModelListing {
-        return try await client(hostID).listModels(retryFailed: retryFailed)
+        let client = try client(hostID)
+        let listing = try await client.listModels(retryFailed: retryFailed)
+        // A connection replaced since may be to another Mac.
+        if let connection = allConnections.first(where: { $0.id == hostID }), connection.client === client {
+            knownListings.learn(listing, of: listingKey(connection))
+        }
+        return listing
+    }
+
+    /// The models a host last listed, in this launch or an earlier one, so a picker opens on them while `listModels` asks
+    /// again. nil (no host): This Mac's.
+    func knownModels(hostID: UUID?) -> ModelListing? {
+        guard let hostID, hostID != localHost?.id else { return knownListings[Self.thisMacListing] }
+        return knownListings[hostID]
+    }
+
+    /// The background host on this Mac has a new id each launch; its saved listing doesn't.
+    static let thisMacListing = UUID(uuid: UUID_NULL)
+
+    private func listingKey(_ connection: Connection) -> UUID { connection.isLocalHost ? Self.thisMacListing : connection.id }
+
+    /// Reads a host's models ahead of any picker: as it connects, and each time it says they may have changed.
+    private func readModels(_ connection: Connection) {
+        connection.modelsStale = true
+        guard connection.modelsRead == nil else { return }
+        connection.modelsRead = Task { [weak self, weak connection] in
+            while let self, let connection, connection.modelsStale {
+                connection.modelsStale = false
+                _ = try? await self.listModels(hostID: connection.id)
+            }
+            connection?.modelsRead = nil
+        }
     }
 
     /// The host's MCP servers as its Settings ▸ MCP lists them (`hostInventory.v1`).

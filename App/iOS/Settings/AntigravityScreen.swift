@@ -16,7 +16,7 @@ struct AntigravityScreen: View {
             if let target {
                 switch store.hostSettings.state(of: target) {
                 case .offline: SettingsFootnote("\(target.name) is offline.")
-                case .loading: SettingsFootnote("Reading Antigravity on \(target.name)…")
+                case .loading: SettingsFootnote("Reading Antigravity on \(target.name)…").shOnLongWait()
                 case .failed(let problem): SettingsFootnote(problem, tone: .failed)
                 case .loaded(let settings):
                     if target.supports(.harnesses), let harness = settings.harnesses.first(where: { $0.id == "antigravity" }) {
@@ -46,7 +46,7 @@ private struct AntigravityRows: View {
 
     var body: some View {
         let config = store.hostConfig
-        let state = AntigravityPresentation(account: config.antigravity[host.id]?.first, harness: harness, host: host.name,
+        let state = AntigravityPresentation(account: config.accounts(on: host, page: .antigravity)?.first, harness: harness, host: host.name,
                                             saysInstalled: false)
         let checking = config.busy.contains(host.id)
         if state.isMissing {

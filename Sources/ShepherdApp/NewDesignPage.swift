@@ -85,6 +85,7 @@ struct NewDesignPage: View {
         .background(Color.sh.bgWindow)
         .shAnimation(.content, value: draft.notice)
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
+        .onChange(of: vm.harnessAccountsRevision) { _, _ in Task { await draft.refreshModels(vm) } }
         .onChange(of: menu != nil, initial: true) { _, open in
             let menu = $menu
             dismissal.dismiss = { menu.wrappedValue = nil }

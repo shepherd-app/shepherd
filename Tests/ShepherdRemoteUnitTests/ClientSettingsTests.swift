@@ -127,7 +127,10 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     var entryJSON = "{}"
 
     func skills(_ request: RemoteSkillsRequest) async throws -> RemoteSkillsResult { throw RemoteHostClientError.disconnected }
-    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings() }
+    /// The harnesses the host's settings list.
+    var harnesses: [HostSettings.Harness] = []
+    var codexRows: [HostProviderStatus] = []
+    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings(harnesses: harnesses) }
     func instructions(_ request: RemoteInstructionsRequest) async throws -> InstructionsSnapshot { InstructionsSnapshot(directory: "~") }
     func suggestions(_ request: RemoteSuggestionsRequest) async throws -> SuggestionsSnapshot { SuggestionsSnapshot() }
     func listModels() async throws -> ModelListing {
@@ -147,6 +150,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
                 return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
                 return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
+            case .harnessAccounts("codex"): return .providers(codexRows)
             case .harnessAccounts("antigravity"):
                 return .providers([.init(id: "google", name: "Google", badge: "Subscription", auth: .notSignedIn, detail: "1.6.2")])
             case .harnessAccounts("kestrel"):

@@ -347,7 +347,7 @@ struct OnboardingView: View {
     }
 
     private func antigravity(_ row: HostSettings.Harness?) -> AntigravityPresentation {
-        AntigravityPresentation(account: vm.localHost.flatMap { vm.harnessAccountConfig.antigravity[$0.id]?.first }, harness: row)
+        AntigravityPresentation(account: vm.localHost.flatMap { vm.harnessAccountConfig.accounts(on: $0.id, page: .antigravity)?.first }, harness: row)
     }
 
     private var antigravityHost: SettingsHost? {
@@ -366,7 +366,7 @@ struct OnboardingView: View {
         return VStack(spacing: 0) {
             heading("Sign in to Antigravity", Text("You can also sign in later in Settings."))
             // This step follows the install, so a host that says it is missing hasn't looked again yet.
-            OnboardingRow(title: "Google", detail: state.signIn ?? (state.isMissing ? "Checking Antigravity…" : state.status)) {
+            OnboardingRow(title: "Google", detail: state.signIn ?? (state.isMissing ? "" : state.status)) {
                 OnboardingIcon(symbol: "person.badge.key", on: state.account?.auth == .signedIn)
             } trailing: {
                 if state.offersSignIn {
@@ -445,12 +445,12 @@ struct OnboardingView: View {
                     } else if let problem = config.problems[host.id] {
                         SHInlineProblem(problem)
                         Button("Retry") { Task { await config.refresh(page, on: host) } }
-                    } else { SHBusyLabel("Loading accounts…") }
+                    } else { SHBusyLabel("Loading accounts…").shOnLongWait() }
                 }
                 .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
                 .task(id: vm.harnessAccountsRevision) { await config.refresh(page, on: host) }
                 .sheet(item: $login) { HarnessLoginSheet(host: host, config: config, provider: $0, engine: engine) }
-            } else { SHBusyLabel("Connecting…") }
+            } else { SHBusyLabel("Connecting…").shOnLongWait() }
         }
     }
 

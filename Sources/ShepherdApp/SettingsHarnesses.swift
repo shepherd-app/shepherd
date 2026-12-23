@@ -115,7 +115,7 @@ struct HarnessAccountSettings: View {
                         accounts(rows, on: target)
                             .disabled(config.busy.contains(target.id))
                     } else if config.problems[target.id] == nil {
-                        Text("Reading \(name) accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                        Text("Reading \(name) accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary).shOnLongWait()
                     } else {
                         Button("Try again") { Task { await config.refresh(inventory, on: target) } }
                     }

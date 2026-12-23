@@ -511,7 +511,7 @@ public struct RemoteCreationOptions: Codable, Hashable, Sendable {
 
 /// A machine's pi models as a picker offers them (`listModels`): "provider/id" in catalog order,
 /// the one pi starts a session with when none is passed, and the ones that take no thinking level.
-public struct ModelListing: Hashable, Sendable {
+public struct ModelListing: Codable, Hashable, Sendable {
     public var models: [String]
     public var defaultModel: String?
     /// nil when the host does not say (a Shepherd before this field): every model then keeps the

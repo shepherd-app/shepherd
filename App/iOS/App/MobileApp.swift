@@ -49,12 +49,15 @@ final class MobileApp {
         }
         hosts.onHostConnected = { [weak push = self.push, delivered = self.deliveredPushes] host in
             MobileBrowsers.shared.connected(host)
+            // Read ahead of any picker, so one opens on them.
+            Task { _ = await ComposerStates.shared.listing(for: host) }
             Task { await push?.renewOnReconnect(host: host) }
             Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: true) }
         }
         hosts.onHostStateChanged = { [delivered = self.deliveredPushes] host in
             Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: false) }
         }
+        hosts.onModelsChanged = { host in Task { _ = await ComposerStates.shared.listing(for: host) } }
         hosts.onHostDisconnected = { MobileBrowsers.shared.disconnected($0) }
         HomeFeed.of(hosts).projectNative = { [projects] ref, request in
             try await projects.native(agent: ref, request: request)
@@ -91,7 +94,9 @@ final class MobileApp {
 
     /// The shipped app: preferences and the Keychain.
     static func live() -> MobileApp {
+        ComposerStates.shared.keep(in: .standard)
         let app = MobileApp(hosts: MobileHosts(device: .current, stateCache: .standard), appearance: MobileAppearance())
+        SettingsStore.of(app.hosts).keepAccounts(in: .standard)
         app.filesLocation = FilesLocationBridge(hosts: app.hosts)
         return app
     }
