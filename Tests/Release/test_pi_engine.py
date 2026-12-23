@@ -945,6 +945,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_release_mac_refuses_a_workspace_on_the_startup_disk(self):
         self.assertIn("if: runner.environment == 'self-hosted'", self.step("Check the runner's workspace"))
+        self.assertIn('echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"', self.step("Check the runner's workspace"))
         script = run_script(read(".github", "workflows", "release-build.yml"), "Check the runner's workspace")
         with tempfile.TemporaryDirectory() as directory:
             fake = os.path.join(directory, "bin")
@@ -958,6 +959,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     os.chmod(os.path.join(fake, "df"), 0o755)
                     result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
                                             env={**os.environ, "PATH": fake + os.pathsep + os.environ["PATH"],
+                                                 "RUNNER_TEMP": directory, "GITHUB_ENV": os.path.join(directory, "env"),
                                                  "GITHUB_WORKSPACE": directory})
                     self.assertEqual(result.returncode != 0, refused, result.stdout + result.stderr)
 
