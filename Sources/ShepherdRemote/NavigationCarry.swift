@@ -26,17 +26,39 @@ public enum NavigationCarry {
 
     /// The last screen owned by a tab picks the compact stack. Home keeps the screens under
     /// it; other tabs start at their last owned screen, omitting any tab root.
-    public static func narrow(selection: AgentRef?, path: [MobileRoute], presented: MobileRoute?)
+    /// `orchestrator`: the host whose conversation is the detail's root.
+    public static func narrow(selection: AgentRef?, orchestrator: UUID? = nil, path: [MobileRoute], presented: MobileRoute?)
         -> (tab: MobileTab, path: [MobileRoute], search: MobileRoute?) {
-        let stack = (selection.map { [MobileRoute.thread($0)] } ?? []) + path
+        let stack = (selection.map { [MobileRoute.thread($0)] } ?? orchestrator.map { [.projects(.orchestrator(host: $0))] } ?? []) + path
         let search: MobileRoute? = switch presented {
         case .search(.palette(let query))?, .search(.goTo(let query))?: .search(.search(query: query))
         default: nil
         }
-        if let start = stack.lastIndex(where: { MobileTab.owner(of: $0) != nil }), let owner = MobileTab.owner(of: stack[start]) {
+        if var start = stack.lastIndex(where: { MobileTab.owner(of: $0) != nil }), let owner = MobileTab.owner(of: stack[start]) {
+            // Its work and records are read over the conversation, which goes with them.
+            if stack[start].isOrchestrator {
+                start = stack.lastIndex { if case .projects(.orchestrator) = $0 { true } else { false } } ?? start
+            }
             return (owner, owner == .home ? stack : Array(stack[start...].drop(while: \.isTabRoot)), search)
         }
         return (.home, stack, search)
+    }
+
+    /// An Orchestrator's conversation carried from a compact window: on iPad it is the detail's root, with what was over it pushed.
+    public static func takeOrchestrator(path: [MobileRoute]) -> (host: UUID, path: [MobileRoute])? {
+        for (index, route) in path.enumerated() {
+            if case .projects(.orchestrator(let host)) = route { return (host, Array(path[(index + 1)...])) }
+        }
+        return nil
+    }
+
+    /// The stack over an Orchestrator's conversation. `beside`: its work has room next to it, so nothing of it is pushed; else the
+    /// inspected assignment's record is, over Work or over the chat, whichever opened it.
+    public static func drillIn(_ path: [MobileRoute], host: UUID, beside: Bool, inspecting: Bool) -> [MobileRoute] {
+        let work = MobileRoute.projects(.orchestratorWork(host: host)), record = MobileRoute.projects(.orchestratorRecord(host: host))
+        if beside { return path.filter { $0 != work && $0 != record } }
+        guard inspecting else { return path.filter { $0 != record } }
+        return path.contains(record) ? path : path + [record]
     }
 
     public static func removing(host: UUID, from path: [MobileRoute]) -> [MobileRoute] {

@@ -15,7 +15,6 @@ struct OrchestratorLeadScreen: View {
     @Environment(MobileOrchestrators.self) private var store
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showsWork = false
 
     private static func selectedLead(_ session: MobileOrchestrators.Session) -> OrchestratorSummary? {
         session.client.leads.first { $0.id == session.client.selected }
@@ -32,7 +31,7 @@ struct OrchestratorLeadScreen: View {
             && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
         return Group {
             if let session {
-                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
+                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true)
             } else {
                 SHEmptyState(Text("This Orchestrator is gone"), message: "Its host was forgotten, or it no longer serves Orchestrators.") {}
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,13 +67,12 @@ private struct OrchestratorLeadContent: View {
     let host: UUID
     let client: OrchestratorClient
     let connected: Bool
-    @Binding var showsWork: Bool
+    @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
         GeometryReader { proxy in
             let fold = proxy.verticalFold
-            let wide = fold != nil
-                || proxy.size.width >= MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+            let wide = OrchestratorDrillIn.hasRoom(proxy)
             let working = client.leads.first { $0.id == client.selected }?.working ?? 0
             // One stack either way, the conversation first: it keeps its identity (scroll position, focus) as the inspector comes and goes.
             HStack(spacing: 0) {
@@ -91,25 +89,44 @@ private struct OrchestratorLeadContent: View {
             .toolbar {
                 if !wide {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showsWork = true } label: { Label("Work", systemImage: SHGlyph.reviewQueue.symbolName) }
+                        Button { navigator.open(.projects(.orchestratorWork(host: host))) } label: { Label("Work", systemImage: SHGlyph.reviewQueue.symbolName) }
                             .badge(working)
                             .accessibilityValue(working > 0 ? "\(working) working" : "")
                     }
                 }
             }
-            .navigationDestination(isPresented: $showsWork) {
-                OrchestratorWorkScreen(host: host, presented: $showsWork).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
-            }
-            // A piece of evidence opened from the chat drills in only where the inspector has no room beside it; widening shows it
-            // there instead. One opened from Work is pushed by Work itself, so Back returns to the screen that opened it.
-            .navigationDestination(isPresented: Binding(
-                get: { !wide && !showsWork && client.inspecting != nil },
-                set: { if !$0, !wide, !showsWork { client.inspect(nil) } }
-            )) {
-                OrchestratorEvidenceScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
-            }
-            .onChange(of: wide) { _, wide in if wide { showsWork = false } }
+            .modifier(OrchestratorDrillIn(host: host, client: client))
         }
+    }
+}
+
+/// Keeps the stack over an Orchestrator's conversation in step with its room and its inspected assignment (`NavigationCarry.drillIn`).
+/// Work and a record are routes on the window's stack: destinations of the chat's own, nested in the pushed screen, sent SwiftUI
+/// around the covered screens for seconds as one opened. The chat, Work and the record each carry this, since a covered screen
+/// hears of no change until it is shown again.
+struct OrchestratorDrillIn: ViewModifier {
+    let host: UUID
+    let client: OrchestratorClient
+    @Environment(MobileNavigator.self) private var navigator
+    /// Whether Work has room beside the chat; nil until measured.
+    @State private var beside: Bool?
+
+    private struct Key: Equatable {
+        let beside: Bool?
+        let inspecting: AssignmentID?
+    }
+
+    static func hasRoom(_ proxy: GeometryProxy) -> Bool {
+        proxy.verticalFold != nil || proxy.size.width >= MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool?.self) { proxy in proxy.size.width > 0 ? Self.hasRoom(proxy) : nil } action: { beside = $0 }
+            .onChange(of: Key(beside: beside, inspecting: client.inspecting), initial: true) { _, now in
+                guard let beside = now.beside else { return }
+                navigator.drillIntoOrchestrator(host: host, beside: beside, inspecting: now.inspecting != nil)
+            }
     }
 }
 
