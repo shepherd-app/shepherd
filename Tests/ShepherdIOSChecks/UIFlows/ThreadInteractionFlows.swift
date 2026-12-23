@@ -64,9 +64,10 @@ final class ThreadInteractionFlows: FlowCase {
     // MARK: Find
 
     /// ⌘F on an iPad's hardware keyboard, from the composer: the thread's find bar takes the keyboard (not the field's own Find),
-    /// ↩ goes to the newest of the two turns that say "speaker" and reads "1 of 2", ⇧↩ wraps to the older, and closing the bar gives
-    /// the composer the keyboard back. Unlike the motion flows, this one asserts what it sees. Esc is not pressed: XCUITest delivers
-    /// no Esc to the simulator's app (neither a focused text view's presses nor a key command sees one).
+    /// ⇧↩ goes to the oldest of the two turns that say "speaker" and reads "2 of 2" (a plain ↩ would read "1 of 2"), ↩ goes on from there
+    /// and keeps the keyboard for the next, and closing the bar gives the composer the keyboard back. Unlike the motion flows, this one
+    /// asserts what it sees. Esc is not pressed: XCUITest delivers no Esc to the simulator's app (neither a focused text view's presses
+    /// nor a key command sees one).
     func testFindInThread() {
         launch("flow-send", settle: 6)
         let field = FlowElement(name: "find-field") { $0.textFields["Find in thread"].firstMatch }
@@ -78,10 +79,12 @@ final class ThreadInteractionFlows: FlowCase {
         guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the find bar") }
         step("type", watching: [title, field]) { app.typeText("speaker") }
         XCTAssertEqual(field.find(app).value as? String, "speaker", "the find field has the keyboard")
-        step("return", settle: 2, watching: [title, field]) { app.typeText("\n") }
-        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes to the first of two matches")
         step("shift-return", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: .shift) }
-        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ wraps to the oldest match")
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ goes to the oldest match")
+        step("return", settle: 2, watching: [title, field]) { app.typeText("\n") }
+        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes on to the next match, the newest")
+        step("return-again", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "the field kept the keyboard after ↩")
         step("close", watching: [title, composer, field]) { press(button("close-find", "Close find")) }
         XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
         step("type-in-composer", watching: [title, composer]) { app.typeText("ok") }

@@ -158,7 +158,7 @@ private struct BrowserPageView: View {
     let regular: Bool
     @Environment(ThreadStores.self) private var threads
     @FocusState private var editing: Bool
-    @FocusState private var findFocused: Bool
+    @State private var findFocused = false
     @State private var address = ""
 
     private struct LoadKey: Equatable {
@@ -404,12 +404,8 @@ extension BrowserPageView {
                 page.find.resetForNewQuery()
                 Task { await page.searchFind() }
             }
-            // A text field takes plain keys first: ⇧↩ and Esc come as the bar's key commands.
+            // Esc closes the bar when its field hasn't the keyboard too.
             .background {
-                Button("Previous Match") { step(forward: false) }
-                    .keyboardShortcut(.return, modifiers: .shift)
-                    .hidden()
-                    .accessibilityHidden(true)
                 Button("Close Find") { page.closeFind() }
                     .keyboardShortcut(.cancelAction)
                     .hidden()
@@ -418,7 +414,7 @@ extension BrowserPageView {
     }
 
     private func step(forward: Bool) {
-        // Return ends the field's editing; the bar keeps the keyboard for the next ↩.
+        // The chevrons give the field the keyboard, so ↩ goes on from there.
         findFocused = true
         Task { await page.stepFind(forward: forward) }
     }
