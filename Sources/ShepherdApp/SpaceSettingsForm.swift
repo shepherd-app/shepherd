@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// The space Settings form (ProjectSettings board) over a space's pi `settings.json`. The file stays
 /// the truth: the form reads values out of the editor's draft and writes them back into it, so
@@ -152,8 +153,9 @@ enum SpaceSettingsForm {
     /// (named `inheritedName`, "Global").
     /// `parent` is the nearest parent space's name and the inheritable keys (`SpaceInheritedDefaults.keys`)
     /// its ancestors set: the startup model and thinking follow it, everything else follows global.
+    /// `names` name the inherited model as its harness does (`ModelNames`).
     static func groups(_ object: [String: Any], inherited globalInherited: [String: Any], inheritedName globalName: String = "Global",
-                       parent: (name: String, settings: [String: Any])? = nil) -> [Group] {
+                       parent: (name: String, settings: [String: Any])? = nil, names: ModelNameLookup = .none) -> [Group] {
         var inherited = globalInherited, inheritedName = globalName
         var follow = "Follow " + inheritedName.lowercased()
         func row(_ key: String, _ label: String, _ description: String?, _ control: Control) -> Row {
@@ -173,7 +175,7 @@ enum SpaceSettingsForm {
             follow = "Follow parent"
             if model(parent.settings) != nil { inherited = merged(inherited, parent.settings.filter { $0.key != "defaultThinkingLevel" }); inheritedName = parent.name }
         }
-        let baseModel = model(inherited)
+        let baseModel = model(inherited).map { names.name(of: $0) ?? $0 }
         var modelRow = row("defaultModel", "Startup model", nil, .model(resetTitle: "\(follow) · \(baseModel ?? "Automatic")"))
         modelRow.value = model(object) ?? ""
         modelRow.overridden = object["defaultModel"] != nil || object["defaultProvider"] != nil || object[SpaceInheritedDefaults.startupKey] != nil

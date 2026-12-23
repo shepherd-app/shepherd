@@ -88,6 +88,8 @@ public final class SHThreadLinks {
     public private(set) var links: [String: SHThreadLink] = [:]
     /// Opens a thread by its id. Set by the app.
     @ObservationIgnored public var open: (String) -> Void
+    /// Copies a thread's link. Tests give it a pasteboard of their own.
+    @ObservationIgnored var copy: (String) -> Void = SHPasteboard.copy
 
     public init(_ links: [SHThreadLink] = [], open: @escaping (String) -> Void = { _ in }) {
         self.open = open
@@ -487,7 +489,7 @@ struct SHThreadChipParagraph: View {
 }
 
 /// One chip's press target: an invisible button over its box, at least 24pt tall, that opens the thread; resting the pointer on it
-/// opens its peek under the chip, as a design reference's chip opens its preview.
+/// presents its peek above the transcript.
 private struct SHThreadChipTarget: View {
     let box: SHThreadChipBox
     let link: SHThreadLink
@@ -499,7 +501,8 @@ private struct SHThreadChipTarget: View {
     @Environment(\.shThreadLinkPeekOpen) private var startsOpen
 
     var body: some View {
-        let lit = inside || pressed || hover.shown
+        let shown = hover.shown && box.fragment == 0
+        let lit = inside || pressed || shown
         Button(action: open) { Color.clear.contentShape(Rectangle()) }
             .buttonStyle(SHChipPressStyle(pressed: $pressed))
             .frame(width: box.rect.width, height: max(box.rect.height, SHThreadLinkMetrics.pressHeight))
@@ -507,19 +510,9 @@ private struct SHThreadChipTarget: View {
                 inside = entered
                 hover.pointer(entered)
             }
-            .overlay(alignment: .bottomLeading) {
-                ZStack(alignment: .topLeading) {
-                    if hover.shown, box.fragment == 0 {
-                        SHThreadPeek(link, open: open)
-                            .onHover { hover.pointer($0) }
-                            .shTransition(.overlay, anchor: .topLeading)
-                    }
-                }
-                .fixedSize()
-                .alignmentGuide(.bottom) { _ in -SHThreadLinkMetrics.peekGap }
+            .anchorPreference(key: SHThreadPeekKey.self, value: .bounds) { anchor in
+                shown ? .init(anchor: anchor, link: link, hover: hover, open: open) : nil
             }
-            .shAnimation(.overlay, value: hover.shown)
-            .preference(key: SHPreviewOpenKey.self, value: hover.shown)
             .onChange(of: lit, initial: true) { _, lit in
                 if lit { highlighted = box.mention } else if highlighted == box.mention { highlighted = nil }
             }
@@ -577,6 +570,86 @@ private struct SHChipPressStyle: ButtonStyle {
     }
 }
 
+// MARK: - Transcript overlay
+
+/// Resolve the chip at the transcript root, outside the scroll clip, reply footer and composer fade.
+/// Only an open chip contributes an anchor, which follows its row as the transcript scrolls.
+private struct SHThreadPeekKey: PreferenceKey {
+    struct Request {
+        let anchor: Anchor<CGRect>
+        let link: SHThreadLink
+        let hover: SHChipHover
+        let open: @MainActor () -> Void
+    }
+
+    static var defaultValue: Request? { nil }
+    static func reduce(value: inout Request?, nextValue: () -> Request?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension View {
+    /// The Mac composer floats over the transcript; on iOS the composer already reserves its safe area.
+    public func shThreadPeekOverlay(bottomInset: @escaping () -> CGFloat = { 0 }) -> some View {
+        overlayPreferenceValue(SHThreadPeekKey.self) { request in
+            GeometryReader { proxy in
+                ZStack {
+                    if let request {
+                        let chip = proxy[request.anchor]
+                        let inset = bottomInset()
+                        if chip.maxY > 0, chip.minY < proxy.size.height - inset {
+                            SHThreadPeekLayout(chip: chip, bottomInset: inset) {
+                                SHThreadPeek(request.link, open: request.open)
+                                    .contentShape(Rectangle())
+                                    .onHover { request.hover.pointer($0) }
+                            }
+                            // Only a card that left while open (its chip scrolled away) closes here. After an ordinary dismissal the
+                            // pointer may already be back on the chip, waiting for the card to open again.
+                            .onDisappear { if request.hover.shown { request.hover.close() } }
+                            .id(ObjectIdentifier(request.hover))
+                            // The layout fills the transcript, so the card grows from the chip's place in it.
+                            .shTransition(.overlay, anchor: UnitPoint(x: chip.minX / max(proxy.size.width, 1),
+                                                                      y: chip.midY / max(proxy.size.height, 1)))
+                        }
+                    }
+                }
+                .shAnimation(.overlay, value: request != nil)
+            }
+        }
+    }
+}
+
+/// Measure the actual card (the progress line and title wrap) without changing the row or its scroll extent.
+struct SHThreadPeekLayout: Layout {
+    let chip: CGRect
+    let bottomInset: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let card = subviews.first else { return }
+        let width = min(SHThreadLinkMetrics.peekWidth, max(0, bounds.width - 2 * SHThreadLinkMetrics.peekGap))
+        let proposed = ProposedViewSize(width: width, height: nil)
+        let point = origin(for: card.sizeThatFits(proposed), in: bounds.size)
+        card.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: proposed)
+    }
+
+    func origin(for card: CGSize, in viewport: CGSize) -> CGPoint {
+        let gap = SHThreadLinkMetrics.peekGap
+        let x = max(gap, min(chip.minX, viewport.width - card.width - gap))
+        let below = chip.maxY + gap
+        let above = chip.minY - gap - card.height
+        let bottom = viewport.height - bottomInset - gap
+        // In a short pane prefer the side with more room, then allow overlap rather than clipping actions.
+        let fitsBelow = below + card.height <= bottom
+        let preferAbove = !fitsBelow && (above >= gap || chip.minY - gap > bottom - chip.maxY)
+        let y = max(gap, min(preferAbove ? above : below, viewport.height - card.height - gap))
+        return CGPoint(x: x, y: y)
+    }
+}
+
 // MARK: - The peek
 
 /// A thread chip's peek (ThreadLinkA's `.pop`): the status and how long, where it runs, the title, its project and branch, the
@@ -587,6 +660,7 @@ public struct SHThreadPeek: View {
     let now: Date
     let open: () -> Void
     @State private var copied = false
+    @Environment(\.shThreadLinks) private var links
 
     public init(_ link: SHThreadLink, now: Date = Date(), open: @escaping () -> Void) {
         self.link = link
@@ -627,7 +701,7 @@ public struct SHThreadPeek: View {
             HStack(spacing: SH.Space.m) {
                 Button("Open thread", action: open).buttonStyle(SHThreadPeekButtonStyle(primary: true))
                 Button(copied ? "Copied" : "Copy link") {
-                    SHPasteboard.copy(link.markdown)
+                    (links?.copy ?? SHPasteboard.copy)(link.markdown)
                     copied = true
                 }
                 .buttonStyle(SHThreadPeekButtonStyle(primary: false))
@@ -638,7 +712,7 @@ public struct SHThreadPeek: View {
         .padding(.top, SH.Space.l)
         .padding(.horizontal, SH.Space.xl)
         .padding(.bottom, SH.Space.xl)
-        .frame(width: M.peekWidth, alignment: .leading)
+        .frame(maxWidth: M.peekWidth, alignment: .leading)
         .shPopover(radius: SH.Radius.l)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(link.title)
@@ -723,7 +797,7 @@ public final class SHChipHover {
     }
 }
 
-/// Whether a preview (a design reference's, a thread chip's peek) is open in a view: the view draws over its siblings after it while
+/// Whether an inline preview (a design reference's) is open in a view: the view draws over its siblings after it while
 /// it is, so a preview that opens below its chip isn't covered by what follows.
 public struct SHPreviewOpenKey: PreferenceKey {
     public static let defaultValue = false

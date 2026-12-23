@@ -146,6 +146,10 @@ agents; no folder or file is touched.
 unchanged. The wire shapes still decode. Clients may use them only with an older host that offers
 them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.md).
 
+**Sidebar icons** need no capability (older clients ignore the keys). `ShepherdState.sidebarIcons` holds a 48px PNG per space ID, drawn by
+the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push that changes them carries the images and a
+`sidebarIconRevision`; later pushes on that connection carry the revision alone. A state over the reader's frame limit goes without them.
+
 ## Orchestrators
 
 - `orchestrators.v1` is offered only while the host serves them; clients refuse with
@@ -176,6 +180,7 @@ them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.m
 | `native.queue.v1`, `native.queueSubagent.v1` | The host holds messages sent while a turn runs. A client listing nothing gets one queued message per turn. Subagent start waits up to 65 s for the host. |
 | `native.interrupt.v1` | Steer now stops the turn and sends at once. Return queues (`followUp`); clients offer no steer choice. `.steer` stays on the wire for older clients and as the fallback on older hosts. |
 | `native.images.v1` | Snapshots name saved images; `.image` returns one in 256 KiB pieces. |
+| `native.replyImages.v1` | An assistant text block's `replyImages` names each local image its Markdown shows (`source` as written, `imageID`, type, pixels, bytes; 200 per history read, newest first), and `.image` serves that id. A client never sends a path: the host reads it from its own copy of the reply and resolves it against the thread's folder. Only a regular file on a local volume, a PNG, JPEG, GIF or WebP within `NativeImage`'s limits; no symlink is followed but the folder's own and `/tmp`, `/var`, `/etc`. The id carries the file's SHA-256: after a change it answers `unknown_image` and the next snapshot names the new file. Web images are never named or fetched. No entry, or an older host: a chip. |
 | `native.context.v1`, `native.retry.v1`, `native.checkpointRecovery.v1`, `native.serviceTier.v1` | Context meter and Compact; Retry in place (safe recovery needs the checkpoint capability too); Speed control. Hidden on older hosts. |
 | `native.goal.v1` | Pause, Resume and Confirm need the shown goal ID, revision and state plus the session generation. Set and Edit carry only condition text. `ready` goals go only to clients listing `native.goal.ready.v1`. Times are epoch ms. Confirm is user attestation, not verification. Stop and Steer now pause the goal first. |
 
@@ -266,7 +271,10 @@ show it read-only. A file the host can't read is never treated as empty: replies
   as for an unused one, and a foreign register writes nothing. Revocation removes registrations and
   pending deliveries. Only the opaque ID and send credential reach the host; the APNs token stays with
   phone and relay. Alert text is redacted and truncated before it leaves (title 100, preview 240
-  scalars), and thinking and tool logs are never sources. A damaged registration file answers
+  scalars), and thinking and tool logs are never sources. A question's
+  `eventID` is made from the question (`NotificationAnswer.eventID`), so an answer from the phone
+  reaches that one or none; for an older host's random id the phone answers only when the alert's words
+  single out one waiting question. A damaged registration file answers
   `push_registration` and suspends delivery.
 - **`host.update.v1`** (only an installed, supported app has it; a headless host relays to the app):
   install needs explicit confirmation of the current offer (expires in 5 min); no channel switch or
@@ -276,6 +284,9 @@ show it read-only. A file the host can't read is never treated as empty: replies
   helper work, pending transfers, busy automation, design, goal or Project agents and active
   Orchestrator work do, and the status says why. Checks time out at 60 s, installs at 10 min; a
   timeout after installer handoff is an unknown outcome, never success.
+
+A `models` reply may carry `names`, what each harness calls its models, only where that differs from the ID. An older host sends none and
+clients show the ID.
 
 ## Designs
 

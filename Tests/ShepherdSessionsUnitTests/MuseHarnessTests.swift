@@ -50,6 +50,14 @@ struct MuseHarnessTests {
         #expect(AgentEngine.parse("muse:meta/fixture-large").engine == .muse)
     }
 
+    @Test func modelListNamesModelsByTheirDisplayLabels() {
+        let listing = MuseHarness.listing([
+            ["modelId": "fixture-large", "displayLabel": "Fixture Large"],
+            ["modelId": "fixture-fast"]
+        ])
+        #expect(listing.names == ["meta/fixture-large": "Fixture Large"])
+    }
+
     @Test func olderUsageMustNotReplaceNewerOrSurviveSignOut() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)

@@ -78,6 +78,8 @@ final class KestrelGoal {
     }
 
     private var active: Bool { goal?.state == .working }
+    /// What the thread is working toward, while Goal is on and a goal runs.
+    var workingObjective: String? { enabled && active ? goal?.text : nil }
     private var resting: Bool { active && goal?.restingUntil != nil }
     private static var now: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
     private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -266,11 +268,9 @@ final class KestrelGoal {
                 return .some("Expected a goal action object.")
             }
             value = object
-        } else if text == "/goal" || text.hasPrefix("/goal ") {
+        } else if let command = GoalExtension.command(text) {
             guard enabled else { return .some("Goals are disabled. Enable Settings > Experiments > Goals to use them.") }
-            let words = String(text.dropFirst("/goal".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let word = words == "off" ? "clear" : words
-            value = word.isEmpty ? ["action": "ready"] : ["status", "pause", "resume", "clear"].contains(word) ? ["action": word] : ["action": "set", "text": words]
+            value = command
         } else {
             return nil
         }
@@ -349,6 +349,9 @@ final class KestrelGoal {
         case "set":
             start(text!)
             save()
+            // This command bypasses input_gate. Wake and resume also kick off a
+            // turn, but only setting a new goal supplies an opening objective.
+            features.namer?.opening(text!, isGoal: true)
             features.post([KestrelRow(customType: "shepherd.goal.set", content: "Goal set\n" + text!,
                                       details: .object(["goalID": .string(goal!.id), "text": .string(text!)]))])
             if active { kickoff() }

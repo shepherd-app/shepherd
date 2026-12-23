@@ -1,7 +1,7 @@
 import XCTest
 
 /// The goal chip above the composer (GoalChip board), with real taps on the fixture app: the chip opens the goal's panel, the
-/// panel offers its state's controls, and a control reaches the host. The fixture host refuses every goal request, so the press
+/// panel offers its state's controls, and a control reaches the host. The still fixture host refuses every goal request, so the press
 /// shows its refusal: proof the tap went out, not that a goal changed.
 final class GoalFlows: FlowCase {
     override func setUp() {
@@ -29,6 +29,21 @@ final class GoalFlows: FlowCase {
         step("wake-now", settle: 2, watching: [composer]) { tap(.label("wake-now", "Wake now")) }
         let refused = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "changes nothing")).firstMatch
         XCTAssertTrue(refused.waitForExistence(timeout: 5), "Wake now sent a goal request to the host")
+    }
+
+    func testGoalProgressSurvivesWake() throws {
+        launch("flow-goal-wake", watching: [composer])
+        let progress = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "All five ledger tests passed locally")).firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        step("open-panel", watching: [composer]) { tap(chip("Resting")) }
+        step("wake-now", watching: [composer]) { tap(.label("wake-now", "Wake now")) }
+        // Wake now leaves the panel open over the chip and the end of the transcript: a tap outside closes it.
+        XCTAssertTrue(chip("Working").find(app).waitForExistence(timeout: 5), "the goal is working again")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForNonExistence(timeout: 5), "the panel closed")
+        XCTAssertTrue(has(chip("Working")))
+        XCTAssertTrue(progress.isHittable, "the progress is still in view")
+        XCTAssertFalse(app.buttons["Jump to latest"].exists)
     }
 
     func testNeedsYouChipOffersResumeAndTurnOff() throws {
