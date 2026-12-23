@@ -94,10 +94,12 @@ extension CodexBridge {
         // The gate is asked before the run ends; a signed-out process is going, so nothing can carry on.
         let asks = gates.settle && started && !compacted && problem != .signedOut
         if !asks { try endRun(stop: stop, error: problem?.message) }
+        // It can finish before the interrupt reaches it.
+        let stopped = id == stoppedTurn || !stops.isEmpty
         try answerStops()
         // Codex keeps its sign-in in the process, so a retry needs a new one.
         if problem == .signedOut { throw CodexFailure(.signedOut) }
-        if asks { return try askSettle(stop: stop, error: problem?.message) }
+        if asks { return try askSettle(stop: stop, error: problem?.message, stopped: stopped) }
         try drain()
     }
 

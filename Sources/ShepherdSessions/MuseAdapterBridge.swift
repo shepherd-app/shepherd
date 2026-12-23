@@ -19,6 +19,8 @@ final class MuseBridge {
     private var gatedInput: String?
     /// Muse Code's turn is over and the run's end waits on the settle gate.
     var settling: (gate: String, stop: String, ending: MuseFrame)?
+    /// Stop reached this run, whose turn may still report that it completed.
+    var stopSent = false
     /// Messages that wait behind a held gate.
     private var held = [MuseFrame]()
     /// The session's token total as the host was last told of it.
@@ -325,6 +327,7 @@ final class MuseBridge {
                 try finish(message)
                 return try askSettle(stop: "aborted", ending: ["type": "agent_end"])
             }
+            if started || turn != nil || !submissions.isEmpty { stopSent = true }
             var fields: MuseFrame = [:]
             fields["turnId"] = turn
             try command("turn/interrupt", fields) { try $0.respond(frame, error: $2) }
@@ -472,14 +475,14 @@ final class MuseBridge {
 
     /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn.
     func askSettle(stop: String, ending: MuseFrame) throws {
-        let outcome = stop == "stop" ? "completed" : stop
+        let outcome = stop == "stop" ? stopSent ? "aborted" : "completed" : stop
         let (id, request) = gates.ask("settle_gate", ["outcome": outcome, "tokens": spentSinceReport()]) { [unowned self] answer in
             settling = nil
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
             try say(rows)
             let back = Self.contextText(rows).joined(separator: "\n")
-            if stop == "stop", answer["continue"] as? Bool == true, !back.isEmpty {
+            if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,
                             "streamingBehavior": "steer"], selection: nil)
                 return try drain()
@@ -496,6 +499,7 @@ final class MuseBridge {
     /// The host's end of the run, which can span several of Muse Code's turns.
     func endRun(_ ending: MuseFrame) throws {
         started = false
+        stopSent = false
         try host(["type": "turn_end"])
         try host(ending)
         try host(["type": "agent_settled"])
@@ -525,6 +529,8 @@ final class MuseBridge {
         let id = Self.commandID()
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
         let message = frame["message"] as? String ?? ""
+        // A new run: a Stop from before it is not about it.
+        if !started { stopSent = false }
         var input = [MuseFrame]()
         if let context = history.handoff { input.append(["type": "text", "text": context]) }
         // MSP has no system prompt to add to, and a design's block is long: a section goes with

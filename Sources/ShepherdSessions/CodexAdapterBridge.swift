@@ -122,7 +122,7 @@ final class CodexBridge {
     /// `agent_start` has been said for `turn`.
     var started = false
     private var held: [CodexFrame] = []
-    private var stops: [CodexFrame] = []
+    var stops: [CodexFrame] = []
     private var ended: Set<String> = []
     /// In the order they were sent.
     private var submissions: [Submission] = []
@@ -636,16 +636,17 @@ final class CodexBridge {
         reports += Self.contextText(rows).map { Self.reportHeader + $0 }
     }
 
-    /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn.
-    func askSettle(stop: String?, error: String?) throws {
-        let outcome = stop == nil ? "completed" : stop == "aborted" ? "aborted" : "error"
+    /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn. `stopped`:
+    /// Stop was pressed, so one that completed first is not sent back.
+    func askSettle(stop: String?, error: String?, stopped: Bool = false) throws {
+        let outcome = stop == nil ? stopped ? "aborted" : "completed" : stop == "aborted" ? "aborted" : "error"
         let (id, request) = gates.ask("settle_gate", ["outcome": outcome, "tokens": spent], now: now()) { [unowned self] answer in
             settling = nil
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [CodexFrame] ?? []
             try say(rows)
             let back = Self.contextText(rows).joined(separator: "\n")
-            if stop == nil, answer["continue"] as? Bool == true, !back.isEmpty {
+            if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 if try start(["type": "custom_message", "message": back, Self.carried: true]) { return }
             } else {
                 keepForModel(rows)

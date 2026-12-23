@@ -625,6 +625,16 @@ struct MuseAdapterTests {
         #expect(gated.starts.count == 1 && gated.events("input_gate_request").count == 1)
     }
 
+    @Test func aTurnThatFinishedUnderAStopIsNotSentBack() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == "aborted")
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let gated = try Gated()
         try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

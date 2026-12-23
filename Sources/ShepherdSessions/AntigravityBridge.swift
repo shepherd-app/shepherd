@@ -726,6 +726,8 @@ final class AntigravityBridge {
         }
         if error != nil { stop = "error" }
         inFlight.removeAll()
+        // agy can end the turn before it reads the cancel.
+        let stopAsked = stopDeadline != nil || !aborts.isEmpty
         stopDeadline = nil
         turnError = nil
         tools.removeAll()
@@ -734,12 +736,12 @@ final class AntigravityBridge {
         let stopped = aborts
         aborts.removeAll()
         for frame in stopped { try respond(frame) }
-        try askSettle(stop: stop, error: error)
+        try askSettle(stop: stop, error: error, stopped: stopAsked)
     }
 
     /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn.
-    private func askSettle(stop: String, error: String?) throws {
-        let outcome = stop == "aborted" || stop == "error" ? stop : "completed"
+    private func askSettle(stop: String, error: String?, stopped: Bool = false) throws {
+        let outcome = stop == "aborted" || stop == "error" ? stop : stopped ? "aborted" : "completed"
         let (id, request) = gates.ask("settle_gate", ["outcome": outcome]) { [unowned self] answer in
             settling = nil
             let timedOut = answer["timedOut"] as? Bool == true

@@ -743,6 +743,16 @@ struct AntigravityAdapterTests {
         #expect(fixture.prompts.count == 1)
     }
 
+    @Test func aTurnThatFinishedUnderAStopIsNotSentBack() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try end(fixture, bridge)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "aborted")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
