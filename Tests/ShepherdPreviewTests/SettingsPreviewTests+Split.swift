@@ -125,6 +125,34 @@ extension SettingsPreviewTests {
         }
     }
 
+    /// Signing in to Antigravity: on this Mac, whose browser agy opens, then from another Mac, with the code Google shows.
+    @Test(arguments: [false, true])
+    func antigravitySignIn(code: Bool) async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        try await workspace.seed(workspace.server.state)
+        workspace.server.onRemoteHostConfig = { _, reply in
+            reply(.success(.signIn(HostSignInProgress(id: UUID(), phase: .waiting, name: "Google",
+                                                      authorizationURL: "https://accounts.google.com/o/oauth2/auth?state=fixture",
+                                                      prompt: code ? .init(id: "code", kind: .manualCode,
+                                                                           message: "Approve Antigravity in your browser, then paste the code Google’s page shows.",
+                                                                           placeholder: "Google sign-in code") : nil))))
+        }
+        let local = try #require(workspace.vm.localHost)
+        let host = SettingsHost(id: local.id, name: "Studio", client: local.settingsClient, capabilities: local.capabilities)
+        let config = ClientHostConfig()
+        config.pollInterval = .seconds(60)
+        await config.perform(.harnessAccount(harness: "antigravity", provider: "google", action: .signIn), on: host)
+        try #require(config.progress(on: host, page: .antigravity)?.phase == .waiting)
+        try await Preview.render("settings-antigravity-signing-in-\(code ? "code" : "browser")", size: CGSize(width: 520, height: 330)) {
+            HarnessLoginSheet(host: host, config: config, provider: .init(id: "google", name: "Google", badge: "Subscription", auth: .notSignedIn),
+                              engine: .antigravity, remoteName: code ? "Studio" : nil)
+                .environment(\.openURL, OpenURLAction { _ in .handled })
+                .frame(width: 520, height: 330, alignment: .top)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     /// "subagent" lists Pi's switches, Agents' Profiles and a space's profiles under their pages (SplitSearch).
     func settingsSplitSearch() async throws {
         let workspace = try PreviewWorkspace()

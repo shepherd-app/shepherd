@@ -8,6 +8,7 @@ import SwiftUI
 /// Settings ▸ Antigravity: installing it on this Mac, its switch, and whether agy says it is signed in.
 struct AntigravitySettings: View {
     let vm: ShepherdViewModel
+    @State private var signingIn: HostProviderStatus?
     private var config: ClientHostConfig { vm.harnessAccountConfig }
 
     private var host: SettingsHost? {
@@ -37,12 +38,13 @@ struct AntigravitySettings: View {
                 SHInlineProblem("Update Shepherd on \(target.name) to manage Antigravity.")
             } else {
                 if let manager { HarnessInstallationCard(manager: manager, settings: vm.settings, id: "antigravity") }
-                if blocked == nil, let target, let problem = config.problems[target.id] { SHInlineProblem(problem) }
+                if blocked == nil, signingIn == nil, let target, let problem = config.problems[target.id] { SHInlineProblem(problem) }
                 AntigravityCard(state: AntigravityPresentation(account: account, harness: row,
                                                                host: remote ? target?.name ?? "that Mac" : AntigravityPresentation.thisMac),
                                 checking: target.map { config.busy.contains($0.id) } ?? false,
                                 blocked: blocked,
                                 installation: manager.map { _ in version != nil },
+                                startSignIn: { signingIn = account },
                                 setOn: { vm.settings.harnesses["antigravity"] = $0 },
                                 checkAgain: { if let target { Task { await vm.checkAntigravity(on: target, remote: remote) } } })
             }
@@ -50,6 +52,11 @@ struct AntigravitySettings: View {
         .task(id: Load(serves: target?.isConnected == true ? supported : nil, version: version, revision: vm.harnessAccountsRevision)) {
             guard let target, target.isConnected, supported == true else { return }
             await config.refresh(.antigravity, on: target)
+        }
+        .sheet(item: $signingIn) { provider in
+            if let target {
+                HarnessLoginSheet(host: target, config: config, provider: provider, engine: .antigravity, remoteName: remote ? target.name : nil)
+            }
         }
     }
 
@@ -77,6 +84,7 @@ struct AntigravityCard: View {
     var blocked: String?
     /// Whether it is installed, where the installation card above has its version and switch; nil where there is no card.
     var installation: Bool?
+    var startSignIn: () -> Void = {}
     var setOn: (Bool) -> Void = { _ in }
     var checkAgain: () -> Void = {}
 
@@ -111,28 +119,22 @@ struct AntigravityCard: View {
             if let signIn = state.signIn {
                 SubscriptionSettingsRow(name: "Google", detail: state.signInFailed ? "" : signIn,
                                         problem: state.signInFailed ? signIn : nil) {
-                    if state.offersSignIn { AntigravitySignInButton().buttonStyle(.sh(.bold, size: .s)) }
+                    if state.offersSignIn {
+                        Button("Sign in with Google", action: startSignIn).buttonStyle(.sh(.bold, size: .s))
+                            .disabled(checking || blocked != nil)
+                            .accessibilityHint("Sign in to Google for Antigravity")
+                    }
                 }
             }
-            SettingsActionRow {
-                if checking { SHBusyLabel("Checking…") }
-            } actions: {
-                Button("Check again", action: checkAgain)
-                    .buttonStyle(.sh(.secondary, size: .s))
-                    .disabled(checking || blocked != nil)
+            if state.offersCheck {
+                SettingsActionRow {
+                    if checking { SHBusyLabel("Checking…") }
+                } actions: {
+                    Button("Check again", action: checkAgain)
+                        .buttonStyle(.sh(.secondary, size: .s))
+                        .disabled(checking || blocked != nil)
+                }
             }
         }
-    }
-}
-
-/// Copies the command that signs this Mac's agy in. Shepherd doesn't run it: the sign-in is Google's own.
-struct AntigravitySignInButton: View {
-    var body: some View {
-        Button("Copy command") {
-            guard let command = AntigravityDiscovery.shared.signInCommand else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(command, forType: .string)
-        }
-        .accessibilityLabel("Copy the Antigravity sign-in command")
     }
 }

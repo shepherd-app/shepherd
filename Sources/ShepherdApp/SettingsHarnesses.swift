@@ -257,7 +257,7 @@ struct HarnessLoginSheet: View {
     @State private var signIn: UUID?
     @State private var verification: MuseVerification?
     @State private var browserProblem: String?
-    /// Codex: the person chose a code over this Mac's browser.
+    /// Codex and Antigravity: the person chose a code over this Mac's browser.
     @State private var useCode = false
 
     @MainActor private final class MuseVerification: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -294,8 +294,8 @@ struct HarnessLoginSheet: View {
     private var name: String { HarnessModelPicker.name(of: engine) }
     private var key: Bool { provider.badge == "API key" && (engine != .pi || provider.signIn?.keyForm != false) }
     private var page: ClientHostConfig.Page { .accounts(for: engine) }
-    /// Codex's browser sign-in answers on the host's loopback, so only the Mac that runs the host takes it.
-    private var codexBrowser: Bool { engine == .codex && remoteName == nil && !useCode && !key }
+    /// Codex's and Antigravity's browser sign-ins answer on the host's loopback, so only the Mac that runs the host takes them.
+    private var hostBrowser: Bool { [.codex, .antigravity].contains(engine) && remoteName == nil && !useCode && !key }
     private var replaces: String? {
         engine == .codex ? CodexAccount.replaces(provider, among: config.accounts(on: host, page: page) ?? []) : nil
     }
@@ -304,6 +304,7 @@ struct HarnessLoginSheet: View {
         // A paired host can send an address to open automatically. Never dispatch app or file URLs.
         if engine == .muse { return MuseAccount.verificationURL(progress?.authorizationURL) }
         if engine == .codex { return CodexAccount.verificationURL(progress?.authorizationURL) }
+        if engine == .antigravity { return HostSignInProgress.antigravityAuthorizationURL(progress?.authorizationURL) }
         if engine == .claude, remoteName == nil, let address = progress?.localAuthorizationURL,
            let local = URL(string: address), local.scheme == "https", local.host == "claude.com",
            local.path == "/cai/oauth/authorize", local.user == nil, local.password == nil, local.port == nil {
@@ -313,6 +314,8 @@ struct HarnessLoginSheet: View {
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
         return url
     }
+    /// Google's code is in, and its page has nothing more to do.
+    private var confirming: Bool { engine == .antigravity && progress?.phase == .waiting && progress?.prompt == nil && progress?.message != nil }
     private var failure: String? {
         if let browserProblem { return browserProblem }
         if progress?.authorizationURL != nil, url == nil { return "The host sent an invalid sign-in address." }
@@ -327,7 +330,7 @@ struct HarnessLoginSheet: View {
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }
                 if let replaces { SettingsNote(text: replaces) }
-                if engine == .codex, !key, !codexBrowser { SettingsNote(text: CodexAccount.deviceHelp) }
+                if engine == .codex, !key, !hostBrowser { SettingsNote(text: CodexAccount.deviceHelp) }
                 if key {
                     SecureField("API key", text: $input).privacySensitive().textFieldStyle(.sh(mono: true))
                 } else if failure == nil {
@@ -352,6 +355,8 @@ struct HarnessLoginSheet: View {
                             SecureField(prompt.placeholder ?? "Answer", text: $input)
                                 .privacySensitive().textFieldStyle(.sh(mono: true)).accessibilityLabel(prompt.message)
                         }
+                    } else if confirming, let message = progress?.message {
+                        SHBusyLabel(message)
                     } else {
                         SHSignInSteps {
                             SHSignInStepRow(url == nil ? "Open \(site) in your browser" : "Opened \(site) in your browser", state: url != nil || done ? .done : .now)
@@ -376,11 +381,11 @@ struct HarnessLoginSheet: View {
             .padding(.horizontal, SHPiSignInMetrics.sheetInset)
             .padding(.bottom, SHPiSignInMetrics.bodyBottom)
             SHSheetFooter {
-                if codexBrowser, progress?.phase != .done {
+                if hostBrowser, progress?.phase != .done {
                     Button("Use a code instead") { useCode = true; attempt += 1 }.buttonStyle(.sh(.ghost))
                 } else if engine == .claude, let url, progress?.phase == .waiting {
                     Button("Open browser") { openSignIn(url) }.buttonStyle(.sh(.ghost))
-                } else if let url, progress?.phase == .waiting {
+                } else if let url, progress?.phase == .waiting, !confirming {
                     Button("Copy link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.absoluteString, forType: .string) }
                         .buttonStyle(.sh(.ghost))
                 }
@@ -394,7 +399,7 @@ struct HarnessLoginSheet: View {
                             .disabled(input.isEmpty || saving)
                     } else if failure != nil {
                         Button("Try again") { attempt += 1 }.buttonStyle(.sh(.primary))
-                    } else if let url, engine != .claude {
+                    } else if let url, engine != .claude, !confirming {
                         Button("Open browser again") { openSignIn(url) }.buttonStyle(.sh(.secondary))
                     }
                 }
@@ -406,6 +411,8 @@ struct HarnessLoginSheet: View {
         .onChange(of: progress?.prompt?.id) { _, _ in input = "" }
         .onChange(of: url) { _, newURL in
             guard let newURL, progress?.phase == .waiting else { return }
+            // agy has opened this one itself.
+            if engine == .antigravity, hostBrowser { return }
             // The CLI may print its manual fallback first. Don't open two tabs or
             // send a local user down the code path before BROWSER has run.
             if engine == .claude, remoteName == nil, progress?.localAuthorizationURL == nil { return }
@@ -424,7 +431,7 @@ struct HarnessLoginSheet: View {
             guard !Task.isCancelled else { return }
             let request: RemoteHostConfigRequest = engine == .pi
                 ? .providerSignIn(provider: provider.id, method: provider.badge == "API key" ? .apiKey : .oauth)
-                : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: codexBrowser ? .signInInBrowser : .signIn)
+                : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: hostBrowser ? .signInInBrowser : .signIn)
             let result = await config.perform(request, on: host)
             if Task.isCancelled {
                 if progress != nil { await config.cancelSignIn(on: host) }

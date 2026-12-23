@@ -640,13 +640,14 @@ struct HostSignInPanel: View {
                         SettingsFootnote("Enter this code on the page.")
                     }
                     if page == .codex, progress.deviceCode != nil { SettingsFootnote(CodexAccount.deviceHelp) }
-                    // A paired host names the address: Codex's opens only on OpenAI's own sites.
+                    // A paired host names the address: Codex's opens only on OpenAI's own sites, Antigravity's on Google's.
                     if let address = page == .codex ? CodexAccount.verificationURL(progress.authorizationURL)
+                        : page == .antigravity ? HostSignInProgress.antigravityAuthorizationURL(progress.authorizationURL)
                         : progress.authorizationURL.flatMap(URL.init(string:)) {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
                             .buttonStyle(.shTouchPill(.primary))
                     }
-                    if page == .claude, let message = progress.message {
+                    if [.claude, .antigravity].contains(page), let message = progress.message {
                         SettingsFootnote(message)
                     } else if let prompt = progress.prompt {
                         SettingsFootnote(prompt.message)
@@ -658,7 +659,7 @@ struct HostSignInPanel: View {
                             }
                             .buttonStyle(.shTouchPill)
                         } else {
-                            if prompt.kind == .secret || (page == .claude && prompt.kind == .manualCode) {
+                            if prompt.kind == .secret || ([.claude, .antigravity].contains(page) && prompt.kind == .manualCode) {
                                 SecureField(prompt.placeholder ?? "Answer", text: $code)
                                     .privacySensitive()
                                     .textFieldStyle(SHTextFieldStyle(mono: true))

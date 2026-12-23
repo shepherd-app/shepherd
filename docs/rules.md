@@ -181,7 +181,8 @@ persisted, with no sidebar rows; a subagent's question goes to its parent, never
   Google's release bucket and only on a click. Never look for or run a copy the person installed.
 - `agy` owns its sign-in. Never read its token or Keychain item, never send ACP `authenticate` (it
   opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
-  Signing in is the person's own step: Settings copies the command, and Shepherd never runs `agy login`.
+  Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
+  elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
 - Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
 - Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
   stderr or show its error text: either can hold secrets.

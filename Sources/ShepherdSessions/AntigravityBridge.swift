@@ -238,7 +238,7 @@ final class AntigravityBridge {
 
     // MARK: - Opening
 
-    /// Never `authenticate`: it opens a browser. Signing in is the person's, in a terminal.
+    /// Never `authenticate`: it opens a browser. Settings runs `agy login` when the person asks.
     func initialize() throws {
         let capabilities: AntigravityFrame = ["fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
                                               "elicitation": ["form": AntigravityFrame()]]
