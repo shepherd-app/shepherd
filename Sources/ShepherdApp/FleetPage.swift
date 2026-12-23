@@ -276,36 +276,16 @@ struct FleetLimitStripView: View {
         .padding(.vertical, SH.Space.l)
         .padding(.horizontal, SH.Space.xl)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A 20pt pill: a dot and a word on a tint.
-struct FleetPill: View {
-    let label: String
-    let dot: Color
-    let foreground: Color
-    let fill: Color
-
-    init(text label: String, dot: Color, text foreground: Color, fill: Color) {
-        self.label = label
-        self.dot = dot
-        self.foreground = foreground
-        self.fill = fill
-    }
-
-    var body: some View {
-        HStack(spacing: SH.Space.s) {
-            Circle().fill(dot).frame(width: AppLayout.fleetDotSize, height: AppLayout.fleetDotSize)
-            Text(label).font(.sh(.caption, weight: .medium)).foregroundStyle(foreground).lineLimit(1)
-        }
-        .padding(.horizontal, SH.Space.s)
-        .frame(height: AppLayout.fleetPillHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
+extension View {
+    /// Fleet's card (FleetPage, the dispatch, move, check and invite views): raised, a strong hairline, radius 14, on the lift.
+    /// One style, so every Fleet card is drawn alike.
+    func fleetCard() -> some View {
+        shCard(radius: SH.Radius.xl, fill: Color.sh.bgRaised, line: Color.sh.lineStrong, lift: true)
     }
 }
 
@@ -416,7 +396,7 @@ struct FleetMacDetailView: View, Equatable {
         .padding(.vertical, SH.Space.xxl)
         .padding(.horizontal, AppLayout.fleetDetailInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(detail.name)
     }

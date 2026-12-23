@@ -161,7 +161,7 @@ struct FleetDispatchCardView: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.accessibilityLabel)
     }
@@ -219,7 +219,7 @@ struct FleetDispatchCardView: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.accessibilityLabel)
     }
@@ -350,7 +350,7 @@ struct FleetBehindMacCard: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -417,7 +417,7 @@ struct FleetResultCard: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Result from \(title) on \(result.host)")
     }
