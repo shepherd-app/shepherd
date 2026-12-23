@@ -1,7 +1,10 @@
 import Darwin
 import Foundation
+import ImageIO
 import ShepherdProtocol
 import ShepherdRemote
+import Synchronization
+import UniformTypeIdentifiers
 
 /// The local images an agent's own reply names (Markdown "![alt](path)", "<img src>"). The host reads the paths out of the
 /// saved reply, resolves them against the thread's working directory and names each picture in the snapshot
@@ -9,10 +12,14 @@ import ShepherdRemote
 /// file's whole SHA-256, so the bytes served are the ones the snapshot described.
 ///
 /// Everything that touches a file here is off the server queue. A picture the host will not serve (a web address, a missing file, a link,
-/// a special file, another volume, a size or type past `NativeImage`'s limits) is left unnamed, and the client keeps its chip.
+/// a special file, another volume, a type `NativeImage` does not offer, a file past `maxFileBytes`) is left unnamed, and the client keeps
+/// its chip. One past `NativeImage`'s size limits is offered as a smaller copy (`Shrunk`).
 enum ReplyImages {
     /// The most pictures one read of a history looks for, newest reply first.
     static let maxPerRead = 200
+    /// The largest file, and the most pixels, a smaller copy is made from: a full-screen capture of a 6K display fits both.
+    static let maxFileBytes = 24 * 1024 * 1024
+    static let maxFilePixels = 48 * 1024 * 1024
     private static let idPrefix = "reply|"
 
     // MARK: What a reply names
@@ -181,9 +188,62 @@ enum ReplyImages {
         guard fd >= 0 else { return nil }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat(), volume = statfs()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, (1...off_t(NativeImage.maxBytes)).contains(info.st_size),
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, (1...off_t(maxFileBytes)).contains(info.st_size),
               fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
-              let data = try? file.read(upToCount: NativeImage.maxBytes + 1) else { return nil }
-        return ThreadImages.inspect(data).map { ($0, data) }
+              let data = try? file.read(upToCount: maxFileBytes + 1), data.count <= maxFileBytes else { return nil }
+        if let meta = ThreadImages.inspect(data) { return (meta, data) }
+        let key = Shrunk.Key(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                             seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+        return shrunk.withLock { $0.copy(of: data, key: key) }
+    }
+
+    // MARK: A smaller copy
+
+    /// One at a time: a big picture's bitmap is some 100 MB while its copy is drawn.
+    private static let shrunk = Mutex(Shrunk())
+
+    /// The copies made of pictures too big to serve, the latest few: a history read names every picture again, and the copy a client asks for
+    /// is the one it was told of.
+    private struct Shrunk {
+        struct Key: Hashable { var device: dev_t, inode: ino_t, size: off_t, seconds: Int, nanoseconds: Int }
+        private static let kept = 12
+        private var copies: [(key: Key, copy: (meta: ThreadImages.Meta, data: Data)?)] = []
+
+        mutating func copy(of data: Data, key: Key) -> (meta: ThreadImages.Meta, data: Data)? {
+            if let index = copies.firstIndex(where: { $0.key == key }) {
+                let found = copies.remove(at: index)
+                copies.append(found)
+                return found.copy
+            }
+            let made = autoreleasepool { Self.draw(data) }
+            copies.append((key, made))
+            if copies.count > Self.kept { copies.removeFirst() }
+            return made
+        }
+
+        /// `data` drawn small enough for `NativeImage`'s limits: a PNG where it has transparency, else a JPEG. Nil when it is not a still
+        /// picture of a type the thread offers (a moving one would stop).
+        private static func draw(_ data: Data) -> (meta: ThreadImages.Meta, data: Data)? {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+                  let type = CGImageSourceGetType(source) as String?, let mimeType = UTType(type)?.preferredMIMEType,
+                  NativeImage.threadMimeTypes.contains(mimeType),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0 else { return nil }
+            let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+            guard !overflow, pixels <= maxFilePixels else { return nil }
+            for side in [2400, 1600, 1000, 600] {
+                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                kCGImageSourceThumbnailMaxPixelSize: side]
+                guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                let opaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+                let out = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(out, (opaque ? UTType.jpeg : .png).identifier as CFString, 1, nil) else { return nil }
+                CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else { return nil }
+                if let meta = ThreadImages.inspect(out as Data) { return (meta, out as Data) }
+            }
+            return nil
+        }
     }
 }
