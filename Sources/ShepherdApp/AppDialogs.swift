@@ -133,6 +133,7 @@ struct AppDialogs: ViewModifier {
                 )
             }
             .modifier(TrailingDialogSheets(vm: vm))
+            .modifier(SpaceIconImporter(vm: vm))
     }
 
     @ViewBuilder

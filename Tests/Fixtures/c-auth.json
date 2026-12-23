@@ -3364,6 +3364,75 @@
         "connection.after": "state",
         "files.events": [],
         "process.started": false,
+        "reply.code": "no_such_space",
+        "reply.id": 16,
+        "reply.message": "That space isn't on this host.",
+        "reply.type": "error",
+        "request.id": 16,
+        "request.spaceID": "<id 52>",
+        "request.type": "spaceIcon",
+        "state.json.changed": [],
+        "stateFetch.changed": []
+      },
+      "step": "space-icon/unknown-space"
+    },
+    {
+      "fields": {
+        "connection.after": "state",
+        "files.events": [],
+        "process.started": false,
+        "reply.code": "no_such_space",
+        "reply.id": 18,
+        "reply.message": "That space isn't on this host.",
+        "reply.type": "error",
+        "request.id": 18,
+        "request.spaceID": "<id 5>",
+        "request.type": "spaceIcon",
+        "state.json.changed": [],
+        "stateFetch.changed": []
+      },
+      "step": "space-icon/reserved-space"
+    },
+    {
+      "fields": {
+        "connection.after": "state",
+        "files.events": [],
+        "process.started": false,
+        "reply.code": "invalid_icon",
+        "reply.id": 20,
+        "reply.message": "That image can't be used as an icon.",
+        "reply.type": "error",
+        "request.id": 20,
+        "request.png": "d29yZHM=",
+        "request.spaceID": "<space>",
+        "request.type": "spaceIcon",
+        "state.json.changed": [],
+        "stateFetch.changed": []
+      },
+      "step": "space-icon/not-an-image"
+    },
+    {
+      "fields": {
+        "connection.after": "state",
+        "files.events": [],
+        "process.started": false,
+        "reply.code": "forbidden",
+        "reply.id": 4,
+        "reply.message": "Only this Mac's own app or a paired device changes its spaces.",
+        "reply.type": "error",
+        "request.id": 4,
+        "request.spaceID": "<space>",
+        "request.type": "spaceIcon",
+        "state.json.changed": [],
+        "stateFetch.changed": []
+      },
+      "step": "space-icon/fleet-peer"
+    },
+    {
+      "fields": {
+        "connection.after": "state",
+        "files.events": [],
+        "process.started": false,
         "reply.line": "{\"contexts\":{\"stub/model-a\":\"128k\"},\"defaultModel\":\"stub/model-a\",\"id\":2,\"models\":[\"stub/model-a\",\"stub/model-b\"],\"serviceTiers\":{\"stub/model-a\":[\"fast\"]},\"thinkingLevels\":{\"stub/model-a\":[\"low\",\"high\"]},\"type\":\"models\",\"withoutImages\":[\"stub/model-a\"],\"withoutThinking\":[\"stub/model-b\"]}\n",
         "request.line": "{\"id\":2,\"type\":\"listModels\"}\n",
         "state.json.bytesUnchanged": true,

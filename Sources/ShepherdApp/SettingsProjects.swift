@@ -13,12 +13,16 @@ struct ProjectsSettings: View {
     var body: some View {
         Group {
             if let project = model.selected {
+                let icon = vm.spaceIcon(host: UUID(uuidString: project.host.id)) { $0.id == project.project.projectID }
                 ProjectSettingsDetail(model: model, project: project, cookies: vm.projectCookies, cookieScope: vm.cookieScope(for: project),
                                       hooks: vm.hooks,
                                       openHooks: {
                                           vm.hooks.spaceFilter = nil
                                           vm.settingsSection = .hooks
                                       },
+                                      icon: icon?.facts,
+                                      chooseIcon: { if let icon { vm.chooseSpaceIcon(icon.target) } },
+                                      resetIcon: { if let icon { Task { await vm.resetSpaceIcon(icon.target) } } },
                                       rename: project.project.projectID != nil ? { vm.spaceRenameTarget = project.project.projectID } : nil,
                                       remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil,
                                       harnesses: vm.settings.harnessRows)
@@ -46,6 +50,7 @@ struct ProjectsSettings: View {
         }
         if row.project.projectID != nil {
             Button("Rename Space…") { vm.spaceRenameTarget = row.project.projectID }
+            SpaceIconMenu(vm: vm, space: row.project.projectID)
             Button("Remove Space…", role: .destructive) { vm.requestSpaceDelete(row.project.projectID) }
         }
     }
