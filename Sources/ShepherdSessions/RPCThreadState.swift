@@ -1068,6 +1068,7 @@ final class RPCThreadState {
             // A stalled run pi ended without a failed reply still failed.
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
+            endUnfinishedWork()
             runningTools.removeAll()
             commandsEnded()
             recoveryResumePending = false
@@ -1162,6 +1163,9 @@ final class RPCThreadState {
             // not carry (`readSaved` asked for the whole history), and an idle pi has no turn whose end would read it.
             // A hook's row says what just happened to the step the agent is on, so it shows while pi works too.
             if !running || message.customType == "shepherd.hook" { requestFold() }
+        // A harness's record of a call that never reported back (`ClaudeAdapter`).
+        case .messageEnd(let message) where message.role == "toolResult" && message.stopReason == "aborted":
+            if let id = message.toolCallId { endUnfinishedCall(id) }
         case .messageEnd(let reply):
             guard reply.role == "assistant" else { break }
             var message = reply
@@ -1291,6 +1295,30 @@ final class RPCThreadState {
         }
         runDueFold()
         commit()
+    }
+
+    /// A turn that is over has nothing running, whichever harness ran it: a call that never reported back was stopped,
+    /// never finished, and a reply still being written ends with it.
+    private func endUnfinishedWork() {
+        dropStreamingCalls()
+        for case .tool(let id) in live.map(\.kind) { endUnfinishedCall(id) }
+        if let key = currentAssistant, var raw = live.first(where: { $0.kind == .assistant(key) })?.raw {
+            raw.stopReason = "aborted"
+            upsertAssistant(raw, ended: true)
+            currentAssistant = nil
+        }
+    }
+
+    private func endUnfinishedCall(_ id: String) {
+        guard let index = live.firstIndex(where: { $0.kind == .tool(id) }), live[index].value.status == "running" else { return }
+        if stoppedCalls.count >= Self.timingLimit, let any = stoppedCalls.first { stoppedCalls.remove(any) }
+        stoppedCalls.insert(id)
+        runningTools.remove(id)
+        commandEnded(id)
+        endDiagnostic("tool:" + id)
+        askingCalls.removeAll { $0.id == id }
+        if fileCalls.remove(id) != nil { onTurnEvent?(.callEnded(id: id, ok: false)) }
+        live[index].value.status = "aborted"
     }
 
     /// The tools that run a shell command.
@@ -4686,7 +4714,8 @@ extension RPCThreadState {
         recoveryResumePending = saved.recoveryResumePending ?? false
         serviceTier = saved.serviceTier ?? .standard
         if !runningCommands.isEmpty { onCommandActivity?(true) }
-        if running { watchForStall() }
+        // An older build left rows running in a settled thread: they end as they are read.
+        if running { watchForStall() } else { endUnfinishedWork() }
     }
 }
 
