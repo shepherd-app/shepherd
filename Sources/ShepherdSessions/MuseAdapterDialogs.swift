@@ -29,17 +29,14 @@ extension MuseBridge {
             let deny = choices.first { $0["decision"] as? String == "denied" } ?? choices.first { $0["decision"] as? String == "abort" }
             guard let reject = deny?["choiceId"] as? String else { throw MuseFailure("Unsupported Muse Code approval.") }
             let id = UUID().uuidString
+            let card = MuseApprovalCard(question, cwd: configuration.cwd)
             question["dialog"] = id
-            question["allow"] = allow?["choiceId"]
+            question["allow"] = card.rejectOnly ? nil : allow?["choiceId"]
             question["deny"] = reject
             dialogs[key] = question
-            let tool = question["toolName"] as? String ?? "tool"
-            let raw = question["rawArgs"] as? String ?? ""
-            let subject = try JSONSerialization.data(withJSONObject: question["subject"] as? MuseFrame ?? [:], options: [.sortedKeys, .withoutEscapingSlashes])
-            let detail = String(decoding: subject, as: UTF8.self) + "\n" + raw
-            let choices = allow == nil ? ["Reject"] : ["Reject", "Allow once"]
-            try host(["type": "extension_ui_request", "id": id, "method": "select", "title": "Muse Code: \(tool)",
-                      "message": detail, "options": choices])
+            let choices = question["allow"] == nil ? ["Reject"] : ["Reject", "Allow once"]
+            try host(["type": "extension_ui_request", "id": id, "method": "select", "title": card.title,
+                      "message": card.message, "options": choices])
         } else if let questions = params["questions"] as? [MuseFrame], !questions.isEmpty {
             try nextQuestion(key, question: question, answers: [])
         }

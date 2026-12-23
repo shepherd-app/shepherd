@@ -192,9 +192,9 @@ extension CodexBridge {
         }
     }
 
-    private static let titleLimit = 1_000, messageLimit = 8_000
+    static let titleLimit = 1_000, messageLimit = 8_000
     /// Whether a card shows `message` whole, within the host's own limit too.
-    private static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
+    static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
 
     private func ask(_ id: Any, _ params: CodexFrame, over: Bool) throws {
         let none: CodexFrame = ["answers": CodexFrame()]
