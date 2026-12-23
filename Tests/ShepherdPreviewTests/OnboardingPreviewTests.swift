@@ -5,6 +5,7 @@ import ShepherdTestSupport
 import SwiftUI
 import Testing
 @testable import ShepherdApp
+@testable import ShepherdSessions
 
 /// First-run setup at the board size and the smallest supported window.
 @Suite("Onboarding previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
@@ -35,5 +36,43 @@ struct OnboardingPreviewTests {
         try await Preview.render("onboarding-\(step)-minimum", size: minimum) {
             OnboardingOverlay(vm: vm)
         }
+    }
+
+    /// Choosing harnesses before and after Antigravity is installed, then its sign-in before the host has looked again.
+    @Test func harnesses() async throws {
+        let world = try PreviewWorkspace(), google = try AntigravityReleaseServer()
+        defer { world.stop(); google.stop() }
+        google.publish("1.6.2")
+        let root = world.dir.appendingPathComponent("harnesses"), vm = world.vm
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: world.defaults,
+                                     installer: HarnessInstaller(root: root, catalog: root, key: Data(),
+                                                                 antigravity: .init(base: google.base, verify: { _ in }))) { _, _ in }
+        vm.settings.harnessManager = manager
+        let model = vm.onboarding
+        model.begin(managedPiInstalled: false)
+        model.next()
+        func render(_ name: String) async throws {
+            try await Preview.render("onboarding-\(name)", size: CGSize(width: 1440, height: 900)) { OnboardingOverlay(vm: vm) }
+        }
+        try await render("harnesses")
+        manager.install("antigravity")
+        try await eventuallyOnMain("Antigravity installed") { manager.state("antigravity").version != nil && !manager.state("antigravity").busy }
+        try await render("harnesses-installed")
+        model.next()
+        try await render("sign-in-antigravity-checking")
+
+        let signedOut = world.dir.appendingPathComponent("signed-out"), pi = world.server.pi
+        _ = try StubAgy(installedIn: signedOut, signedIn: false)
+        try await world.seed(ShepherdState())
+        let discovery = AntigravityDiscovery(runtimes: HarnessRuntimeStore(root: signedOut),
+                                             loginPath: { ProcessInfo.processInfo.environment["PATH"] }, verify: { _ in })
+        HostStores(mcp: vm.mcp, subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: vm.piAuth, yourPi: vm.yourPi,
+                   remoteSignIns: RemoteSignIns(),
+                   antigravity: AntigravityAccountStore(account: AntigravityAccount(discovery: discovery, catalog: AntigravityModelCache())))
+            .serve(on: world.server)
+        let local = try #require(vm.localHost)
+        await vm.harnessAccountConfig.refresh(.antigravity, on: SettingsHost(id: local.id, name: "This Mac", client: local.settingsClient,
+                                                                             capabilities: local.capabilities))
+        try await render("sign-in-antigravity-signed-out")
     }
 }

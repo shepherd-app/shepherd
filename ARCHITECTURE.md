@@ -110,6 +110,7 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | Harness choice, launch and switching | `ShepherdSessions/AgentHarness.swift`, `AgentLaunch.swift`, `SessionServer+HarnessSwitch.swift`; see [Harnesses](#harnesses) |
 | Pi engine, launch and home | `ShepherdSessions/PiLaunch.swift`, `PiEngine.swift`, `PiHome.swift`; `Extensions/shepherd-pi/`; [docs/pi-engine.md](docs/pi-engine.md) |
 | Kestrel, Muse Code and Claude Code | `ShepherdSessions/Kestrel*`, `Muse*`, `Claude*` |
+| Antigravity | `ShepherdSessions/Antigravity*` (release, discovery, adapter, models, sign-in status); `ShepherdApp/SettingsAntigravity.swift`, `AntigravityAccountStore.swift`; `ShepherdRemote/AntigravityPresentation.swift` |
 | Runtime installation, sign-in | `ShepherdApp/HarnessManager.swift`; `ShepherdSessions/HarnessCatalog.swift`, `HarnessInstaller.swift`, `PiSignIn.swift`; `ShepherdApp/*AccountStore.swift` |
 | Subagents and workflows | `Extensions/shepherd-children*.ts` (Pi parents; the spec); `ShepherdSessions/Children/HostChildren*.swift` (parents on other harnesses, same behavior); `ShepherdRemote/NativeSubagent*.swift` |
 | Agents messaging and starting agents | `Extensions/shepherd-panes.ts` (Pi); `ShepherdSessions/SessionServer+HarnessPeers.swift` (other harnesses), `SessionServer+Agent*.swift`, `AgentMessageFraming.swift` |
@@ -134,7 +135,7 @@ iOS widgets, Files provider and notification extensions and their shared code.
 
 ## Harnesses
 
-A thread runs on Pi, Kestrel, Muse Code or Claude Code, recorded in `Agent.engine`. A model ID alone isn't
+A thread runs on Pi, Kestrel, Muse Code, Claude Code or Antigravity, recorded in `Agent.engine`. A model ID alone isn't
 enough, because two harnesses can offer the same model under different accounts. The host builds
 the catalog, resolves the choice and launches the adapter. In a model list, an ID with no harness
 prefix is Pi's. In a request to change a thread's model, it means a model on the thread's current
@@ -151,21 +152,26 @@ flowchart LR
     M --> MC[Muse Code]
     Session --> C[Claude adapter]
     C --> CC[Claude Code]
+    Session --> A[Antigravity adapter]
+    A --> AGY[agy acp]
 ```
 
 - **Handoff.** `SessionServer+HarnessSwitch.swift` holds a running turn at a safe boundary,
   transfers the conversation through `HarnessHistory` and continues through restart recovery
-  (a move to Muse or Claude Code, which have none, waits for the run to end).
+  (a move to Muse Code, Claude Code or Antigravity, which have none, waits for the run to end).
   Tool aliases let the model follow older calls in the transcript.
 - **Tools.** Pi loads extensions. Kestrel registers tools over its control channel, and Muse joins
-  through `MuseToolChannel` and Claude Code through `ClaudeToolRelay`. `ShepherdSessions/ToolServer/` runs native tool requests off the
+  through `MuseToolChannel` and Claude Code through `ClaudeToolRelay`. Antigravity uses Muse's relay, as a
+  `shepherd` MCP server that a process up to three levels below Shepherd's own `agy` may join.
+  `ShepherdSessions/ToolServer/` runs native tool requests off the
   server queue, bound to the thread. A helper's model can select another harness.
 - **MCP.** For external servers, Pi's adapter talks to `Shepherd --thread-mcp` (`ThreadMCP`),
   which uses Shepherd's Swift server selection, transports and credentials, not Pi's MCP client.
   MCP sign-ins are separate from model accounts. `Shepherd --tools-mcp` goes the other way: it
   exposes Shepherd's tools to an MCP client.
-- **Packaging.** Standard builds stage Pi and link KestrelRPC. Every build installs Muse Code
-  and Claude Code from their makers under `<support>/harnesses`. The private managed Dev build also resolves versioned Pi
+- **Packaging.** Standard builds stage Pi and link KestrelRPC. Every build installs Muse Code,
+  Claude Code and Antigravity from their makers under `<support>/harnesses`, when the person asks. Antigravity's
+  sessions are Shepherd's own files under `<support>/antigravity`. The private managed Dev build also resolves versioned Pi
   and Kestrel runtimes there. Activating a runtime affects later launches only. The private
   catalog is not a production update feed.
 

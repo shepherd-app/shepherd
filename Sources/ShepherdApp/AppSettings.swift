@@ -805,16 +805,29 @@ final class AppSettings {
     }
     @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
 
+    /// Bumped when this process's look at agy changes what `harnessRows` says.
+    private(set) var antigravityLooks = 0
+
+    /// Looks at the installed agy off the main actor, and says whether what `harnessRows` says changed.
+    @discardableResult
+    func lookForAntigravity(force: Bool = false, discovery: AntigravityDiscovery = .shared) async -> Bool {
+        let changed = await Task.detached(priority: .utility) { discovery.look(force: force) }.value
+        if changed { antigravityLooks &+= 1 }
+        return changed
+    }
+
     /// The rows of Settings ▸ Harnesses.
     var harnessManager: HarnessManager? = .shared
     var harnessRows: [HostSettings.Harness] {
-        AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
+        _ = antigravityLooks
+        return AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
             guard let harnessManager else { return row.id == "muse" ? nil : row }
             guard harnessManager.manages(row.id) else { return row }
             let state = harnessManager.state(row.id)
             if row.id == "muse", !harnessManager.directMuse, state.version == nil { return nil }
             var installed = row
             installed.on = state.version != nil && (harnesses[row.id] ?? true)
+            if row.id == "antigravity", AntigravityDiscovery.shared.isBroken { installed.on = false }
             return installed
         }
     }

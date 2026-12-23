@@ -51,9 +51,29 @@ struct HarnessSupportTests {
         #expect(HarnessSupport.missing(.goals, harness: "muse"))
         #expect(!HarnessSupport.missing(.goals, harness: "kestrel"))
         #expect(HarnessSupport.hooksGap(among: rows(kestrel: true)) == nil)
-        for event in [HookEvent.userPromptSubmit, .preToolUse, .postToolUse, .stop, .subagentStart, .subagentStop] {
-            #expect(!HarnessSupport.runs(event, harness: "muse"))
+        for event in HookEvent.allCases {
+            #expect(HarnessSupport.runs(event, harness: "muse")
+                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
             #expect(HarnessSupport.runs(event, harness: "kestrel"))
+        }
+    }
+
+    @Test func antigravityLacksWhatMuseDoesAndCompactionHooks() {
+        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
+        let antigravity = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: true)
+        #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks, .goals])
+        #expect(HarnessSupport.note(.hooks, among: [antigravity]) == "Partly on Antigravity")
+        #expect(HarnessSupport.note(.hooks, among: [muse, antigravity]) == "Partly on Muse Code or Antigravity")
+        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == "Not on Muse Code or Antigravity yet")
+        let gaps = [muse, antigravity].compactMap { HarnessSupport.hooksGap(among: [$0]) }
+        #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Muse Code", "On Antigravity"])
+        #expect(HarnessSupport.hooksGap(among: [muse, antigravity]) == gaps.joined(separator: " "))
+        // Antigravity compacts on its own, and the page says so.
+        let said = "On Antigravity, only thread start, thread end and notification hooks run. "
+            + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
+        #expect(HarnessSupport.gapSentence(harness: antigravity) == said + " Goals aren’t on Antigravity yet.")
+        for event in HookEvent.allCases {
+            #expect(HarnessSupport.runs(event, harness: antigravity.id) == [.sessionStart, .sessionEnd, .notification].contains(event))
         }
     }
 
@@ -68,10 +88,11 @@ struct HarnessSupportTests {
     func aSmallJobIsOfferedOnlyTheModelsThatCanDoIt(_ job: HarnessJob) {
         let pi = "openrouter/vendor/model:free", kestrel = "kestrel:openai/gpt", muse = "muse:meta/spark"
         let listing = ModelListing(models: [pi], defaultModel: pi, newThreadModels: [pi, kestrel, muse],
-                                   enabledHarnesses: ["pi", "kestrel", "muse"], names: [muse: "Spark"])
+                                   enabledHarnesses: ["pi", "kestrel", "muse"], failedHarnesses: ["antigravity"], names: [muse: "Spark"])
         let offered = listing.offering(job)
         #expect(offered.forNewThreads.models == [pi, kestrel])
         #expect(offered.enabledHarnesses == ["pi", "kestrel"])
+        #expect(offered.failedHarnesses == [], "nothing to try again on a harness that can't do the job")
         #expect(offered.name(of: muse) == "Spark", "a saved model of another harness keeps its name")
         // A host from before harnesses lists pi's models alone.
         let older = ModelListing(models: [pi], defaultModel: pi)

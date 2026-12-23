@@ -72,6 +72,68 @@ struct HarnessInstallerTests {
         #expect(try Data(contentsOf: account) == Data("keep".utf8))
     }
 
+    /// Google's own layout from a loopback server, with scripts for programs.
+    @Test func antigravityInstallsUpdatesRollsBackAndIsRemoved() async throws {
+        let support = try scratch.make(), root = support.appendingPathComponent("harnesses")
+        let store = HarnessRuntimeStore(root: root)
+        let threads = support.appendingPathComponent("antigravity/sessions")
+        try FileManager.default.createDirectory(at: threads, withIntermediateDirectories: true)
+        let google = try AntigravityReleaseServer()
+        defer { google.stop() }
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), antigravity: .init(base: google.base, verify: { program in
+            guard try Data(contentsOf: program).starts(with: Data("#!".utf8)) else { throw AntigravityInstallation.Unsigned() }
+        }))
+        func publish(_ version: String, entries: [TestTar.Entry]? = nil, sha512: String? = nil) async throws -> AntigravityRelease {
+            google.publish(version, entries: entries, sha512: sha512)
+            return try await installer.antigravityRelease()
+        }
+        func program(_ tree: URL?) throws -> URL { try #require(tree).appendingPathComponent("agy") }
+        let discovery = AntigravityDiscovery(runtimes: store, loginPath: { "/usr/bin:/bin" }, verify: { _ in })
+        #expect(discovery.refresh() == .missing)
+
+        try await installer.installAntigravity(try await publish("1.6.2"))
+        #expect(google.requests == ["/cli/latest", "/cli/1.6.2/manifest.json", "/cli/1.6.2-577/darwin-arm/cli_mac_arm64.tar.gz"])
+        let first = try program(store.active("antigravity"))
+        #expect(discovery.snapshot == nil, "installed, not looked at yet")
+        #expect(discovery.refresh() == .ready(version: "1.6.2", binary: first))
+
+        try await installer.installAntigravity(try await publish("1.6.3"))
+        let second = try program(store.active("antigravity"))
+        #expect(second != first && FileManager.default.isExecutableFile(atPath: first.path), "a running thread keeps the version it started on")
+        #expect(discovery.snapshot == .ready(version: "1.6.2", binary: first), "an update never makes it unavailable")
+        #expect(discovery.refresh() == .ready(version: "1.6.3", binary: second))
+
+        try await installer.rollback("antigravity")
+        #expect(discovery.refresh() == .ready(version: "1.6.2", binary: first))
+        #expect(store.previous("antigravity")?.lastPathComponent == "1.6.3")
+
+        let altered = try await publish("1.6.4", sha512: String(repeating: "0", count: 128))
+        await #expect(throws: AntigravityDistribution.Failure.verification) { try await installer.installAntigravity(altered) }
+        let unsigned = try await publish("1.6.4", entries: [.init("antigravity", Data("not signed".utf8))])
+        await #expect(throws: AntigravityDistribution.Failure.verification) { try await installer.installAntigravity(unsigned) }
+        let unsafe = try await publish("1.6.4", entries: [.init("../antigravity", Data("#!/bin/sh\n".utf8))])
+        await #expect(throws: HarnessFailure.archive) { try await installer.installAntigravity(unsafe) }
+        let moved = try await publish("1.6.4")
+        google.redirectArchives()
+        await #expect(throws: HarnessFailure.download) { try await installer.installAntigravity(moved) }
+        #expect(!google.requests.contains("/moved.tar.gz"))
+        #expect(store.active("antigravity")?.lastPathComponent == "1.6.2")
+        let left = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("antigravity").path)
+        #expect(Set(left) == ["current.json", "versions"], "a failed install leaves nothing behind")
+
+        // A later Shepherd can need more than the version kept to roll back to.
+        let old = root.appendingPathComponent("antigravity/versions/1.6.0")
+        try FileManager.default.copyItem(at: first.deletingLastPathComponent(), to: old)
+        let pointer = root.appendingPathComponent("antigravity/current.json")
+        try Data(#"{"active":"1.6.2","previous":"1.6.0"}"#.utf8).write(to: pointer)
+        await #expect(throws: AntigravityDistribution.Failure.tooOld(version: "1.6.0")) { try await installer.rollback("antigravity") }
+
+        try await installer.uninstall("antigravity")
+        #expect(store.active("antigravity") == nil && discovery.snapshot == .missing)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("antigravity/versions").path))
+        #expect(FileManager.default.fileExists(atPath: threads.path), "its threads stay")
+    }
+
     @Test func museCatalogWaitsForInitializationBeforeListingModels() async throws {
         let home = try makeScratchDirectory("muse-catalog")
         defer { try? FileManager.default.removeItem(at: home) }

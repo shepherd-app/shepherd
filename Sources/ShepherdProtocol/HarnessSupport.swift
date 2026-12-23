@@ -31,7 +31,7 @@ public enum HarnessSupport {
     /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
-        case ("muse", .hooks), ("muse", .goals): true
+        case ("muse", .hooks), ("muse", .goals), ("antigravity", .hooks), ("antigravity", .goals): true
         default: false
         }
     }
@@ -45,14 +45,17 @@ public enum HarnessSupport {
         }
     }
 
-    /// Whether `harness` runs hooks on `event`. Muse Code runs only the ones the host fires from a thread's own events; the
-    /// rest need gates that hold the run, which the Muse adapter doesn't have. Claude Code compacts on its own and never
-    /// tells the host.
+    /// The harnesses that run only the hooks the host fires from a thread's own events.
+    private static let partialHooks: Set<String> = ["muse", "antigravity"]
+
+    /// Whether `harness` runs hooks on `event`. Muse Code and Antigravity run only the ones the host fires from a thread's own
+    /// events; the rest need gates that hold the run, which their adapters don't have. Claude Code and Antigravity compact on
+    /// their own and never tell the host.
     public static func runs(_ event: HookEvent, harness id: String) -> Bool {
-        switch (id, event) {
-        case ("muse", .sessionStart), ("muse", .sessionEnd), ("muse", .preCompact), ("muse", .postCompact), ("muse", .notification): true
-        case ("muse", _), ("claude", .preCompact), ("claude", .postCompact): false
-        default: true
+        switch event {
+        case .sessionStart, .sessionEnd, .notification: true
+        case .preCompact, .postCompact: id != "claude" && id != "antigravity"
+        default: !partialHooks.contains(id)
         }
     }
 
@@ -67,6 +70,9 @@ public enum HarnessSupport {
         case "muse":
             "On \(harness.name), only thread start, thread end, compaction and notification hooks run. "
                 + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        case "antigravity":
+            "On \(harness.name), only thread start, thread end and notification hooks run. "
+                + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
         case "claude": "On \(harness.name), compaction hooks don’t run."
         default: nil
         }
@@ -83,19 +89,19 @@ public enum HarnessSupport {
     }
 
     /// "Not on Kestrel yet" (or "Not on Kestrel or Codex yet") while a harness that lacks `feature` is on; nil otherwise.
-    /// Muse Code runs some hooks, so theirs reads "Partly on Muse Code".
+    /// Muse Code and Antigravity run some hooks, so theirs reads "Partly on Muse Code".
     public static func note(_ feature: HarnessFeature, among harnesses: [HostSettings.Harness]) -> String? {
         let names = lacking(feature, among: harnesses)
         guard !names.isEmpty else { return nil }
-        if feature == .hooks, let muse = harnesses.first(where: { $0.on && $0.id == "muse" }), names == [muse.name] {
-            return "Partly on \(muse.name)"
+        if feature == .hooks, harnesses.allSatisfy({ !$0.on || !missing(.hooks, harness: $0.id) || partialHooks.contains($0.id) }) {
+            return "Partly on \(names.formatted(.list(type: .or)))"
         }
         return "Not on \(names.formatted(.list(type: .or))) yet"
     }
 
     /// What a harness's page says it lacks: "Subagent profiles aren’t on Kestrel yet."; nil when it lacks nothing.
     public static func gapSentence(harness: HostSettings.Harness) -> String? {
-        // Muse Code and Claude Code run some hooks, so theirs have their own words.
+        // A harness that runs some hooks has its own words for the rest.
         let partial = hooksGap(harness)
         let features = missing(harness: harness.id).filter { partial == nil || $0 != .hooks }.map(\.title)
         guard let first = features.first else { return partial }
@@ -121,6 +127,7 @@ extension ModelListing {
         listing.models.removeAll { !HarnessSupport.does(job, harness: AgentEngine.parse($0).engine.rawValue) }
         listing.newThreadModels?.removeAll { !HarnessSupport.does(job, harness: AgentEngine.parse($0).engine.rawValue) }
         listing.enabledHarnesses?.removeAll { !HarnessSupport.does(job, harness: $0) }
+        listing.failedHarnesses?.removeAll { !HarnessSupport.does(job, harness: $0) }
         return listing
     }
 }

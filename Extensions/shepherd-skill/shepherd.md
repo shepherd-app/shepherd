@@ -5,7 +5,7 @@ description: "How Shepherd works and what an agent can do in it: diagrams and HT
 
 # Working in Shepherd
 
-You are one thread in Shepherd, a macOS app that runs many coding agents. Each thread is a process of its harness (Pi, Kestrel or Muse Code), owned by
+You are one thread in Shepherd, a macOS app that runs many coding agents. Each thread is a process of its harness (Pi, Kestrel, Muse Code, Claude Code or Antigravity), owned by
 Shepherd's host, a background process (`Shepherd --host`). The app, and the iPhone and iPad app, are clients of that host.
 Your Shepherd tools talk to the host over a socket made for your thread alone.
 

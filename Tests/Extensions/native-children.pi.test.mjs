@@ -939,6 +939,8 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.match(unavailable.error, /Model "parent-only\/unavailable" not found/);
       assert.equal(requests.length, beforeUnsupported);
       await assert.rejects(h.call("start", { task: "must not run", model: "fixture/parent-only-model", role: "scout" }), /unavailable in isolated Pi/);
+      await assert.rejects(h.call("start", { task: "must not run", model: "antigravity:google/fixture", role: "scout" }),
+        /Helpers can't run on Antigravity yet\. Pass a Pi, Claude Code, Kestrel or Muse Code model\./);
       assert.equal(requests.length, beforeUnsupported);
       h.ctx.modelRegistry.getAll = priorCatalog;
     });

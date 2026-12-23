@@ -121,7 +121,7 @@ struct HarnessCatalog: Decodable {
 
 /// One request and a serial delegate queue per download. Stop on the first excess chunk,
 /// including when the server omits Content-Length. Never follow a redirect or use credentials.
-private final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let limit: Int
     private let result: AsyncThrowingStream<Data, Error>.Continuation
     private let output: FileHandle?
@@ -188,7 +188,7 @@ extension HarnessCatalog {
 
 }
 
-private extension HarnessDownload {
+extension HarnessDownload {
     static func fetch(_ url: URL, limit: Int, output: FileHandle?) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]

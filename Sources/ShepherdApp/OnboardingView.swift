@@ -105,6 +105,7 @@ struct OnboardingView: View {
                     if model.signInHarness == "claude" { harnessSignIn(.claude) }
                     else if model.signInHarness == "muse" { harnessSignIn(.muse) }
                     else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
+                    else if model.signInHarness == "antigravity" { antigravitySignIn }
                     else { signIn }
                 case .space: space
                 case .fleet: fleet
@@ -302,7 +303,7 @@ struct OnboardingView: View {
 
     private func harnesses(_ manager: HarnessManager) -> some View {
         let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
-            : "Pi and Kestrel are built in. You can also install Muse Code from Meta or Claude Code from Anthropic."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic or Antigravity from Google."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
@@ -342,6 +343,52 @@ struct OnboardingView: View {
             .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
         }
         .task { manager.refresh() }
+    }
+
+    private func antigravity(_ row: HostSettings.Harness?) -> AntigravityPresentation {
+        AntigravityPresentation(account: vm.localHost.flatMap { vm.harnessAccountConfig.antigravity[$0.id]?.first }, harness: row)
+    }
+
+    private var antigravityHost: SettingsHost? {
+        guard let local = vm.localHost, let client = local.settingsClient else { return nil }
+        return SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
+    }
+
+    private func readAntigravity() async {
+        guard let host = antigravityHost else { return }
+        await vm.harnessAccountConfig.refresh(.antigravity, on: host)
+    }
+
+    private var antigravitySignIn: some View {
+        let state = antigravity(vm.settings.harnessRows.first { $0.id == "antigravity" })
+        let host = antigravityHost
+        return VStack(spacing: 0) {
+            heading("Sign in to Antigravity", Text("You can also sign in later in Settings."))
+            // This step follows the install, so a host that says it is missing hasn't looked again yet.
+            OnboardingRow(title: "Google", detail: state.signIn ?? (state.isMissing ? "Checking Antigravity…" : state.status)) {
+                OnboardingIcon(symbol: "person.badge.key", on: state.account?.auth == .signedIn)
+            } trailing: {
+                if state.offersSignIn { AntigravitySignInButton().buttonStyle(SpaceLinkStyle(tone: .strong)) }
+            }
+            .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
+            if let host, let problem = vm.harnessAccountConfig.problems[host.id] { SHInlineProblem(problem).padding(.top, SH.Space.s) }
+            if state.account?.auth != .signedIn {
+                Group {
+                    if let host, vm.harnessAccountConfig.busy.contains(host.id) {
+                        SHBusyLabel("Checking…")
+                    } else {
+                        Button("Check again") { if let host { Task { await vm.checkAntigravity(on: host) } } }
+                            .buttonStyle(SpaceLinkStyle()).disabled(host == nil)
+                    }
+                }
+                .frame(minHeight: SH.Height.controlS).padding(.top, SH.Space.m)
+            }
+        }
+        .task(id: vm.harnessAccountsRevision) { await readAntigravity() }
+        // The sign-in happens in a terminal, and nothing tells the host about it.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await readAntigravity() }
+        }
     }
 
     private var providers: [(id: String, title: String, detail: String)] {

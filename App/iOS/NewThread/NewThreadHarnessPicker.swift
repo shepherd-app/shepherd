@@ -14,9 +14,12 @@ struct HarnessModelField: View {
     /// A small job's model: only harnesses that can do it are offered. The label still names a saved model of another.
     var job: HarnessJob? = nil
     var explicitPi = false
+    /// A subagent's model: helpers can't run on Antigravity.
+    var forHelpers = false
     var hostID: UUID? = nil
 
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.retryModelListing) private var retryListing
     @Environment(\.settingsColumn) private var inColumn
     @Environment(\.horizontalSizeClass) private var size
     @State private var picker = MobileHarnessPicker()
@@ -43,7 +46,7 @@ struct HarnessModelField: View {
     private func openSettings(_ engine: AgentEngine) {
         presented = false
         let page = SettingsPage.harness(engine)
-        if inColumn, page != .muse || hostID == nil { navigator.settingsSelection.page = page }
+        if inColumn, (page != .muse && page != .antigravity) || hostID == nil { navigator.settingsSelection.page = page }
         else { navigator.open(.settings(page.route(host: hostID))) }
     }
 
@@ -62,18 +65,26 @@ struct HarnessModelField: View {
     }
 
     @ViewBuilder private func content(regular: Bool) -> some View {
-        let choices = Self.choices(listing, imagesOnly: imagesOnly, job: job)
+        let offered = Self.choices(listing, imagesOnly: imagesOnly, job: job)
+        let choices = forHelpers ? offered.withoutHarness(.antigravity) : offered
         let current = selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection
         let settings = HarnessPickerSettings(thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
                                              chooseThinking: { _ in }, chooseSpeed: { _ in })
         if regular {
             HarnessModelPopover(picker: picker, models: choices, current: current, host: hostID, settings: settings,
-                                choose: choose, openSettings: openSettings, close: { presented = false }, resetTitle: resetTitle)
+                                choose: choose, openSettings: openSettings, retry: { await retryListing?() }, close: { presented = false },
+                                resetTitle: resetTitle)
         } else {
             HarnessModelSheet(picker: picker, models: choices, current: current, host: hostID, settings: settings,
-                              choose: choose, openSettings: openSettings, resetTitle: resetTitle)
+                              choose: choose, openSettings: openSettings, retry: { await retryListing?() }, resetTitle: resetTitle)
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Has the host a `HarnessModelField`'s listing came from ask for the lists that failed again, and reads the listing anew:
+    /// set by the page that keeps the listing.
+    @Entry var retryModelListing: (@MainActor () async -> Void)? = nil
 }
 
 extension MobileLayout {
@@ -103,9 +114,14 @@ final class MobileHarnessPicker {
     @ObservationIgnored private(set) var current: String?
     /// The host the picker's models are of: Recent is what threads there started with from this device.
     @ObservationIgnored var host: UUID?
+    /// The list that failed is being asked for again, and which ask it is: opening the picker again leaves the last one behind.
+    @ObservationIgnored private var retrying = false
+    @ObservationIgnored private var attempt = 0
 
     func open(_ picker: HarnessModelPicker?, current: String?) {
         Self.active = self
+        retrying = false
+        attempt += 1
         self.picker = picker
         self.current = current.flatMap { $0.isEmpty ? nil : $0 }
         tab = picker?.openingTab(current: self.current) ?? .harness(.pi)
@@ -124,6 +140,19 @@ final class MobileHarnessPicker {
         guard let next = Self.tab(id), next != tab || !query.isEmpty else { return }
         tab = next
         if query.isEmpty { rebuild() } else { query = "" }
+    }
+
+    /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the models, ends.
+    func retry(_ ask: @MainActor () async -> Void) async {
+        guard empty?.retries == true, !retrying else { return }
+        attempt += 1
+        let mine = attempt
+        retrying = true
+        rebuild()
+        await ask()
+        guard mine == attempt else { return }
+        retrying = false
+        rebuild()
     }
 
     var settingsEngine: AgentEngine {
@@ -165,12 +194,15 @@ final class MobileHarnessPicker {
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
-            empty = SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
-                                   action: HarnessModelPicker.settingsTitle(name))
+            empty = picker.failedToLoad(engine)
+                ? SHHarnessEmpty(title: name, message: HarnessModelPicker.failedMessage, action: HarnessModelPicker.retryTitle, retries: true,
+                                 busy: retrying, keepsSettings: current.map { AgentEngine.parse($0).engine } == engine)
+                : SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
+                                 action: HarnessModelPicker.settingsTitle(name))
             signIn = nil
         } else {
             empty = nil
-            if case .harness(let engine) = tab, engine != .muse, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, engine != .muse, engine != .antigravity, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }
@@ -198,6 +230,8 @@ struct HarnessModelPopover: View {
     var modelEnabled = true
     let choose: (String) -> Void
     let openSettings: (AgentEngine) -> Void
+    /// Has the host ask for a list that failed again; the answer comes as `models`.
+    let retry: @MainActor () async -> Void
     let close: () -> Void
     var resetTitle: String? = nil
 
@@ -217,7 +251,8 @@ struct HarnessModelPopover: View {
             modelEnabled: modelEnabled, thinkingEnabled: settings.enabled, speedEnabled: settings.enabled,
             chooseTab: { if $0 == "reset" { choose("") } else { picker.choose(tab: $0) } }, chooseModel: choose,
             openSettings: { openSettings(picker.settingsEngine) },
-            chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed, close: close)
+            chooseThinking: settings.chooseThinking, chooseSpeed: settings.chooseSpeed, close: close,
+            retry: { Task { await picker.retry(retry) } })
             .onAppear {
                 picker.host = host
                 picker.open(models, current: current)
@@ -238,7 +273,8 @@ struct NewThreadModelPopover: View {
                                 model.setModel(id)
                                 model.panel = nil
                             },
-                            openSettings: { model.openSettings($0) }, close: { model.panel = nil })
+                            openSettings: { model.openSettings($0) }, retry: { await model.retryModels() },
+                            close: { model.panel = nil })
     }
 }
 
@@ -279,7 +315,7 @@ struct NewThreadModelSheet: View {
                               model.setModel(id)
                               model.panel = nil
                           },
-                          openSettings: { model.openSettings($0) })
+                          openSettings: { model.openSettings($0) }, retry: { await model.retryModels() })
     }
 }
 
@@ -293,6 +329,8 @@ struct HarnessModelSheet: View {
     var modelEnabled = true
     let choose: (String) -> Void
     let openSettings: (AgentEngine) -> Void
+    /// As the popover's.
+    let retry: @MainActor () async -> Void
     var resetTitle: String? = nil
     @FocusState private var searching: Bool
     @Environment(\.dismiss) private var dismiss
@@ -318,19 +356,22 @@ struct HarnessModelSheet: View {
                 SHHairline(.vertical)
                 modelList
             }
-            if !settings.thinking.isEmpty || !settings.speeds.isEmpty, picker.empty == nil || !picker.query.isEmpty {
+            if !settings.thinking.isEmpty || !settings.speeds.isEmpty, !short {
                 sheetRule
                 settingsRows
             }
         }
         .background(Color.sh.bgRaised)
-        .presentationDetents(picker.empty != nil && picker.query.isEmpty ? [.height(280), .large] : [.fraction(0.65), .large])
+        .presentationDetents(short ? [.height(280), .large] : [.fraction(0.65), .large])
         .onAppear {
             picker.host = host
             picker.open(models, current: current)
         }
         .onChange(of: models) { _, models in picker.update(models, current: current) }
     }
+
+    /// An empty harness's page alone, with no Thinking or Speed of its own model under it.
+    private var short: Bool { picker.query.isEmpty && picker.empty.map { !$0.keepsSettings } ?? false }
 
     /// A rule across the sheet, on past a trailing safe area (the closed Duo's) that the controls stay inside.
     private var sheetRule: some View {
@@ -429,11 +470,17 @@ struct HarnessModelSheet: View {
 
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(empty.action) { openSettings(picker.settingsEngine) }
+            if empty.busy {
+                SHBusyLabel("Loading models…").frame(minHeight: SH.Height.touch)
+            } else {
+                Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(empty.action) {
+                    if empty.retries { Task { await picker.retry(retry) } } else { openSettings(picker.settingsEngine) }
+                }
                 .foregroundStyle(Color.sh.lanternText)
                 .frame(minHeight: SH.Height.touch)
+            }
         }
         .padding(SH.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)

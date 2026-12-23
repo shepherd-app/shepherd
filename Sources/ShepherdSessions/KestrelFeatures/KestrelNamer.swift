@@ -118,8 +118,8 @@ final class KestrelNamer {
 
     func observe(_ event: RPCEvent) {
         switch event {
-        // Muse Code has no input gate. Its adapter reports every prompt it accepted, images and long ones included.
-        case .messageEnd(let message) where message.role == "user" && features.onMuse:
+        // These adapters have no input gate, and report every prompt they accepted, images and long ones included.
+        case .messageEnd(let message) where message.role == "user" && features.ungated:
             opening(message.texts.joined(separator: "\n"))
         case .messageEnd(let message) where message.role == "assistant":
             lastFailed = message.stopReason == "error"

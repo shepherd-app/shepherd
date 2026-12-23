@@ -204,6 +204,12 @@ struct ContextPresentationTests {
         #expect(NativeContextDetails(context: Self.context(tokens: 178_000, split: written), model: nil).note?.hasPrefix("Tool call contents are 90k of it.") == true)
     }
 
+    @Test func aThreadWithNoManualCompactionOffersNone() {
+        var context = Self.context(tokens: 184_000)
+        context.supportsManualCompaction = false
+        #expect(!NativeContextDetails(context: context, model: nil).compactOffered)
+    }
+
     @Test func compactingAndJustCompactedHaveTheirOwnDetails() {
         var running = Self.context(tokens: 184_000)
         running.compacting = NativeCompactionRun(reason: .threshold, startedAt: 5_000, tokens: 184_000)

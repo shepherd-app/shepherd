@@ -147,6 +147,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
                 return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
                 return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
+            case .harnessAccounts("antigravity"):
+                return .providers([.init(id: "google", name: "Google", badge: "Subscription", auth: .notSignedIn, detail: "1.6.2")])
             case .harnessAccounts("kestrel"):
                 return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: kestrelSignedIn ? .signedIn : .notSignedIn)])
             case .providers:
@@ -192,6 +194,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
                 return .signIn(HostSignInProgress(id: id, phase: .done, name: "Claude Code"))
             case .harnessAccount("claude", "api-key", .saveKey):
                 return .providers([.init(id: "api-key", name: "Anthropic", badge: "API key", auth: .apiKey)])
+            case .harnessAccount("antigravity", "google", .check):
+                return .providers([.init(id: "google", name: "Google", badge: "Subscription", auth: .signedIn, detail: "1.6.2")])
             case .harnessAccount("muse", "meta", .signIn):
                 museSignedIn = true
                 return .signIn(HostSignInProgress(id: id, phase: .done, name: "Meta"))
@@ -345,6 +349,20 @@ struct ClientSettingsTests {
         #expect(config.providers[host.id]?.first?.id == "anthropic")
         config.forget(host: host.id)
         #expect(config.muse[host.id] == nil)
+    }
+
+    @Test func antigravityIsReadAndLookedAtAgain() async {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client,
+                                capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability,
+                                               RemoteProtocol.harnessAccountsCapability])
+        await config.refresh(.antigravity, on: host)
+        #expect(config.antigravity[host.id]?.first?.auth == .notSignedIn)
+        await config.perform(.harnessAccount(harness: "antigravity", provider: "google", action: .check), on: host)
+        #expect(config.antigravity[host.id]?.first?.auth == .signedIn)
+        #expect(config.muse[host.id] == nil)
+        config.forget(host: host.id)
+        #expect(config.antigravity[host.id] == nil)
     }
 
     @Test func aSignInOutlivesALostConnectionAndEndsOnARefusal() async {

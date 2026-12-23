@@ -29,6 +29,28 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "settings-muse-signed-in", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedIn),
                           routes: [.settings(.muse(host: nil))], tab: .settings),
+            // Settings ▸ Antigravity on Studio: on and signed in, signed out, too old and not installed.
+            FixtureScreen(name: "settings-antigravity", hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.signedIn)),
+                          routes: [.settings(.antigravity(host: FixtureData.studio))], tab: .settings,
+                          verify: { _ in
+                              let hidden = SettingsSearch.hits(for: "Antigravity", showsHooks: true).isEmpty
+                              let shown = SettingsSearch.hits(for: "Antigravity", showsHooks: true, showsAntigravity: true).map(\.page)
+                              let route = SettingsPage.harness(.antigravity).route(host: FixtureData.studio)
+                              FixtureCheck.report(hidden && shown == [.antigravity] && route == .antigravity(host: FixtureData.studio)
+                                  ? "FIXTURE CHECK ok: Antigravity settings follow the offering Mac"
+                                  : "FIXTURE CHECK FAILED: Antigravity settings visibility or route")
+                          }),
+            FixtureScreen(name: "settings-antigravity-signed-out",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn)),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-antigravity-too-old",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn, problem:
+                              "Antigravity 1.4.8 is too old. Update it to 1.6.1 or later.")),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
+            FixtureScreen(name: "settings-antigravity-missing",
+                          hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.notSignedIn, problem:
+                              AntigravityPresentation.notInstalled)),
+                          routes: [.settings(.antigravity(host: nil))], tab: .settings),
             // Kestrel signed in to OpenAI, one key saved and one from the environment.
             FixtureScreen(name: "settings-kestrel-signed-in", hosts: FixtureData.configuredHosts(kestrel: FixtureData.kestrelSignedIn),
                           routes: [.settings(.kestrel)], tab: .settings),
@@ -101,15 +123,27 @@ extension FixtureData {
         HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey),
     ]
 
+    /// Antigravity's one row: a version for an agy that runs, or why none can.
+    static func antigravity(_ auth: HostProviderStatus.Auth, problem: String? = nil) -> HostProviderStatus {
+        HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: auth,
+                           detail: problem == nil ? "1.6.2" : nil, problem: problem)
+    }
+
     /// Studio as a current Shepherd: Goals on, the Design tool off, Subagent defaults set, and
     /// an inventory of servers, profiles and accounts.
     static func configuredHosts(kestrel: [HostProviderStatus] = FixtureData.kestrelSignedOut,
-                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, without removed: [String] = []) -> [FixtureHostData] {
+                                muse: [HostProviderStatus]? = nil, claude: Bool? = nil, antigravity: HostProviderStatus? = nil,
+                                without removed: [String] = []) -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             guard host.id == studio else { return host }
             var settings = hostSettings()
             if muse != nil { settings.harnesses.append(.init(id: "muse", name: "Muse Code", note: "1.2.3", on: true)) }
+            if let antigravity {
+                let ready = antigravity.detail != nil
+                settings.harnesses.append(.init(id: "antigravity", name: "Antigravity", note: antigravity.detail ?? "Not installed",
+                                                on: ready && antigravity.auth == .signedIn, installed: ready))
+            }
             settings.goalsEnabled = true
             if let claude {
                 settings.harnesses.append(.init(id: "claude", name: "Claude Code", note: claude ? "2.1.352" : "Not installed",
@@ -121,6 +155,9 @@ extension FixtureData {
             if !removed.isEmpty { host.capabilities = host.defaultCapabilities.filter { !removed.contains($0) } }
             host.reply = { request in
                 guard case .hostInventory(let id, let inventory) = request else { return nil }
+                if case .harnessAccounts("antigravity") = inventory {
+                    return .hostInventory(id: id, result: .providers(antigravity.map { [$0] } ?? []))
+                }
                 if case .harnessAccounts("muse") = inventory { return .hostInventory(id: id, result: .providers(muse ?? [])) }
                 return .hostInventory(id: id, result: FixtureData.inventory(inventory, kestrel: kestrel))
             }

@@ -265,7 +265,11 @@ final class RPCThreadState {
     var usesClaudeContext = false
     /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
     var claudeContext: ClaudeContextBreakdown?
-    var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
+    var usesAntigravityContext = false
+    /// The harness keeps and compacts its own context: none of pi's compaction settings or estimates apply.
+    var nativeContextPolicy: Bool { usesMuseContext || compactsItself }
+    /// It compacts on its own and takes no request to.
+    var compactsItself: Bool { usesClaudeContext || usesAntigravityContext }
     private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
@@ -2783,9 +2787,10 @@ final class RPCThreadState {
             }
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
-            self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            let reportsPressure = self.usesMuseContext || self.usesAntigravityContext
+            self.contextPressure = reportsPressure ? data["contextUsage"]?["pressure"]?.stringValue : nil
             if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
-            self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
+            self.stats = Self.projectStats(data, zeroIsKnown: reportsPressure)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
             self.commit()
@@ -3866,7 +3871,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !usesClaudeContext || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,

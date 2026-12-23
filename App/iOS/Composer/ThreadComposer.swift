@@ -633,8 +633,11 @@ struct ThreadComposer: View {
         }
     }
 
-    /// `/btw` is offered in an ordinary thread's composer: not a Project's, nor a design's chat, nor a side chat's own.
-    private var offersBtw: Bool { project == nil && !designChat && hosts.agent(ref).map { $0.sideChatOf == nil } == true }
+    /// `/btw` is offered in an ordinary thread's composer: not a Project's, nor a design's chat, nor a side chat's own, nor on
+    /// Antigravity, which has no side chats.
+    private var offersBtw: Bool {
+        project == nil && !designChat && hosts.agent(ref).map { $0.sideChatOf == nil && $0.engine != .antigravity } == true
+    }
 
     /// pi's commands, and `/btw` where it is offered.
     private func commands(_ store: NativeThreadStore) -> [NativeCommand] { offersBtw ? store.commands + [SlashBtw.command] : store.commands }

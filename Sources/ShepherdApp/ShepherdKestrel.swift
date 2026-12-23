@@ -9,6 +9,19 @@ public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 public typealias ShepherdClaude = ShepherdSessions.ClaudeHarness
 public typealias ThreadMCP = ShepherdSessions.ThreadMCP
 
+public enum ShepherdAntigravity {
+    public static func main() -> Never {
+        do {
+            try AntigravityAdapter.run()
+            exit(0)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? "Couldn’t start Antigravity. Check it in Settings ▸ Antigravity."
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            exit(69)
+        }
+    }
+}
+
 public enum ShepherdMuse {
     public static func main() -> Never {
         do {

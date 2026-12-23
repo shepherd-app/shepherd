@@ -2,8 +2,8 @@
 
 Run coding agents on your Mac and supervise them from Mac, iPhone or iPad. Each thread runs on
 [Pi](https://github.com/earendil-works/pi-coding-agent),
-[Kestrel](https://github.com/bailycase/kestrel), Meta's Muse Code or Anthropic's Claude Code. The
-harness runs the agent loop; Shepherd manages the workspace and the tools.
+[Kestrel](https://github.com/bailycase/kestrel), Meta's Muse Code, Anthropic's Claude Code or Google's
+Antigravity. The harness runs the agent loop; Shepherd manages the workspace and the tools.
 
 Each agent has a status, a name it gives itself and a space it works in. Its thread shows the
 transcript, tool calls, questions and subagents, with a composer for follow-ups. The sidebar is
@@ -80,8 +80,8 @@ inside the app and stop when you quit. Either way, relaunching restores the work
 ## Requirements
 
 - A Mac with Apple silicon on macOS 26 or later. Intel Macs are not supported.
-- Pi and Kestrel are included; you don't need to install either CLI. Muse Code and
-  Claude Code are downloaded from their makers if you install them.
+- Pi and Kestrel are included; you don't need to install either CLI. Muse Code,
+  Claude Code and Antigravity are downloaded from their makers if you install them.
 
 ## Install
 
@@ -101,8 +101,9 @@ The iPhone and iPad client is distributed through internal TestFlight builds.
 
 ## Choose a harness
 
-Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code or
-Claude Code on its own page in Settings, and sign in there. Each harness has its own accounts: choosing the same
+Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code, Claude Code
+or Antigravity on its own page in Settings, and sign in there. Antigravity signs in from a terminal, with a
+command its page copies; its threads edit files and run commands without asking. Each harness has its own accounts: choosing the same
 model on another one doesn't carry your sign-in.
 
 In the model picker, choose a harness on the left, then a model. If you switch mid-turn, Shepherd

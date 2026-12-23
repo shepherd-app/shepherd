@@ -104,6 +104,22 @@ extension FixtureCatalog {
                                   form.panel = .model
                               }
                           }),
+            // Antigravity on and signed in, its list not read: "Couldn't load models" and Try again.
+            FixtureScreen(name: "newthread-models-failed", hosts: {
+                var hosts = NewThreadFixtures.harnessHosts()
+                hosts[0].enabledHarnesses = ["pi", "kestrel", "antigravity"]
+                hosts[0].failedHarnesses = ["antigravity"]
+                return hosts
+            }(), routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { form in
+                                  form.setModel("anthropic/claude-opus-5")
+                                  form.panel = .model
+                              }
+                              try? await Task.sleep(for: .seconds(1))
+                              MobileHarnessPicker.active?.choose(tab: "harness:antigravity")
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                          }),
             // A search across both harnesses: "opus" in pi's and Kestrel's.
             FixtureScreen(name: "newthread-models-search", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,

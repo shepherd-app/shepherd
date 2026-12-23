@@ -48,6 +48,38 @@ struct HarnessModelPickerTests {
         #expect(offered.sections(tab: .harness(.muse), current: id).first?.rows.first?.id == id)
     }
 
+    @Test func antigravityIsNamedAndAsksForASignIn() {
+        let listing = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["antigravity"])
+        let empty = Picker(listing: listing.forNewThreads)
+        #expect(empty.rail().map(\.title) == ["Recent", "Antigravity"])
+        #expect(empty.rail().last?.signIn == true)
+        #expect(Picker.emptyMessage(.antigravity, name: "Antigravity") == "Sign in to use Antigravity models here.")
+    }
+
+    /// Its list not read is not a sign-in: the rail and the page don't ask for one.
+    @Test func aHarnessWhoseListFailedIsNotSignedOut() {
+        var listing = ModelListing(models: ["acme/pi"], defaultModel: nil, newThreadModels: ["acme/pi"],
+                                   enabledHarnesses: ["pi", "kestrel", "antigravity"], failedHarnesses: ["antigravity"])
+        let picker = Picker(listing: listing.forNewThreads)
+        #expect(picker.failedToLoad(.antigravity) && !picker.failedToLoad(.kestrel) && !picker.failedToLoad(.pi))
+        #expect(picker.rail().map(\.signIn) == [false, false, true, false], "Kestrel has nothing signed in")
+        #expect(picker.withoutHarness(.kestrel).failedToLoad(.antigravity))
+        #expect(!picker.withoutHarness(.antigravity).failedToLoad(.antigravity))
+        #expect(Picker.failedMessage == "Couldn't load models" && Picker.retryTitle == "Try again")
+        // Models it does have are shown, whatever failed.
+        listing.newThreadModels = ["acme/pi", "antigravity:google/gemini-pro"]
+        #expect(!Picker(listing: listing.forNewThreads).failedToLoad(.antigravity))
+    }
+
+    /// Subagent, title and picture fields hide Antigravity with this on every client.
+    @Test func aPickerWithoutAHarnessOffersNoneOfItsModels() {
+        let listing = ModelListing(models: [], defaultModel: nil, newThreadModels: ["antigravity:google/gemini-pro", "kestrel:openai/gpt"],
+                                   enabledHarnesses: ["antigravity", "kestrel"])
+        let left = Picker(listing: listing.forNewThreads).withoutHarness(.antigravity)
+        #expect(left.tabs == [.recent, .harness(.kestrel)])
+        #expect(left.sections(tab: .recent, query: "gemini", current: nil).isEmpty)
+    }
+
     @Test func itOpensOnTheCurrentModelsHarness() {
         #expect(picker.openingTab(current: "kestrel:openai-codex/gpt-6") == .harness(.kestrel))
         #expect(picker.openingTab(current: "anthropic/claude-opus-5") == .harness(.pi))

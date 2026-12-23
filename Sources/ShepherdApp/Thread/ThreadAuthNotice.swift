@@ -75,18 +75,23 @@ struct ThreadAuthNoticeView: View {
                     }, chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: {
                         presented = false
                         context?.openSettings($0, nil)
-                    }, close: { presented = false })
-                    .task {
-                        var list: ModelListing
-                        if let context { list = await context.listing().forNewThreads }
-                        else { list = ModelListing(models: await actions?.models() ?? [], defaultModel: nil) }
-                        guard !Task.isCancelled else { return }
-                        // A missing Pi account doesn't exclude the same provider on another harness.
-                        if let provider { list.models.removeAll { $0.hasPrefix(provider + "/") } }
-                        picker.update(HarnessModelPicker(listing: list, on: context?.harnesses), current: nil)
-                    }
+                    }, close: { presented = false }, retry: {
+                        await context?.retryFailed(nil)
+                        await loadModels(without: provider)
+                    })
+                    .task { await loadModels(without: provider) }
                 }
             }
         }
+    }
+
+    private func loadModels(without provider: String?) async {
+        var list: ModelListing
+        if let context { list = await context.listing().forNewThreads }
+        else { list = ModelListing(models: await actions?.models() ?? [], defaultModel: nil) }
+        guard !Task.isCancelled else { return }
+        // A missing Pi account doesn't exclude the same provider on another harness.
+        if let provider { list.models.removeAll { $0.hasPrefix(provider + "/") } }
+        picker.update(HarnessModelPicker(listing: list, on: context?.harnesses), current: nil)
     }
 }

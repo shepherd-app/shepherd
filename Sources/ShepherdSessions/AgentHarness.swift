@@ -115,6 +115,11 @@ public protocol AgentHarness: Sendable {
     /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
     /// when it couldn't find out (`HarnessModelsUnlisted` when it still has something to offer).
     func models() throws -> ModelListing
+    /// Whether `error`, which `models()` threw, leaves the harness possibly signed in: its pickers then offer to ask again,
+    /// not to sign in.
+    func listingFailed(_ error: any Error) -> Bool
+    /// Drops a failure `models()` would throw again without asking. Blocking, as `models()` is.
+    func forgetFailedListing()
     /// Whether a new agent can start on this harness. One that can't starts on pi.
     func runs(_ config: NewAgentConfig) -> Bool
     /// The command that serves `agent`'s thread in `cwd`. What it throws is said in the thread as why it can't start.
@@ -142,6 +147,8 @@ struct HarnessModelsUnlisted: Error, CustomStringConvertible {
 }
 
 extension AgentHarness {
+    public func listingFailed(_ error: any Error) -> Bool { false }
+    public func forgetFailedListing() {}
     public func check(model: String) throws {}
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
@@ -248,7 +255,13 @@ final class HarnessOffer: @unchecked Sendable {
     private var generation = 0
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
     private var names: [String: String] = [:]
-    private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing)] = [:]
+    private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing, failed: Bool)] = [:]
+    private var discovery: AntigravityDiscovery
+    /// What says whether this Mac's agy can run (`SessionServer.harnesses`' Antigravity).
+    var antigravity: AntigravityDiscovery {
+        get { lock.withLock { discovery } }
+        set { lock.withLock { discovery = newValue } }
+    }
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
@@ -259,16 +272,22 @@ final class HarnessOffer: @unchecked Sendable {
         runtimes = nil
         #endif
         downloadedRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
+        discovery = .of(downloadedRuntime)
     }
 
     func runtimeStore(for engine: AgentEngine) -> HarnessRuntimeStore? {
-        engine == .muse || engine == .claude ? downloadedRuntime : runtimes
+        if engine == .antigravity { return antigravity.runtimes }
+        return engine == .muse || engine == .claude ? downloadedRuntime : runtimes
     }
 
     /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
     func isOn(_ engine: AgentEngine) -> Bool {
         let store = runtimeStore(for: engine)
         if let store, store.active(engine.rawValue) == nil { return false }
+        // Installed isn't enough: it must also be signed and new enough.
+        if engine == .antigravity {
+            guard case .ready? = antigravity.snapshot else { return false }
+        }
         return lock.withLock { switched[engine.rawValue] ?? (store != nil || engine == .pi) }
     }
 
@@ -280,12 +299,25 @@ final class HarnessOffer: @unchecked Sendable {
         }
     }
 
+    /// Rises when a harness's models may have changed (`invalidate`).
+    var invalidations: Int { lock.withLock { generation } }
+
     func invalidate(_ id: AgentEngine) {
         lock.withLock {
             generation += 1
             cache[id] = nil
         }
     }
+
+    /// Has the next look at each harness whose list failed ask it again. Blocking, as `offer` is.
+    func retryFailed(_ harnesses: [any AgentHarness]) {
+        for harness in harnesses {
+            harness.forgetFailedListing()
+            if lock.withLock({ cache[harness.id]?.failed == true }) { invalidate(harness.id) }
+        }
+    }
+
+    func models(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> ModelListing { offer(of: harness, clock: clock).listing }
 
     func remember(names: [String: String]?) { lock.withLock { self.names = names ?? [:] } }
 
@@ -294,18 +326,20 @@ final class HarnessOffer: @unchecked Sendable {
     func name(of model: String) -> String? { lock.withLock { names[model] } }
 
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
-    /// fails leaves the list this runtime gave last, and is tried again sooner.
-    func models(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> ModelListing {
+    /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: there is no list to give
+    /// because the ask failed (`AgentHarness.listingFailed`).
+    func offer(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
         let store = runtimeStore(for: harness.id)
         let runtime = store?.active(harness.id.rawValue)
-        if store != nil, runtime == nil { return ModelListing(models: [], defaultModel: nil) }
+        if store != nil, runtime == nil { return (ModelListing(models: [], defaultModel: nil), false) }
         let (cached, request) = lock.withLock { (cache[harness.id], generation) }
-        if let cached, cached.runtime == runtime, clock() < cached.until { return cached.listing }
-        let listing: ModelListing, lifetime: TimeInterval
+        if let cached, cached.runtime == runtime, clock() < cached.until { return (cached.listing, cached.failed) }
+        let listing: ModelListing, lifetime: TimeInterval, failed: Bool
         do {
             listing = try harness.models()
             lifetime = 60
+            failed = false
         } catch {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
             let last = lock.withLock { cache[harness.id] }
@@ -313,11 +347,12 @@ final class HarnessOffer: @unchecked Sendable {
                 ?? (error as? HarnessModelsUnlisted)?.offering ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
+            failed = listing.models.isEmpty && harness.listingFailed(error)
         }
         // Counted from the answer: a failure can take longer to arrive than it is kept.
         let until = clock().addingTimeInterval(lifetime)
-        lock.withLock { if generation == request { cache[harness.id] = (runtime, until, listing) } }
-        return listing
+        lock.withLock { if generation == request { cache[harness.id] = (runtime, until, listing, failed) } }
+        return (listing, failed)
     }
 }
 
@@ -352,7 +387,10 @@ public enum AgentHarnesses {
 
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
     public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
-        var harnesses: [any AgentHarness] = [KestrelHarness(), ClaudeHarness()]
+        let support = ShepherdPaths.supportDirectory()
+        var harnesses: [any AgentHarness] = [
+            KestrelHarness(), ClaudeHarness(), AntigravityHarness(home: support.appendingPathComponent("antigravity", isDirectory: true)),
+        ]
         let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
         if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
         return rows(harnesses, switched: switched)
@@ -361,10 +399,11 @@ public enum AgentHarnesses {
     public static func rows(_ harnesses: [any AgentHarness], switched: [String: Bool]) -> [HostSettings.Harness] {
         let offer = HarnessOffer(pi: .app)
         _ = offer.set(switched)
+        if let antigravity = harnesses.lazy.compactMap({ $0 as? AntigravityHarness }).first { offer.antigravity = antigravity.discovery }
         var rows = [pi]
         rows[0].on = offer.isOn(.pi)
         rows += harnesses.sorted { $0.name < $1.name }.map {
-            let installed = ($0 as? ClaudeHarness)?.installed
+            let installed = ($0 as? ClaudeHarness)?.installed ?? ($0 as? AntigravityHarness)?.installed
             return HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: installed != false && offer.isOn($0.id),
                                         installed: installed)
         }

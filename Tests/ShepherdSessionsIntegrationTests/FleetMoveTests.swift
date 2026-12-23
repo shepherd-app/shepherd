@@ -700,6 +700,15 @@ struct FleetMoveTests {
                 == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
 
+    @Test func anAntigravityThreadIsRefusedBeforeItIsStopped() throws {
+        let spaceID = SpaceID()
+        let pane = LeafPane(cwd: "/tmp/acme-web")
+        var agent = Agent(id: AgentID(), name: "Antigravity thread", spaceID: spaceID, tabID: TabID(), paneID: pane.id, status: .working)
+        agent.engine = .antigravity
+        #expect(FleetDispatch.moveProblem(for: agent, in: ShepherdState(), unattended: [])
+                == "Switch this Antigravity thread to Pi before moving it to another Mac.")
+    }
+
     @Test func aMoveIdIsOneMoveWhicheverWayItIsRepeated() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }

@@ -41,6 +41,7 @@ struct SettingsDestination: View {
         case .kestrel: HarnessAccountScreen(engine: .kestrel)
         case .claude: HarnessAccountScreen(engine: .claude)
         case .muse(let host): MuseScreen(hostID: host)
+        case .antigravity(let host): AntigravityScreen(hostID: host)
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -53,7 +54,7 @@ struct SettingsDestination: View {
 /// A page of Settings: pushed from the list on iPhone, shown beside it on iPad (iPadSettingsInstructions). Its words, order and
 /// groups are `SettingsCatalog`'s, as the Mac's are; these are the values a window saves.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, pi, kestrel, muse, claude, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, muse, claude, antigravity, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// nil for a page this app has no screen in the list for: the Mac's Keyboard, and the pages under another.
     init?(_ page: SettingsCatalog.Page) { self.init(rawValue: page.rawValue) }
@@ -66,6 +67,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .kestrel: .kestrel
         case .muse: .muse
         case .claude: .claude
+        case .antigravity: .antigravity
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions
@@ -93,13 +95,14 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch engine {
         case .muse: .muse
         case .claude: .claude
+        case .antigravity: .antigravity
         case .kestrel: .kestrel
         default: .pi
         }
     }
 
     func route(host: UUID?) -> SettingsRoute {
-        self == .muse ? .muse(host: host) : route
+        self == .muse ? .muse(host: host) : self == .antigravity ? .antigravity(host: host) : route
     }
 
     /// Its screen on its own, as the phone pushes it.
@@ -111,6 +114,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         case .kestrel: .kestrel
         case .claude: .claude
         case .muse: .muse(host: nil)
+        case .antigravity: .antigravity(host: nil)
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

@@ -200,8 +200,10 @@ final class RPCSession: @unchecked Sendable {
         let argv = params.command
         self.command = argv
 
-        // The private adapter must never inherit the host's Claude login, configuration or shell startup files.
-        var env = [ClaudeHarness.argument, "--muse-rpc"].contains(argv.dropFirst().first ?? "") ? [:] : ProcessInfo.processInfo.environment
+        // A harness adapter gets only what its harness put in its environment: never the host's sign-ins, configuration or
+        // shell startup files, nor a shell's META_API_KEY, which would switch a subscription thread to metered billing.
+        let adapter = [ClaudeHarness.argument, "--muse-rpc", AntigravityHarness.argument].contains(argv.dropFirst().first ?? "")
+        var env = adapter ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
         }
@@ -533,11 +535,17 @@ final class RPCSession: @unchecked Sendable {
         pending(.failure(.timeout))
     }
 
-    /// Graceful stop: SIGTERM the process group, SIGKILL after `killGrace`.
+    /// Graceful stop: SIGTERM the process group, SIGKILL after `killGrace`. The Antigravity adapter alone hears the SIGTERM:
+    /// it closes agy's input and gives it time to save before signalling it.
     /// Must run under the session's queue hierarchy. onExit still fires.
     func kill() {
         guard isAlive, !reaped else { return }
-        signalProcessGroup(SIGTERM)
+        if command.dropFirst().first == AntigravityHarness.argument {
+            ownedProcesses.capture()
+            if dropsSignal?(childPID, SIGTERM) != true { _ = Darwin.kill(childPID, SIGTERM) }
+        } else {
+            signalProcessGroup(SIGTERM)
+        }
         queue.asyncAfter(deadline: .now() + Self.killGrace) { [weak self] in
             guard let self, !self.reaped else { return }
             ShepherdLog.warning("rpc session \(self.id) ignored SIGTERM; sending SIGKILL")

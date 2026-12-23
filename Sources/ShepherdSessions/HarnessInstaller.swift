@@ -4,7 +4,7 @@ import Foundation
 /// Readers never wait for a download, extractor or writer lock. One small atomic file names
 /// both versions. Keep older trees on update: a running engine may still need its resources.
 public struct HarnessRuntimeStore: Sendable {
-    private let root: URL
+    let root: URL
     public init(root: URL) { self.root = root }
 
     public func active(_ id: String) -> URL? { lookup(id, previous: false) }
@@ -18,7 +18,7 @@ public struct HarnessRuntimeStore: Sendable {
         return location.runtime(version)
     }
 
-    private static func supports(_ id: String) -> Bool { id == "claude" || HarnessRelease.supports(id) }
+    private static func supports(_ id: String) -> Bool { HarnessLocation.programs[id] != nil || HarnessRelease.supports(id) }
 
     /// flock on the stable per-ID directory also excludes another installer instance/process
     /// and reentrant calls while the actor is suspended. No blocking waits, even on contention.
@@ -58,6 +58,9 @@ private final class HarnessLocation {
         let active: String
         let previous: String?
     }
+
+    /// A maker's single program, at the root of its version's tree.
+    static let programs = ["claude": "claude", "antigravity": AntigravityInstallation.program]
 
     let id: String
     let directory, versions, pointer: URL
@@ -99,8 +102,8 @@ private final class HarnessLocation {
     }
 
     func valid(_ tree: URL) -> Bool {
-        if id == "claude" {
-            let binary = tree.appendingPathComponent("claude", isDirectory: false)
+        if let program = Self.programs[id] {
+            let binary = tree.appendingPathComponent(program, isDirectory: false)
             return tree.isHarnessDirectory && binary.isHarnessFile && FileManager.default.isExecutableFile(atPath: binary.path)
         }
         let helpers = tree.appendingPathComponent("Helpers", isDirectory: true)
@@ -137,8 +140,15 @@ public actor HarnessInstaller {
     private let store: HarnessRuntimeStore
     private let catalog: URL
     private let key: Data
+    private let antigravity: AntigravityDistribution
 
     public init(root: URL, catalog: URL, key: Data) {
+        self.init(root: root, catalog: catalog, key: key, antigravity: .google)
+    }
+
+    /// A test names a loopback release server and accepts its unsigned stub.
+    init(root: URL, catalog: URL, key: Data, antigravity: AntigravityDistribution) {
+        self.antigravity = antigravity
         store = HarnessRuntimeStore(root: root)
         self.catalog = catalog
         self.key = key
@@ -195,6 +205,23 @@ public actor HarnessInstaller {
         try location.activate(staging, version: release.version)
     }
 
+    public func antigravityRelease() async throws -> AntigravityRelease { try await antigravity.latest() }
+
+    /// Explicit user action only, as `installClaude`.
+    public func installAntigravity(_ release: AntigravityRelease) async throws {
+        let location = try store.lock("antigravity")
+        defer { location.unlock() }
+        let staging = try makeStaging(in: location)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let archive = staging.appendingPathComponent("release.tar.gz", isDirectory: false)
+        try await antigravity.download(release, to: archive)
+        try Task.checkCancellation()
+        let tree = staging.appendingPathComponent("runtime", isDirectory: true)
+        try antigravity.unpack(archive, release: release, into: tree)
+        try Task.checkCancellation()
+        try location.activate(tree, version: release.version)
+    }
+
     private func makeStaging(in location: HarnessLocation) throws -> URL {
         let staging = location.directory.appendingPathComponent(".install-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
@@ -212,6 +239,9 @@ public actor HarnessInstaller {
             try ClaudeRelease.verifySigner(runtime.appendingPathComponent("claude"))
         } else if id == "muse" {
             try MuseDistribution.verify(location.versions.appendingPathComponent("\(previous)/Helpers/muse"))
+        } else if id == "antigravity" {
+            guard AntigravityInstallation.isSupported(previous) else { throw AntigravityDistribution.Failure.tooOld(version: previous) }
+            try antigravity.verify(location.versions.appendingPathComponent("\(previous)/\(AntigravityInstallation.program)"))
         }
         try location.write(.init(active: previous, previous: state.active))
     }

@@ -32,6 +32,24 @@ struct ContextTests {
         #expect(sent["customInstructions"] == nil)
     }
 
+    /// Antigravity compacts for itself: nothing offers Compact, and an older client that asks is told why.
+    @Test func antigravityThreadsHaveNoManualCompactionOrGoals() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "antigravity"])
+        let snapshot = try await agent.ready()
+        let context = try #require(snapshot.context)
+        #expect(context.supportsManualCompaction == false && context.supportsCompactInstructions == false)
+        #expect(context.autoCompactAt == nil && context.autoCompact == nil && context.keepRecent == nil)
+        #expect(!snapshot.supportedActions.contains("compact"))
+        #expect(try await compact(agent, from: snapshot) == .failure(code: "unsupported", message: "Antigravity compacts on its own."))
+        #expect(agent.stdin("compact").isEmpty)
+        let goal = try await agent.send("/goal ship it", from: snapshot)
+        #expect(goal == .failure(code: "unsupported", message: "Goals don’t work on Antigravity yet. Send your message without /goal."))
+        #expect(!agent.stdin("prompt").contains { $0["message"] as? String == "/goal ship it" })
+    }
+
     @Test func museThreadsRefuseGoalInPlainWords() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

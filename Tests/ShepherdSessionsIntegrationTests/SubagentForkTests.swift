@@ -31,5 +31,6 @@ struct SubagentForkTests {
                                          cwd: root.path, sessionsRoot: root, kestrel: KestrelEngine(command: [], home: root))
         }
         #expect(failure?.message == SubagentFork.refusal)
+        #expect(!SubagentFork.supports("antigravity:google/fixture-model"))
     }
 }

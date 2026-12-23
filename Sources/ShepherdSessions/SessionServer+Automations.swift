@@ -93,7 +93,14 @@ extension SessionServer {
         // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
         // may take another installed harness by default. Refuse a missing engine before adding its tab.
         var config = config
-        if harnessOffer.runtimeStore(for: config.model.map { AgentEngine.parse($0).engine } ?? .pi) != nil {
+        let asked = config.model.map { AgentEngine.parse($0).engine } ?? .pi
+        if asked == .antigravity {
+            // Until the first look at agy ends its switch reads as off, and an automation can fire before then.
+            let discovery = harnessOffer.antigravity
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
+        if harnessOffer.runtimeStore(for: asked) != nil {
             let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
             config.model = try await spawnModel(requested, validateModel: false).get()
         }

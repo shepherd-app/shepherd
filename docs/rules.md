@@ -165,6 +165,22 @@ on another thread. Agent deletion claims the server token first, needs no confir
 worktree checkouts and branches. Shepherd does not nest agents: subagents are display state, never
 persisted, with no sidebar rows; a subagent's question goes to its parent, never to the user.
 
+## Antigravity is Shepherd's own copy of agy
+
+- Shepherd installs, updates, rolls back and removes `agy` under `<support>/harnesses/antigravity`, from
+  Google's release bucket and only on a click. Never look for or run a copy the person installed.
+- `agy` owns its sign-in. Never read its token or Keychain item, never send ACP `authenticate` (it
+  opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
+  Signing in is the person's own step: Settings copies the command, and Shepherd never runs `agy login`.
+- Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
+- Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
+  stderr or show its error text: either can hold secrets.
+- Ordinary threads get agy's full-access flag on each launch, start and resume. Restricted threads
+  (`MuseHarness.fullAccess` is false) never do. Never answer a permission request with an
+  always-allow option, which agy could save.
+- Never offer Antigravity to another harness as a model provider, nor for titles, commit text, suggested prompts or image
+  description: Google's terms forbid using it as a raw model proxy.
+
 ## Switching is a visibility flip, never a remount
 
 ### Layouts

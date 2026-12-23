@@ -18,6 +18,7 @@ struct HostStores {
     var kestrel = KestrelAccountStore.app()
     var muse = MuseAccountStore.app()
     var claude = ClaudeAccountStore.app()
+    var antigravity = AntigravityAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
 
@@ -39,6 +40,10 @@ struct HostStores {
         }
         muse.didChange = { [weak server] in
             server?.invalidateHarnessModels(.muse)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        antigravity.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.antigravity)
             server?.settingsChanged(.harnessAccounts)
         }
         server.onRemoteHostInventory = { request, completion in
@@ -110,6 +115,7 @@ struct HostStores {
         case .harnessAccounts(let harness):
             if harness == "claude" { return .providers(await claude.inventory()) }
             if harness == "muse" { return .providers(await muse.inventory()) }
+            if harness == "antigravity" { return .providers(await antigravity.inventory()) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return .providers(await kestrel.inventory())
         case .providers:

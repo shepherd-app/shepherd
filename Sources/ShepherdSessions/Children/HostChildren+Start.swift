@@ -57,6 +57,8 @@ extension HostChildren {
 
     // MARK: - Models
 
+    static let noAntigravityHelpers = "Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Kestrel or Muse Code model."
+
     /// The harness, model and thinking level a helper runs with: the call's, else its profile's, else Settings', else the
     /// parent's. A name the harness that would run it doesn't have is refused here, saying who named it.
     func resolveModel(profile: ChildProfiles.Profile?, explicit: String?) throws -> (engine: AgentEngine, model: String, thinking: String?) {
@@ -66,6 +68,7 @@ extension HostChildren {
                 throw Failure("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.")
             }
             let (engine, model) = AgentEngine.parse(parent)
+            if engine == .antigravity { throw Failure(Self.noAntigravityHelpers) }
             return (engine, model, nil)
         }
         var name = requested, thinking: String?
@@ -81,6 +84,8 @@ extension HostChildren {
         case .claude:
             guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
             try claude.check(model: model)
+        case .antigravity:
+            throw Failure(Self.noAntigravityHelpers)
         case .kestrel:
             guard let kestrel = configuration.launcher.kestrel else {
                 throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Kestrel, or pass a Pi model.")
