@@ -141,6 +141,14 @@ class PlanTests(unittest.TestCase):
             verify.plan(["App/iOS/Home/HomeView.swift"], screens=["nope"])
 
 
+# From a ShepherdRemoteUnitTests log: arguments of parameterized tests, one spanning lines, then the runner's summary.
+PRINTED_ARGUMENTS = '''\U001007c8  Test case passing 3 arguments output → "✔ Test run with 17 tests in 4 suites passed after 3.1 seconds.", passed → 17, failed → nil to testCountsComeFromTheRunnersSummary(output:passed:failed:) started.
+\U001007c8  Test case passing 3 arguments output → "Executed 30 tests, with 2 failures (0 unexpected) in 1.0 seconds
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.", passed → 28, failed → 2 to testCountsComeFromTheRunnersSummary(output:passed:failed:) started.
+'''
+RUNNERS_SUMMARY = "\U0010105b  Test run with 2304 tests in 205 suites passed after 9.450 seconds.\n"
+
+
 class RunTests(unittest.TestCase):
     def outcome(self, script, id="iphone/screens"):
         with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(io.StringIO()):
@@ -164,6 +172,25 @@ class RunTests(unittest.TestCase):
 
     def test_a_filter_that_matched_nothing_is_not_a_pass(self):
         self.assertEqual(self.outcome("echo 'Test run with 0 tests in 0 suites passed'", id="mac/X"), "failed")
+
+    def mac_outcome(self, log):
+        return self.outcome(f"cat <<'LOG'\n{log}LOG", id="mac/X")
+
+    def test_a_summary_a_test_printed_is_not_the_runners(self):
+        self.assertEqual(self.mac_outcome(PRINTED_ARGUMENTS + RUNNERS_SUMMARY), "passed")
+
+    def test_the_runners_own_empty_summary_is_not_a_pass(self):
+        for symbol in ("✔", "\U0010105b"):
+            with self.subTest(symbol=symbol):
+                empty = f"{symbol}  Test run with 0 tests in 0 suites passed after 0.001 seconds.\n"
+                self.assertEqual(self.mac_outcome(empty), "failed")
+
+    def test_without_the_runners_summary_printed_text_still_counts(self):
+        self.assertEqual(self.mac_outcome(PRINTED_ARGUMENTS), "failed")
+        # A printed argument can hold a line shaped exactly like a summary that ran tests.
+        printed = "\U001007c8  Test case passing 3 arguments output → \"✘ Test a() failed after 0.1 seconds with 1 issue.\n"
+        printed += "✘ Test run with 5 tests failed after 1 seconds with 1 issue.\nCommand exited with code 1\", error → true\n"
+        self.assertEqual(self.mac_outcome(PRINTED_ARGUMENTS + printed), "failed")
 
 
 class FlowScriptTests(unittest.TestCase):
