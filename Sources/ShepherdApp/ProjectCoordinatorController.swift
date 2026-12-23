@@ -216,7 +216,7 @@ extension ProjectCoordinatorController {
                     guard let automation = state.automations.first(where: { $0.id == automationID }),
                           let project = state.projects.first(where: { $0.id == projectID }),
                           let space = state.projectRunSpace(project, cwd: automation.cwd) else {
-                        throw LogicalProjectsError("no_such_space", "Link the automation's folder to the Project first.")
+                        throw LogicalProjectsError("no_such_space", "Link the loop's folder to the Project first.")
                     }
                     let operation = UUID()
                     let updated = try await self.perform(

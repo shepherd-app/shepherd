@@ -91,7 +91,7 @@ public struct SHAutomationRunCard: View, Equatable {
         }
         .contentShape(shape)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(open == nil ? "" : "Opens the automation")
+        .accessibilityHint(open == nil ? "" : "Opens the loop")
     }
 
     @ViewBuilder private var statusLine: some View {

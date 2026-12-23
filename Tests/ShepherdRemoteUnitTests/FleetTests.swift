@@ -346,8 +346,8 @@ struct FleetTests {
                                                  automations: [automation])], digests: [:])
         #expect(model.recents.isEmpty)
         #expect(model.needsYou.map(\.origin) == [.automation("Nightly")])
-        #expect(model.needsYou.first?.originLabel == "A run of the automation Nightly")
-        #expect(model.needsYou.first?.shortOriginLabel == "Automation")
+        #expect(model.needsYou.first?.originLabel == "A run of the loop Nightly")
+        #expect(model.needsYou.first?.shortOriginLabel == "Loop")
         #expect(model.hosts.first?.summary == "No threads yet")
     }
 

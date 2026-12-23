@@ -45,7 +45,7 @@ struct LoopPage: View {
     @State private var filter: LoopJournalFilter = .all
     @State private var note = ""
     @State private var addingNote = false
-    @State private var dismissing: LoopPageModel.Suggestion?
+    @State private var dismissing: LoopSuggestionLine?
     @State private var reason = ""
 
     var body: some View {
@@ -73,6 +73,11 @@ struct LoopPage: View {
             Button("Cancel", role: .cancel) { note = "" }
         } message: {
             Text("Every step of this loop reads it in its journal.")
+        }
+        // The suggestion and the reason typed for it belong to the cycle they were read in.
+        .onChange(of: model.cycle?.id) {
+            dismissing = nil
+            reason = ""
         }
         .alert("Dismiss “\(dismissing?.title ?? "")”?", isPresented: Binding(get: { dismissing != nil }, set: { if !$0 { dismissing = nil } })) {
             TextField("Why", text: $reason, prompt: Text("Optional: why, so the loop doesn't suggest it again"))
@@ -183,7 +188,7 @@ struct LoopPage: View {
             }
             .padding(.top, LoopPageMetrics.sectionGap)
             .padding(.bottom, SH.Space.l)
-            LoopCycleSteps(model.steps.map(Self.strip)) { index in act(model.steps[index], cycle: cycle) }
+            LoopCycleSteps(model.steps.map { LoopStripStep($0) }) { index in act(model.steps[index], cycle: cycle) }
             if !model.suggestions.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                     Text("Suggestions").font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
@@ -193,15 +198,12 @@ struct LoopPage: View {
                 .padding(.bottom, SH.Space.s)
                 ForEach(model.suggestions) { suggestion in
                     Rectangle().fill(Color.sh.lineSubtle).frame(height: 1)
-                    LoopSuggestionRow(number: suggestion.number, title: suggestion.title, detail: suggestion.detail,
-                                      evidence: suggestion.evidence, status: suggestion.status, statusTone: suggestion.tone,
-                                      note: suggestion.note, dimmed: suggestion.dimmed,
-                                      act: suggestion.action.map { action in { act(action, suggestion: suggestion, cycle: cycle) } },
+                    LoopSuggestionRow(suggestion, act: suggestion.action.map { action in { act(action, suggestion: suggestion, cycle: cycle) } },
                                       dismiss: suggestion.canDismiss ? { dismissing = suggestion } : nil)
                 }
             }
         } else {
-            Text("No cycles yet. Run now starts the first: Suggest reads the goal, the metric and its signals.")
+            Text(LoopWords.noCycles)
                 .font(.sh(.ui, weight: .regular))
                 .foregroundStyle(Color.sh.textTertiary)
                 .padding(.top, LoopPageMetrics.sectionGap)
@@ -217,16 +219,6 @@ struct LoopPage: View {
         }
     }
 
-    static func strip(_ cell: LoopStepCell) -> LoopStripStep {
-        let state: LoopStripStep.State = switch cell.state {
-        case .done: .done
-        case .current: .current
-        case .later: .later
-        case .failed: .failed
-        }
-        return LoopStripStep(cell.title, word: cell.word, state: state, attention: cell.attention, action: cell.actionTitle)
-    }
-
     private func act(_ cell: LoopStepCell, cycle: LoopCycle) {
         switch cell.action {
         case .openThread(let agent)?: actions.openThread(agent)
@@ -236,7 +228,7 @@ struct LoopPage: View {
         }
     }
 
-    private func act(_ action: LoopPageModel.Suggestion.Action, suggestion: LoopPageModel.Suggestion, cycle: LoopCycle) {
+    private func act(_ action: LoopSuggestionLine.Action, suggestion: LoopSuggestionLine, cycle: LoopCycle) {
         switch action {
         case .pick: actions.pick()
         case .explore: actions.send(.explore(cycleID: cycle.id, revision: cycle.revision, suggestionID: suggestion.id))
@@ -316,7 +308,7 @@ struct LoopPage: View {
         .padding(.bottom, SH.Space.s)
         let entries = model.entries(filter)
         if entries.isEmpty {
-            Text(filter == .all ? "Nothing yet. Cycles, picks, readings and lessons land here." : "No \(filter.title.lowercased()) yet.")
+            Text(filter == .all ? LoopWords.noEntries : "No \(filter.title.lowercased()) yet.")
                 .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary).padding(.top, SH.Space.m)
         }
         ForEach(entries) { entry in

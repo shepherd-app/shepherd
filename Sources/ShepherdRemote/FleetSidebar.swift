@@ -281,7 +281,7 @@ public struct FleetSidebarState: Equatable, Sendable {
         })
         groups.runs = runOrder.map { key in
             let rows = runRows[key] ?? []
-            let name = model.automations.first { $0.host == key.host && $0.automationID == key.automation }?.name ?? "Automation"
+            let name = model.automations.first { $0.host == key.host && $0.automationID == key.automation }?.name ?? "Loop"
             return FleetRunGroup(key: key, name: name, hostTag: rows.first?.hostTag, rows: rows,
                                  unread: rows.count { unread.contains($0.ref) },
                                  rollup: waiting.contains(key) ? .waiting : rows.contains { running.contains($0.ref) } ? .running : .quiet,

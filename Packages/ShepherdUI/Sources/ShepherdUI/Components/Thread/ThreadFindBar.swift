@@ -8,19 +8,27 @@ public enum SHThreadFindMetrics {
 }
 
 /// Find in a thread (⌘F, Mac and iPad): a field, the match count, Previous and Next, and Close, floating over the top of the
-/// transcript as a popover does. ↩ goes to the next match and ⇧↩ to the previous one; Esc closes (on iOS the caller adds ⇧↩). The caller owns the field's focus, so it can give the field the keyboard as the bar opens and hand it back as it closes.
+/// transcript as a popover does. ↩ goes to the next match and ⇧↩ to the previous one; Esc closes. The caller owns the field's focus, so it
+/// can give the field the keyboard as the bar opens and hand it back as it closes.
 public struct SHThreadFindBar: View {
+    #if os(iOS)
+    /// iOS's field is UIKit's (`SHFindField`), whose first responder follows plain state.
+    public typealias Focus = Binding<Bool>
+    #else
+    public typealias Focus = FocusState<Bool>.Binding
+    #endif
+
     @Binding var query: String
     /// What the field and the bar are called: "Find in thread" here, "Find in Page" over a web page.
     let prompt: String
     /// "3 of 12", "No matches"; empty while there is no query.
     let count: String
-    let focus: FocusState<Bool>.Binding
+    let focus: Focus
     let next: () -> Void
     let previous: () -> Void
     let close: () -> Void
 
-    public init(query: Binding<String>, count: String, focus: FocusState<Bool>.Binding,
+    public init(query: Binding<String>, count: String, focus: Focus,
                 next: @escaping () -> Void, previous: @escaping () -> Void, close: @escaping () -> Void,
                 prompt: String = "Find in thread") {
         _query = query
@@ -40,6 +48,9 @@ public struct SHThreadFindBar: View {
                 .font(.sh(.ui))
                 .foregroundStyle(sh.textTertiary)
                 .accessibilityHidden(true)
+            #if os(iOS)
+            SHFindField(text: $query, focused: focus, prompt: prompt, next: next, previous: previous, close: close)
+            #else
             TextField("", text: $query, prompt: Text(prompt).foregroundStyle(sh.textTertiary))
                 .textFieldStyle(.plain)
                 .font(.sh(.body))
@@ -47,19 +58,15 @@ public struct SHThreadFindBar: View {
                 .tint(sh.lantern)
                 .focused(focus)
                 .accessibilityLabel(prompt)
-                #if os(macOS)
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers.contains(.shift) { previous() } else { next() }
                     return .handled
                 }
-                #endif
                 .onKeyPress(.escape) {
                     close()
                     return .handled
                 }
-                // iOS: Return, which a text field takes before any key press handler (the caller gives it ⇧↩ as a key command, and
-                // the keyboard back after Return ends editing).
-                .onSubmit(next)
+            #endif
             Text(count)
                 .font(.sh(.caption))
                 .monospacedDigit()
@@ -92,7 +99,11 @@ public struct SHThreadFindBar: View {
     struct Bar: View {
         @State var query: String
         let count: String
+        #if os(iOS)
+        @State var focused = false
+        #else
         @FocusState var focused: Bool
+        #endif
         var body: some View { SHThreadFindBar(query: $query, count: count, focus: $focused, next: {}, previous: {}, close: {}) }
     }
     return SHPreviewBoth {

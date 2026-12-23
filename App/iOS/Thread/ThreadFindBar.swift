@@ -13,7 +13,7 @@ struct PadThreadFindBar: View {
     let listed: ([NativeThreadRow]) -> [NativeThreadRow]
     let jump: (String) -> Void
     @Environment(\.threadDetailActive) private var active
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     var body: some View {
         ZStack(alignment: .trailing) {
@@ -26,12 +26,8 @@ struct PadThreadFindBar: View {
                     .task(id: History(searching: !find.query.isEmpty, cursor: store.olderCursor, session: store.sessionKey)) {
                         await find.loadHistory(from: store, pageLimit: MobileLayout.findPageLimit)
                     }
-                    // A text field takes plain keys first: ⇧↩ and Esc come as the bar's key commands.
+                    // Esc closes the bar when its field hasn't the keyboard too.
                     .background {
-                        Button("Previous Match") { go(forward: false) }
-                            .keyboardShortcut(.return, modifiers: .shift)
-                            .hidden()
-                            .accessibilityHidden(true)
                         Button("Close Find") { find.close() }
                             .keyboardShortcut(.cancelAction)
                             .hidden()
@@ -62,7 +58,7 @@ struct PadThreadFindBar: View {
     }
 
     private func go(forward: Bool) {
-        // Return ends the field's editing; the bar keeps the keyboard for the next ↩.
+        // The chevrons give the field the keyboard, so ↩ goes on from there.
         focused = true
         guard let match = find.step(forward: forward) else { return }
         jump(match.entryID)

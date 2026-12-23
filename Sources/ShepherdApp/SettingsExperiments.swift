@@ -91,9 +91,9 @@ struct ExperimentsSettings: View {
     private var learnsFrom: String {
         let sources = model.settings.sources
         switch (sources.contains(.thread), sources.contains(.automation)) {
-        case (true, true): return "Threads and automations"
+        case (true, true): return "Threads and loops"
         case (true, false): return "Threads"
-        case (false, true): return "Automations"
+        case (false, true): return "Loops"
         default: return "Nothing"
         }
     }
@@ -120,7 +120,7 @@ struct ExperimentsSettings: View {
                     SHPopupMenu(learnsFrom, minWidth: 0) {
                         Toggle("Threads", isOn: Binding(get: { model.settings.sources.contains(.thread) },
                                                         set: { on in Task { await model.setLearns(from: .thread, on) } }))
-                        Toggle("Automations", isOn: Binding(get: { model.settings.sources.contains(.automation) },
+                        Toggle("Loops", isOn: Binding(get: { model.settings.sources.contains(.automation) },
                                                             set: { on in Task { await model.setLearns(from: .automation, on) } }))
                     }
                     .accessibilityLabel("Learn from")
@@ -565,7 +565,7 @@ private struct SuggestedInstructionsCard: View {
                 VStack(spacing: 0) {
                     ExperimentOptionRow(title: "Learn from", note: "Where agents may notice a lesson.") {
                         checkbox("Threads", on: model.settings.sources.contains(.thread)) { await model.setLearns(from: .thread, $0) }
-                        checkbox("Automations", on: model.settings.sources.contains(.automation)) { await model.setLearns(from: .automation, $0) }
+                        checkbox("Loops", on: model.settings.sources.contains(.automation)) { await model.setLearns(from: .automation, $0) }
                     }
                     ExperimentOptionRow(title: "Can suggest for",
                                         note: "APPEND_SYSTEM.md is in harness settings.") {

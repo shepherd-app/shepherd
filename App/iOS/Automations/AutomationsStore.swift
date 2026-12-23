@@ -656,7 +656,8 @@ final class AutomationsStore {
 
     /// The refusals that mean the cycle moved on before the control arrived.
     static let movedCodes: Set<String> = [RemoteAutomationRequest.staleRevisionCode, RemoteAutomationRequest.notPickingCode,
-                                          "cycle_over", "no_such_option", "not_exploring", "nothing_to_retry"]
+                                          "cycle_over", "no_such_option", "not_exploring", "not_dismissing",
+                                          "no_such_suggestion", "nothing_to_retry"]
 
     /// What a loop request's failure says. A damaged file's message names the file and the fix.
     static func loopProblem(_ error: Error) -> String {
@@ -687,22 +688,6 @@ final class AutomationsStore {
             }
         }
     }
-}
-
-/// A Goal loop as this device last read it from its host.
-struct LoopRecord: Equatable {
-    /// Its newest cycles, oldest first.
-    var cycles: [LoopCycle] = []
-    /// Its metric's readings, oldest first.
-    var readings: [LoopReading] = []
-    /// Its journal's newest entries, newest first: a page, and the older pages read since.
-    var journal: [LoopJournalEntry] = []
-    /// Older entries are on the host than `journal` holds.
-    var journalHasMore = false
-    /// Why part of it couldn't be read: the host's damaged-file message, or skipped journal lines.
-    var problem: String?
-
-    var latest: LoopCycle? { cycles.last }
 }
 
 /// A cycle control the host refused, in words to show. `moved`: the cycle moved on, and was read again.

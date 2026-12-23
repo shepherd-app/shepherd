@@ -302,7 +302,7 @@ enum OrchestratorFixtures {
             let phase = phases[(n - 1) % phases.count]
             return OrchestratorAssignment(engineerID: people[(n - 1) % people.count].id, initiativeID: groups[(n - 1) % groups.count].id,
                 spaceID: space, title: String(format: "Task %02d · %@", n, topics[(n - 1) % topics.count]), phase: phase,
-                detail: n == 4 ? waitDetail : "\(OrchestratorPresentation.phaseLabel(phase)) on step \(n)",
+                detail: n == 4 ? waitDetail : "\(OrchestratorWork.word(phase).capitalized) on step \(n)",
                 model: n == 4 ? unavailable : nil, updatedAt: Date().addingTimeInterval(-Double(n) * 120))
         }
         let statusRequest = OrchestratorEntry(kind: .person, text: "Where is the release?")
@@ -352,13 +352,13 @@ enum OrchestratorFixtures {
                 await FixtureCheck.wait("native history is ready", seconds: 8) { store.messages.last?.entryID == closing.id.uuidString }
                 await store.loadOlder()
                 await client.refresh()
-                await press(anyOf: ["Rowan · Evidence"], prefix: true, "older evidence opens its own assignment") { inspecting(app, replay.id) }
+                await press(anyOf: ["Evidence from Rowan"], prefix: true, "older evidence opens its own assignment") { inspecting(app, replay.id) }
                 await waitForRecord(replay)
             }),
             // Evidence opened from the chat card and left again: the chat, its composer and the lead's name are as they were.
             FixtureScreen(name: "orchestrator-evidence-return", hosts: [shortHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
-                await press(anyOf: ["Rowan · Evidence"], prefix: true, "pressed \"Rowan · Evidence\"") { inspecting(app, replay.id) }
+                await press(anyOf: ["Evidence from Rowan"], prefix: true, "pressed \"Evidence from Rowan\"") { inspecting(app, replay.id) }
                 await FixtureCheck.wait("the card's record was fetched", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.client.inspection?.entries.last?.attemptID == replay.attemptID
                 }
@@ -392,24 +392,23 @@ enum OrchestratorFixtures {
                     }
                 }
             }),
-            // The assignment waiting for an unavailable model: its row says so, and its record says why.
+            // The assignment waiting for an unavailable model: its row says why, and its record names the model.
             FixtureScreen(name: "orchestrator-busy-unavailable-model", hosts: [busyHost], tab: .projects, prepare: { app in
                 await openLead(app, busyLead, last: busyClosing.id)
                 await showWork(stuck.title)
-                TriggerFlowCheck.check(TriggerFlowCheck.element(stuck.title, prefix: true)?.accessibilityLabel?.contains(unavailable) == true,
-                                       "the row names the unavailable model")
                 await press(anyOf: [stuck.title], prefix: true, "pressed \"\(stuck.title)\"") { inspecting(app, stuck.id) }
                 await FixtureCheck.wait("the waiting record is open", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.client.inspecting == stuck.id
                         && TriggerFlowCheck.element(waitDetail, prefix: true) != nil
                 }
+                TriggerFlowCheck.check(TriggerFlowCheck.element("Tobias · waiting · \(unavailable)") != nil, "the record names the unavailable model")
             }),
             // Search narrows thirty rows to the one whose model is unavailable.
             FixtureScreen(name: "orchestrator-busy-search", hosts: [busyHost], tab: .projects, prepare: { app in
                 await openLead(app, busyLead, last: busyClosing.id)
                 await showWork(running.title)
                 await FixtureCheck.wait("type in the rendered search field", seconds: 8) {
-                    enter("unavailable", intoFieldNamed: "Search work or engineers")
+                    enter("unavailable", intoFieldNamed: OrchestratorWork.searchPrompt)
                 }
                 await FixtureCheck.wait("search leaves only the waiting row", seconds: 8) {
                     TriggerFlowCheck.element(stuck.title, prefix: true) != nil && TriggerFlowCheck.element(running.title, prefix: true) == nil

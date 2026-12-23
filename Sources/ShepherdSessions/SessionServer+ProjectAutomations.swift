@@ -18,21 +18,21 @@ extension SessionServer {
                         throw LogicalProjectsError("no_such_project", "Project no longer exists.")
                     }
                     guard project.revision == expectedRevision else {
-                        throw LogicalProjectsError("stale_project", "Project changed. Refresh before running its automation.")
+                        throw LogicalProjectsError("stale_project", "Project changed. Refresh before running its loop.")
                     }
                     guard !project.paused, !project.interruptPending else {
-                        throw LogicalProjectsError("project_paused", "Resume the Project before running its automation.")
+                        throw LogicalProjectsError("project_paused", "Resume the Project before running its loop.")
                     }
                     guard let automation = self.store.state.automations.first(where: { $0.id == automationID }),
                           automation.projectID == projectID else {
-                        throw LogicalProjectsError("project_scope", "Automation does not belong to this Project.")
+                        throw LogicalProjectsError("project_scope", "Loop does not belong to this Project.")
                     }
                     guard automation.enabled else {
-                        throw LogicalProjectsError("automation_disabled", "Enable the automation before running it.")
+                        throw LogicalProjectsError("automation_disabled", "Enable the loop before running it.")
                     }
                     if let problem = self.runLog.recheck() { throw LogicalProjectsError("run_history_damaged", problem) }
                     guard let admit = self.onProjectAutomationRun else {
-                        throw LogicalProjectsError("unsupported", "Project automation admission is unavailable on this owner; no run was started.")
+                        throw LogicalProjectsError("unsupported", "Project loop admission is unavailable on this owner; no run was started.")
                     }
                     let epoch = self.logicalProjectEpoch, generation = self.projectsGeneration
                     let automationTitle = title.isEmpty ? automation.name : title
@@ -47,7 +47,7 @@ extension SessionServer {
                                       !current.paused, !current.interruptPending,
                                       self.store.state.automations.contains(where: { $0.id == automationID && $0.projectID == projectID && $0.enabled }),
                                       current.tasks.contains(where: { $0.id == taskID }) else {
-                                    throw LogicalProjectsError("conflict", "Project automation admission was revoked; inspect the Project before retrying.")
+                                    throw LogicalProjectsError("conflict", "Project loop admission was revoked; inspect the Project before retrying.")
                                 }
                                 continuation.resume(returning: taskID)
                             } catch { continuation.resume(throwing: error) }
@@ -64,24 +64,24 @@ extension SessionServer {
         let index = state.automations.firstIndex { $0.id == id }
         switch action {
         case .create(let draft):
-            guard index == nil else { throw LogicalProjectsError("conflict", "Automation ID already exists.") }
+            guard index == nil else { throw LogicalProjectsError("conflict", "Loop ID already exists.") }
             let fields = try Self.validatedAutomation(draft).get()
             var automation = Automation(id: id, name: fields.name, prompt: fields.prompt,
                                         cwd: fields.cwd, enabled: draft.enabled, projectID: projectID)
             try Self.applyDraftSettings(draft, to: &automation)
             state.automations.append(automation)
         case .link:
-            guard let index else { throw LogicalProjectsError("no_such_automation", "Automation no longer exists.") }
+            guard let index else { throw LogicalProjectsError("no_such_automation", "Loop no longer exists.") }
             guard state.automations[index].projectID == nil else {
-                throw LogicalProjectsError("project_scope", "Automation already belongs to a Project.")
+                throw LogicalProjectsError("project_scope", "Loop already belongs to a Project.")
             }
             guard state.automations[index].agentID == nil, !automationStarts.contains(id) else {
-                throw LogicalProjectsError("conflict", "Stop the automation before linking it to a Project.")
+                throw LogicalProjectsError("conflict", "Stop the loop before linking it to a Project.")
             }
             state.automations[index].projectID = projectID
         case .update, .setEnabled, .delete:
             guard let index, state.automations[index].projectID == projectID else {
-                throw LogicalProjectsError("project_scope", "Automation does not belong to this Project.")
+                throw LogicalProjectsError("project_scope", "Loop does not belong to this Project.")
             }
             switch action {
             case .update(let draft):
@@ -98,7 +98,7 @@ extension SessionServer {
         }
         let owned = state.automations.filter { $0.projectID == projectID }
         guard owned.count <= 64, try JSONEncoder().encode(owned).count <= Project.maximumEncodedCollectionBytes else {
-            throw LogicalProjectsError("project_limit", "Project automations exceed 64 records or 512 KiB.")
+            throw LogicalProjectsError("project_limit", "Project loops exceed 64 records or 512 KiB.")
         }
     }
 
@@ -139,7 +139,7 @@ extension SessionServer {
             }
             guard automation.projectID == nil else { throw Self.projectAutomationScopeError }
             guard self.automationStarts.insert(id).inserted else {
-                throw LogicalProjectsError("conflict", "Automation is already starting.")
+                throw LogicalProjectsError("conflict", "Loop is already starting.")
             }
         }
     }
@@ -160,11 +160,11 @@ extension SessionServer {
             throw LogicalProjectsError("invalid_automation", error.message)
         }
         if case .thread = automation.destination {
-            throw LogicalProjectsError("invalid_automation", "Project automation runs are Project tasks; they can't go to an existing thread.")
+            throw LogicalProjectsError("invalid_automation", "Project loop runs are Project tasks; they can't go to an existing thread.")
         }
     }
 
     static var projectAutomationScopeError: LogicalProjectsError {
-        LogicalProjectsError("project_scope", "Use the Project's revision-checked automation settings; legacy automation actions cannot change Project-owned records.")
+        LogicalProjectsError("project_scope", "Use the Project's revision-checked loop settings; legacy loop actions cannot change Project-owned records.")
     }
 }

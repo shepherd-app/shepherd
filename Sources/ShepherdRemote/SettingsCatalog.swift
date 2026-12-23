@@ -253,7 +253,7 @@ public enum SettingsCatalog {
                       keywords: ["project", "repository", ".mcp.json"])
             case .terminals:
                 Facts(.shepherdTools, "Terminals and agent tools", "Panes, notifications, loops", bundled: "panes",
-                      keywords: ["panes", "notifications", "automations"])
+                      keywords: ["panes", "notifications", "loops", "automations"])
             case .review:
                 Facts(.shepherdTools, "Diff review", label: "Diff review tool", bundled: "review", keywords: ["review_diff"])
             case .browser:

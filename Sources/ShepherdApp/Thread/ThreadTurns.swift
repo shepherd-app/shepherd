@@ -4,6 +4,7 @@ import ShepherdUI
 import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Whether the pointer is over one message (a turn). The turn owns it, and only what shows its
 /// quiet details reads it: an agent turn's footer, or a user turn (just its bubbles). The

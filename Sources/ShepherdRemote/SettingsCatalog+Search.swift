@@ -126,7 +126,7 @@ extension SettingsCatalog {
              .row("Workspace state", ["state.json"]), .row("Extension socket"),
              .row("Confirmations you skipped", ["don't ask again", "confirm", "dialog", "skipped"]), .row("All settings", ["reset", "defaults"])]
         case .experiments:
-            [.row("Suggested instructions", ["lessons", "learned"]), .row("Waiting"), .row("Learn from", ["threads", "automations"]),
+            [.row("Suggested instructions", ["lessons", "learned"]), .row("Waiting"), .row("Learn from", ["threads", "loops", "automations"]),
              .row("Can suggest for"), .row("Instruction files"), .row("Design tool", ["designs", "boards", "mockups"]), .row("Goals"),
              .row(projectsExperiment, ["coordinate", "project work", "new project"]),
              .row(orchestratorsExperiment, ["team", "engineers", "manage", "lead", "delegate", "orchestrator"]),
@@ -208,7 +208,7 @@ extension SettingsCatalog {
         case .experiments:
             [.row("Suggested instructions"), .row("Waiting", ["Waiting for you"]), .row("Dictation"), .row("Goals"), .row(orchestratorsExperiment),
              .row(projectsExperiment), .row("Design tool"), .row("Computer use"), .row("Thread groups"), .row("Learn from"), .row("Threads"),
-             .row("Automations"), .row("Open Instructions")]
+             .row("Loops"), .row("Open Instructions")]
         }
     }
 

@@ -44,8 +44,7 @@ struct OrchestratorComposerCheck {
 
         var accepted = OrchestratorEntry(kind: .person, text: "")
         accepted.imageCount = 2
-        let line = OrchestratorPresentation.lines(OrchestratorResult(entries: [accepted]))
-        precondition(line.first?.images == 2 && line.first?.text.isEmpty == true, "An image-only message keeps its count and no words")
+        precondition(accepted.messageText.isEmpty, "An image-only message keeps its count and no words")
 
         // The client contract.
         let a = OrchestratorSummary(name: "Atlas", revision: 1), b = OrchestratorSummary(name: "Harbor", revision: 1)

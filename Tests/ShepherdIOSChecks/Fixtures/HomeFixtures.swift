@@ -118,9 +118,9 @@ extension FixtureCatalog {
                               SidebarAutomationsCheck.enableAccessibility()
                               try? await Task.sleep(for: .seconds(1))
                               let labels = SidebarAutomationsCheck.labels()
-                              // The destination row reads "Automations"; a group header would read "Automations, <n>".
-                              FixtureCheck.report(labels.contains("Automations") && !labels.contains { $0.hasPrefix("Automations,") }
-                                  ? "FIXTURE CHECK ok: no Automations group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Automations") })")
+                              // The destination row reads "Loops"; a group header would read "Loops, <n>".
+                              FixtureCheck.report(labels.contains("Loops") && !labels.contains { $0.hasPrefix("Loops,") }
+                                  ? "FIXTURE CHECK ok: no Loops group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Loops") })")
                           }),
             // The Mac's thread groups and row menu (run on an iPad with --sidebar, and on an iPhone): Working, Done with Mark
             // all seen, and Pinned. The check pins a thread through the store the menu calls, reads the groups as drawn, and
@@ -612,7 +612,7 @@ enum HomeFixtureData {
         enableAccessibility()
         try? await Task.sleep(for: .seconds(1))
         print("FIXTURE ACCESSIBILITY \(all.count) elements, \(labels().count) labelled")
-        for element in all.filter({ $0.accessibilityLabel?.contains("Triage") == true || $0.accessibilityLabel?.hasPrefix("Automations") == true }) {
+        for element in all.filter({ $0.accessibilityLabel?.contains("Triage") == true || $0.accessibilityLabel?.hasPrefix("Loops") == true }) {
             print("FIXTURE ELEMENT \(type(of: element)) \(element.accessibilityLabel ?? "") frame=\(element.accessibilityFrame)")
         }
         let model = HomeFeed.of(app.hosts).model
@@ -625,12 +625,12 @@ enum HomeFixtureData {
         check(Set(listed.map(\.hostName)) == ["Studio", "build-01"], "the group spans both connected hosts (\(listed.map { "\($0.hostName): \($0.name)" }))")
         let titles = labels()
         // The waiting run is a thread in Needs you (the Mac's rule); its automation's row says it asked.
-        let triage = titles.filter { $0.hasPrefix("Triage new Sentry issues, automation, needs you") }
+        let triage = titles.filter { $0.hasPrefix("Triage new Sentry issues, loop, needs you") }
         check(triage.count == 1, "the attention run is drawn once, in Needs you (\(triage.count): \(triage))")
         // The Automations section is the Mac's: a header with its count and one row per active automation, on both hosts.
-        let header = all.first { $0.accessibilityLabel?.hasPrefix("Automations, ") == true && $0.accessibilityTraits.contains(.header) }
-        check(header != nil, "the Automations header reads its count (labels: \(titles.filter { $0.hasPrefix("Automations") }))")
-        let rows = titles.filter { $0.contains(", automation, ") && $0.contains(" on ") }
+        let header = all.first { $0.accessibilityLabel?.hasPrefix("Loops, ") == true && $0.accessibilityTraits.contains(.header) }
+        check(header != nil, "the Loops header reads its count (labels: \(titles.filter { $0.hasPrefix("Loops") }))")
+        let rows = titles.filter { $0.contains(", loop, ") && $0.contains(" on ") }
         check(Set(rows.compactMap { $0.components(separatedBy: " on ").last?.components(separatedBy: ",").first }) == ["Studio", "build-01"],
               "an automation row for each host (\(rows))")
         if let frame = all.first(where: { $0.accessibilityLabel?.hasPrefix("Merge PR #24 after CI") == true })?.accessibilityFrame {
@@ -646,7 +646,7 @@ enum HomeFixtureData {
         try? await Task.sleep(for: .seconds(1))
         app.navigator.padColumns = .all
         try? await Task.sleep(for: .seconds(1))
-        if let run = attention.first?.run, let thread = all.first(where: { $0.accessibilityLabel?.hasPrefix("Triage new Sentry issues, automation, needs you") == true }) {
+        if let run = attention.first?.run, let thread = all.first(where: { $0.accessibilityLabel?.hasPrefix("Triage new Sentry issues, loop, needs you") == true }) {
             let pressed = thread.accessibilityActivate()
             await FixtureCheck.wait("the run's thread to open", seconds: 5) { app.navigator.selectedThread == AgentRef(host: run.host, agent: run.agent) }
             check(pressed && app.navigator.selectedThread == AgentRef(host: run.host, agent: run.agent), "activating a run opens its thread")
