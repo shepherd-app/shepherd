@@ -4,52 +4,27 @@ import ShepherdCore
 /// MSP v1 config.mcpServers is a map, not a list. Only the adapter sees this JSON;
 /// it goes to `muse serve` over stdin, not in argv, a settings file, or the shell's environment.
 enum MuseTools {
-    static let problemKey = "SHEPHERD_MUSE_TOOLS_PROBLEM"
-
-    /// What trusting a thread's folder would start there. Muse starts Shepherd's tools only in a trusted folder, and trust
-    /// also starts every server in the repo's `.mcp.json` files, which can't be turned off one by one.
-    struct Folder {
-        /// The servers Muse starts by itself, which must not be given to it again: a name twice refuses the session.
-        var servers: Set<String> = []
-        /// Why the folder isn't trusted, so its threads get no Shepherd tools; nil when it is.
-        var problem: String?
-
-        init(cwd: String, launch: AgentHarnessLaunch) {
-            // As for pi: adding a space is the decision to run its configuration, but the home folder is no project.
-            guard !PiLaunch.isHomeFolder(cwd, userHome: launch.userHome) else {
-                problem = "Shepherd’s tools don’t work with Muse Code in the home folder. Start the thread in a space to use them."
-                return
-            }
-            let names = Self.repoServers(cwd)
-            if names.contains("shepherd") {
-                problem = "Shepherd’s tools don’t work with Muse Code here, because this repo’s .mcp.json has a server named “shepherd”."
-            } else if let other = names.subtracting(launch.mcp.repo).sorted().first {
-                problem = "Shepherd’s tools don’t work with Muse Code here, because Muse Code would also start “\(other)” from this repo’s "
-                    + ".mcp.json, which this thread may not use. To allow the repo’s servers, turn on Settings ▸ MCP servers ▸ "
-                    + "Also use a repo’s .mcp.json, then start a new thread."
-            } else { servers = names }
+    /// The folder Muse sessions with Shepherd's tools sit in. Muse starts no MCP server, a session's own included, unless its
+    /// folder is trusted, and in a trusted repo it also starts the repo's servers and hooks, which nothing can turn off. So
+    /// Shepherd's own empty folder is what's trusted, and each turn names the thread's (`workspaceRoots`).
+    static func privateFolder(in home: URL) throws -> URL {
+        let folder = home.appendingPathComponent("workspace", isDirectory: true), git = folder.appendingPathComponent(".git", isDirectory: true)
+        // As a repository of its own, it takes nothing from one the support folder may be in.
+        for part in ["objects", "refs"] {
+            try FileManager.default.createDirectory(at: git.appendingPathComponent(part), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
         }
-
-        /// The servers in each `.mcp.json` from `cwd` up to its repository's root, or in `cwd` alone outside one. Muse leaves
-        /// out those with `"enabled": false`, but not those with `"disabled": true`.
-        static func repoServers(_ cwd: String) -> Set<String> {
-            var folder = URL(fileURLWithPath: cwd).standardizedFileURL, folders = [folder]
-            while !FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) {
-                let up = folder.deletingLastPathComponent()
-                guard up.path != folder.path else { folders = [folders[0]]; break }
-                folder = up
-                folders.append(folder)
-            }
-            return folders.reduce(into: []) { names, folder in
-                for (name, entry) in KestrelMCP.serversIn(folder.appendingPathComponent(".mcp.json"))
-                where (entry as? [String: Any])?["enabled"] as? Bool != false { names.insert(name) }
-            }
+        let head = git.appendingPathComponent("HEAD")
+        if !FileManager.default.fileExists(atPath: head.path) { try Data("ref: refs/heads/main\n".utf8).write(to: head) }
+        let others = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { ![".git", ".DS_Store"].contains($0) }
+        guard others.isEmpty else {
+            throw MuseFailure("Shepherd’s tools are off in Muse Code, because its folder should be empty and isn’t: \(folder.path)")
         }
+        return folder
     }
 
     /// `key` is the model provider's variable that no server may inherit; nil for a harness that passes none.
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY",
-                        except started: Set<String> = []) throws -> String {
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY") throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
         var servers = [String: MuseFrame]()
         var values = launch.mcp.environment
@@ -58,7 +33,6 @@ enum MuseTools {
         for argument in launch.mcp.arguments {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? MuseFrame,
                   let name = source["name"] as? String, name.lowercased() != "shepherd",
-                  !started.contains(where: { KestrelMCP.namespace($0) == KestrelMCP.namespace(name) }),
                   // Stable MSP cannot enforce per-tool or loop write restrictions. Never widen access.
                   source["tools"] == nil, source["exclude"] == nil, source["readOnly"] == nil else { continue }
             if let address = source["url"] as? String {

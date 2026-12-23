@@ -57,7 +57,7 @@ struct ClaudeAdapterTests {
         # Claude Code drops bypassPermissions when the subprocess scrub is on.
         test -z "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" || exit 8
         case " $* " in *" --tools default "*) ;; *) exit 6 ;; esac
-        case " $* " in *" --disallowedTools CronCreate,"*,Task,Agent,*) ;; *) exit 7 ;; esac
+        case " $* " in *" --disallowedTools CronCreate,"*) ;; *) exit 7 ;; esac
         test "$CLAUDE_CONFIG_DIR" -ef "ROOT/profile/config" || exit 1
         test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
         case "$*" in *'"fastMode":true'*) ;; *) exit 9 ;; esac

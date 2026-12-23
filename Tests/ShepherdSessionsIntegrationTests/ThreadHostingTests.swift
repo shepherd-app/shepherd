@@ -201,7 +201,7 @@ struct ThreadHostingTests {
         #expect(created?.spaceID == space.id)
         // It records the thread that started it, one deeper; nothing else about it changes.
         #expect(created?.startedBy?.agentID == lead.id && created?.startedBy?.depth == 1 && created?.worktreeBranch == nil)
-        #expect(created?.startedBy?.asksFirst == nil)
+        #expect(created?.startedBy?.asksFirst == false)
         // The pinned model and reasoning level land on the new thread; its defaults are not used.
         #expect(created?.model == "claude-fable-5-1" && created?.thinkingLevel == .low)
         try await eventuallyOnMain("the spawned pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
@@ -209,6 +209,17 @@ struct ThreadHostingTests {
         try caller.send(.coordinateAgent(id: 3, agentID: lead.id, targetAgentID: worker.id, request: .init(operation: .delete)))
         guard case .agentResult(3, let result) = try await caller.reply(), result.code == nil else { Issue.record("agent_delete not served"); return }
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
+
+        // A thread that must ask first can't start one that needn't.
+        let pane = LeafPane(cwd: space.path), tab = ShepherdCore.Tab(spaceID: space.id, order: 5, layout: .leaf(pane))
+        var sent = Agent(name: "sent", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        sent.dispatchedFrom = DispatchedFrom(hostID: UUID(), hostName: "Studio", agentTitle: "Lead", dispatchID: UUID(), at: 1)
+        try await h.server.addAgent(sent, withTab: tab)
+        let other = try ExtensionClient(path: h.socketPath)
+        try other.send(.helloAgent(agentID: sent.id))
+        try other.send(.spawnAgent(id: 1, agentID: sent.id, cwd: space.path, prompt: "Check the build", model: "claude-fable-5-1", thinking: "low"))
+        guard case .agents(1, let more, _) = try await other.reply(), let second = more.first?.id else { Issue.record("agent_spawn not served"); return }
+        #expect(h.server.state.agents.first { $0.id == second }?.startedBy?.asksFirst == true)
     }
 
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its

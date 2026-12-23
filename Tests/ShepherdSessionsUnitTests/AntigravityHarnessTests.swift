@@ -144,7 +144,7 @@ struct AntigravityHarnessTests {
             ("sent from another Mac", { $0.dispatchedFrom = DispatchedFrom(hostID: UUID(), hostName: "Studio", agentTitle: "Lead", dispatchID: UUID(), at: 1) }),
         ]
         var started = agent, design = agent
-        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1)
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1, asksFirst: false)
         design.designID = DesignID()
         for full in [started, design] { #expect(try access(full) == "1") }
         for (kind, change) in restricted {

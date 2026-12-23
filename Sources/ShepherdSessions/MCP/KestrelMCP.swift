@@ -32,8 +32,6 @@ public enum KestrelMCP {
         public var skipped: [String: String] = [:]
         /// The servers the host signs in to, as Kestrel names them: what pi keys and renews each one's sign-in by.
         public var signIns: [String: SignIn] = [:]
-        /// The servers given from a repo's `.mcp.json`, by its names, with every tool.
-        public var repo: Set<String> = []
 
         public init() {}
     }
@@ -125,9 +123,6 @@ public enum KestrelMCP {
                 if let scope, !scope.writes(loopStep) { object["readOnly"] = scope.readOnly }
                 if object["auth"] as? String == "host" {
                     out.signIns[namespace(candidate.name)] = signIn(candidate, environment: env)
-                }
-                if case .repo = candidate.source, object["tools"] == nil, object["exclude"] == nil, object["readOnly"] == nil {
-                    out.repo.insert(candidate.name)
                 }
                 built.append((candidate.name, object))
             }

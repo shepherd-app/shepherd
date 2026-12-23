@@ -253,7 +253,7 @@ final class OrchestratorDesk {
             request.name = item.title
             request.agentID = thread
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
-                                          asksFirst: MuseHarness.fullAccess(for: sender) ? nil : true)
+                                          asksFirst: SessionServer.asksFirst(sender, in: server.state))
             request.worktreeBranch = branch
             // An earlier worker's branch is local, so work that follows it needs no push and no merge.
             if branch != nil { request.worktreeBase = current.base(of: item) }

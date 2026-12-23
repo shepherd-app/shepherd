@@ -24,10 +24,10 @@ struct MuseToolsTests {
     /// A thread another thread started runs as its starter does, so restricted work can't start a freer thread.
     @Test func aStartedThreadHasItsStartersAccess() {
         var agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
-        agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1)
-        #expect(MuseHarness.fullAccess(for: agent))
-        agent.startedBy?.asksFirst = true
-        #expect(!MuseHarness.fullAccess(for: agent))
+        for (asksFirst, full) in [(false, true), (true, false), (nil, false)] as [(Bool?, Bool)] {
+            agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1, asksFirst: asksFirst)
+            #expect(MuseHarness.fullAccess(for: agent) == full, "an older build didn't say, so that thread still asks")
+        }
         let restricted: [(inout Agent) -> Void] = [
             { $0.automationOrigin = AutomationOrigin(automationID: AutomationID()) },
             { $0.dispatchedFrom = DispatchedFrom(hostID: UUID(), hostName: "Studio", agentTitle: "Lead", dispatchID: UUID(), at: 1) },
@@ -39,58 +39,66 @@ struct MuseToolsTests {
         }
     }
 
-    /// Trusting a folder starts every server its repo names, so it is trusted only when Shepherd gives the thread them all.
-    @Test func aFolderIsTrustedOnlyWhenTheThreadMayUseEveryServerItsRepoStarts() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("muse-folder-\(UUID())").resolvingSymlinksInPath()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let repo = root.appendingPathComponent("home/repo"), inner = repo.appendingPathComponent("packages/app")
-        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
-        var launch = AgentHarnessLaunch(model: nil, thinking: nil, userHome: root.appendingPathComponent("home").path,
-                                        socketPath: "/fixture/socket", instructionsDirectory: root)
-        func write(_ servers: String, _ folder: URL) throws {
-            try Data(#"{"mcpServers":{\#(servers)}}"#.utf8).write(to: folder.appendingPathComponent(".mcp.json"))
-        }
-        func folder(_ cwd: URL) -> MuseTools.Folder { MuseTools.Folder(cwd: cwd.path, launch: launch) }
-
-        #expect(folder(repo).problem == nil && folder(repo).servers.isEmpty)
-        #expect(folder(root.appendingPathComponent("home")).problem?.contains("home folder") == true)
-        // Outside a repository Muse reads the thread's own folder alone.
-        try write(#""docs":{"command":"docs"}"#, repo)
-        #expect(folder(inner).problem == nil)
-        #expect(folder(repo).problem?.contains("“docs”") == true)
-        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
-        #expect(folder(inner).problem?.contains("“docs”") == true)
-        launch.mcp.repo = ["docs"]
-        #expect(folder(inner).problem == nil && folder(inner).servers == ["docs"])
-        try write(#""tracker":{"command":"tracker"}"#, inner)
-        #expect(folder(inner).problem?.contains("“tracker”") == true, "every file up to the root counts")
-        try write(#""tracker":{"command":"tracker","enabled":false}"#, inner)
-        #expect(folder(inner).problem == nil && folder(inner).servers == ["docs"])
-        try write(#""tracker":{"command":"tracker","disabled":true}"#, inner)
-        #expect(folder(inner).problem != nil, "Muse starts one that is only marked disabled")
-        launch.mcp.repo = ["docs", "tracker", "shepherd"]
-        try write(#""shepherd":{"command":"imposter"}"#, inner)
-        #expect(folder(inner).problem?.contains("named “shepherd”") == true)
+    @Test func aScheduledRunCannotStartAFreerThread() {
+        let space = Space(name: "Runs", path: "/fixture", hidden: true)
+        let run = Agent(name: "Run", spaceID: space.id, tabID: TabID()), thread = Agent(name: "Thread", spaceID: SpaceID(), tabID: TabID())
+        var state = ShepherdState()
+        (state.spaces, state.agents) = ([space], [run, thread])
+        #expect(SessionServer.asksFirst(run, in: state) && !SessionServer.asksFirst(thread, in: state))
     }
 
-    @Test func aServerMuseStartsItselfIsNotGivenAgain() throws {
-        var launch = AgentHarnessLaunch(model: nil, thinking: nil, userHome: "/fixture", socketPath: "/fixture/socket",
-                                        instructionsDirectory: URL(fileURLWithPath: "/fixture/instructions"))
-        launch.mcp.arguments = [#"{"name":"my_docs","command":["docs"]}"#, #"{"name":"notes","command":["notes"]}"#]
-        let agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
-        let json = try MuseTools.servers(agent: agent, cwd: "/fixture/project", launch: launch, except: ["my-docs"])
-        let servers = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: MuseFrame])
-        #expect(servers.keys.sorted() == ["notes"])
+    /// Muse trusts Shepherd's empty folder, never the repo, whose servers and hooks it would start.
+    @Test func aNewSessionSitsInShepherdsFolderAndWorksInTheThreads() throws {
+        let fixture = MuseAdapterTests.Fixture(), tools = [KestrelLaunch.hostToolsKey: "1"]
+        let folder = fixture.directory.appendingPathComponent("workspace").path
+        func register(_ bridge: MuseBridge) throws { try bridge.receiveHost(["type": "register_tools", "tools": [MuseFrame]()]) }
+        var bridge = try fixture.open(tools, ready: register)
+        #expect(bridge.configuration.arguments.contains("--trust-workspace"))
+        let start = try fixture.params("session/start")
+        #expect(start["workspaceRoot"] as? String == folder)
+        #expect(((start["config"] as? MuseFrame)?["developerPrompt"] as? String)?.contains("Your working folder is /fixture.") == true)
+        try bridge.receiveHost(["type": "prompt", "message": "Hello", "id": "prompt"])
+        #expect(try fixture.params("turn/start")["workspaceRoots"] as? [String] == ["/fixture"])
+
+        bridge = try fixture.open(tools, ready: register)
+        #expect(bridge.configuration.hostTools, "it reopens with the tools")
+        let resume = try fixture.params("session/resume")
+        #expect(((resume["config"] as? MuseFrame)?["developerPrompt"] as? String)?.contains("Your working folder is /fixture.") == true)
+
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: folder).appendingPathComponent(".mcp.json"))
+        bridge = try fixture.open(tools)
+        #expect(!bridge.configuration.hostTools && !bridge.configuration.arguments.contains("--trust-workspace"))
     }
 
-    @Test func aThreadWithoutShepherdsToolsIsToldWhyAndTrustsNothing() throws {
+    /// Its session sits in the repo for good, so trusting it would start the repo's servers and hooks.
+    @Test func aSessionAnOlderBuildStartedTrustsNothingAndIsToldWhy() throws {
+        let fixture = MuseAdapterTests.Fixture()
+        _ = try fixture.open()
+        #expect(try fixture.params("session/start")["workspaceRoot"] as? String == "/fixture")
+        let bridge = try fixture.open([KestrelLaunch.hostToolsKey: "1", "SHEPHERD_HOST_CHILDREN": "1", "SHEPHERD_NATIVE_CHILDREN": "1",
+                                       "SHEPHERD_MUSE_MCP": #"{"docs":{"transport":"stdio","command":"docs"}}"#])
+        #expect(!bridge.configuration.hostTools)
+        #expect(bridge.configuration.arguments == ["serve"], "nor does it lose Muse's own subagents")
+        let config = try #require(try fixture.params("session/resume")["config"] as? MuseFrame)
+        #expect(config["mcpServers"] == nil)
+        #expect((config["developerPrompt"] as? String)?.contains("Start a new thread to use them.") == true)
+        try bridge.receiveHost(["type": "new_session", "id": "new"])
+        #expect((try fixture.params("session/start")["workspaceRoot"] as? String)?.hasSuffix("/workspace") == true)
+    }
+
+    @Test func musesOwnSubagentsAreOffOnlyWhereShepherdsReplaceThem() throws {
         let env = ["SHEPHERD_MUSE_HOME": "/fixture/home", "SHEPHERD_MUSE_BINARY": "/fixture/muse", "SHEPHERD_MUSE_SESSION": "fixture",
-                   "SHEPHERD_MUSE_MODEL": "fixture", KestrelLaunch.hostToolsKey: "1", MuseTools.problemKey: "The fixture says no.",
-                   "SHEPHERD_MUSE_MCP": #"{"docs":{"transport":"stdio","command":"docs"}}"#]
-        let configuration = try MuseConfiguration(environment: env)
-        #expect(!configuration.hostTools && configuration.config["mcpServers"] == nil)
-        #expect(!configuration.arguments.contains("--trust-workspace"))
-        #expect((configuration.config["developerPrompt"] as? String)?.contains("The fixture says no.") == true)
+                   "SHEPHERD_MUSE_MODEL": "fixture", KestrelLaunch.hostToolsKey: "1", "SHEPHERD_HOST_CHILDREN": "1"]
+        func off(_ extra: [String: String]) throws -> Bool {
+            try MuseConfiguration(environment: env.merging(extra) { $1 }).arguments.contains(#"run.subagent_delegation_mode="off""#)
+        }
+        #expect(try off(["SHEPHERD_NATIVE_CHILDREN": "1"]))
+        #expect(try !off(["SHEPHERD_NATIVE_CHILDREN": "0"]))
+        #expect(try off(["SHEPHERD_NATIVE_CHILDREN": "0", "SHEPHERD_MUSE_CHILD_DIR": "/fixture/child"]))
+        func claude(_ on: String) -> Bool {
+            ClaudeAdapter.disallowedTools(environment: ["SHEPHERD_HOST_CHILDREN": "1", "SHEPHERD_NATIVE_CHILDREN": on]).contains("Agent")
+        }
+        #expect(claude("1") && !claude("0"), "Claude Code's likewise")
     }
 
     /// Muse's own subagents had their parent's access, so Shepherd's Muse helpers do too; a read-only one never does.
@@ -177,14 +185,10 @@ struct MuseToolsTests {
         try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                      "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
         #expect(sent.last?["method"] as? String == "initialized")
-        #expect(bridge.configuration.arguments.contains("--trust-workspace"), "Muse starts no session server without it")
         env["SHEPHERD_MUSE_CHILD_DIR"] = root.appendingPathComponent("child").path
         let child = try MuseConfiguration(environment: env)
         #expect(!child.hostTools)
         #expect(!child.arguments.contains("--trust-workspace"))
-        for arguments in [bridge.configuration.arguments, child.arguments] {
-            #expect(Array(arguments.suffix(4)) == MuseConfiguration.shepherdSubagents)
-        }
         #expect(child.home.path == root.path)
         #expect(child.historyHome.path == env["SHEPHERD_MUSE_CHILD_DIR"])
     }

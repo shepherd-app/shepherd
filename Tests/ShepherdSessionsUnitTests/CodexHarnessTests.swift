@@ -124,7 +124,7 @@ struct CodexHarnessTests {
         #expect(try access(agent) == "full")
         #expect(try access(agent) == "full", "a resumed thread has the same access")
         for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP"] { #expect(try access(agent, [key: "1"]) == "restricted") }
-        agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1)
+        agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1, asksFirst: false)
         #expect(try access(agent) == "full")
         agent.startedBy?.asksFirst = true
         #expect(try access(agent) == "restricted")

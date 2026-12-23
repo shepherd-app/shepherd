@@ -18,11 +18,12 @@ struct MuseAdapterTests {
         }
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        func open(_ extra: [String: String] = [:], savedMode: String? = nil) throws -> MuseBridge {
+        func open(_ extra: [String: String] = [:], savedMode: String? = nil, ready: (MuseBridge) throws -> Void = { _ in }) throws -> MuseBridge {
             let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
             let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
                                         server: { [unowned self] in server.append($0) })
             try bridge.initialize()
+            try ready(bridge)
             try bridge.receiveHost(["id": "state", "type": "get_state"])
             try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                           "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
@@ -197,7 +198,7 @@ struct MuseAdapterTests {
         #expect(child["OTHER_API_KEY"] == nil && !child.keys.contains { $0.hasPrefix("SHEPHERD_") })
         env["SHEPHERD_MUSE_READ_ONLY"] = "1"
         let readOnly = try MuseConfiguration(environment: env)
-        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"] + MuseConfiguration.shepherdSubagents)
+        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"])
         #expect(readOnly.config["mcpServers"] == nil)
     }
 

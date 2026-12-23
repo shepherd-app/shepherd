@@ -1,7 +1,6 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdRemote
 
 extension MuseAdapter {
     /// Both thread and helper launches resolve the selected key in the adapter itself.
@@ -138,10 +137,7 @@ struct MuseHarness: AgentHarness {
         } else {
             env[KestrelLaunch.hostToolsKey] = "1"
             if launch.threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
-            let folder = MuseTools.Folder(cwd: cwd, launch: launch)
-            env[MuseTools.problemKey] = folder.problem
-            if let problem = folder.problem { ShepherdLog.warning("agent \(agent.id): \(problem)") }
-            env["SHEPHERD_MUSE_MCP"] = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch, except: folder.servers)
+            env["SHEPHERD_MUSE_MCP"] = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch)
         }
         if agent.coordinatorFor == nil {
             if !launch.skillDirectories.isEmpty {
@@ -192,11 +188,11 @@ struct MuseHarness: AgentHarness {
     }
 
     /// Every thread on this Mac that a person can watch, one another thread started and a design's included. Work that
-    /// runs unattended or comes from another Mac asks first, and so does a thread it starts.
+    /// runs unattended or comes from another Mac asks first, and so does a thread it starts, or one whose starter isn't known.
     static func fullAccess(for agent: Agent, environment: [String: String] = [:]) -> Bool {
         agent.sideChatOf == nil && agent.coordinatorFor == nil && agent.projectWorkerFor == nil
             && agent.executionFor == nil && agent.automationOrigin == nil && agent.dispatchedFrom == nil
-            && agent.startedBy?.asksFirst != true
+            && (agent.startedBy == nil || agent.startedBy?.asksFirst == false)
             && environment["SHEPHERD_AUTOMATION"] == nil && environment["SHEPHERD_LOOP_STEP"] == nil
     }
 

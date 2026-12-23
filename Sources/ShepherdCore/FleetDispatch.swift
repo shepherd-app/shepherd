@@ -36,7 +36,7 @@ public struct StartedBy: Codable, Hashable, Sendable {
     public var at: Double
     /// This thread's depth: its starter's plus one (`Agent.threadDepth`).
     public var depth: Int
-    /// The starter had to ask before acting, so this thread does too. Nil from an older build.
+    /// Whether the starter had to ask before acting, so this thread does too. Nil from an older build, which didn't say.
     public var asksFirst: Bool?
 
     public init(agentID: AgentID, agentTitle: String, at: Double, depth: Int, asksFirst: Bool? = nil) {
