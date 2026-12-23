@@ -444,8 +444,7 @@ final class AppSettings {
     }
 
     var childEnvironment: [String: String] {
-        ["SHEPHERD_CHILD_CONCURRENCY": String(min(16, max(1, childConcurrency))),
-         "SHEPHERD_CHILD_MODEL": childModel.trimmingCharacters(in: .whitespacesAndNewlines),
+        ["SHEPHERD_CHILD_MODEL": childModel.trimmingCharacters(in: .whitespacesAndNewlines),
          "SHEPHERD_CHILD_THINKING": childThinking,
          "SHEPHERD_CHILD_CONTEXT": childContext]
     }

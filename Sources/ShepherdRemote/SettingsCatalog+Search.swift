@@ -123,7 +123,7 @@ extension SettingsCatalog {
             [.row("Add app", ["dev server", "storybook", "simulator", "command", "apps.json", "package.json", "script"]), .row("On this Mac"),
              .row("Run", ["stop", "running", "start", "localhost", "port"]), .row("Show as a quick action")]
         case .fleet:
-            [.row("Auto"), .row("Threads can send work to other Macs"), .row("At most per thread"), .row("On battery"), .row("Uncommitted changes"),
+            [.row("Auto"), .row("Threads can send work to other Macs"), .row("On battery"), .row("Uncommitted changes"),
              .row("Ignored files", [".env", "node_modules", "build caches", "exclude"]),
              .row("Macs", ["pair", "code", "bonjour", "peers", "machines", "lan"]), .row("Add a Mac", ["pair", "code", "6 digit"]),
              .row("Join a fleet", ["code", "address", "pair"]),
@@ -137,7 +137,7 @@ extension SettingsCatalog {
             [.row("Suggested instructions", ["lessons", "learned"]), .row("Waiting"), .row("Learn from", ["threads", "loops", "automations"]),
              .row("Can suggest for"), .row("Instruction files"), .row("Design tool", ["designs", "boards", "mockups"]), .row("Goals"),
              .row(projectsExperiment, ["coordinate", "project work", "new project"]),
-             .row(orchestratorsExperiment, ["team", "engineers", "manage", "lead", "delegate", "orchestrator"]),
+             .row(orchestratorsExperiment, ["team", "subthreads", "manage", "dispatch", "delegate", "orchestrator"]),
              .row("Thread groups", ["sidebar", "group threads"]),
              .row("Computer use", ["apps", "click", "type", "control", "desktop", "permissions"]),
              .row("Allowed apps", ["accessibility", "screen recording", "permissions"]),

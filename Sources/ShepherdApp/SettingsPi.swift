@@ -177,8 +177,6 @@ struct NativeSubagentSettings: View {
             switch row {
             case .nativeSubagents: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piNativeSubagents) }
             case .showSubagents: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.subagentDisplay) }
-            case .subagentLimit:
-                SettingsRow(row) { SHStepper(row.label, value: $settings.childConcurrency, in: HostSettings.SubagentDefaults.concurrencyRange) }
             case .subagentModel:
                 SettingsRow(row) { HarnessModelField(title: row.label, selection: $settings.childModel, resetTitle: row.unsetTitle, forHelpers: true) }
             case .subagentThinking:

@@ -215,7 +215,7 @@ export async function startThread(options = {}) {
     if (wants("browser")) env.SHEPHERD_EXT_BROWSER = extension("shepherd-browser.ts");
     if (designAgent) Object.assign(env, { SHEPHERD_DESIGN_ID: "design-fixture", SHEPHERD_DESIGN_SKILL_DIR: path.join(root, "Extensions", "design-skill") });
     if (options.instructions !== false) env.SHEPHERD_INSTRUCTIONS_DIR = instructions;
-    if (wants("children")) Object.assign(env, { SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_EXT_CHILDREN: extension("shepherd-children.ts"), SHEPHERD_CHILD_CONCURRENCY: "4",
+    if (wants("children")) Object.assign(env, { SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_EXT_CHILDREN: extension("shepherd-children.ts"),
       SHEPHERD_CHILD_MODEL: "", SHEPHERD_CHILD_THINKING: "", SHEPHERD_CHILD_CONTEXT: "fresh", SHEPHERD_CHILD_SCOPE: "both" });
     // The goal controller is loaded in every agent and does nothing until a goal is set (the experiment is off here).
     if (wants("goal")) Object.assign(env, { SHEPHERD_EXT_GOAL: "1", SHEPHERD_GOALS_ENABLED: "0" });

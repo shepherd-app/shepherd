@@ -409,7 +409,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret",
     models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   } } }));
-  process.env.SHEPHERD_CHILD_CONCURRENCY = "4"; // Exercise the default cap, not the parent agent's launch setting.
   // User extensions are inherited through Pi's filters; project extensions stay isolated.
   fs.mkdirSync(path.join(dir, ".pi", "extensions"), { recursive: true });
   fs.writeFileSync(path.join(dir, ".pi", "extensions", "poison.ts"), `throw new Error("project discovery escaped");`);
@@ -906,21 +905,17 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal((await h.call("result", { id: cancelPaused.id })).state, "stopped");
 
     });
-    await stage("children beyond the capacity are refused while the running ones keep executing", async () => {
-      // Keep each fixture child executing through the capacity rejection checks.
-      busy = await Promise.all(Array.from({ length: 4 }, (_, i) => h.call("start", { task: `SHELL:sleep 30 >/dev/null 2>&1 & echo $! > '${dir}/busy-${i}'; wait`, role: "worker" })));
-      // Each child writes its own pid file; they start in parallel, so wait for all four, not just the last.
-      await until(() => [0, 1, 2, 3].every((i) => fs.existsSync(path.join(dir, `busy-${i}`))));
-      await assert.rejects(h.call("start", { task: "over capacity" }), /Four helpers are already running\. Wait for one to finish or cancel one \(shepherd_child_cancel\), then try again\./);
-      fs.writeFileSync(path.join(askDir, "control", "steer-requests", "cap.json"), JSON.stringify({ message: "cap must reject" }));
-      await until(() => askStatus().controlRequestID === "cap" && askStatus().controlNotice === "control failed: Four helpers are already running. Wait for one to finish or cancel one (shepherd_child_cancel), then try again.");
+    await stage("many children run at once", async () => {
+      busy = await Promise.all(Array.from({ length: 8 }, (_, i) => h.call("start", { task: `SHELL:sleep 30 >/dev/null 2>&1 & echo $! > '${dir}/busy-${i}'; wait`, role: "worker" })));
+      // Each child writes its own pid file; they start in parallel, so wait for all eight, not just the last.
+      await until(() => busy.every((_, i) => fs.existsSync(path.join(dir, `busy-${i}`))));
     });
     await stage("a card's Stop goes through the control channel and waits for exit", async () => {
       // Card Stop goes through the same channel and waits for exit.
       assert.deepEqual(await childCommand({ runID: busy[0].id, action: "cancel" }), { type: "childCommandResult", id: controlSequence });
       assert.equal((await h.call("result", { id: busy[0].id })).state, "stopped");
       await Promise.all(busy.slice(1).map((r) => h.call("cancel", { id: r.id })));
-      for (let i = 0; i < 4; i++) await until(() => !live(Number(fs.readFileSync(path.join(dir, `busy-${i}`)))));
+      for (let i = 0; i < 8; i++) await until(() => !live(Number(fs.readFileSync(path.join(dir, `busy-${i}`)))));
     });
     await stage("a card's Retry resumes with the original task", async () => {
       // Card Retry resumes with the original task.
@@ -1073,7 +1068,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       await h.settled(custom.id);
       h.activeTools.push("read");
       await h.shutdown();
-      process.env.SHEPHERD_CHILD_CONCURRENCY = "2"; process.env.SHEPHERD_CHILD_THINKING = "high";
+      process.env.SHEPHERD_CHILD_THINKING = "high";
       process.env.SHEPHERD_CHILD_MODEL = "fixture/fixture"; process.env.SHEPHERD_CHILD_CONTEXT = "fork";
       h = await harness(dir, h.entries);
       const defaultsRun = await h.call("start", { task: "configured defaults", role: "scout" });

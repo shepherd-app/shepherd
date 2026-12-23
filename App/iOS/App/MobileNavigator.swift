@@ -49,12 +49,7 @@ final class MobileNavigator {
     }
     var homePath: [MobileRoute] = [] { didSet { phonePathChanged(.home) } }
     var designsPath: [MobileRoute] = [] { didSet { phonePathChanged(.designs) } }
-    var projectsPath: [MobileRoute] = [] {
-        didSet {
-            phonePathChanged(.projects)
-            orchestratorPathChanged(from: oldValue, to: projectsPath)
-        }
-    }
+    var projectsPath: [MobileRoute] = [] { didSet { phonePathChanged(.projects) } }
     var automationsPath: [MobileRoute] = [] { didSet { phonePathChanged(.automations) } }
     var settingsPath: [MobileRoute] = [] { didSet { phonePathChanged(.settings) } }
 
@@ -95,19 +90,13 @@ final class MobileNavigator {
         didSet {
             if padSelection != oldValue { bookReturn = nil }
             guard let padSelection, padSelection != oldValue else { return }
-            // A thread takes the detail from an Orchestrator's conversation; going back to it is its sidebar row.
-            padOrchestratorHost = nil
             recentPadThreads.removeAll { $0 == padSelection }
             recentPadThreads.append(padSelection)
         }
     }
-    /// The host whose Orchestrator conversation the detail shows in place of the overview (the lead is that host's client selection,
-    /// `MobileOrchestrators`). Cleared when a thread is chosen.
-    var padOrchestratorHost: UUID?
     /// Screens pushed over the detail's root.
     var padPath: [MobileRoute] = [] {
         didSet {
-            orchestratorPathChanged(from: oldValue, to: padPath)
             // Back from Changes pushed over an arrangement leaves the review queue, as hiding the pane on them does.
             guard let queuedReview, isArranged(queuedReview), !showsArrangedChanges(queuedReview) else { return }
             let changes = { (route: MobileRoute) in route.sidePaneTab == .changes }
@@ -273,10 +262,7 @@ final class MobileNavigator {
         let docked = hingeClosed == nil ? MobileLayout.sidebarWidth : MobileLayout.duoSidebarWidth
         let crowded = sidePane.isOpen && padSelection != nil
             && !PadSplitLayout.sidebarFitsBesidePane(window: window.width, sidebar: docked)
-        // Keep Work beside the lead when both fit the window but not a third, docked column.
-        let workWidth = MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
-        let needsWorkSpace = padOrchestratorHost != nil && window.width >= workWidth && window.width - docked < workWidth
-        return PadSplitLayout.sidebarOverlays(window: window) || crowded || needsWorkSpace
+        return PadSplitLayout.sidebarOverlays(window: window) || crowded
     }
 
     /// The width the thread and its open side pane are laid out for, in a detail column `measured` wide now. The pane opening sends a
@@ -293,7 +279,7 @@ final class MobileNavigator {
     /// leaves Add a Mac whole. A design takes the whole window either way (iPadDesign; DesignPad/).
     func desiredPadColumns(overlays: Bool, noHosts: Bool? = nil) -> NavigationSplitViewVisibility {
         if padShowsDesign || padShowsForgeWide || padShowsFullReview { return .detailOnly }
-        return overlays && (noHosts ?? padHasNoHosts || padSelection != nil || padOrchestratorHost != nil || !padPath.isEmpty) ? .detailOnly : .all
+        return overlays && (noHosts ?? padHasNoHosts || padSelection != nil || !padPath.isEmpty) ? .detailOnly : .all
     }
 
     /// The thread's Changes are full screen (iPadReviewSplit, from the pane's Full screen): they take the window, the sidebar out until
@@ -306,7 +292,7 @@ final class MobileNavigator {
     /// The detail's first pushed screen beside the sidebar has no Back (`PadShell`), and the screens that draw their own column bar
     /// (`PadColumnBar`) have nothing for the system's bar to hold: it goes, and the bar sits where the boards draw it (iPadFleet, iPadInbox).
     var padBarHidden: Bool {
-        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padOrchestratorHost == nil && padPath.count <= 1
+        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padPath.count <= 1
     }
 
     /// Brings the sidebar's state in line with the window and the side pane. Called as the pane opens or closes, in the same
@@ -337,7 +323,7 @@ final class MobileNavigator {
             foldShowedSidebar = padColumns == .all
         } else if foldShowedSidebar {
             foldShowedSidebar = false
-            if padPath.isEmpty, padSelection != nil || padOrchestratorHost != nil { padColumns = .detailOnly }
+            if padPath.isEmpty, padSelection != nil { padColumns = .detailOnly }
         }
     }
 
@@ -488,67 +474,14 @@ final class MobileNavigator {
         sidePane.arranged = nil
     }
 
-    /// The stack an Orchestrator's conversation is on: over the detail's root on iPad, the tab's on iPhone.
-    var orchestratorPath: [MobileRoute] {
-        get { layout == .pad ? padPath : projectsPath }
-        set { if layout == .pad { padPath = newValue } else { projectsPath = newValue } }
-    }
-
-    /// An Orchestrator's record left the stack by Back or by leaving the chat: it closes. Not when it only moved beside the chat.
-    @ObservationIgnored var closedOrchestratorRecord: ((UUID) -> Void)?
-    @ObservationIgnored private var carryingRecord = false
-
-    private func orchestratorPathChanged(from old: [MobileRoute], to new: [MobileRoute]) {
-        guard !carryingRecord, !old.isEmpty else { return }
-        for case .projects(.orchestratorRecord(let host)) in old where !new.contains(.projects(.orchestratorRecord(host: host))) {
-            closedOrchestratorRecord?(host)
-        }
-    }
-
-    func drillIntoOrchestrator(host: UUID, beside: Bool, inspecting: Bool) {
-        let path = NavigationCarry.drillIn(orchestratorPath, host: host, beside: beside, inspecting: inspecting)
-        guard path != orchestratorPath else { return }
-        carryingRecord = beside
-        orchestratorPath = path
-        carryingRecord = false
-    }
-
-    /// Shows an Orchestrator's conversation: on iPad the detail (no thread selected, nothing pushed over it); on iPhone the tab's
-    /// root, whose list opens it (`OrchestratorsScreen`).
-    func openOrchestrator(host: UUID) {
-        switch layout {
-        case .phone:
-            tab = .projects
-        case .pad:
-            padSelection = nil
-            padOrchestratorHost = host
-            if !padPath.isEmpty { padPath = [] }
-            if padSidebarOverlays { padColumns = .detailOnly }
-        }
-    }
-
     /// Whether iPad's detail shows the overview: nothing is selected or pushed over it.
-    var showsOverview: Bool { layout == .pad && padSelection == nil && padOrchestratorHost == nil && padPath.isEmpty }
+    var showsOverview: Bool { layout == .pad && padSelection == nil && padPath.isEmpty }
 
     /// Shows iPad's overview in place of the selected thread, which stays mounted behind it (`PadDetailRoot`).
     func openOverview() {
         padSelection = nil
-        padOrchestratorHost = nil
         if !padPath.isEmpty { padPath = [] }
         if padSidebarOverlays { padColumns = .detailOnly }
-    }
-
-    /// Leaves the Orchestrators of every host not in `serving`: their screens have nothing to show. iPad's overview takes the detail
-    /// back; the phone returns to what was under the chat.
-    func closeOrchestrators(except serving: Set<UUID>) {
-        let kept = { (path: [MobileRoute]) in path.filter { route in !route.isOrchestrator || route.host.map(serving.contains) ?? false } }
-        let phone = kept(projectsPath), pad = kept(padPath)
-        if phone != projectsPath { projectsPath = phone }
-        if pad != padPath { padPath = pad }
-        if let host = padOrchestratorHost, !serving.contains(host) {
-            padOrchestratorHost = nil
-            padColumns = .all
-        }
     }
 
     /// Shows `route` from outside the screen on show (a notification, a window's first route):
@@ -596,10 +529,6 @@ final class MobileNavigator {
         padPath = NavigationCarry.removing(host: host, from: padPath)
         if padSelection?.host == host {
             padSelection = nil
-            padColumns = .all
-        }
-        if padOrchestratorHost == host {
-            padOrchestratorHost = nil
             padColumns = .all
         }
         if sidePane.arranged?.host == host { sidePane.arranged = nil }
@@ -748,23 +677,12 @@ final class MobileNavigator {
         foldShowedSidebar = false
         bookReturn = nil
         keepComposerFocus()
-        // Moving the stack between layouts closes nothing on it.
-        carryingRecord = true
-        defer { carryingRecord = false }
         switch layout {
         case .pad:
             let carry = NavigationCarry.widen(tab: tab, path: currentPhonePath)
             padSelection = nil
             if let selection = carry.selection { padSelection = selection }
             padPath = carry.path
-            let orchestrator = NavigationCarry.takeOrchestrator(path: carry.path)
-            // As with the thread: what the phone left stays left.
-            padOrchestratorHost = orchestrator?.host
-            if let orchestrator {
-                padPath = orchestrator.path
-                // It moved: a copy kept here would bring back a record closed on the wide layout.
-                projectsPath.removeAll(where: \.isOrchestrator)
-            }
             // Shut and reopened, Changes pushed over the arranged thread on the outer display are its switch's again, under a
             // tool or not.
             if let arranged = sidePane.arranged, arranged == padSelection {
@@ -776,8 +694,7 @@ final class MobileNavigator {
             self.layout = layout
         case .phone:
             padLaptop = false
-            let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath,
-                                               presented: presented?.route, detail: besideList)
+            let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route, detail: besideList)
             tab = carry.tab
             var path = carry.path
             // The outer display has no upper half for an open diff: it is pushed right over its thread, under any tool already

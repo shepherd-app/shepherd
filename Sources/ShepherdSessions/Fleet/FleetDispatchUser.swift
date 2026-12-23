@@ -197,11 +197,6 @@ extension FleetDispatch {
         }
         // Stopped while its checkout was being read.
         guard record.state == .placing else { return reply(.success(record.summary)) }
-        guard canStart(record) else {
-            outbound[id]?.state = .heldLimit
-            save()
-            return reply(.success((outbound[id] ?? record).summary))
-        }
         place(id) { result in reply(result.map(\.summary)) }
     }
 

@@ -355,7 +355,7 @@ private struct DestinationLayer: View {
         case .forge?: ForgeDestination(vm: vm, chrome: chrome)
         case .fleet?: FleetDestination(vm: vm, chrome: chrome).inWindowPadding()
         case .project?:
-            if vm.orchestratorsAvailable { OrchestratorDestination(vm: vm, chrome: chrome) } else { LogicalProjectDestination(vm: vm, chrome: chrome) }
+            LogicalProjectDestination(vm: vm, chrome: chrome)
         case nil: EmptyView()
         }
     }

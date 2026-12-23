@@ -569,6 +569,11 @@ final class KestrelHooks {
         features.post(rows, deliverAs: features.running ? "context" : nil)
     }
 
+    /// The dialog methods: each waits for an answer. Everything else (`notify`, `setStatus`, `setTitle`) is one-way.
+    private static func isDialog(_ request: RPCExtensionUIRequest) -> Bool {
+        ["select", "confirm", "input", "editor"].contains(request.method)
+    }
+
     /// `Notification`: the agent needs the person (a question, a failed run, a sign-in).
     func notify(reason: String, message: String) {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
@@ -583,7 +588,7 @@ final class KestrelHooks {
         case .agentStart:
             ranThisRun = []
         // An adapter's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
-        case .extensionUIRequest(let request) where features.adapterAsks && OrchestratorTurn.isDialog(request):
+        case .extensionUIRequest(let request) where features.adapterAsks && Self.isDialog(request):
             notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }

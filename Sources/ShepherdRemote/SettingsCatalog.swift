@@ -161,7 +161,7 @@ public enum SettingsCatalog {
         case subscriptionUsage
         case commands
         case compactAt, trimToolOutput, deferTools, codemode, deferMCP
-        case nativeSubagents, showSubagents, subagentLimit, subagentModel, subagentThinking, subagentContext
+        case nativeSubagents, showSubagents, subagentModel, subagentThinking, subagentContext
 
         public var id: Self { self }
         public var group: Group { facts.group }
@@ -240,7 +240,7 @@ public enum SettingsCatalog {
                 Facts(.queue, "Send queued messages", label: "When a turn ends, send the queue", setting: "queueDelivery",
                       keywords: ["queue", "follow-up", "one per turn", "all at once", "when a turn ends"])
             case .threadsStartThreads:
-                Facts(.childThreads, "Threads can start threads", "Up to three levels", setting: "threadsStartThreads",
+                Facts(.childThreads, "Threads can start threads", setting: "threadsStartThreads",
                       needs: RemoteProtocol.hostSettingsSubThreadsCapability,
                       keywords: ["child threads", "sub-threads", "subthreads", "agent_spawn", "spawn", "nested", "depth"])
             case .threadPlace:
@@ -310,9 +310,6 @@ public enum SettingsCatalog {
                 Facts(.subagents, "Native subagents", bundled: "nativeSubagents", keywords: ["children", "workflows"])
             case .showSubagents:
                 Facts(.subagents, "Show subagent runs", label: "Subagent display", bundled: "subagents")
-            case .subagentLimit:
-                Facts(.subagents, "Run at most", "Per parent, workflows included", label: "Concurrency", setting: "subagentDefaults",
-                      needs: RemoteProtocol.hostSettingsV2Capability, keywords: ["parallel", "limit", "concurrency"])
             case .subagentModel:
                 Facts(.subagents, "Model", label: "Subagent model", setting: "subagentDefaults",
                       needs: RemoteProtocol.hostSettingsV2Capability, unset: "Inherit parent")
@@ -359,7 +356,7 @@ public enum SettingsCatalog {
             return switch row {
             case .designReferences: designTool
             case .computerUse: computerUse
-            case .subagentLimit, .subagentModel, .subagentThinking, .subagentContext: nativeSubagents
+            case .subagentModel, .subagentThinking, .subagentContext: nativeSubagents
             default: true
             }
         }

@@ -74,11 +74,9 @@ extension HostChildren {
         try checkScope(projectScope)
         try cancellation?.check()
         let workflow: Workflow = try lock.withLock {
-            if workflows.values.filter({ $0.state == "running" }).count >= 4 { throw Failure("Workflow limit reached: four active, 32 retained per parent") }
-            if workflows.count >= 32 {
-                guard let done = workflowOrder.compactMap({ workflows[$0] }).first(where: { $0.state != "running" && $0.cleaned && pending[$0.id] == nil }) else {
-                    throw Failure("Workflow limit reached: 32 retained per parent and every one is still running or unread. Cancel a running workflow or read a finished one with shepherd_workflow {action: \"status\"}, then try again.")
-                }
+            // 32 kept: the oldest finished workflow whose result was taken makes room. Running and unread ones always stay.
+            if workflows.count >= 32,
+               let done = workflowOrder.compactMap({ workflows[$0] }).first(where: { $0.state != "running" && $0.cleaned && pending[$0.id] == nil }) {
                 workflows.removeValue(forKey: done.id)
                 workflowOrder.removeAll { $0 == done.id }
             }
@@ -119,23 +117,16 @@ extension HostChildren {
         try guardWorkflow(workflow)
         let step: Int = try lock.withLock {
             if workflow.claims.contains(key) { throw Failure("Duplicate workflow key: \(key)") }
-            if workflow.claims.count >= 64 { throw Failure("64 workflow children reached") }
             workflow.claims.insert(key)
             return workflow.claims.count
         }
-        var receipt: [String: Any]?
-        while receipt == nil {
-            while lock.withLock({ runs.values.filter(\.live).count >= configuration.defaults.concurrency }) {
-                guard admission.wait(cancellation: workflow.cancellation) else { throw Failure("This operation was aborted") }
-                try guardWorkflow(workflow)
-            }
-            try guardWorkflow(workflow)
-            lock.withLock { workflow.starts += 1 }
+        lock.withLock { workflow.starts += 1 }
+        let receipt: [String: Any]
+        do {
             defer { lock.withLock { workflow.starts -= 1 } }
-            do { receipt = try start(params, cancellation: workflow.cancellation, workflowID: workflow.id, toolCallID: toolCallID, stepIndex: step) }
-            catch let failure as Failure where failure.code == "capacity" { continue }
+            receipt = try start(params, cancellation: workflow.cancellation, workflowID: workflow.id, toolCallID: toolCallID, stepIndex: step)
         }
-        let run = try get(receipt!["id"] as? String ?? "")
+        let run = try get(receipt["id"] as? String ?? "")
         lock.withLock { workflow.keys.append((key, run)) }
         admission.notify()
         try guardWorkflow(workflow)
@@ -145,7 +136,7 @@ extension HostChildren {
             var value: [String: Any] = ["key": key, "id": run.id, "runId": run.id, "agent": run.role, "ok": run.state == "complete",
                                         "state": run.state, "output": run.output]
             if let name = run.name { value["name"] = name }
-            if let note = receipt?["note"] { value["note"] = note }
+            if let note = receipt["note"] { value["note"] = note }
             if let error = run.error { value["error"] = error }
             if run.needsReply { value["needsReply"] = true; value["questionID"] = run.questionID; value["question"] = run.questionText }
             if run.state != "complete" { throw Failure("Child \(key) \(run.state): \(run.error ?? run.output)") }
@@ -163,7 +154,7 @@ extension HostChildren {
             }
             return try runChild(workflow, key: key, params: params, toolCallID: toolCallID)
         case "all":
-            guard let items = args["items"] as? [[String: Any]], (1...16).contains(items.count) else { throw Failure("Validation failed: all takes 1 to 16 items") }
+            guard let items = args["items"] as? [[String: Any]], !items.isEmpty else { throw Failure("Validation failed: all takes at least 1 item") }
             var results = [Any](repeating: NSNull(), count: items.count)
             let group = DispatchGroup(), resultLock = NSLock()
             for (index, item) in items.enumerated() {
@@ -277,7 +268,6 @@ extension HostChildren {
         }
         send(["script": script])
         Thread.detachNewThread {
-            var count = 0
             var buffer = Data()
             let handle = output.fileHandleForReading
             while !finished.isOpen {
@@ -287,7 +277,7 @@ extension HostChildren {
                 while let newline = buffer.firstIndex(of: 10) {
                     let line = buffer[buffer.startIndex..<newline]
                     buffer.removeSubrange(buffer.startIndex...newline)
-                    guard line.count <= 128 * 1024, let frame = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                    guard line.count <= 4 * 1024 * 1024, let frame = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                           let text = frame["text"] as? String, let data = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
                         end(.failure(Failure("Invalid workflow frame"))); return
                     }
@@ -295,16 +285,15 @@ extension HostChildren {
                         if let error = data["error"] as? String { end(.failure(Failure(error))) } else { end(.success(data["value"] ?? NSNull())) }
                         return
                     }
-                    count += 1
-                    guard frame["type"] as? String == "call", count <= 512 else { end(.failure(Failure("Workflow call limit exceeded"))); return }
+                    guard frame["type"] as? String == "call" else { end(.failure(Failure("Invalid workflow frame"))); return }
                     let id = data["id"] ?? NSNull(), method = data["method"] as? String ?? "", args = data["args"] as? [String: Any] ?? [:]
                     Thread.detachNewThread { [weak self] in
                         guard let self else { return }
                         var reply: [String: Any] = ["id": id]
                         do { reply["value"] = try self.call(workflow, method: method, args: args, toolCallID: toolCallID) }
                         catch { reply["error"] = String(String(describing: error).prefix(16384)) }
-                        guard let encoded = try? JSONSerialization.data(withJSONObject: reply), encoded.count <= 512 * 1024 else {
-                            end(.failure(Failure("Workflow response exceeds 512 KiB"))); return
+                        guard let encoded = try? JSONSerialization.data(withJSONObject: reply), encoded.count <= 16 * 1024 * 1024 else {
+                            end(.failure(Failure("Workflow response exceeds 16 MiB"))); return
                         }
                         if !finished.isOpen { send(reply) }
                     }

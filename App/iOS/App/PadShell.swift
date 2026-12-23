@@ -42,7 +42,7 @@ struct PadShell: View {
             let swipes = overlays && navigator.padPath.isEmpty && !navigator.padShowsDesign && !navigator.padShowsForgeWide
                 && !navigator.padShowsFullReview
             // The sidebar beside a screen it opened (iPadAutomations, iPadFleet, iPadHooks): no Back; the sidebar is the way out.
-            let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padOrchestratorHost == nil && navigator.padPath.count <= 1
+            let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padPath.count <= 1
             Group {
                 if let arranged = navigator.sidePane.arranged, arranged == navigator.padSelection {
                     PadArrangedThread(ref: arranged)
@@ -194,8 +194,7 @@ private struct PadDetailRoot: View {
                     .disabled(!active)
             }
             if selected == nil {
-                // An Orchestrator's conversation, when the sidebar chose one; else the overview.
-                if let host = navigator.padOrchestratorHost { OrchestratorLeadScreen(host: host) } else { PadOverview() }
+                PadOverview()
             }
         }
         .onChange(of: selected, initial: true) { _, ref in

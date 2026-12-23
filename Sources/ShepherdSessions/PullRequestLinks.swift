@@ -220,6 +220,8 @@ public final class PullRequestLinks {
     /// While a poll runs, the latest answer for each folder looked up: threads sharing one ask gh once a pass.
     private var passAnswers: [String: (asked: Int, link: ThreadPullRequest?)]?
     private var asked = 0
+    /// A caller while one is under way gets that one's answer, not the link from before it.
+    private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
     private var workspace: ShepherdState? { server?.state }
@@ -246,6 +248,15 @@ public final class PullRequestLinks {
     }
 
     private func refresh(_ id: AgentID, usingPassAnswer: Bool) async -> ThreadPullRequest? {
+        if let running = refreshes[id] { return await running.value }
+        let running = Task { await ask(id, usingPassAnswer: usingPassAnswer) }
+        refreshes[id] = running
+        let found = await running.value
+        refreshes[id] = nil
+        return found
+    }
+
+    private func ask(_ id: AgentID, usingPassAnswer: Bool) async -> ThreadPullRequest? {
         guard !lookups.contains(id), let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return links[id] }
         let cwd = Self.cwd(of: agent, in: state)
         let found: ThreadPullRequest?
@@ -286,6 +297,8 @@ public final class PullRequestLinks {
         if let found, found.isOpen { seenOpen[id] = found.ref }
         // A loop's Build thread: its pull request moves the cycle (review, then Reflect).
         server?.loopPullRequestSeen(id, found)
+        // An Orchestrator's worker: a merge settles its work and closes it, whatever Close threads on merge says.
+        server?.orchestratorDesk?.pullRequestSeen(id, found)
         // Before the close below, which may delete the thread.
         if let found { server?.runPullRequestSeen(id, url: found.ref.url, head: found.headRefName) }
         await closeIfMerged(id)

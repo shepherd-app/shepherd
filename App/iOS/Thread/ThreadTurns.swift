@@ -33,8 +33,6 @@ struct UserTurnView: View, Equatable {
     var note: String?
     /// The thread's host: a reference chip's picture comes from its files.
     var host: UUID?
-    /// An Orchestrator's transcript records how many images a message carried, and no pictures.
-    @Environment(\.orchestratorTranscript) private var orchestrator
 
     init(turn: NativeTurn, host: UUID? = nil) {
         self.host = host
@@ -78,10 +76,8 @@ struct UserTurnView: View, Equatable {
                             }
                         } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
                             // The skill file is on the agent's host, so touch has Copy and no Open.
-                            let counted = orchestrator != nil && bubble.imageRefs.isEmpty && bubble.images > 0
-                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty && !counted ? Array(repeating: "Image", count: bubble.images) : [],
-                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil,
-                                         imageSummary: counted ? nativeCount(bubble.images, "image") : nil) {
+                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
                                 // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                                 if !bubble.imageRefs.isEmpty {
                                     SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
@@ -148,8 +144,6 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     /// Comments proposed from Pencil markup (a design's chat), drawn by `proposalsView`.
     var proposals: NativeMarkupProposals?
     /// The Work cards among this turn's notes. Prose, including the live tail, always draws normally.
-    var workEntries: [String: UUID] = [:]
-    @Environment(\.orchestratorTranscript) private var orchestrator
     /// Optional: a transcript drawn outside the app's scenes has none, and shows the card.
     @Environment(MobileAppearance.self) private var appearance: MobileAppearance?
     var actions = AgentTurnActions()
@@ -161,7 +155,6 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         lhs.thread == rhs.thread && lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.turnID == rhs.turnID
             && lhs.subagents == rhs.subagents && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking
             && lhs.wait == rhs.wait && lhs.changes == rhs.changes && lhs.changesBusy == rhs.changesBusy && lhs.proposals == rhs.proposals
-            && lhs.workEntries == rhs.workEntries
             && (lhs.actions.undo == nil) == (rhs.actions.undo == nil)
             && (lhs.actions.retry == nil) == (rhs.actions.retry == nil)
             && (lhs.actions.review == nil) == (rhs.actions.review == nil)
@@ -234,15 +227,11 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                 SHThreadImageLabel(nativeCount(images.count, "image"))
                 ReceivedImages(refs: images)
             }
-        case .note(let id, let text):
-            if let orchestrator, let entry = workEntries[id], let event = orchestrator.event(entry) {
-                orchestrator.view(for: event)
-            } else {
-                Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    .lineLimit(3).truncationMode(.tail).textSelection(.enabled)
-                    .padding(.leading, MobileLayout.noteIndent)
-                    .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
-            }
+        case .note(_, let text):
+            Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                .lineLimit(3).truncationMode(.tail).textSelection(.enabled)
+                .padding(.leading, MobileLayout.noteIndent)
+                .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
         case .error(_, let error, let final, let folded):
             TurnErrorItem(error: error, folded: folded, retry: final ? actions.retry : nil)
         case .retrying(_, let line):

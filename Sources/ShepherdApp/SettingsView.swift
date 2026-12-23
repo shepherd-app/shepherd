@@ -272,7 +272,6 @@ struct SettingsView: View {
                               autoDispatch: Binding(get: { vm.settings.autoDispatch(pairedMacs: vm.fleetPage.snapshot.peers.count) },
                                                     set: { vm.settings.fleetAutoDispatch = $0 }),
                               threadsCanSend: Binding(get: { vm.settings.fleetThreadsCanSend }, set: { vm.settings.fleetThreadsCanSend = $0 }),
-                              threadCap: Binding(get: { vm.settings.fleetThreadCap }, set: { vm.settings.fleetThreadCap = $0 }),
                               batteryCountsHalf: Binding(get: { vm.settings.fleetBatteryCountsHalf }, set: { vm.settings.fleetBatteryCountsHalf = $0 })))
                 .task { await vm.refreshRemoteListener() }
         case .advanced: AdvancedSettings(vm: vm)

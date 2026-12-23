@@ -426,6 +426,7 @@ struct Composer: View, Equatable {
                 .padding(.horizontal, SH.Space.xs)
                 .shTransition(.list, edge: .bottom)
             }
+            OrchestratorStoppedBanner()
             if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
                 SHBanner(.failed, title: problem.title(for: harness), message: problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)) {
                     // Retry opens Locate Folder… while the folder is still gone (`retryAgentStart`).
@@ -1133,7 +1134,7 @@ struct Composer: View, Equatable {
     private var controlsModel: ComposerControlsModel {
         let working = running
         let draftEmpty = !store.hasDraft && input.attachments.isEmpty && input.capture == nil
-        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || projectSend?.stopTeam != nil, hasInput: !draftEmpty)
+        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, harness: projectSettingsOnly ? NativeModelChoices.selectedHarness(projectSend?.model?.current) ?? harness : harness,
@@ -1146,7 +1147,7 @@ struct Composer: View, Equatable {
                                                   hostReportsStalls: store.hostReportsStalls(), waitedPastDelay: startingShown),
             busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
             sendRinged: menu == .send, contextOpen: menu == .context,
-            actionEnabled: stops ? active && (projectSend?.stopTeam != nil || store.supports("abort")) : canSend,
+            actionEnabled: stops ? active && store.supports("abort") : canSend,
             actionHelp: stops ? stopHelp : sendHelp(working: working),
             hooks: hookPresenter?.indicator(cwd: hookDirectory),
             dictation: dictates ? (dictationLive != nil) : nil)
@@ -1172,7 +1173,6 @@ struct Composer: View, Equatable {
     }
 
     private var stopHelp: String {
-        if projectSend?.stopTeam != nil { return "Stop the Orchestrator and its engineers" }
         return store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
     }
 
@@ -1187,7 +1187,6 @@ struct Composer: View, Equatable {
     }
 
     private func stop() {
-        if let stopTeam = projectSend?.stopTeam { stopTeam(); return }
         guard store.subagents.count(where: { !$0.isTerminal }) > 1 else { Task { await store.abortAll() }; return }
         switch AppSettings.shared.skipped(.stopAll) {
         case StopAllDialog.stopAgentLabel?: Task { await store.abort() }

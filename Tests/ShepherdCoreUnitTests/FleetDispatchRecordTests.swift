@@ -42,7 +42,7 @@ struct FleetDispatchRecordTests {
     }
 
     @Test func onlyWorkInTheAirOrOnAMacCountsAgainstTheCap() {
-        let counted = FleetDispatchState.allCases.filter(\.countsAgainstCap)
+        let counted = FleetDispatchState.allCases.filter(\.isInFlight)
         #expect(Set(counted) == [.placing, .waitingRoom, .waitingWake, .preparing, .running])
         #expect(Set(FleetDispatchState.allCases.filter { !$0.isLive }) == [.done, .failed, .cancelled])
     }

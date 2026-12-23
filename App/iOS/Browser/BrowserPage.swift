@@ -640,18 +640,31 @@ struct BrowserWebView: UIViewRepresentable {
         let container = Container()
         page.allowsPopupTabs = allowsPopupTabs
         container.webView = page.webView
+        container.find = { [weak page] in page?.openFind() }
         return container
     }
 
     func updateUIView(_ container: Container, context: Context) {
         page.allowsPopupTabs = allowsPopupTabs
         container.webView = page.webView
+        container.find = { [weak page] in page?.openFind() }
     }
 
     final class Container: UIView {
         weak var webView: WKWebView? {
             didSet { adopt() }
         }
+        var find: () -> Void = {}
+
+        /// ⌘F while the page has the keyboard. The thread beside it on iPad has a ⌘F too, and SwiftUI gives the key to that one
+        /// wherever the keyboard is; a command on the way up from the page is found first.
+        override var keyCommands: [UIKeyCommand]? {
+            let command = UIKeyCommand(title: "Find in Page", action: #selector(openFind), input: "f", modifierFlags: .command)
+            command.wantsPriorityOverSystemBehavior = true
+            return [command]
+        }
+
+        @objc private func openFind() { find() }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()

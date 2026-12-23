@@ -13,8 +13,8 @@ extension FleetDispatch {
     // MARK: Create
 
     /// `fleetDispatchCreate` from `sender` (a Mac in the fleet, or this one). Answers at once with the
-    /// record: `preparing` while the fetch, worktree and thread come, `waitingRoom` when this Mac is full
-    /// and kept nothing, or a refusal with a code.
+    /// record: `preparing` while the fetch, worktree and thread come, `waitingRoom` when this Mac can't
+    /// take it yet and kept nothing, or a refusal with a code.
     func receiveCreate(_ create: FleetDispatchCreate, from sender: UUID, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
@@ -50,9 +50,8 @@ extension FleetDispatch {
         if create.kind == .agentDispatch, create.commitSHA == nil {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch from a thread names the commit it starts from.")))
         }
-        // The sender holds its threads to the depth limit; a second wall here.
-        if create.kind == .agentDispatch, let depth = create.from.depth, depth >= StartedBy.maxDepth {
-            return reply(.failure(.init(code: FleetDispatchCode.tooDeep, message: FleetDispatch.tooDeep)))
+        if let limit = olderAdmissionLimit, inbound.values.count(where: { [.preparing, .running].contains($0.record.state) }) >= limit {
+            return reply(.success(fullAnswer(create, from: sender)))
         }
         if let subdir = create.subdir, !FleetDispatchGit.isSafeSubdirectory(subdir) {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That folder isn't inside the repository.")))
@@ -61,9 +60,6 @@ extension FleetDispatch {
         // only before beginning transfer, clone or creation; named placement can't bypass this.
         if let free = freeWorktreeBytes(directory.deletingLastPathComponent().path), free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
-        }
-        guard inbound.values.count(where: { [.preparing, .running].contains($0.record.state) }) < FleetDispatchProtocol.admissionLimit else {
-            return reply(.success(fullAnswer(create, from: sender)))
         }
         // The repo: the spaces here that are this repository, by their origin.
         let matches = host.state().spaces.filter { space in
