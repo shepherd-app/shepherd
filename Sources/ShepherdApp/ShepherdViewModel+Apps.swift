@@ -65,7 +65,21 @@ extension ShepherdViewModel {
         }
     }
 
-    /// Restart, after an app exited: the same command in the same folder.
+    /// Remove: a live run is stopped first, while its file still has the app (an older host refuses afterwards).
+    func removeApp(_ key: AppKey) {
+        Task {
+            if apps.process(key)?.status.isLive == true {
+                do { try await appsRequest(.stop(spaceID: key.spaceID, name: key.name, mac: key.scope == .mac)) }
+                catch {
+                    apps.problem = "Couldn’t stop \(key.name): \(Self.appsFailure(error))"
+                    return
+                }
+            }
+            apps.remove(key)
+        }
+    }
+
+    /// Restart, after an app exited: its command as saved now, in the folder it ran in.
     func restartApp(_ key: AppKey) {
         guard let process = apps.process(key), !process.status.isLive else { return }
         Task {

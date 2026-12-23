@@ -80,13 +80,26 @@ jobs:
           fi
       - name: Plan
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # A re-run keeps the run number (the build number), so release.py
-          # refuses a nightly re-run whose commit already has a nightly tag.
+          # refuses a nightly re-run whose commit already has a published nightly.
+          # A failed publish leaves a tag too: this endpoint answers 404 for a draft.
           published=""
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
-            published=$(git ls-remote --tags origin 'refs/tags/nightly-*' \
-              | awk -v sha="$GITHUB_SHA" '$1 == sha { sub("refs/tags/", "", $2); print $2; exit }')
+            tags=$(git ls-remote --tags origin 'refs/tags/nightly-*' \
+              | awk -v sha="$GITHUB_SHA" '$1 == sha { sub("refs/tags/", "", $2); print $2 }')
+            for tag in $tags; do
+              if draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .draft 2> "$RUNNER_TEMP/release-lookup"); then
+                if [[ "$draft" == false ]]; then published=$tag; fi
+              elif grep -q "HTTP 404" "$RUNNER_TEMP/release-lookup"; then
+                echo "::notice::$tag has no published release. If it left a draft, never publish it: it has this run's build number."
+              else
+                cat "$RUNNER_TEMP/release-lookup" >&2
+                exit 1
+              fi
+            done
           fi
           # Only a manual run asks for TestFlight; every push plans without it.
           plan=$(python3 scripts/release.py plan "$GITHUB_REF" "$(date -u +%Y%m%d%H%M)" \

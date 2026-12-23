@@ -233,6 +233,8 @@ final class ShepherdViewModel {
     /// Per-agent file tree models for the Files tab, keyed by agent ID. Created on first
     /// Files tab open; removed when the thread is gone.
     var fileTrees: [AgentID: FileTreeModel] = [:]
+    /// The unsaved edits kept across relaunches (`keepUnsavedFiles`).
+    @ObservationIgnored var unsavedFiles: UnsavedFiles?
     /// A remote thread's tree, read from its host over `files.v1`; replaced when its folder there changes.
     var remoteFileTrees: [RemoteAgentRef: FileTreeModel] = [:]
     /// When each agent entered its current status this run: the sidebar's running elapsed
@@ -439,12 +441,15 @@ final class ShepherdViewModel {
         case host(UUID)
         /// Locate Folder… for a space whose folder is gone.
         case relocate(SpaceID)
+        /// Locate Folder… for one thread whose own folder is gone.
+        case relocateThread(AgentID)
         var id: String {
             switch self {
             case .local: return "local"
             case .importWorktree(let target): return target.id.uuidString
             case .host(let id): return id.uuidString
             case .relocate(let id): return "relocate.\(id.rawValue)"
+            case .relocateThread(let id): return "relocate.thread.\(id.rawValue)"
             }
         }
     }
@@ -561,6 +566,7 @@ final class ShepherdViewModel {
     var sidebarDragFrozenSize: CGSize?
     var showSettings = false {
         didSet {
+            if showSettings { forgetReplacedSignIns() }
             if !showSettings {
                 if settingsSection == .muse, harnessSettingsHostID != nil { settingsSection = .general }
                 harnessSettingsHostID = nil
@@ -717,7 +723,8 @@ final class ShepherdViewModel {
         sink: .init(post: { [unowned self] in self.notifications.post($0) },
                     remove: { [unowned self] in self.notifications.remove($0) },
                     isWatching: { [unowned self] in self.isWatching($0) },
-                    notifyOnTurnFinished: { [unowned self] in self.settings.notifyOnTurnFinished }),
+                    notifyOnTurnFinished: { [unowned self] in self.settings.notifyOnTurnFinished },
+                    announce: { $0.post() }),
         request: { [unowned self] in try await self.nativeThread($0, request: $1) })
     let settings: AppSettings
     private let sidebarDefaults: UserDefaults
@@ -760,6 +767,12 @@ final class ShepherdViewModel {
     @ObservationIgnored var pendingSentThread: UUID?
     /// Presentation only. Keep the host's agent, tab, draft and pins until retirement is confirmed.
     var closingThreads: Set<SidebarRowID> = []
+    /// The selected paired thread once its host has listed it: only then does its going mean anything.
+    @ObservationIgnored var listedRemoteSelection: RemoteAgentRef?
+    /// Whether that thread was a design's chat: once it goes, nothing is left to say so.
+    @ObservationIgnored var listedRemoteSelectionDrewDesign = false
+    /// Threads whose going someone else answers: a move being followed, and a new thread whose start can still fail.
+    @ObservationIgnored var heldRemoteSelections: Set<AgentID> = []
     /// Presentation only: renames the person submitted that the host has not shown yet (`renameThread`).
     var pendingRenames = PendingAgentRenames<SidebarRowID>()
     /// Workspace mutations are optimistic so the UI stays responsive, but the
@@ -871,9 +884,11 @@ final class ShepherdViewModel {
         self.piAuth.onSignedIn = { [weak self] provider in self?.signInLanded(provider) ?? 0 }
         // An extension added, removed or switched: Sign-in lists the providers it registers.
         self.yourPi.onExtensionsChanged = { [weak piAuth = self.piAuth] in Task { await piAuth?.refreshProviders() } }
-        // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet).
+        // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet), and the
+        // completions seen while it was away.
         hosts.onHostConnected = { [weak self] hostID in
             self?.skillsHostConnected(hostID)
+            self?.resendSidebarSeen(to: hostID)
         }
         threadStores.configure = { [weak self] agent, store in
             store.offline = self?.coordinatorHeldOff(agent) ?? false
@@ -885,7 +900,7 @@ final class ShepherdViewModel {
         remoteThreadStores.configure = { [weak hosts] ref, store in
             store.reconnectHost = { [weak hosts] in await hosts?.retryNow(id: ref.hostID) }
         }
-        threadStores.drafts = ComposerDrafts(defaults: sidebarDefaults)
+        ComposerDrafts(defaults: sidebarDefaults).keep(local: threadStores, remote: remoteThreadStores, newThread: newThread)
         threadStores.onLiveChange = { [weak self] live in
             guard let self else { return }
             watchThreadRevisions(of: live.union(sidebarOpeningTurns))
@@ -929,6 +944,7 @@ final class ShepherdViewModel {
             self.browsers.prune(liveRemote: liveRemote, hosts: self.remoteHosts)
             self.syncRemoteBrowserDrive()
             self.pruneRemoteDesigns()
+            self.leaveGoneRemoteThread()
             self.pruneSidebarPins()
             self.reconcileOpenTerminals()
             for (target, review) in self.remoteReviews where review.hostReviewPane {
@@ -990,6 +1006,7 @@ final class ShepherdViewModel {
                 guard let self else { return }
                 self.checkMissingSpaces()
                 self.syncFocusedThread()
+                self.forgetReplacedSignIns()
             }
         }
         installMissingSpaceWatch()
@@ -1028,6 +1045,11 @@ final class ShepherdViewModel {
         piAuth.closeSheet()
         releaseStarts()
         if destination == .newThread { newThread.prepare(for: self) }
+    }
+
+    /// A sign-in made on another device lands in the host's process: the app's Expired marks check the credential again.
+    func forgetReplacedSignIns() {
+        Task { [piAuth] in await piAuth.forgetReplacedCredentials() }
     }
 
     /// A sign-in landed in Shepherd's pi: agents that were waiting on it try again.
@@ -1267,6 +1289,8 @@ final class ShepherdViewModel {
         if selectedAgent == nil, destination == nil, selectedRemoteAgent == nil, replacingRun == nil || replacingRun != selectedAgentID {
             // A Project's threads live under the Project: none is shown in its place unless the person opened it before.
             let live = Set(state.agents.filter { $0.coordinatorFor == nil }.map(\.id))
+            // The list lets go only when the thread under its cursor is the one that went.
+            if case .local(let id)? = listCursorRow, !live.contains(id) { leaveSidebarList() }
             if let next = selectionHistory.last(where: { row in
                 guard case .local(let id) = row else { return false }
                 return live.contains(id) && !closingThreads.contains(row)
@@ -1309,6 +1333,7 @@ final class ShepherdViewModel {
         membershipFingerprint = fingerprint
         membershipPrunes += 1
         pruneReviewSessions()
+        followMovedReviews()
         pruneDesigns()
         pruneFileTrees()
         pruneSidebarPins()

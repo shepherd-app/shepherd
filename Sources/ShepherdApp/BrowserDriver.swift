@@ -74,6 +74,8 @@ extension BrowserSession {
         if case .open = request {} else if webView == nil || url == nil {
             return .failure(code: "no_page", message: "No page is open in this thread's browser. Call browser_open with a URL first.")
         }
+        // A sheet the user was asked keeps the page's scripts waiting, and this request with them.
+        dismissDialog()
         // An agent on the thread's host drives a page on this Mac: what it may read, act on or open
         // stays off this Mac's own network (BrowserHostDrive.swift).
         if case .host(let guardian) = origin {

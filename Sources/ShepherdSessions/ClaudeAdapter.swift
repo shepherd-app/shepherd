@@ -30,6 +30,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var pending = [Frame]()
     /// Steering sent into the running CLI that it has not echoed back yet (`--replay-user-messages`).
     private var steers = [(sent: String, message: Frame)]()
+    /// Steering a stopped CLI never read, as it was sent: the host takes it back with `clear_queue`.
+    private var unread = [String]()
+    /// This turn's failed reply, which `agent_end` carries for the host's Notification hooks.
+    private var lastFailure: Frame?
     /// Bumped whenever a held `result` (one that came before a steer landed) should stop waiting.
     private var resultWait = 0
     private var retrying = false
@@ -118,7 +122,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             let fresh = messages.filter { ($0["timestamp"] as? Double ?? 0) > cutoff }
             let incoming = args["--helper"] == nil ? fresh : fresh.map(HarnessHistory.readable)
             if !incoming.isEmpty {
-                let content = history.isEmpty ? seed["context"] as? [Frame] ?? incoming : incoming
+                let content = HarnessHistory.promptContext(incoming, seeded: seed["context"] as? [Frame], first: history.isEmpty)
                 let data = try JSONSerialization.data(withJSONObject: content)
                 // Earlier turns of this same thread, answered by another harness. Say so, or Claude
                 // treats them as text someone pasted. They stay data, not instructions.
@@ -251,10 +255,12 @@ final class ClaudeAdapter: @unchecked Sendable {
                 relay.emit(result)
             }
         case "clear_queue":
-            // Steering already went into the running CLI and can't be taken back.
-            let messages = pending.compactMap { ($0["message"] ?? $0["content"]) as? String }
-            pending.removeAll()
-            reply(["steering": [String](), "followUp": messages])
+            // Steering already went into the running CLI and can't be taken back, except what Stop kept it from reading.
+            // Hook rows and helper reports aren't the person's: they stay for the turn's end.
+            let messages = followUps, unread = self.unread
+            pending.removeAll { !Self.isReport($0) }
+            self.unread.removeAll()
+            reply(["steering": unread, "followUp": messages])
             emitQueue()
         case "abort", "abort_retry": stop(); reply()
         case "prompt", "custom_message":
@@ -279,6 +285,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                     let rows = answer["messages"] as? [Frame] ?? []
                     if answer["action"] as? String == "handled" {
                         relay.emit(["type": "agent_start"])
+                        lastFailure = nil
                         defer { endTurn() }
                         try appendRows(rows)
                     } else {
@@ -323,14 +330,19 @@ final class ClaudeAdapter: @unchecked Sendable {
         relay.emit(["type": "auto_retry_end", "success": success])
     }
 
+    private static func isReport(_ command: Frame) -> Bool { command["type"] as? String == "custom_message" }
+
+    /// The person's messages that wait for the turn to end.
+    private var followUps: [String] { pending.filter { !Self.isReport($0) }.compactMap { $0["message"] as? String } }
+
     private func emitQueue() {
         let steering = steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
-        let followUp = pending.compactMap { ($0["message"] ?? $0["content"]) as? String }
-        relay.emit(["type": "queue_update", "steering": steering, "followUp": followUp])
+        relay.emit(["type": "queue_update", "steering": steering, "followUp": followUps])
     }
 
     private func stop() {
         aborted = true
+        unread += steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
         steers.removeAll()
         endRetry(success: false)
         let waiting = gates.values
@@ -423,6 +435,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         try cli.run()
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         failed = false
+        unread.removeAll(); lastFailure = nil
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
         relay.emit(["type": "message_start", "message": message]); try finish(message)
@@ -446,7 +459,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             } catch { lock.withLock { stop() } }
             cli.waitUntilExit()
             lock.withLock {
-                if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped before finishing. Check your sign-in and retry.") }
+                if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped before finishing. Check your sign-in, then send your message again.") }
                 closeInput()
                 gates.removeAll()
                 relay.cancelAll()
@@ -463,18 +476,22 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func endTurn() {
-        relay.emit(["type": "agent_end"])
+        var ending: Frame = ["type": "agent_end"]
+        if let lastFailure { ending["messages"] = [lastFailure] }
+        relay.emit(ending)
         // Anything steered that the CLI never took is still the person's: deliver it as a follow-up.
         for steer in steers.reversed() {
             let content = steer.message["content"] as? [Frame] ?? []
             pending.insert(["type": "prompt", "message": content.first?["text"] as? String ?? "", "images": Array(content.dropFirst())], at: 0)
         }
         steers.removeAll()
+        // After a Stop a report joins the thread but doesn't start a turn.
+        if aborted { for i in pending.indices where Self.isReport(pending[i]) { pending[i]["triggerTurn"] = nil } }
         while process == nil, !pending.isEmpty {
             let next = pending.removeFirst()
             emitQueue()
             do { try prompt(next, custom: next["type"] as? String == "custom_message") }
-            catch { try? failure("Could not deliver a queued message. Check Claude Code and retry.") }
+            catch { try? failure("Could not deliver a queued message. Check Claude Code, then send it again.") }
         }
         if process == nil { relay.emit(["type": "agent_settled"]) }
     }
@@ -491,6 +508,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private func failure(_ text: String) throws {
         var message = assistant([], stop: aborted ? "aborted" : "error")
         message["errorMessage"] = text
+        if !aborted { lastFailure = message }
         try finish(message)
     }
 
@@ -650,9 +668,15 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     /// A thread note for a hook that never answered, so its silence isn't mistaken for a decision.
     private func timeoutNote(_ what: String) -> Frame {
+        ["customType": "shepherd.hook.timeout", "context": false, "display": true,
+         "content": "Shepherd's hooks didn't answer \(what) within \(gateLimit)."]
+    }
+
+    /// "5 minutes", "2 hours" or "7 days".
+    private var gateLimit: String {
         let minutes = max(1, Int((gateTimeout / 60).rounded()))
-        return ["customType": "shepherd.hook.timeout", "context": false, "display": true,
-                "content": "Shepherd's hooks didn't answer \(what) within \(minutes) minute\(minutes == 1 ? "" : "s")."]
+        let (count, unit) = minutes < 120 ? (minutes, "minute") : minutes < 48 * 60 ? (minutes / 60, "hour") : (minutes / 1440, "day")
+        return "\(count) \(unit)\(count == 1 ? "" : "s")"
     }
 
     private func hookMatchers() -> Frame {
@@ -701,16 +725,14 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         guard let hook = request["input"] as? Frame, let name = hook["hook_event_name"] as? String else { return answer() }
         if name == "Stop", settleGate {
-            let active = hook["stop_hook_active"] as? Bool == true
             ask("settle_gate", ["outcome": "completed"]) { [self] result in
                 // Without an answer the turn ends as it would have, and the thread says a goal or hook may not have run.
                 let rows = result["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
                 do { try appendRows(rows) } catch { stop(); return }
                 let reason = Self.contextText(rows)
-                // A goal has its own progress and deadline limits. Don't let an ordinary Stop
-                // hook send Claude back indefinitely when it is already responding to one.
-                let goal = rows.contains { $0["customType"] as? String == "shepherd.goal.continue" }
-                guard result["continue"] as? Bool == true, !reason.isEmpty, !active || goal else { return answer() }
+                // The host limits how often hooks and goals send Claude back. These rows are in the thread,
+                // which counts helper reports among them as delivered, so Claude must get them.
+                guard result["continue"] as? Bool == true, !reason.isEmpty else { return answer() }
                 answer(["decision": "block", "reason": reason])
             }
             return
@@ -726,9 +748,8 @@ final class ClaudeAdapter: @unchecked Sendable {
                 var output: Frame = ["hookEventName": name]
                 if result["timedOut"] as? Bool == true {
                     // A permission hook that can't answer must not read as permission.
-                    let minutes = max(1, Int((gateTimeout / 60).rounded()))
                     output["permissionDecision"] = "deny"
-                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(minutes) minute\(minutes == 1 ? "" : "s"), so this call was blocked. Try again."
+                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(gateLimit), so this call was blocked. Try again."
                 } else if result["action"] as? String == "deny" {
                     output["permissionDecision"] = "deny"
                     output["permissionDecisionReason"] = result["reason"] as? String ?? "A hook denied this call."

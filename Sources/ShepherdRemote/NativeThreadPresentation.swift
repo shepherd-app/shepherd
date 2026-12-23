@@ -655,8 +655,10 @@ public func nativeSubagentRollup(_ runs: [ChildRun]) -> String? {
     return text
 }
 
-/// One automatic history page per visit to the top. A failed or unchanged cursor is not
-/// retried by layout or polling; a new session starts a fresh paging history.
+/// One automatic history page per visit to the top, one more for each upward gesture once that
+/// page has landed and left the top in view, and a few to fill a thread too short to leave
+/// its tail. A failed or unchanged cursor is not retried by layout or polling; a new session
+/// starts a fresh paging history.
 @MainActor
 public final class NativeHistoryPaging {
     public var visible = false
@@ -666,23 +668,147 @@ public final class NativeHistoryPaging {
     public func beginScroll() {
         if !visible { loadedThisVisit = false }
     }
+
+    /// A finger or a wheel starts a new gesture, which may move up once (`scrolledUp`).
+    public func beginGesture() { upwardTaken = false }
+
+    /// The gesture moves up. True when that opens a new visit: the top is still in view and the
+    /// page it took has landed, so the cursor moved past the one asked for. The caller then asks
+    /// again with `takeRequest`.
+    @discardableResult
+    public func scrolledUp() -> Bool {
+        guard canOpenVisit, !upwardTaken else { return false }
+        upwardTaken = true
+        loadedThisVisit = false
+        return true
+    }
+
+    private var canOpenVisit: Bool { visible && loadedThisVisit && latestCursor != nil && latestCursor != attemptedCursor }
+
+    /// Ticks of a wheel with no scroll phase this close together are one gesture.
+    public static let wheelBurst = Duration.milliseconds(350)
+
+    /// Such a tick. True when it is the first of its gesture to move up and a new visit may open;
+    /// the caller then waits out the gesture (`afterWheelBurst`) before `scrolledUp`, so that a
+    /// page does not land under the ticks still coming.
+    public func wheelTick(upward: Bool, at now: ContinuousClock.Instant) -> Bool {
+        if lastTick.map({ $0.duration(to: now) > Self.wheelBurst }) ?? true {
+            beginGesture()
+            burstMovedUp = false
+        }
+        lastTick = now
+        guard upward, !burstMovedUp else { return false }
+        burstMovedUp = true
+        return canOpenVisit
+    }
+
+    /// Runs `ask` once the wheel has been still for `wheelBurst`.
+    public func afterWheelBurst(_ ask: @escaping @MainActor () -> Void) {
+        burstEnd?.cancel()
+        burstEnd = Task { [weak self] in
+            while let end = self?.lastTick?.advanced(by: Self.wheelBurst), end > .now {
+                do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            ask()
+        }
+    }
     private var session: String?
     private var attemptedCursor: String?
+    /// Apart from `attemptedCursor`: a fill that failed leaves the reader's own visit to try that page.
+    private var filledCursor: String?
     private var loadedThisVisit = false
+    private var filled = 0
+    private var lostCursor: String?
+    private var lostFills = 0
+    private var latestCursor: String?
+    private var upwardTaken = false
+    private var lastTick: ContinuousClock.Instant?
+    private var burstMovedUp = false
+    private var burstEnd: Task<Void, Never>?
+
+    /// Pages a thread may take to fill its window.
+    public static let fillLimit = 5
+    /// Fills of one page that may get nothing before a returning connection stops asking again.
+    public static let lostFillLimit = 3
+    /// How long a view waits before a fill, for the rows it now holds to be laid out and measured.
+    public static let fillSettle = Duration.milliseconds(100)
 
     public init() {}
 
     public func takeRequest(session: String?, cursor: String?, enabled: Bool) -> Bool {
-        if self.session != session {
-            self.session = session
-            attemptedCursor = nil
-            loadedThisVisit = false
-        }
+        follow(session)
+        latestCursor = cursor
         guard enabled, visible, !loadedThisVisit, let cursor, cursor != attemptedCursor else { return false }
         attemptedCursor = cursor
         loadedThisVisit = true
         return true
     }
+
+    /// A page for a following thread that cannot detach (`NativeScrollProbe.cannotDetach`), which
+    /// would otherwise never reach its history. It does not spend the visit to the top.
+    public func takeFill(session: String?, cursor: String?, enabled: Bool) -> Bool {
+        follow(session)
+        guard enabled, filled < Self.fillLimit, let cursor, cursor != filledCursor else { return false }
+        filledCursor = cursor
+        filled += 1
+        return true
+    }
+
+    /// The store is live again: a fill it dropped or that failed may be asked once more. `cursor` still being
+    /// the one asked for means it got no page, so it does not count toward `fillLimit`. A fill that times out
+    /// takes its connection with it, so a page that keeps getting nothing stops at `lostFillLimit`.
+    public func retryFill(cursor: String?) {
+        if let cursor, cursor == filledCursor {
+            if cursor != lostCursor {
+                lostCursor = cursor
+                lostFills = 0
+            }
+            lostFills += 1
+            guard lostFills < Self.lostFillLimit else { return }
+            filled -= 1
+        }
+        filledCursor = nil
+    }
+
+    /// A person showed the thread again, which cannot repeat by itself: the lost tries start over.
+    public func shownAgain(cursor: String?) {
+        if let cursor, cursor == filledCursor { filled -= 1 }
+        filledCursor = nil
+        lostCursor = nil
+    }
+
+    private func follow(_ session: String?) {
+        guard self.session != session else { return }
+        self.session = session
+        attemptedCursor = nil
+        filledCursor = nil
+        latestCursor = nil
+        loadedThisVisit = false
+        upwardTaken = false
+        burstEnd?.cancel()
+        filled = 0
+        lostCursor = nil
+    }
+}
+
+// MARK: Previous and next turn
+
+/// The row Previous Turn (`forward` false) or Next Turn goes to, or nil for the tail. `turns` are the reader's own messages and
+/// `rows` every row, both oldest first. `jumped` is the turn the last of these commands went to, which repeated presses count from
+/// while the thread is still moving; without it they count from `place`, the first row on screen and whether its top is scrolled
+/// off, or from the tail when the thread follows it (`place` nil).
+public func nativeTurnTarget(forward: Bool, turns: [String], rows: [String], jumped: String?,
+                             place: (rowID: String, cutOff: Bool)?) -> String? {
+    if let index = jumped.flatMap(turns.firstIndex(of:)) {
+        if !forward { return turns[max(0, index - 1)] }
+        return turns.indices.contains(index + 1) ? turns[index + 1] : nil
+    }
+    guard let place, let at = rows.firstIndex(of: place.rowID) else { return forward ? nil : turns.last }
+    let own = Set(turns)
+    if forward { return rows[(at + 1)...].first(where: own.contains) }
+    // Above the reader's first turn there is none to go back to: its own row comes to the top, never a turn further down.
+    return rows[..<(place.cutOff ? at + 1 : at)].last(where: own.contains) ?? place.rowID
 }
 
 // MARK: Sticky scroll
@@ -854,6 +980,10 @@ public struct NativeScrollProbe: Equatable, Sendable {
     }
 
     public var offset: Double { content - distance - container - insetTop }
+
+    /// Too little content to scroll out of the follow band, so the view never stops following.
+    /// False until both sizes are measured.
+    public var cannotDetach: Bool { content > 0 && container > 0 && content - container <= NativeScrollFollower.threshold }
 
     public func layoutDiffers(from other: NativeScrollProbe) -> Bool {
         content != other.content || container != other.container || inset != other.inset || insetTop != other.insetTop

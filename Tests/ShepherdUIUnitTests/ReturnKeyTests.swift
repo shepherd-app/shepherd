@@ -29,4 +29,32 @@ struct ReturnKeyTests {
     func anInputMethodThatIsComposingKeepsReturn(modifiers: EventModifiers) {
         #expect(SHReturnKey.action(modifiers: modifiers, composing: true) == .system)
     }
+
+    @Test(arguments: [
+        (EventModifiers([]), false, false, SHComposerKey.send),
+        ([], false, true, .pickFirst),
+        ([.shift], false, false, nil),
+        ([.option], false, false, nil),
+        ([.command], false, false, nil),
+        ([.control], false, false, nil),
+        ([.command], false, true, nil),
+        ([], true, false, nil),
+        ([], true, true, nil),
+    ] as [(EventModifiers, Bool, Bool, SHComposerKey?)])
+    func aHardwareReturnInTheTouchComposer(modifiers: EventModifiers, composing: Bool, listOpen: Bool, expected: SHComposerKey?) {
+        #expect(SHComposerKey.action(.enter, modifiers: modifiers, composing: composing, listOpen: listOpen) == expected)
+    }
+
+    @Test(arguments: [
+        (SHComposerKey.Key.tab, EventModifiers([]), true, SHComposerKey.pickFirst),
+        (.tab, [], false, nil),
+        (.tab, [.shift], true, nil),
+        (.escape, [], true, .closeList),
+        (.escape, [], false, nil),
+        (.escape, [.command], true, nil),
+    ] as [(SHComposerKey.Key, EventModifiers, Bool, SHComposerKey?)])
+    func tabAndEscActOnlyOnAnOpenList(key: SHComposerKey.Key, modifiers: EventModifiers, listOpen: Bool, expected: SHComposerKey?) {
+        #expect(SHComposerKey.action(key, modifiers: modifiers, composing: false, listOpen: listOpen) == expected)
+        #expect(SHComposerKey.action(key, modifiers: modifiers, composing: true, listOpen: listOpen) == nil)
+    }
 }

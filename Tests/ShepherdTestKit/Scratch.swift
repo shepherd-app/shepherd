@@ -13,11 +13,23 @@ public struct CommandFailure: Error, CustomStringConvertible {
     public var description: String { "\(command) failed: \(detail)" }
 }
 
+/// Which disk a scratch directory is on.
+public enum ScratchDisk: Sendable {
+    /// Where `TMPDIR` is: any disk, a second one on the CI Mac.
+    case process
+    /// The system disk, whatever `TMPDIR` is: only there does a folder have more than one spelling ("/var/…", "/private/var/…" and
+    /// "/System/Volumes/Data/private/var/…"). For tests about those spellings; it is handed out by the first.
+    case system
+}
+
 /// A new, uniquely named scratch directory inside the process's isolation root, removed by the
 /// caller (and with the root when the process exits). `mkdtemp` guarantees no two parallel tests
 /// share one, and the root is short enough for socket paths (`sun_path` caps them at 104 bytes).
-public func makeScratchDirectory(_ label: String = "shepherd") throws -> URL {
-    var template = Array(TestProcess.root.appendingPathComponent("\(label)-XXXXXX").path.utf8CString)
+public func makeScratchDirectory(_ label: String = "shepherd", on disk: ScratchDisk = .process) throws -> URL {
+    guard let root = disk == .system ? TestProcess.systemRoot : TestProcess.root else {
+        throw CommandFailure("scratch root on the system disk", "the per-user temporary directory can't be written")
+    }
+    var template = Array(root.appendingPathComponent("\(label)-XXXXXX").path.utf8CString)
     let created = template.withUnsafeMutableBufferPointer { buffer -> String? in
         guard let base = buffer.baseAddress, mkdtemp(base) != nil else { return nil }
         return String(cString: base)
@@ -38,8 +50,8 @@ public final class ScratchDirectories: @unchecked Sendable {
 
     public init() {}
 
-    public func make(_ label: String = "shepherd") throws -> URL {
-        let directory = try makeScratchDirectory(label)
+    public func make(_ label: String = "shepherd", on disk: ScratchDisk = .process) throws -> URL {
+        let directory = try makeScratchDirectory(label, on: disk)
         lock.withLock { made.append(directory) }
         return directory
     }

@@ -29,11 +29,15 @@ final class ComposerState {
     private(set) var models: ModelListing?
     /// The commands a "/…" draft matches.
     private(set) var matches: NativeSlashMatches?
+    /// The draft Esc closed the slash list for.
+    @ObservationIgnored private var dismissedDraft: String?
     /// The subagent tray: collapsed to its header, and a long one showing every run.
     var trayCollapsed = false
     var trayExpanded = false
     /// pi's question folded on iPad (Hide the question): only that one stays folded.
     var questionHiding = NativeQuestionHiding()
+    /// What is half chosen or typed for each waiting question, by `<session>:<dialog>`. Not saved to disk.
+    var questionDrafts: [String: NativeQuestionDraft] = [:]
     @ObservationIgnored private var undo: [NativeQueueUndo] = []
     @ObservationIgnored private var queue: [NativeQueuedMessage] = []
     @ObservationIgnored private var undoTasks: [String: Task<Void, Never>] = [:]
@@ -110,7 +114,14 @@ final class ComposerState {
         queue = []
         models = nil
         matches = nil
+        questionDrafts = [:]
         rebuild()
+    }
+
+    /// A question that is gone (answered, skipped, withdrawn) takes its draft with it.
+    func keepQuestionDrafts(_ keys: [String]) {
+        guard questionDrafts.keys.contains(where: { !keys.contains($0) }) else { return }
+        questionDrafts = questionDrafts.filter { keys.contains($0.key) }
     }
 
     // MARK: Attachments
@@ -186,14 +197,14 @@ final class ComposerState {
     func beginQueueEdit(_ message: NativeQueuedMessage, presentation: ComposerPresentation) -> Bool {
         guard !forgotten, queueEditor == nil else { return false }
         queueEditor = presentation
-        presentation.editText = message.text
+        presentation.editText = NativeCaptureCard.queueEditText(message.text)
         presentation.editing = message
         return true
     }
 
     func closeQueueEdit(presentation: ComposerPresentation, store: NativeThreadStore, save: Bool) async {
         guard queueEditor === presentation, let message = presentation.editing else { return }
-        let text = presentation.editText
+        let text = NativeCaptureCard.queueEdited(presentation.editText, original: message.text)
         presentation.editing = nil
         defer { if queueEditor === presentation { queueEditor = nil } }
         if save, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != message.text {
@@ -272,8 +283,15 @@ final class ComposerState {
     // MARK: Slash commands
 
     func update(draft: String, commands: [NativeCommand]) {
-        let matches = NativeSlashMatches(draft: draft, commands: commands)
+        if draft != dismissedDraft { dismissedDraft = nil }
+        let matches = dismissedDraft == nil ? NativeSlashMatches(draft: draft, commands: commands) : nil
         if matches != self.matches { self.matches = matches }
+    }
+
+    /// Closes the slash list until the draft changes.
+    func closeCommands(for draft: String) {
+        dismissedDraft = draft
+        if matches != nil { matches = nil }
     }
 }
 
@@ -311,7 +329,7 @@ final class ComposerStates {
     }
 
     func setModels(_ listing: ModelListing, host: UUID, session: UUID?) {
-        guard !forgottenHosts.contains(host) else { return }
+        guard !forgottenHosts.contains(host), !listing.isMissingAHarness else { return }
         models[host] = (session, listing)
     }
 

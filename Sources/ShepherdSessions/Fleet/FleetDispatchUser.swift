@@ -119,8 +119,39 @@ extension FleetDispatch {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That thread isn't waiting for anything (it is \(record.state.rawValue)).")))
         }
         if record.state == .failed {
+            // The Mac may still hold the first try: it is told now if it can be.
+            sendCancel(id)
+            // The record goes under a new id, so what is still owed to that Mac is kept apart from it.
+            if let old = outbound[id], old.cancelPending == true, let owed = old.targetHostID {
+                owedCancels[id] = owed
+                scheduleEvaluation()
+            }
+            releaseSnapshot(id: id)
+            var pin = pins.removeValue(forKey: id)
+            // Refused as too large: the checkout is pinned as it is now, so a commit or a push since then counts.
+            if record.failure == FleetDispatchCode.snapshotTooLarge, record.kind != .move, wantsSnapshot(record), checkout(of: record) != nil {
+                pin = nil
+            }
             outbound[id] = nil
             record.id = UUID()
+            pins[record.id] = pin
+            // What the first try sent is not what this one has sent.
+            record.snapshotBytes = nil
+            record.snapshotProgress = nil
+            record.snapshotFiles = nil
+            record.sendWarning = false
+            record.fileMillis = nil
+            record.clone = nil
+            record.cancelPending = nil
+        } else if record.kind != .move, let target, let old = record.targetHostID, target != old {
+            // The snapshot leaves out what the first Mac holds, which this one may lack: it gets one of its own. The id stays, as
+            // a thread's tool key names it.
+            releaseSnapshot(id: id)
+            record.snapshotBytes = nil
+            record.snapshotProgress = nil
+            record.snapshotFiles = nil
+            record.sendWarning = false
+            record.clone = nil
         }
         record.state = .placing
         record.failure = nil
@@ -135,11 +166,47 @@ extension FleetDispatch {
         let next = record.id
         outbound[next] = record
         save()
-        guard canStart(record) else {
-            outbound[next]?.state = .heldLimit
-            save()
-            return reply(.success((outbound[next] ?? record).summary))
+        // A record an older build saved says no checkout: it is pinned again, as its first send did.
+        guard pins[next] == nil, wantsSnapshot(record), let folder = checkout(of: record) else { return placeRetry(next, reply: reply) }
+        placing.insert(next)
+        Task.detached { [weak self] in
+            let pinned = FleetDispatchGit.pin(cwd: folder)
+            self?.queue.async {
+                guard let self else { return }
+                self.placing.remove(next)
+                if self.outbound[next]?.state == .placing, case .success(let pin) = pinned {
+                    self.pins[next] = pin
+                    self.outbound[next]?.commitSHA = pin.sha
+                    self.outbound[next]?.subdir = pin.subdir
+                    self.save()
+                }
+                self.placeRetry(next, reply: reply)
+            }
         }
-        place(next) { result in reply(result.map(\.summary)) }
+    }
+
+    private func placeRetry(_ id: UUID, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        guard let record = outbound[id] else {
+            return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "This Mac has no such thread.")))
+        }
+        // Stopped while its checkout was being read.
+        guard record.state == .placing else { return reply(.success(record.summary)) }
+        guard canStart(record) else {
+            outbound[id]?.state = .heldLimit
+            save()
+            return reply(.success((outbound[id] ?? record).summary))
+        }
+        place(id) { result in reply(result.map(\.summary)) }
+    }
+
+    /// The folder `record` was sent from: its thread's, or its space's.
+    private func checkout(of record: FleetDispatchRecord) -> String? {
+        let state = host.state()
+        if record.kind == .agentDispatch {
+            guard let agent = state.agents.first(where: { $0.id == record.parentAgentID }),
+                  let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd else { return nil }
+            return (cwd as NSString).expandingTildeInPath
+        }
+        return state.spaces.first { $0.id == record.spaceID }.map { ($0.path as NSString).expandingTildeInPath }
     }
 }

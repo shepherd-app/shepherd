@@ -77,8 +77,9 @@ public struct KestrelEngine: Sendable, Equatable {
 public enum KestrelLaunch {
     /// In a launch's environment: the host serves the thread Shepherd's tools itself (`ShepherdHostTools`).
     public static let hostToolsKey = "SHEPHERD_HOST_TOOLS"
-    /// How long Kestrel waits for one of them: a tool may wait on a person or another thread.
-    static let hostToolTimeout = 3600
+    /// How long Kestrel waits for one of them, or for a hook's ask: a question may be answered days later from a phone, as
+    /// a pi thread's can, so this is a week. Stop ends a call that is really stuck.
+    static let hostToolTimeout = 7 * 24 * 3600
 
     /// In a pi thread's environment: how its children extension starts a helper on Kestrel (`kestrel:provider/id`).
     public static let childKey = "SHEPHERD_KESTREL_CHILD"

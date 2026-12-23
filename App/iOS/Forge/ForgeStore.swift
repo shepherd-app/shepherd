@@ -31,6 +31,23 @@ struct ForgeSheet: Identifiable, Equatable {
     var id: String { "\(key.ref.id)|\(kind)" }
 }
 
+/// A review being written.
+struct ForgeReviewDraft: Equatable {
+    var text = ""
+    var verdict: ForgeReviewVerdict = .comment
+    /// Nil until the person flips Also send to the agent.
+    var sendToAgent: Bool?
+}
+
+/// A new issue being written.
+struct ForgeIssueDraft: Equatable {
+    /// The repository it is written for, fixed as the sheet shows it: the list may move on to another.
+    var repoID: String?
+    var title = ""
+    var text = ""
+    var isBlank: Bool { title.isEmpty && text.isEmpty }
+}
+
 /// A line comment written on this device, waiting to be posted with a review.
 struct ForgeLineDraft: Identifiable, Equatable {
     let path: String
@@ -109,7 +126,10 @@ final class ForgeStore {
     var tabs: [ForgeItemKey: ForgeTab] = [:]
     var sheet: ForgeSheet?
     /// New issue is open: the list's bar (or, on iPad, its head) sets it, the list presents it.
-    var composingIssue = false
+    var composingIssue = false {
+        // Nothing written, nothing to keep: the next issue takes the list's repository.
+        didSet { if composingIssue, !oldValue, issueDraft.isBlank { issueDraft = ForgeIssueDraft() } }
+    }
     var padFile: String?
     /// An item opened from elsewhere (a pin, a link) on iPad: a list too narrow for its detail
     /// pushes it (`ForgeSplit`), a wide one shows it beside the list.
@@ -118,6 +138,12 @@ final class ForgeStore {
     private(set) var drafts: [ForgeItemKey: [ForgeLineDraft]] = [:]
     private(set) var lineSelection: ForgeLineSelection?
     var lineDraft = ""
+    /// What is half typed in a sheet, which is built again as the Duo opens or shuts. Sending or Cancel clears it; not saved to disk.
+    var reviewDrafts: [ForgeItemKey: ForgeReviewDraft] = [:]
+    var commentDrafts: [ForgeItemKey: String] = [:]
+    var issueDraft = ForgeIssueDraft()
+    /// A new issue is on its way: a sheet built again or reopened meanwhile can't send it twice.
+    private(set) var openingIssue = false
     private(set) var posting: Set<ForgeItemKey> = []
     /// Files marked viewed in a pull request's Changes, on this device.
     private(set) var viewed: [ForgeItemKey: Set<String>] = [:]
@@ -374,6 +400,9 @@ final class ForgeStore {
 
     /// Opens an issue on `repo` through `host`; the new issue's key, or nil (`failure` says why).
     func createIssue(host: UUID, repo: String, title: String, body: String) async -> ForgeItemKey? {
+        guard !openingIssue else { return nil }
+        openingIssue = true
+        defer { openingIssue = false }
         switch await send(.createIssue(repo: repo, title: title, body: body), to: host) {
         case .success(.created(let ref)):
             await loadList(.issue)

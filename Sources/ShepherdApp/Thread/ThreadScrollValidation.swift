@@ -486,12 +486,15 @@ private final class ScrollFixture {
         await trace.settle()
 
         // The flick starts at the tail regardless of where the streaming drag ended.
-        if !trace.guardian.following || trace.guardian.distance > ThreadTailGuard.slack {
+        func atTail() -> Bool { trace.guardian.following && trace.guardian.distance <= ThreadTailGuard.slack }
+        if !atTail() {
             trace.scenario = ""
-            commands.send(.nextTurn, to: Self.commandKey)
-            try await trace.waitFor("the flick to start at the tail") {
-                self.trace.guardian.following && self.trace.guardian.distance <= ThreadTailGuard.slack
+            // Next Turn counts from the screen: a press for each of the reader's turns below it, then one to the tail.
+            for _ in 0..<40 where !atTail() {
+                commands.send(.nextTurn, to: Self.commandKey)
+                await trace.settle()
             }
+            try await trace.waitFor("the flick to start at the tail") { atTail() }
             await trace.settle()
         }
         if let crossing {
@@ -614,13 +617,13 @@ private final class ScrollFixture {
 
     private func farTurnJumps() async throws {
         guard let find = trace.find, let selectTurn = trace.selectTurn else { throw ValidationError("missing turn actions") }
-        // Seed the last selection while the reader is elsewhere, then use the actual command.
-        // An unseeded previous-turn command would choose the last turn in the eager tail.
         trace.scenario = ""
-        selectTurn("user-345")
         try scroll(to: -.greatestFiniteMagnitude)
         try await trace.waitFor("the navigator to start back at the top") { self.trace.latest?.first == "user-0" }
         await trace.settle()
+        // Seed the last selection while the reader is elsewhere, then use the actual command. An unseeded
+        // previous-turn command counts from the screen. Seeded after the scroll, which clears the selection.
+        selectTurn("user-345")
         try await checkFarJump("far-turn-navigator", target: "user-344") {
             commands.send(.previousTurn, to: Self.commandKey)
         }

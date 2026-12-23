@@ -69,8 +69,18 @@ enum WindowsFixtures {
         for (pose, closed) in [("closed", true), ("open", false)] {
             print("FIXTURE POSE \(pose)")
             fflush(stdout)
-            await FixtureWindows.wait("hinge \(pose) in both scenes", seconds: 20) {
-                app.windows.open.allSatisfy { $0.navigator.hingeClosed == closed }
+            await FixtureWindows.wait("hinge \(pose) in the window in front", seconds: 20) {
+                app.windows.open.contains { $0.navigator.hingeClosed == closed }
+            }
+            // The system tells a window in the background once it comes back, so bring that one forward.
+            guard let behind = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .background }) else {
+                FixtureCheck.fail("One window should be in the background")
+            }
+            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: behind.session)) { error in
+                print("FIXTURE WINDOW \(error.localizedDescription)")
+            }
+            await FixtureWindows.wait("hinge \(pose) in the window that came back", seconds: 20) {
+                behind.activationState == .foregroundActive && app.windows.open.allSatisfy { $0.navigator.hingeClosed == closed }
             }
             await FixtureWindows.wait("renderer in foreground after \(pose)", seconds: 10) {
                 let scene = waitingView.window?.windowScene

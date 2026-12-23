@@ -64,6 +64,11 @@ struct NativeMCPTests {
         #expect(try LoopMCP.number(in: #require(call.result), path: "value") == 44)
     }
 
+    @Test func loginEnvironmentSkipsWhatStartupFilesPrint() {
+        let output = Data("welcome=back\n\0PATH=/opt/bin:/usr/bin\0PWD=/somewhere\0SHLVL=1\0EMPTY=\0PAIR=a=b\0bye".utf8)
+        #expect(LoginShell.variables(output) == ["PATH": "/opt/bin:/usr/bin", "EMPTY": "", "PAIR": "a=b"])
+    }
+
     @Test func projectCommandsDoNotInheritSettingsSecrets() throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -72,5 +77,17 @@ struct NativeMCPTests {
         let server = try NativeMCP.server(candidate, home: home, cwd: root.path, environment: ["SHEPHERD_MCP_SECRET_ONE": "private"], timeout: 5)
         guard case .stdio(_, _, let env) = server.endpoint else { Issue.record("Not a local server"); return }
         #expect(env["TOKEN"] == "empty" && env["SHEPHERD_MCP_SECRET_ONE"] == nil)
+    }
+
+    @Test func aKeychainSecretSavedSinceTheThreadStartedIsNamedInWords() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = PiHome(directory: root, engine: .missing(app: root), userHome: root.path)
+        let candidate = KestrelMCP.Candidate(name: "example", entry: ["command": "tool", "env": ["TOKEN": "${SHEPHERD_MCP_SECRET_EXAMPLE_TOKEN}"]], source: .settings)
+        let error = #expect(throws: (any Error).self) {
+            try NativeMCP.server(candidate, home: home, cwd: root.path, environment: [:], timeout: 5)
+        }
+        let text = error.map { String(describing: $0) } ?? ""
+        #expect(text.contains("Restart the thread") && !text.contains("SHEPHERD_MCP_SECRET"), "\(text)")
     }
 }

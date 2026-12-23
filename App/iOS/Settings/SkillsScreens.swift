@@ -208,12 +208,13 @@ private struct SkillListRow: View, Equatable {
                         Text(skill.name)
                             .font(.shMono(MobileLayout.skillNameSize, .medium))
                             .foregroundStyle(skill.isOn ? sh.textPrimary : sh.textSecondary)
-                            .lineLimit(1)
+                            // The name is what tells rows apart: it wraps beside Update before it loses its middle.
+                            .lineLimit(2)
                             .truncationMode(.middle)
                         Text(SkillsPresentation.mobileSummary(skill))
                             .font(.shSans(MobileLayout.skillSummarySize))
                             .foregroundStyle(sh.textSecondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if row.isUpdating {

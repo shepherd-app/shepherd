@@ -39,6 +39,19 @@ public enum NativeSendChoice: String, CaseIterable, Identifiable, Sendable {
     /// send. Any input counts: words, attached files, images, design references, page elements.
     public static func stopsInPlaceOfSend(running: Bool, hasInput: Bool) -> Bool { running && !hasInput }
 
+    /// Whether an accepted send takes the focus from a touch composer, putting the on-screen keyboard away. With a hardware
+    /// keyboard the focus stays; and the host answers some time after Send, so it never goes from under the next message
+    /// (any input counts, as above).
+    public static func putsKeyboardAwayAfterSend(hardwareKeyboard: Bool, hasNextInput: Bool) -> Bool { !hardwareKeyboard && !hasNextInput }
+
+    /// Whether the thread's bar keeps a Stop of its own on iOS. A waiting question takes the composer's place, so iPad (iPadQuestion)
+    /// and a closed Duo's rail (`sideBars`) keep one then; the open Duo (`foldable`) for the run as well (DuoOpenThread, DuoBook).
+    /// A phone has Stop agent in its menu.
+    public static func barShowsStop(regularWidth: Bool, foldable: Bool, sideBars: Bool, running: Bool, questionWaiting: Bool) -> Bool {
+        if regularWidth { return questionWaiting || (foldable && running) }
+        return sideBars && questionWaiting
+    }
+
     /// The queued row's Steer now action and the ••• menu's Steer all now say the same.
     public static let steerNowHelp = "Stop the agent and send this now"
     public static let steerAllNowHelp = "Stop the agent and send these now, in order"

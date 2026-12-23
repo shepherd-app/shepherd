@@ -60,6 +60,18 @@ struct ActionRegistryTests {
         #expect(ActionRegistry.helpText(platform: [.iOS]).contains("Find in Page — ⌘F (In a thread's Browser)"))
     }
 
+    /// Reload and Close Browser Tab are Mac commands on Rename's ⌘R and Close Terminal's ⌘W:
+    /// routed by the pointer and the keyboard, so neither pair clashes.
+    @Test func browserReloadAndCloseTabShareTheirChordsByRouting() throws {
+        for (browser, app, key) in [("browserReload", "renameAgent", "r"), ("browserCloseTab", "closePane", "w")] {
+            let mine = try #require(ActionRegistry.definition(id: browser))
+            let other = try #require(ActionRegistry.definition(id: app))
+            #expect(mine.mac == ChordSpec(key: key, command: true) && other.mac == mine.mac)
+            #expect(mine.scope == .browser && mine.platforms == [.macOS])
+            #expect(!ActionRegistry.clashes(mine, other, on: [.macOS]))
+        }
+    }
+
     /// Every iPhone/iPad hardware shortcut resolves to a registry command with an iOS chord.
     @Test func everyMobileShortcutIsRegistered() {
         for shortcut in MobileShortcut.allCases {
@@ -122,6 +134,8 @@ struct ActionRegistryTests {
         Focus Address Bar — ⌘L (In a thread's Browser)
         Select an Element — ⇧⌘C (In a thread's Browser)
         New Browser Tab — ⌘T (In a thread's Browser)
+        Reload Page — ⌘R (In a thread's Browser)
+        Close Browser Tab — ⌘W (In a thread's Browser)
         == Designs ==
         Import Claude Design Project… — ⇧⌘I (While the Design tool is on)
         Jump to a Board… — ⇧⌘P (Over a design)

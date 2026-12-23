@@ -171,6 +171,26 @@ struct GitDiffParseTests {
         #expect(file.displayPath == "with space.txt")
     }
 
+    /// git writes a name with a quote, backslash or (under `core.quotepath`) non-ASCII byte C-quoted.
+    @Test func quotedPathsAreUnescaped() {
+        let files = GitDiff.parse(#"""
+        diff --git "a/say \"hi\".txt" "b/say \"hi\".txt"
+        --- "a/say \"hi\".txt"\#t
+        +++ "b/say \"hi\".txt"\#t
+        @@ -1 +1 @@
+        -x
+        +y
+        diff --git "a/back\\slash" "b/back\\slash"
+        new file mode 100644
+        diff --git a/plain.txt "b/caf\303\251.txt"
+        similarity index 100%
+        rename from plain.txt
+        rename to "caf\303\251.txt"
+        """#)
+        #expect(files.map(\.displayPath) == [#"say "hi".txt"#, #"back\slash"#, "café.txt"])
+        #expect(files.map(\.oldPath) == [#"say "hi".txt"#, nil, "plain.txt"])
+    }
+
     @Test func emptyInputHasNoFiles() {
         #expect(GitDiff.parse("").isEmpty)
     }

@@ -279,6 +279,13 @@ struct SubagentRunsTests {
         #expect(nativeRunControls(run) == controls)
     }
 
+    @Test(arguments: [("kestrel:fixture/model", [NativeRunControl.stop]), ("muse:fixture/model", [.stop]), ("fixture/model", [.pause, .stop])])
+    func onlyAPiHelperOffersPause(model: String, controls: [NativeRunControl]) {
+        var run = Self.run("r")
+        run.model = model
+        #expect(nativeRunControls(run) == controls)
+    }
+
     @Test func controlsMapToTheirSubagentActions() {
         #expect(NativeRunControl.allCases.map { NativeRunCommand($0).action } == [.pause, .continue, .cancel, .resume])
         #expect(NativeRunControl.allCases.allSatisfy { NativeRunCommand($0).text == nil && NativeRunCommand($0).mode == nil })

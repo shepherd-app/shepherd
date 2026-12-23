@@ -6,6 +6,7 @@ import ShepherdTestSupport
 import ShepherdUI
 import SwiftUI
 import Testing
+import WebKit
 @testable import ShepherdApp
 
 /// The Browser pane's tabs over the real model: a real root `BrowserSession` and its `BrowserTabs`,
@@ -32,6 +33,14 @@ struct BrowserPaneTabsTests {
 
     @Test func commandTOpensATabOnlyWhileTheBrowserIsOnScreen() async {
         await #expect(processExitsWith: .success) { await recordingErrors { try await Self.commandT() } }
+    }
+
+    @Test func commandRAndCommandWAreTheBrowsersOnlyWhereThePointerAndKeyboardSay() async {
+        await #expect(processExitsWith: .success) { await recordingErrors { try await Self.reloadAndClose() } }
+    }
+
+    @Test func anOpenConsoleWithNothingLoggedSaysSo() async {
+        await #expect(processExitsWith: .success) { await recordingErrors { try await Self.emptyConsole() } }
     }
 
     static let pages = [
@@ -266,6 +275,65 @@ struct BrowserPaneTabsTests {
         watcher.active = false
         #expect(!watcher.handle(cmdT), "off screen, the chord is not the Browser's")
         #expect(rig.tabs.pages.count == 2)
+    }
+
+    @MainActor
+    static func reloadAndClose() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.load("/refunds", in: rig.root, title: "Refund overview")
+        try await rig.settle()
+        let watcher = try #require(Self.watcher(in: rig.window.host))
+        func command(_ character: String, keyCode: UInt16) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                          windowNumber: rig.window.window.windowNumber, context: nil, characters: character,
+                                          charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode))
+        }
+        let reload = try command("r", keyCode: 15), close = try command("w", keyCode: 13)
+        let loads = { rig.web.requested.current.filter { $0 == "/refunds" }.count }
+
+        // Neither the pointer nor the keyboard is the Browser's: both chords stay the menus'.
+        rig.window.window.makeFirstResponder(nil)
+        watcher.pointerLocation = { _ in NSPoint(x: -100, y: -100) }
+        #expect(!watcher.handle(reload) && !watcher.handle(close))
+
+        // The pointer over the pane: ⌘R reloads, ⌘W stays the terminal's.
+        watcher.pointerLocation = { [weak watcher] _ in
+            guard let watcher else { return .zero }
+            return watcher.convert(NSPoint(x: watcher.bounds.midX, y: watcher.bounds.midY), to: nil)
+        }
+        let before = loads()
+        #expect(watcher.handle(reload))
+        try await eventuallyOnMain("the page fetched again") { loads() > before && !rig.root.isLoading }
+        #expect(!watcher.handle(close))
+
+        // The keyboard in the page, the pointer elsewhere: both are the Browser's.
+        try rig.pressNewTab()
+        try await eventuallyOnMain("a second tab") { rig.tabs.pages.count == 2 }
+        let second = rig.tabs.selectedPage
+        try await rig.load("/checkout", in: second, title: "Checkout")
+        try await rig.settle()
+        watcher.pointerLocation = { _ in NSPoint(x: -100, y: -100) }
+        let view = try #require(second.webView)
+        #expect(rig.window.window.makeFirstResponder(view))
+        #expect(watcher.handle(reload))
+        #expect(watcher.handle(close))
+        #expect(rig.tabs.pages.count == 1 && rig.tabs.selectedPage === rig.root)
+    }
+
+    @MainActor
+    static func emptyConsole() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.load("/refunds", in: rig.root, title: "Refund overview")
+        rig.root.consoleOpen = true
+        try await rig.settle()
+        // A plain line of text answers its words as its accessibility value, not its label.
+        func says(_ words: String) -> Bool { rig.window.elements().contains { $0.label == words || $0.value == words } }
+        #expect(says("No console messages"), "\(rig.window.elements().compactMap { $0.value ?? $0.label })")
+        rig.root.console.append(.log, "cart ready")
+        try await rig.settle()
+        #expect(!says("No console messages"))
     }
 
     @MainActor

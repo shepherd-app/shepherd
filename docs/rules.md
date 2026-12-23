@@ -79,7 +79,8 @@ callbacks, extension handlers and remote connections exclude each other without 
 - Nothing slow runs on the queue. Records of 256 KiB or more decode on a concurrent queue, in order.
 - Attach is atomic: snapshot, registration and output watermark happen in one queue turn.
 - Callbacks hop to the main queue in FIFO order; never call them from the server queue.
-  `onThreadRevision` is paced (once per display frame) and carries no state.
+  `onThreadRevision` is paced (once per display frame) and carries no state. The Mac app hears
+  `nativeThreadChanged` over `host.sock` instead, held 33 ms (250 ms to a paired device).
 - As its host's client, the app never blocks the main thread on `host.sock`: every request is async,
   as to a paired Mac.
 
@@ -252,7 +253,9 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
   Shepherd wrote for the person. If, while it ran, another agent's turn ran in the same working
   tree, another agent's edit, write or subagent landed in it, or the person ran a branch action or a
   commit in it, they touch only the files its own edit and write calls (and its own subagents) named
-  and no other call or subagent named. They are refused when any of those files changed since.
+  and no other call or subagent named. They are refused when any of those files changed since. A
+  path the turn's start or end snapshot left out is never theirs, nor is a folder that holds one, nor
+  a folder that held files and became a repository of its own.
 
 **Files and folders**
 - Save in the Files tab (`FileTreeModel.save`: the person's Save, Save chord or Overwrite) writes one
@@ -277,7 +280,7 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
 | Commit | `commit --only` of the ticked files; new ones are intent-to-add first and taken back if the commit fails. Refused while a rebase or merge is stopped. |
 | Amend the last commit | `commit --amend`. Refused with no commit or while a rebase or merge is stopped. Once a remote-tracking ref has the commit, Commit & push is off and Push is refused, never forced, with how to replace it by hand. |
 | Push | `push -u origin` of the current branch, never forced. |
-| Update from the base | Fetch the base, then rebase or merge onto it. Refused on a dirty tree. A conflict stops; Abort runs `rebase --abort` or `merge --abort`. A paired device sends Update and Abort as `branchUpdate` and `branchAbort`, each on the person's tap. |
+| Update from the base | Fetch the base, then rebase or merge onto it. Refused on a dirty tree or during another rebase or merge, checked before and after the fetch. A conflict stops; Abort runs `rebase --abort` or `merge --abort`. A stop with nothing unmerged (a failed signature or hook) is aborted at once and reports git's reason. A paired device sends Update and Abort as `branchUpdate` and `branchAbort`, each on the person's tap. |
 | Switch branch | `switch`; a remote branch becomes a tracking local copy. |
 | New branch from here | `switch -c`. |
 | Rename branch | `branch -m`, local only. |
@@ -293,11 +296,12 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
   Remove the worktree is the confirmed Delete Worktree.
 - Close the thread when its PR merges (off by default; `ShepherdSessions/PullRequestLinks.swift`):
   once a thread's pull request is seen going from open to merged in this host's run, it deletes the
-  thread, removes its worktree and local branch through Delete Worktree's path, and deletes the head
+  thread, removes its worktree and local branch through Delete Worktree's path (which keeps, and
+  names, a branch the checkout has left unless another branch or remote holds its commits), and deletes the head
   branch on GitHub through the forge's merged-only, never-a-fork deletion. It does this only for a
   worktree in Shepherd's support folder whose branch is the pull request's head, never while the
-  thread runs or asks, or while its checkout has uncommitted changes or commits GitHub doesn't have
-  (it stays, with a note).
+  thread runs or asks, while another thread or fork uses its checkout, or while its checkout has
+  uncommitted changes or commits GitHub doesn't have (it stays, with a note).
 
 **Fleet, on the Mac that receives the work**
 - A dispatch's snapshot (`FleetSnapshotApply.swift`, `FleetSpare.swift`) writes only:
@@ -411,7 +415,8 @@ Fleet dispatch (a thread sending work to another Mac) is gated by the hosts, nev
   eight dispatches.
 - One id is one thread: a repeated create never starts a second.
 - A restart never sends a waiting dispatch by itself (it comes back `heldRestart`) and never creates
-  a running one again.
+  a running one again. An update taken in place is not a restart: what waited goes on waiting and goes
+  by itself. A dispatch the other Mac already took, and still waits for the files of, is finished.
 - A dispatch's result, like any text from another agent, is data and reaches the parent framed as
   another agent's words.
 

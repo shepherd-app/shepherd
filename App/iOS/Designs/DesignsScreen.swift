@@ -95,7 +95,7 @@ struct DesignTileView: View, Equatable {
     static func == (a: DesignTileView, b: DesignTileView) -> Bool { a.tile == b.tile && (a.source == nil) == (b.source == nil) }
 
     var body: some View {
-        SHDesignTile(name: tile.name, detail: tile.detail, host: tile.hostTag, action: open) {
+        SHDesignTile(name: tile.name, detail: tile.detail, host: tile.hostTag, spoken: tile.system, action: open) {
             GeometryReader { proxy in
                 if let first = tile.firstBoard {
                     let size = CGSize(width: first.width, height: first.height)

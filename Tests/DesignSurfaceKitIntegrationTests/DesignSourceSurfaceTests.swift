@@ -12,6 +12,9 @@ private final class SourcedFiles: DesignFileSource, @unchecked Sendable {
     let files: [String: Data]
     let blobs: [String: (name: String, data: Data)]
     let stylesheetDelay: Duration
+    var retryable: Set<String> = []
+    /// Holds uploads back until it finishes.
+    var uploadGate: AsyncStream<Void>?
     private let lock = NSLock()
     private var asked: [String] = []
 
@@ -31,8 +34,11 @@ private final class SourcedFiles: DesignFileSource, @unchecked Sendable {
 
     func blob(_ id: String) async -> (name: String, data: Data)? {
         lock.withLock { asked.append("_blob/" + id) }
+        if let uploadGate { for await _ in uploadGate {} }
         return blobs[id]
     }
+
+    func canRetryBlob(_ id: String) -> Bool { retryable.contains(id) }
 }
 
 private final class TweakedRemoteTransport: RemoteDesignTransport, @unchecked Sendable {
@@ -105,6 +111,41 @@ struct DesignSourceSurfaceTests {
             return style.color + '|' + style.borderRadius;
             """, arguments: [:], in: nil, contentWorld: .page) as? String
         #expect(style == "rgb(12, 34, 56)|13px", "load must not finish with unstyled component defaults")
+    }
+
+    private static let upload = """
+        <html><head><script src="./support.js"></script></head><body>
+        <x-dc><img id="shot" src="/_blob/3f2a91c0" style="width: 40px; height: 40px"></x-dc></body></html>
+        """
+
+    @Test(arguments: [false, true])
+    func aBoardAwaitsAnUploadOnlyWhileItsSourceCanStillGetIt(retryable: Bool) async throws {
+        let source = SourcedFiles(files: ["Main.dc.html": Data(Self.upload.utf8)], blobs: [:])
+        source.retryable = retryable ? ["3f2a91c0"] : []
+        let surface = DesignSurface(designID: DesignID(), source: source, network: .none)
+        let view = DesignBoardView(surface: surface, board: try #require(DesignPath("Main.dc.html")), size: CGSize(width: 200, height: 100))
+        try await view.load()
+        #expect(await view.awaitsUploads() == retryable)
+    }
+
+    @Test func aBoardBootedBeforeItsUploadArrivedAwaitsIt() async throws {
+        let png = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
+        let source = SourcedFiles(files: ["Main.dc.html": Data(Self.upload.utf8)], blobs: ["3f2a91c0": ("3f2a91c0.png", png)])
+        let gate = AsyncStream<Void>.makeStream()
+        source.uploadGate = gate.stream
+        let surface = DesignSurface(designID: DesignID(), source: source, network: .none)
+        let view = DesignBoardView(surface: surface, board: try #require(DesignPath("Main.dc.html")), size: CGSize(width: 200, height: 100))
+        // The runtime stops waiting for images after its own limit and boots without this one.
+        try await view.load()
+        #expect(await view.awaitsUploads())
+        gate.continuation.finish()
+        _ = try await view.webView.callAsyncJavaScript("""
+            const img = document.getElementById('shot');
+            if (!img.complete) await new Promise(done => { img.onload = done; img.onerror = done; });
+            return true;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        #expect(await view.awaitsUploads() == false)
     }
 
     @Test func aBoardRendersFromAFileSource() async throws {

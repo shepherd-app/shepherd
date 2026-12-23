@@ -38,21 +38,40 @@ public final class InstructionsStore: @unchecked Sendable {
     public enum StoreError: Error, Equatable, CustomStringConvertible {
         case noSuchRevision
         case damagedHistory(String)
+        /// A file is there but isn't UTF-8 text this host can read: it is never replaced.
+        case unreadableFile(String)
         case writeFailed(String)
 
         public var description: String {
             switch self {
             case .noSuchRevision: "That version is no longer in the history."
-            case .damagedHistory(let problem): problem
+            case .damagedHistory(let problem), .unreadableFile(let problem): problem
             case .writeFailed(let reason): "Couldn't save the instructions: \(reason)"
             }
         }
     }
 
-    /// One file's text as it is now (empty while it has none).
+    /// One file's text as it is now (empty while it has none, or can't be read).
     public func content(_ file: InstructionFile) -> String {
-        lock.withLock { read(file) }
+        lock.withLock { (try? read(file)) ?? "" }
     }
+
+    /// One file's text, or a throw when it can't be read: what may be edited and saved back.
+    func readableContent(_ file: InstructionFile) throws -> String {
+        try lock.withLock { try read(file) }
+    }
+
+    /// Every file's text, or a throw when one can't be read: what may be copied elsewhere.
+    func contents() throws -> [InstructionFile: String] {
+        try lock.withLock {
+            var texts: [InstructionFile: String] = [:]
+            for file in InstructionFile.allCases { texts[file] = try read(file) }
+            return texts
+        }
+    }
+
+    /// Fleet defers sync while a file can't be read, so it is neither sent as empty nor overwritten.
+    var filesAreReadable: Bool { (try? contents()) != nil }
 
     /// Fleet defers sync until saves can be recorded again.
     var historyIsReadable: Bool {
@@ -78,7 +97,7 @@ public final class InstructionsStore: @unchecked Sendable {
                      now: Date = Date()) throws -> InstructionsSnapshot {
         let snapshot = try lock.withLock { () -> (InstructionsSnapshot, Bool) in
             var history = try loadHistory()
-            let old = read(file)
+            let old = try read(file)
             guard old != content else { return (unlockedSnapshot(history: history.revisions), false) }
             let summary = sync ? "Synced from \(origin ?? "another host")" : InstructionsText.summary(from: old, to: content)
             try write(file, content: content, summary: summary, origin: origin, now: now, history: &history)
@@ -96,7 +115,7 @@ public final class InstructionsStore: @unchecked Sendable {
             guard let revision = history.revisions.first(where: { $0.id == revisionID }) else {
                 throw StoreError.noSuchRevision
             }
-            guard read(revision.file) != revision.content else { return (unlockedSnapshot(history: history.revisions), nil) }
+            guard try read(revision.file) != revision.content else { return (unlockedSnapshot(history: history.revisions), nil) }
             let day = Date(timeIntervalSince1970: revision.savedAt).formatted(.dateTime.month(.abbreviated).day())
             try write(revision.file, content: revision.content, summary: "Restored the \(day) version", origin: origin,
                       now: now, history: &history)
@@ -109,12 +128,19 @@ public final class InstructionsStore: @unchecked Sendable {
     // MARK: Locked
 
     private func unlockedSnapshot(history: [InstructionRevision], historyProblem: String? = nil) -> InstructionsSnapshot {
-        InstructionsSnapshot(
-            agents: read(.agents),
-            appendSystem: read(.appendSystem),
+        var texts: [InstructionFile: String] = [:]
+        var problem = historyProblem
+        for file in InstructionFile.allCases {
+            do { texts[file] = try read(file) }
+            catch { problem = problem ?? String(describing: error) }
+        }
+        // Clients already show `historyProblem`, so an unreadable file is reported there too.
+        return InstructionsSnapshot(
+            agents: texts[.agents] ?? "",
+            appendSystem: texts[.appendSystem] ?? "",
             directory: (directory.path as NSString).abbreviatingWithTildeInPath,
             history: history.map(\.entry),
-            historyProblem: historyProblem
+            historyProblem: problem
         )
     }
 
@@ -124,8 +150,16 @@ public final class InstructionsStore: @unchecked Sendable {
 
     var historyURL: URL { directory.appendingPathComponent("history.json") }
 
-    private func read(_ file: InstructionFile) -> String {
-        (try? String(contentsOf: url(file), encoding: .utf8)) ?? ""
+    /// A missing file is empty text; any other failure to read one is not.
+    private func read(_ file: InstructionFile) throws(StoreError) -> String {
+        do {
+            return try String(contentsOf: url(file), encoding: .utf8)
+        } catch CocoaError.fileReadNoSuchFile {
+            return ""
+        } catch {
+            throw .unreadableFile("Couldn't read \(url(file).path). \(error.localizedDescription) "
+                + "To save or restore it, save this file as UTF-8 text or repair it.")
+        }
     }
 
     private func loadHistory() throws(StoreError) -> HistoryFile {

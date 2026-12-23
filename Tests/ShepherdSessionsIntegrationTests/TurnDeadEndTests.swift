@@ -63,6 +63,43 @@ struct TurnDeadEndTests {
         #expect(h.stdin("recover_checkpoint").count == 1 && h.stdin("prompt").count == 1, "continued, never resent")
     }
 
+    /// pi is asked for the checkpoint as the turn settles, so the switch can be judged before the answer.
+    @Test func aSwitchedTurnWaitsForItsCheckpoint() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let h = try await PiAgent.launch(on: host)
+        #expect(try await h.send("limit now", from: try await h.ready()).wasAccepted)
+        _ = try await h.snapshot("the limited turn to fail with its checkpoint") { !$0.running && $0.continuationCheckpoint != nil }
+        try await h.thread { $0.settleCapture = UUID() }
+        try await h.server.enqueue {
+            guard let thread = h.server.rpcThread(forAgent: h.agent.id) else { return }
+            h.server.continueSwitchedTurn(h.agent.id, thread: thread)
+        }
+        // The host's own look goes through the same queue as these.
+        for _ in 0..<5 { #expect(try await h.snapshot().continuationCheckpoint == nil) }
+        #expect(h.stdin("recover_checkpoint").isEmpty)
+        try await h.thread { $0.settleCapture = nil }
+        _ = try await h.snapshot("the turn to go on") { !$0.running && $0.messages.last?.blocks.first?.text == "Recovered: limit now" }
+        #expect(h.stdin("recover_checkpoint").count == 1 && h.stdin("prompt").count == 1, "continued, never resent")
+    }
+
+    @Test func aSwitchedTurnStoppedDuringTheWaitStaysStopped() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let h = try await PiAgent.launch(on: host)
+        #expect(try await h.send("limit now", from: try await h.ready()).wasAccepted)
+        let failed = try await h.snapshot("the limited turn to fail with its checkpoint") { !$0.running && $0.continuationCheckpoint != nil }
+        try await h.thread { $0.settleCapture = UUID() }
+        try await h.server.enqueue {
+            guard let thread = h.server.rpcThread(forAgent: h.agent.id) else { return }
+            h.server.continueSwitchedTurn(h.agent.id, thread: thread)
+        }
+        _ = try await h.request(.abort(expectedSessionID: failed.piSessionID, generation: failed.generation, operationID: UUID()))
+        try await h.thread { $0.settleCapture = nil }
+        try await eventually("the wait to end") { try await h.server.enqueue { h.server.switchedTurnWaits.isEmpty } }
+        #expect(h.stdin("recover_checkpoint").isEmpty)
+    }
+
     @Test func aTurnThatSucceededAfterTheSwitchIsLeftAlone() async throws {
         let host = try ScratchServer()
         defer { host.stop() }

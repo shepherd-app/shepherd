@@ -25,6 +25,15 @@ final class FakeMicrophone: DictationMicrophone {
     private(set) var starts = 0
     private(set) var stops = 0
     private var deliver: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
+    private var lost: (@MainActor () -> Void)?
+
+    func onLost(_ lost: @escaping @MainActor @Sendable () -> Void) { self.lost = lost }
+
+    /// The microphone goes and can't be started again.
+    func lose() {
+        deliver = nil
+        lost?()
+    }
 
     func requestPermission() async -> Bool {
         guard asks else { return allowed }
@@ -128,6 +137,38 @@ struct DictationDriverTests {
             composer = DictationComposer(id: "thread", read: { [draft] in draft.text }, write: { [draft] in draft.text = $0 },
                                          selection: { nil }, send: { [weak self] in self?.sent += 1 })
         }
+    }
+
+    @Test func aMicrophoneThatStopsKeepsTheWordsAndSaysSo() async {
+        let rig = Rig(sends: true)
+        #expect(rig.driver.begin(rig.composer, mode: .handsFree))
+        await settle("listening") { rig.engine.started }
+        rig.engine.say(SpeechTranscript(settled: "check the build"))
+        await settle("the words in the draft") { !rig.draft.text.isEmpty }
+        rig.mic.lose()
+        #expect(rig.driver.listening == nil)
+        #expect(rig.driver.problems["thread"] == "The microphone stopped. Start again to keep dictating.")
+        await settle("the engine to finish") { rig.engine.finished }
+        #expect(rig.draft.text == "check the build")
+        #expect(rig.sent == 0)
+    }
+
+    @Test func aComposerGoneForGoodTakesItsProblemWithIt() async {
+        let rig = Rig()
+        #expect(rig.driver.begin(rig.composer, mode: .handsFree))
+        await settle("listening") { rig.engine.started }
+        rig.mic.lose()
+        rig.driver.leave("thread")
+        #expect(rig.driver.problems["thread"] != nil)
+        rig.driver.forget("thread")
+        #expect(rig.driver.problems["thread"] == nil)
+    }
+
+    @Test func bufferTimesCarryOnAcrossAChangeOfMicrophone() {
+        let clock = DictationClock()
+        #expect(clock.advance(frames: 48_000, rate: 48_000) == 0)
+        #expect(clock.advance(frames: 8_000, rate: 16_000) == 1)
+        #expect(clock.advance(frames: 160, rate: 16_000) == 1.5)
     }
 
     // 1. Cancelling while it starts stops the start.

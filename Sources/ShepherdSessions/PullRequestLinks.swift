@@ -3,13 +3,40 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// gh couldn't say whether there is a pull request (offline, signed out, rate limited, missing or too slow).
+struct PullRequestLookupFailure: Error {
+    var status: Int32
+    var said: String
+}
+
 extension ThreadPullRequest {
-    /// `gh pr view` in `cwd` through a login shell: the lookup a host with no app uses.
-    public static func lookup(cwd: String) async -> ThreadPullRequest? {
-        await Task.detached {
-            ChangesService.runLoginShell("GH_PROMPT_DISABLED=1 gh pr view --json \(fields)", in: cwd, timeout: 20)
-                .flatMap { ThreadPullRequest(json: String(decoding: $0, as: UTF8.self)) }
+    /// `gh pr view` in `cwd` through a login shell: the lookup a host with no app uses. Nil when the
+    /// branch has no pull request; throws when gh couldn't say.
+    public static func lookup(cwd: String) async throws -> ThreadPullRequest? {
+        try await Task.detached {
+            let result = try BoundedCommand.run(["/bin/zsh", "-l", "-c", "GH_PROMPT_DISABLED=1 gh pr view --json \(fields)"],
+                                                directory: URL(fileURLWithPath: cwd, isDirectory: true), timeout: 20)
+            return try answer(status: result.status, output: result.output, errors: result.errors)
         }.value
+    }
+
+    /// The pull request at `url`, asked from `cwd`: for one no checkout's branch leads to any more.
+    public static func lookup(url: String, cwd: String) async throws -> ThreadPullRequest? {
+        try await Task.detached {
+            // The URL is an argument of the script, never part of it.
+            let script = "GH_PROMPT_DISABLED=1 gh pr view \"$1\" --json \(fields)"
+            let result = try BoundedCommand.run(["/bin/zsh", "-l", "-c", script, "zsh", url],
+                                                directory: URL(fileURLWithPath: cwd, isDirectory: true), timeout: 20)
+            return try answer(status: result.status, output: result.output, errors: result.errors)
+        }.value
+    }
+
+    /// gh exits 1 both for "no pull request" and for not reaching GitHub, so only its words tell them apart.
+    static func answer(status: Int32, output: Data, errors: Data) throws -> ThreadPullRequest? {
+        if status == 0, let link = ThreadPullRequest(json: String(decoding: output, as: UTF8.self)) { return link }
+        let said = String(decoding: errors, as: UTF8.self)
+        if status != 0, said.contains("no pull requests found") { return nil }
+        throw PullRequestLookupFailure(status: status, said: said)
     }
 }
 
@@ -19,20 +46,27 @@ extension ThreadPullRequest {
 public struct PullRequestLinkHosting {
     /// Settings ▸ Worktrees ▸ Close threads when their pull request merges (`HostSettings.closeOnMerge`).
     public var closeOnMerge: @MainActor () -> Bool
-    /// The branch's pull request in a checkout; nil for none, or gh couldn't say.
-    public var lookup: @MainActor (_ cwd: String) async -> ThreadPullRequest?
+    /// The branch's pull request in a checkout; nil for none. Throws when gh couldn't say.
+    public var lookup: @MainActor (_ cwd: String) async throws -> ThreadPullRequest?
+    /// The pull request at a URL (a loop's, whose Build thread is gone). Throws when gh couldn't say.
+    public var lookupURL: @MainActor (_ url: String, _ cwd: String) async throws -> ThreadPullRequest? = {
+        try await ThreadPullRequest.lookup(url: $0, cwd: $1)
+    }
     /// Deletes a worktree thread with its checkout and local branch, or throws having kept them.
-    public var removeWorktreeAgent: @MainActor (AgentID) async throws -> Void
+    /// Returns a local branch it had to keep (`GitWorktree.remove`).
+    public var removeWorktreeAgent: @MainActor (AgentID) async throws -> String?
     /// Links or notes changed.
     public var changed: @MainActor () -> Void = {}
-    /// A merged thread was closed; `remote` says what became of its branch on GitHub.
-    public var closed: @MainActor (_ agent: Agent, _ link: ThreadPullRequest, _ branch: String, _ remote: String) -> Void = { _, _, _, _ in }
+    /// A merged thread was closed; `remote` says what became of its branch on GitHub,
+    /// `keptBranch` names a local branch that stayed.
+    public var closed: @MainActor (_ agent: Agent, _ link: ThreadPullRequest, _ branch: String, _ remote: String,
+                                   _ keptBranch: String?) -> Void = { _, _, _, _, _ in }
     /// A merged thread was kept, for `reason` (said once per reason).
     public var keptOpen: @MainActor (_ agent: Agent, _ link: ThreadPullRequest, _ reason: String) -> Void = { _, _, _ in }
 
     public init(closeOnMerge: @escaping @MainActor () -> Bool,
-                lookup: @escaping @MainActor (String) async -> ThreadPullRequest?,
-                removeWorktreeAgent: @escaping @MainActor (AgentID) async throws -> Void) {
+                lookup: @escaping @MainActor (String) async throws -> ThreadPullRequest?,
+                removeWorktreeAgent: @escaping @MainActor (AgentID) async throws -> String?) {
         self.closeOnMerge = closeOnMerge
         self.lookup = lookup
         self.removeWorktreeAgent = removeWorktreeAgent
@@ -46,11 +80,27 @@ extension SessionServer {
     public func headlessPullRequestHosting(closeOnMerge: @escaping @MainActor () -> Bool) -> PullRequestLinkHosting {
         var hosting = PullRequestLinkHosting(
             closeOnMerge: closeOnMerge,
-            lookup: { await ThreadPullRequest.lookup(cwd: $0) },
-            removeWorktreeAgent: { [unowned self] id in try await self.deleteAgentRemovingWorktree(id) })
-        hosting.closed = { agent, link, _, _ in ShepherdLog.info("closed \(agent.id): pull request #\(link.ref.number) merged") }
+            lookup: { try await ThreadPullRequest.lookup(cwd: $0) },
+            removeWorktreeAgent: { [unowned self] id in
+                let agent = self.state.agents.first { $0.id == id }
+                let path = agent?.worktreePath
+                // Asked again once the thread is gone: another may have moved in meanwhile.
+                return try await self.deleteAgentRemovingWorktree(id, checkUnused: {
+                    if let path { try self.verifyWorktreeUnused(path, except: id) }
+                })
+            })
+        hosting.closed = { agent, link, _, _, kept in
+            ShepherdLog.info("closed \(agent.id): pull request #\(link.ref.number) merged\(kept.map { "; kept branch \($0)" } ?? "")")
+        }
         hosting.keptOpen = { agent, link, reason in ShepherdLog.info("kept \(agent.id) after #\(link.ref.number) merged: \(reason)") }
         return hosting
+    }
+
+    /// Delete Worktree's rule: no other thread's tab, and no thread starting, is in the checkout.
+    @MainActor
+    func verifyWorktreeUnused(_ path: String, except id: AgentID) throws {
+        let queries = storageQueries ?? WorktreeQueries(server: self)
+        try queries.verifyCheckoutUnused(URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path, except: id)
     }
 
     /// Keeps each thread's pull request link from here on, closing merged ones per the switch,
@@ -120,13 +170,22 @@ public final class PullRequestLinks {
     }
 
     /// Looks the thread's pull request up again and records the link; a merge seen happening may
-    /// close the thread. Returns the link (nil: none, or gh couldn't say).
+    /// close the thread. Returns the link (nil: none); when gh couldn't say, the one already known.
     @discardableResult
     public func refresh(_ id: AgentID) async -> ThreadPullRequest? {
         guard !lookups.contains(id), let state = workspace, let agent = state.agents.first(where: { $0.id == id }) else { return links[id] }
         lookups.insert(id)
-        let found = await hosting.lookup(Self.cwd(of: agent, in: state))
-        lookups.remove(id)
+        let found: ThreadPullRequest?
+        do {
+            found = try await hosting.lookup(Self.cwd(of: agent, in: state))
+            lookups.remove(id)
+        } catch {
+            // Nothing was learned: an open link stays open, so the poll asks again.
+            lookups.remove(id)
+            // A loop's Build thread may have no link to keep it in the poll.
+            if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
+            return links[id]
+        }
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
         if links[id] != found {
             links[id] = found
@@ -150,7 +209,8 @@ public final class PullRequestLinks {
         }
     }
 
-    /// Every thread once per run, then only those with an open pull request or a merged one kept open.
+    /// Every thread once per run, then only those with an open pull request or a merged one kept open;
+    /// then loops' open pull requests whose Build thread is gone.
     // ponytail: one gh call per thread, threads sharing a checkout included; group by folder if that shows up.
     public func poll() async {
         guard let state = workspace else { return }
@@ -163,6 +223,12 @@ public final class PullRequestLinks {
             polled.insert(id)
             guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
             await refresh(id)
+        }
+        guard let server else { return }
+        for orphan in await server.orphanedLoopPullRequests() {
+            // gh couldn't say: the cycle stays as it is until the next poll.
+            guard let link = try? await hosting.lookupURL(orphan.url, orphan.cwd) else { continue }
+            await server.orphanedLoopPullRequestSeen(orphan, link)
         }
     }
 
@@ -177,7 +243,8 @@ public final class PullRequestLinks {
 
     /// With the switch on, a worktree thread whose pull request merged (seen open first, this
     /// run) is deleted with its worktree, its local branch and its branch on GitHub. A thread
-    /// that is running, asking, or whose checkout holds work GitHub doesn't have stays, with a note.
+    /// that is running, asking, whose checkout another thread uses, or whose checkout holds work
+    /// GitHub doesn't have stays, with a note.
     public func closeIfMerged(_ id: AgentID) async {
         guard hosting.closeOnMerge(), let link = links[id], link.state == .merged,
               seenOpen[id] == link.ref, !closing.contains(id), let server,
@@ -195,10 +262,16 @@ public final class PullRequestLinks {
             noteKeptOpen(agent, link: link, reason: now == .working ? "it's running" : "it's waiting on your answer")
             return
         }
+        // Before the thread is retired: a fork or another thread in the checkout keeps both.
+        do { try server.verifyWorktreeUnused(path, except: id) } catch {
+            noteKeptOpen(agent, link: link, reason: "another thread uses its checkout")
+            return
+        }
+        let keptBranch: String?
         do {
-            try await hosting.removeWorktreeAgent(id)
+            keptBranch = try await hosting.removeWorktreeAgent(id)
         } catch {
-            noteKeptOpen(agent, link: link, reason: error.localizedDescription)
+            noteKeptOpen(agent, link: link, reason: (error as? RemoteCreateAgentError)?.message ?? error.localizedDescription)
             return
         }
         // GitHub may have deleted it on merge already; the forge deletes only a merged, same-repo head.
@@ -207,7 +280,7 @@ public final class PullRequestLinks {
             remote = "the branch on GitHub was kept (\(error.message))"
         }
         forget(id)
-        hosting.closed(agent, link, branch, remote)
+        hosting.closed(agent, link, branch, remote, keptBranch)
     }
 
     /// The folder a thread's lookups run in: its pane's, else its space's.

@@ -91,6 +91,7 @@ extension ShepherdViewModel {
     }
 
     private func showOrchestrators() {
+        leaveSidebarList()
         if selectedRemoteAgent != nil {
             remoteInspectingAgent = nil
             selectedRemoteAgent = nil

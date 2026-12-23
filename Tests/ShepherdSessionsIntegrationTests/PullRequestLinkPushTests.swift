@@ -27,7 +27,7 @@ struct PullRequestLinkPushTests {
         h.server.servePullRequestLinks(PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
             lookups.withValue { $0.append(cwd) }
             return found.map { ThreadPullRequest(ref: ref, state: $0) }
-        }, removeWorktreeAgent: { _ in }))
+        }, removeWorktreeAgent: { _ in nil }))
         h.server.serveAgentQueries(WorktreeHosting(defaults: { .init(generateDescription: false) }, deleteAgent: { _, _ in }))
         let path = h.dir.appendingPathComponent("h.sock").path, tokenURL = h.dir.appendingPathComponent("remote-token")
         try h.server.startLocalListener(path: path, tokenURL: tokenURL)

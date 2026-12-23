@@ -56,6 +56,7 @@ struct DesignBoardScreen: View {
             let made = model ?? DesignBoardModel(ref: ref, designs: designs, initial: path)
             model = made
             DesignBoardModel.onScreen = made
+            made.appeared()
             designs.watch(ref, on: true, token: watchToken) { [weak made] changed, files, comments in
                 guard let made, changed == made.ref else { return }
                 Task { await made.hostChanged(files: files, comments: comments) }
@@ -106,14 +107,19 @@ final class DesignBoardModel {
     private(set) var tweakPick: DesignPick?
     /// Play: the board takes touches itself.
     private(set) var playing = false
-    /// Tweak's model, shared with the iPad and the Mac: its writes go to the host.
-    @ObservationIgnored private(set) lazy var tweak: DesignTweakModel? = designs.library(ref.host).map { library in
+    /// Tweak's model, shared with the iPad and the Mac: its writes go to the host. Made once the
+    /// host serves the design, so a board opened while it was away gets one when it returns.
+    var tweak: DesignTweakModel? {
+        if let madeTweak { return madeTweak }
+        guard let library = designs.library(ref.host) else { return nil }
         let model = DesignTweakModel(designID: ref.design, io: PadDesignCanvas.tweakIO(library, source: library.source(ref.design),
                                                                                        design: ref.design), host: self)
         model.previewed = { [weak self] _ in Task { await self?.measurePins() } }
         if let system = designs.design(ref)?.systemNamespace { model.systemName = system }
+        madeTweak = model
         return model
     }
+    @ObservationIgnored private var madeTweak: DesignTweakModel?
     /// The comment whose card is up.
     var selected: UUID? {
         didSet { if selected != oldValue { replyText = "" } }
@@ -134,6 +140,10 @@ final class DesignBoardModel {
 
     @ObservationIgnored private let initial: DesignPath?
     @ObservationIgnored private var opened = false
+    /// The board on screen changed in a way only a new page takes, with no host to load it from.
+    @ObservationIgnored private var outdated = false
+    /// The screen gave up its web view: a read still under way doesn't make another.
+    @ObservationIgnored private var closed = false
     /// The board screen showing now (the screenshot fixtures reach it here).
     static weak var onScreen: DesignBoardModel?
 
@@ -162,7 +172,8 @@ final class DesignBoardModel {
             // The route's board opens once; back on an empty page, the page's first board (none).
             let boards = RemoteDesignPresentation.boards(index.snapshot.index)
             show((opened ? nil : initial).flatMap { boards.contains($0) ? $0 : nil } ?? self.boards.first)
-            opened = true
+            // Nothing shows while the host is away: the route's board still has to open.
+            opened = current != nil || self.boards.isEmpty
         } else if live == nil {
             reopen()
         }
@@ -172,7 +183,14 @@ final class DesignBoardModel {
     /// The screen came back (from the agent's thread, say) after giving up its web view: the
     /// board it showed goes live again where it was.
     private func reopen() {
-        guard let current, let board, let source = designs.source(ref) else { return }
+        guard !closed, let current, let board else { return }
+        guard let source = designs.source(ref) else {
+            // What is drawn stays until the host is back to draw it again.
+            outdated = live != nil
+            return
+        }
+        outdated = false
+        live?.close()
         live = DesignLiveBoard(ref: ref, path: current, size: CGSize(width: board.w, height: board.h), source: source)
         wire(live)
     }
@@ -187,6 +205,7 @@ final class DesignBoardModel {
     func show(_ path: DesignPath?) {
         guard let path, path != current, let board = index?.boards[path], let source = designs.source(ref) else { return }
         live?.close()
+        outdated = false
         current = path
         zoom = 1
         pan = .zero
@@ -271,28 +290,58 @@ final class DesignBoardModel {
         show(boards[next])
     }
 
+    func appeared() { closed = false }
+
     func close() {
+        closed = true
         live?.close()
         live = nil
     }
 
     /// The host changed the design's files or its comments: read what moved, and redraw the board
-    /// in place when its own file changed.
+    /// when what it is drawn from changed.
     func hostChanged(files: Bool, comments: Bool) async {
-        if comments { await designs.loadComments(ref) }
+        // A board asked for while the host was away never opened: open it now.
+        guard opened || current != nil else { return await load() }
         if files {
-            let before = current.flatMap { designs.indexes[ref]?.snapshot.boards[$0] }
+            let old = designs.indexes[ref]?.snapshot
+            // One source for both reads: the host may stop serving during the sync.
+            let source = designs.source(ref)
+            let oldDigests = await dependencyDigests(source)
             await designs.sync(ref)
-            let after = current.flatMap { designs.indexes[ref]?.snapshot.boards[$0] }
-            if let snapshot = designs.indexes[ref]?.snapshot { await tweak?.snapshotChanged(snapshot) }
+            let digests = await dependencyDigests(source)
+            let snapshot = designs.indexes[ref]?.snapshot
+            // A board write renumbers its elements and moves its comments with them, and the host
+            // says only that files changed.
+            await designs.loadComments(ref)
+            if let snapshot { await tweak?.snapshotChanged(snapshot) }
             if let current, index?.boards[current] == nil {
                 self.current = nil
                 show(boards.first)
-            } else if before != after {
-                await live?.reload()
+            } else if let current, let live,
+                      let before = RemoteDrawnBoard(current, in: old, dependencies: oldDigests),
+                      let after = RemoteDrawnBoard(current, in: snapshot, dependencies: digests) {
+                switch outdated ? .reopen : before.update(to: after, booted: live.booted, failed: live.failure != nil) {
+                case .keep:
+                    break
+                case .reload:
+                    await live.reload(props: DesignTweakModel.json(.object(after.tweaks)) ?? "{}")
+                case .reopen:
+                    reopen()
+                }
+            } else if live == nil {
+                // Come back to while the host was away: the board shown then had no files to draw from.
+                reopen()
             }
+        } else if comments {
+            await designs.loadComments(ref)
         }
         await measurePins()
+    }
+
+    private func dependencyDigests(_ source: RemoteDesignSource?) async -> [DesignPath: String]? {
+        guard let source else { return nil }
+        return await Task.detached(priority: .userInitiated) { source.dependencyDigests() }.value
     }
 
     /// Finds each pin's element where the board draws it now, else where it was when pinned.
@@ -342,10 +391,10 @@ final class DesignBoardModel {
         let comment = DesignCommentDraft(board: current, tid: draft.tid, path: draft.path, label: draft.label,
                                          target: draft.name ?? draft.label, rect: rect.isValid ? rect : nil, text: text)
         do {
-            let kept = try await designs.addComment(ref, draft: comment)
+            let (kept, undelivered) = try await designs.addComment(ref, draft: comment)
             cancelDraft()
             selected = kept.id
-            problem = nil
+            problem = undelivered.map { "The comment is saved, but it didn't reach the design agent: \($0)" }
         } catch {
             problem = MobileDesignsError.words(error)
         }
@@ -359,7 +408,7 @@ final class DesignBoardModel {
         sending = true
         defer { sending = false }
         do {
-            _ = try await designs.writeComment(ref) { revision in
+            let (_, undelivered) = try await designs.writeComment(ref) { revision in
                 resolve ? .resolveComment(designID: ref.design, commentID: id, resolved: true, baseRevision: revision)
                     : .replyToComment(designID: ref.design, commentID: id, text: text ?? "", baseRevision: revision)
             }
@@ -367,7 +416,7 @@ final class DesignBoardModel {
                 replyText = ""
                 if resolve { selected = nil }
             }
-            problem = nil
+            problem = undelivered.map { "The \(resolve ? "comment" : "reply") is saved, but it didn't reach the design agent: \($0)" }
         } catch {
             problem = MobileDesignsError.words(error)
         }
@@ -727,6 +776,8 @@ private struct DesignBoardCanvas: View {
     private func boardLayer(_ live: DesignLiveBoard, size: CGSize, scale: CGFloat) -> some View {
         SHBoardSurface(size: size, selected: false) {
             DesignLiveBoardView(board: live, zoom: scale)
+                // The web view is attached as this view is made: another board needs another view.
+                .id(ObjectIdentifier(live))
                 .frame(width: size.width, height: size.height)
                 .overlay {
                     if !live.booted {

@@ -6,7 +6,8 @@ import ShepherdProtocol
 import ShepherdRemote
 
 /// Owned by SessionServer's queue. Only registrations persist; deliveries are best-effort,
-/// bounded, never retried or replayed. The injected transport returns a cancellation closure.
+/// bounded, never retried or replayed. An alert that waits for the Mac to go idle is held in memory,
+/// one a thread. The injected transport returns a cancellation closure.
 final class PushNotifications: @unchecked Sendable {
     typealias Transport = (URLRequest, @escaping @Sendable (Int?) -> Void) -> (() -> Void)
     enum Kind: String, Codable { case done, error, needsAnswer }
@@ -45,6 +46,17 @@ final class PushNotifications: @unchecked Sendable {
         let registrationID: String
         let cancel: () -> Void
     }
+    /// An alert for phones that hear it only once the Mac is idle.
+    private struct Held {
+        let event: Event
+        let topic: RemotePushPreferences.Topic
+        var registrationIDs: Set<String>
+        let heldAt: Date
+        /// An unanswered question stays news after the Mac was used again; finished work had its banner there.
+        let keepsThroughUse: Bool
+        /// False once there is nothing left to say.
+        let isNews: () -> Bool
+    }
     /// Disk-only metadata. Keep the old keys flat; missing metadata decodes as nil.
     struct Registration: Codable, Equatable {
         var id: String
@@ -64,6 +76,9 @@ final class PushNotifications: @unchecked Sendable {
     private var storageDamaged = false
     private(set) var registrations: [String: Registration] = [:]
     private var deliveries: [UUID: Delivery] = [:]
+    private var held: [AgentID: Held] = [:]
+    /// Names the one live hold timer.
+    private var holdTimer = 0
     private var window = Date.distantPast
     private var eventCount = 0
     /// The newest shape the relay took; a 400 to a thread's push steps down one shape, and from then on that's all it gets.
@@ -72,10 +87,12 @@ final class PushNotifications: @unchecked Sendable {
     var transport: Transport
     /// How long a delivery may hang before its request is cancelled (tests shorten it).
     var deliveryBound: TimeInterval = 10
-    /// The thread you are watching on this Mac (`SessionServer.setFocusedThread`); it sends no pushes.
+    /// The thread on screen on this Mac (`SessionServer.setFocusedThread`); it sends no pushes until the Mac is idle.
     var focused: AgentID?
     /// Whether the person muted this thread's pushes (`Agent.pushMuted`); set by the server.
     var muted: (AgentID) -> Bool = { _ in false }
+    /// Called as a thread's alert is held; the returned check says at send time whether it still has news.
+    var watch: (AgentID, RemotePushPreferences.Topic) -> () -> Bool = { _, _ in { true } }
     /// Consult pairing state even after restart or when an older copy of the file is restored.
     var canDeliverToDevice: (UUID) -> Bool = { _ in true }
     var isDeviceRevoked: (UUID) -> Bool = { _ in false }
@@ -298,6 +315,8 @@ final class PushNotifications: @unchecked Sendable {
     }
 
     func stop() {
+        held.removeAll()
+        holdTimer += 1
         for delivery in deliveries.values { delivery.cancel() }
         deliveries.removeAll()
     }
@@ -349,10 +368,12 @@ final class PushNotifications: @unchecked Sendable {
         registration.deviceID.map(canDeliverToDevice) ?? true
     }
 
-    /// `group` stacks the alert with its thread's others; `subtitle` names the kind.
+    /// `group` stacks the alert with its thread's others; `subtitle` names the kind. `tracksThread` is false
+    /// when `agentID` stands for something that is no thread (a loop, a run that never started).
     func send(agentID: AgentID, kind: Kind, title: String? = nil, preview: String? = nil,
               group: String? = nil, subtitle: String? = nil,
-              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil, eventID: UUID = UUID()) {
+              topic: RemotePushPreferences.Topic? = nil, detail: PushDetail? = nil, eventID: UUID = UUID(),
+              tracksThread: Bool = true) {
         let topic = topic ?? Self.topic(kind)
         let skip = { (why: String) in ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) skipped: \(why)") }
         do { try refreshAndExpire() }
@@ -360,21 +381,19 @@ final class PushNotifications: @unchecked Sendable {
         guard !registrations.isEmpty else { return skip("no phone registered") }
         let eligible = registrations.values.filter { canDeliver(to: $0) }
         guard !eligible.isEmpty else { return skip("all registrations skipped because their devices are not paired") }
+        let allowing = eligible.filter { $0.preferences?.allows(topic) ?? true }
+        held.removeValue(forKey: agentID) // The thread's newest alert replaces a held one.
+        guard !allowing.isEmpty else { return skip("no phone wants \(topic.rawValue) (\(registrations.count) registered)") }
+        guard !muted(agentID) else { return skip("the thread is muted") }
         let idle = idleSeconds()
         let away = idle >= RemotePushPreferences.awayAfter
-        let wanted = eligible.filter { registration in
-            guard let preferences = registration.preferences else { return true }
-            return (away || !preferences.awayOnly) && preferences.allows(topic)
+        // Until the Mac is idle, away-only phones wait, and every phone does for the thread on screen.
+        let waits = { (registration: Registration) in
+            !away && (agentID == self.focused || registration.preferences?.awayOnly == true)
         }
-        guard !wanted.isEmpty else {
-            return skip("no phone wants \(topic.rawValue) now (Mac idle \(Int(idle))s, \(registrations.count) registered)")
-        }
-        guard agentID != focused else { return skip("the thread is watched on this Mac") }
-        guard !muted(agentID) else { return skip("the thread is muted") }
+        let waiting = allowing.filter(waits)
         let now = now()
-        if now.timeIntervalSince(window) >= 60 { window = now; eventCount = 0 }
-        guard eventCount < 30 else { return skip("over 30 a minute") }
-        eventCount += 1
+        let wanted = allowing.filter { !waits($0) }
         let (level, relevance) = Self.presentation(kind)
         let detail = detail?.mapText { Self.notificationText($0, limit: 240) ?? "" }
         let event = Event(eventID: eventID, agentID: agentID, kind: kind,
@@ -382,6 +401,28 @@ final class PushNotifications: @unchecked Sendable {
             group: group ?? "thread:\(agentID.rawValue)", subtitle: Self.notificationText(subtitle, limit: 60),
             level: level, relevance: relevance,
             detail: detail == PushDetail() ? nil : detail)
+        if !waiting.isEmpty {
+            held[agentID] = Held(event: event, topic: topic, registrationIDs: Set(waiting.map(\.id)), heldAt: now,
+                                 keepsThroughUse: tracksThread && topic == .questions,
+                                 isNews: tracksThread ? watch(agentID, topic) : { true })
+            armHold(after: RemotePushPreferences.awayAfter - idle)
+            ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) held for \(waiting.count) phones (Mac idle \(Int(idle))s)")
+        }
+        guard !wanted.isEmpty else { return }
+        guard spendBudget(at: now) else { return skip("over 30 a minute") }
+        deliver(event, to: wanted)
+    }
+
+    private func spendBudget(at now: Date) -> Bool {
+        if now.timeIntervalSince(window) >= 60 { window = now; eventCount = 0 }
+        guard eventCount < 30 else { return false }
+        eventCount += 1
+        return true
+    }
+
+    /// Posts `event` to as many of `phones` as there is room for, returning their ids.
+    @discardableResult
+    private func deliver(_ event: Event, to phones: [Registration]) -> [String] {
         // Each shape this relay may take, newest first, without repeats; a detail that would
         // overflow the relay's 2048-byte body is left out rather than cut.
         // Sorted keys: JSONEncoder's key order can differ between two encodes, and the byte compare dedupes.
@@ -389,18 +430,63 @@ final class PushNotifications: @unchecked Sendable {
         encoder.outputFormatting = .sortedKeys
         var bodies: [(Relay, Data)] = []
         for level in Relay.allCases where level >= relay {
-            guard let body = try? encoder.encode(event.shaped(for: level)) else { return }
+            guard let body = try? encoder.encode(event.shaped(for: level)) else { return [] }
             if bodies.last?.1 != body, level != .detail || body.count <= 2048 { bodies.append((level, body)) }
         }
-        guard !bodies.isEmpty else { return skip("no body fits the relay") }
+        let name = "push \(event.kind.rawValue) for \(event.agentID.rawValue)"
+        guard !bodies.isEmpty else {
+            ShepherdLog.push("\(name) skipped: no body fits the relay")
+            return []
+        }
         // No pending queue: overload drops deliveries rather than growing memory or replaying later.
-        var posted = 0
-        for registration in wanted where deliveries.count < 16 {
+        var posted: [String] = []
+        for registration in phones where deliveries.count < 16 {
             // Every relay with stacks takes a thread's; a loop's or an automation's may be refused for its name alone.
             post(bodies[...], to: registration, learns: event.group?.hasPrefix("thread:") == true)
-            posted += 1
+            posted.append(registration.id)
         }
-        ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) posted to \(posted) of \(wanted.count) phones")
+        ShepherdLog.push("\(name) posted to \(posted.count) of \(phones.count) phones")
+        return posted
+    }
+
+    private func armHold(after delay: TimeInterval) {
+        holdTimer += 1
+        let timer = holdTimer
+        queue.asyncAfter(deadline: .now() + max(delay, 1)) { [weak self] in
+            guard let self, self.holdTimer == timer else { return }
+            self.flushHeld()
+        }
+    }
+
+    /// Sends what is held once the Mac has been idle long enough, and drops what stopped being news.
+    func flushHeld() {
+        let idle = idleSeconds()
+        let now = now()
+        // Idle for less than an alert's age means the Mac was used after it.
+        held = held.filter { id, item in
+            !muted(id) && (item.keepsThroughUse || idle >= now.timeIntervalSince(item.heldAt) - 1) && item.isNews()
+        }
+        guard !held.isEmpty else { return }
+        guard idle >= RemotePushPreferences.awayAfter else {
+            return armHold(after: RemotePushPreferences.awayAfter - idle)
+        }
+        do { try refreshAndExpire() }
+        catch { return }
+        for (id, item) in held.sorted(by: { $0.value.heldAt < $1.value.heldAt }) {
+            let phones = item.registrationIDs.compactMap { registrations[$0] }
+                .filter { canDeliver(to: $0) && $0.preferences?.allows(item.topic) ?? true }
+            guard !phones.isEmpty else {
+                held.removeValue(forKey: id)
+                continue
+            }
+            // Several holds come due together: the rest wait for room rather than being dropped.
+            guard deliveries.count < 16, spendBudget(at: now) else { return armHold(after: deliveryBound) }
+            let posted = deliver(item.event, to: phones)
+            let left = Set(phones.map(\.id)).subtracting(posted)
+            held[id]?.registrationIDs = left
+            if left.isEmpty || posted.isEmpty { held.removeValue(forKey: id) }
+        }
+        if !held.isEmpty { armHold(after: deliveryBound) }
     }
 
     /// A Goal loop's alert. It names (and opens) the loop, as an automation's failed run does, and
@@ -418,7 +504,8 @@ final class PushNotifications: @unchecked Sendable {
         case .digest: (.done, "Daily digest")
         }
         send(agentID: AgentID(rawValue: id.uuidString.lowercased()), kind: push, title: title, preview: preview,
-             group: kind == .digest ? "loops:digest" : "automation:\(automationID.rawValue)", subtitle: subtitle)
+             group: kind == .digest ? "loops:digest" : "automation:\(automationID.rawValue)", subtitle: subtitle,
+             tracksThread: false)
     }
 
     /// One delivery of `bodies.first`; the rest are the same event in older relays' shapes, each sent once

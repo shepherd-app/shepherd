@@ -13,9 +13,10 @@ protocol MCPSecretStore: AnyObject, Sendable {
 }
 
 extension MCPSecretStore {
-    /// Removes a server's secrets and its OAuth tokens.
-    func removeAll(forServer server: String) {
-        for account in accounts(withPrefix: "secret/\(server)/") { remove(account) }
+    /// Removes a server's secrets (its own, and those it `referred` to) and its OAuth tokens, except
+    /// the accounts in `keeping`.
+    func removeAll(forServer server: String, referred: [String], keeping: Set<String>) {
+        for account in Set(accounts(withPrefix: "secret/\(server)/") + referred).subtracting(keeping) { remove(account) }
         remove(MCPSecretReference.oauthAccount(server: server))
     }
 }

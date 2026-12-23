@@ -29,6 +29,13 @@ public enum PinnedThread: Hashable, Sendable {
         }
     }
 
+    public var agentID: AgentID {
+        switch self {
+        case .local(let id): id
+        case .remote(let ref): ref.agentID
+        }
+    }
+
     /// What a pin is kept under: "local:<agent>", or "<host>:<agent>" for a host's thread.
     public var key: String {
         switch self {
@@ -55,6 +62,12 @@ public enum PinnedThread: Hashable, Sendable {
 /// The pinned threads, oldest pin first: the order the Pinned section lists them in.
 public struct SidebarPins: Equatable {
     public private(set) var threads: [PinnedThread] = []
+    /// Pins `prune` let go of, kept for this launch: a moving thread can leave its old Mac before the new one lists it.
+    private var dropped: [Dropped] = []
+    private struct Dropped: Equatable {
+        let thread: PinnedThread
+        let index: Int
+    }
 
     public init(_ threads: [PinnedThread] = []) {
         var seen = Set<PinnedThread>()
@@ -68,12 +81,15 @@ public struct SidebarPins: Equatable {
 
     public var keys: [String] { threads.map(\.key) }
     public var isEmpty: Bool { threads.isEmpty }
+    /// A pin let go of may still come back, so there is something to prune for even with no pins.
+    public var isAwaitingMoves: Bool { !dropped.isEmpty }
 
     public func contains(_ thread: PinnedThread) -> Bool { threads.contains(thread) }
 
     /// Pins a thread after the others; false when it already was.
     @discardableResult public mutating func pin(_ thread: PinnedThread) -> Bool {
         guard !contains(thread) else { return false }
+        dropped.removeAll { $0.thread.agentID == thread.agentID }
         threads.append(thread)
         return true
     }
@@ -91,22 +107,36 @@ public struct SidebarPins: Equatable {
         return true
     }
 
-    /// Drops the pins of threads that are gone; true when any went. A thread of This Mac's is gone
+    /// Drops the pins of threads that are gone; true when the pins changed. A thread of This Mac's is gone
     /// when it is not in `localAgents`; a host's when the host is no longer configured, or when
     /// it has sent its threads (`hostAgents`: every host that has, this launch) and this is not
     /// among them. A host that has sent nothing yet keeps its pins, so a launch before it connects
-    /// forgets none.
+    /// forgets none. `moved` is where each thread that arrived from another Mac is listed now: its
+    /// pin follows it there, at its old place, even when it arrives after the old Mac dropped it. A
+    /// thread listed again where it was pinned (a move undone) takes its pin back.
     @discardableResult public mutating func prune(localAgents: Set<AgentID>, configuredHosts: Set<UUID>,
-                                           hostAgents: [UUID: Set<AgentID>]) -> Bool {
-        let before = threads.count
-        threads.removeAll { thread in
-            switch thread {
+                                           hostAgents: [UUID: Set<AgentID>], moved: [AgentID: PinnedThread] = [:]) -> Bool {
+        let before = threads
+        var kept: [PinnedThread] = []
+        for (index, thread) in threads.enumerated() {
+            let gone = switch thread {
             case .local(let id): !localAgents.contains(id)
             case .remote(let ref):
                 !configuredHosts.contains(ref.hostID) || hostAgents[ref.hostID].map { !$0.contains(ref.agentID) } ?? false
             }
+            if gone { dropped.append(Dropped(thread: thread, index: index)) } else { kept.append(thread) }
         }
-        return threads.count != before
+        for entry in dropped {
+            let isBack = switch entry.thread {
+            case .local(let id): localAgents.contains(id)
+            case .remote(let ref): hostAgents[ref.hostID]?.contains(ref.agentID) == true
+            }
+            guard let now = isBack ? entry.thread : moved[entry.thread.agentID] else { continue }
+            if !kept.contains(now) { kept.insert(now, at: min(entry.index, kept.count)) }
+            dropped.removeAll { $0 == entry }
+        }
+        threads = kept
+        return threads != before
     }
 }
 

@@ -95,6 +95,27 @@ struct FleetSettingsFlowTests {
         #expect(app.port == port, "the switch is the person's own reason to listen")
     }
 
+    /// The host's refusal of a code is followed by a push, so the page reads the fleet again while the sheet is still open.
+    @Test func aCodeThatFailedStaysSaidInItsSheetThroughALaterReadOfTheFleet() async throws {
+        let app = try await FleetApp("MacBook Pro")
+        defer { app.stop() }
+        app.model.host = { throw RemoteHostClientError.disconnected }
+        await app.model.startJoin()
+        await app.model.startDeviceCode()
+        let join = try #require(app.model.joinProblem), device = try #require(app.model.deviceProblem)
+
+        app.model.host = { [client = app.client] in client }
+        await app.model.refresh()
+        #expect(app.model.devicesReady, "the read answered")
+        #expect(app.model.joinProblem == join && app.model.deviceProblem == device)
+
+        await app.model.stopJoin()
+        #expect(app.model.joinProblem == nil, "closing the sheet forgets it")
+        await app.model.startDeviceCode()
+        #expect(app.model.deviceProblem == nil && app.model.deviceCode != nil, "a new try forgets it")
+        await app.model.stopDeviceCode()
+    }
+
     @Test func twoAppsPairThroughTheirModelsAndEachListsTheOther() async throws {
         let a = try await FleetApp("MacBook Pro"), b = try await FleetApp("Mac mini")
         defer { a.stop(); b.stop() }

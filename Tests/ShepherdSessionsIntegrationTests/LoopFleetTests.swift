@@ -116,6 +116,105 @@ struct LoopFleetTests {
         #expect(b.dispatched.filter { $0.automationOrigin?.loopStep?.step == .solutions }.count == 1)
     }
 
+    /// After a reconnect the answer to the loop's Mac's status question can arrive before the step's own push: the report comes with it.
+    @Test func aFinishedStepLearnedFromAStatusAnswerStillBringsItsReport() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        let automation = try await loop(on: a, placement: .auto)
+        serve(a)
+        try await a.server.startAutomation(automation.id)
+        let suggest = try await b.runningThread()
+        // Mac mini can't push: only the answer to a question reaches MacBook Pro.
+        let link = b.server.queue.sync { () -> ((UUID) -> RemoteHostClient?)? in
+            let client = b.server.fleet?.dispatch.client
+            b.server.fleet?.dispatch.client = { @Sendable _ in nil }
+            return client
+        }
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [
+            LoopSuggestion(id: "x", title: "Cache tax rates per region"), LoopSuggestion(id: "y", title: "Batch inventory lookups"),
+        ]), socket: b.host.socketPath) else { Issue.record("the Suggest thread's report was refused"); return }
+        try b.report(suggest.id, .working)
+        try b.report(suggest.id, .done)
+        try await D.wait("Mac mini to hold the result") { b.taken().first?.state == .delivering }
+        a.server.queue.sync { a.server.fleet?.dispatch.reconcile() }
+        try await eventually("the report to move the owner's cycle") { @Sendable in try await cycle(automation, on: a)?.phase == .solving }
+        #expect(try await cycle(automation, on: a)?.suggestions.map(\.title) == ["Cache tax rates per region", "Batch inventory lookups"])
+        // The push that follows changes nothing.
+        b.server.queue.sync {
+            if let link { b.server.fleet?.dispatch.client = link }
+            b.server.fleet?.dispatch.pushPending()
+        }
+        try await D.wait("the late push to be taken") { b.taken().first { $0.loopStep?.step == .suggest }?.state == .done }
+        #expect(try await cycle(automation, on: a)?.steps.first?.state == .done)
+    }
+
+    /// A step on another Mac that ends its turn to wait on background helpers sends no result yet: its thread can still report,
+    /// and the report goes back once they end.
+    @Test func aStepOnThePeerWaitingOnHelpersIsReportedOnlyAfterThem() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        b.server.setHelperGraceForTests(.milliseconds(200))
+        let automation = try await loop(on: a, placement: .auto)
+        serve(a)
+
+        try await a.server.startAutomation(automation.id)
+        let suggest = try await b.runningThread()
+        let server = b.server
+        try await eventuallyOnMain("its pi to launch") { launch(of: suggest.id) != nil }
+        let helpers = try ExtensionClient(path: b.host.socketPath)
+        defer { helpers.closeConnection() }
+        try helpers.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "running")]))
+        try await eventually("the helper") { @Sendable in server.isWaitingOnHelpers(suggest.id) }
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .working))
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .done))
+        try await eventuallyOnMain("its turn to end") { server.state.agents.first { $0.id == suggest.id }?.status == .done }
+
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]),
+                                               socket: b.host.socketPath) else {
+            Issue.record("the step was over while its helper ran"); return
+        }
+        #expect(try await cycle(automation, on: a)?.phase == .suggesting)
+
+        try helpers.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "complete")]))
+        try await eventually("the report to move the owner's cycle") { @Sendable in try await cycle(automation, on: a)?.phase == .solving }
+        #expect(try await cycle(automation, on: a)?.suggestions.map(\.title) == ["Cache tax rates"])
+    }
+
+    /// A step on another Mac that has reported is over when its turn ends, even while a helper is unfinished. A note alone isn't its report.
+    @Test func aStepOnThePeerThatReportedGoesBackWhileAHelperRuns() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        let automation = try await loop(on: a, placement: .auto)
+        serve(a)
+
+        try await a.server.startAutomation(automation.id)
+        let suggest = try await b.runningThread()
+        let server = b.server
+        func status() -> AgentStatus? { server.state.agents.first { $0.id == suggest.id }?.status }
+        try await eventuallyOnMain("its pi to launch") { launch(of: suggest.id) != nil }
+        let helpers = try ExtensionClient(path: b.host.socketPath)
+        defer { helpers.closeConnection() }
+        try helpers.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "running")]))
+        try await eventually("the helper") { @Sendable in server.isWaitingOnHelpers(suggest.id) }
+
+        guard case .loopResult = try await ask(.loopNote(id: 1, agentID: suggest.id, text: "Tax lookups dominate the trace."), socket: b.host.socketPath) else {
+            Issue.record("the note was refused"); return
+        }
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .working))
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .done))
+        try await eventuallyOnMain("its turn to end") { status() == .done }
+        guard case .loopResult = try await ask(.loopSuggest(id: 2, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]),
+                                               socket: b.host.socketPath) else {
+            Issue.record("a note alone ended the step"); return
+        }
+
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .working))
+        try helpers.send(.setAgentStatus(agentID: suggest.id, status: .done))
+        try await eventually("the report to move the owner's cycle") { @Sendable in try await cycle(automation, on: a)?.phase == .solving }
+        #expect(try await cycle(automation, on: a)?.suggestions.map(\.title) == ["Cache tax rates"])
+        #expect(server.isWaitingOnHelpers(suggest.id), "its helper still runs")
+    }
+
     /// A Mac on an older Shepherd (no `fleet.dispatch.loop.v1`): Auto keeps the step on a Mac that runs one, here, though the older
     /// Mac has more room; a loop that names it fails the step with why, and nothing is sent to it.
     @Test func aMacWithoutLoopStepsIsSkippedByAutoAndRefusedWhenNamed() async throws {

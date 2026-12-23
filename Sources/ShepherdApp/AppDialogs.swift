@@ -166,6 +166,18 @@ struct AppDialogs: ViewModifier {
                 },
                 cancel: { vm.spacePickerTarget = nil }
             )
+        case .relocateThread(let agentID):
+            RemoteDirectoryPicker(
+                title: "Locate \(vm.state.agents.first { $0.id == agentID }?.name ?? "thread")'s folder",
+                actionTitle: "Use Folder",
+                hostName: "this Mac",
+                list: { path in try await LocalDirectoryLister.load(path: path) },
+                choose: { path in
+                    vm.spacePickerTarget = nil
+                    Task { await vm.relocateThread(agentID, to: path) }
+                },
+                cancel: { vm.spacePickerTarget = nil }
+            )
         case .importWorktree(let target):
             RemoteDirectoryPicker(
                 title: "Import existing worktree",
@@ -373,7 +385,7 @@ struct WorktreeDeleteDialog: View {
                     .textSelection(.enabled)
             }
             SheetRow("Branch") {
-                Text(branch)
+                Text(agent.worktreeOriginalBranch ?? branch)
                     .font(.sh(.mono))
                     .foregroundStyle(Color.sh.textSecondary)
                     .textSelection(.enabled)

@@ -26,6 +26,22 @@ struct GlanceTests {
         #expect(Set(kept.items.map(\.agent)) == ["done-new", "failed-old", "run"])
     }
 
+    /// An accepted button takes its question and buttons off the card without marking the glance freshly read.
+    @Test func anAcceptedButtonSettlesItsItem() {
+        let glance = SHGlance(items: [
+            Self.item("ask", .needsYou, minutesAgo: 1, options: ["Yes", "No"]),
+            Self.item("run", .running, minutesAgo: 90),
+        ], hosts: [], updated: Self.now.addingTimeInterval(-60))
+        let answered = glance.settling("h/ask", as: .running, dialogID: "d", at: Self.now)
+        #expect(answered.count(.needsYou) == 0)
+        #expect(answered.item("h/ask")?.actions == [.steer, .stop])
+        #expect(answered.updated == glance.updated)
+        #expect(glance.settling("h/ask", as: .running, dialogID: "newer", at: Self.now) == glance, "another question")
+        let stopped = glance.settling("h/run", as: .done, at: Self.now)
+        #expect(stopped.item("h/run")?.actions == [.review])
+        #expect(stopped.finished(after: Self.now.addingTimeInterval(-60)).item("h/run") != nil, "it finished just now")
+    }
+
     /// The card leads with what needs you longest, then failures, then the longest run; done last.
     @Test func itemsRankByUrgencyThenTime() {
         let glance = SHGlance(items: [

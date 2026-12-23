@@ -127,6 +127,32 @@ struct FleetDesignsTests {
         #expect(!a.server.state.designs.contains { $0.id == id } && !b.server.state.designs.contains { $0.id == id })
     }
 
+    /// A design over the sync limit stays as it is on the other Mac: leaving it out is not deleting it.
+    @Test func aDesignThatOutgrowsTheSyncLimitKeepsItsFilesOnTheOtherMac() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { a.stop(); b.stop() }
+        try await Self.pair(a, b)
+        let id = try await Self.design(on: a)
+        try await Self.waitFor(b, id, holding: DesignTests.board(root: Self.card))
+
+        // A sparse file: over the limit by size, with nothing written.
+        let assets = try #require(a.server.designs.folder(for: id)).appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let photos = assets.appendingPathComponent("photos.bin")
+        #expect(FileManager.default.createFile(atPath: photos.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: photos)
+        try handle.truncate(atOffset: UInt64(FleetFileTree.designLimits.bytes) + 1)
+        try handle.close()
+
+        // Whatever the Mac says after this comes from a look that saw the file.
+        try await a.save(.agents, "after the photos")
+        try await b.waitForText(.agents, "after the photos")
+        let canvas = FleetDesignsSource.fileUnit(id, "project/canvas.json")
+        #expect(a.server.fleetSyncWinner(canvas)?.change != .deletion)
+        #expect(b.server.fleetSyncWinner(canvas)?.change != .deletion)
+        #expect(await Self.source(b, id) == DesignTests.board(root: Self.card))
+    }
+
     /// The Mac that made a design is asleep: the other reads it, its boards and its system from its own copy.
     @Test func aDesignIsReadWhileTheMacThatMadeItIsStopped() async throws {
         let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
@@ -183,6 +209,69 @@ struct FleetDesignsTests {
         // The MacBook Pro's edit isn't lost: it is that board's last version there.
         let versions = try await a.server.designs.versions(id, path: Self.board)
         #expect(versions.last?.sha256 == DesignStore.sha256(Data(mine.utf8)))
+    }
+
+    // MARK: Comments on both Macs
+
+    /// Each Mac pins a comment and answers a shared one while apart. The mini writes last, so the MacBook Pro merges and
+    /// sends the result back, after which both hold the same bytes and nothing more is sent. A mini on an older Shepherd,
+    /// which takes a comments.json whole, ends the same way.
+    @Test(arguments: [true, false])
+    func commentsMadeOnBothMacsWhileApartAreOnBoth(miniMerges: Bool) async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { a.stop() }
+        try await Self.pair(a, b)
+        let id = try await Self.design(on: a)
+        let shared = try await a.server.addDesignComment(id, draft: DesignCommentIntegrationTests.draft(text: "Shared")).comment
+        try await eventually("the mini to hold the first comment", timeout: .seconds(30)) {
+            (try? await b.server.designComments(id))?.comments.map(\.id) == [shared.id]
+        }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await eventually("the MacBook Pro to see the mini go") { try await a.read().peers.first?.link != .connected }
+
+        _ = try await a.server.replyToDesignComment(id, commentID: shared.id, text: "Reply on the MacBook Pro")
+        let mine = try await a.server.addDesignComment(id, draft: DesignCommentIntegrationTests.draft(text: "On the MacBook Pro")).comment
+        let offline = DesignStore(directory: dir.appendingPathComponent("designs"))
+        _ = try await offline.replyToComment(id, commentID: shared.id, author: .user, text: "Reply on the mini",
+                                             baseRevision: nil, at: mine.createdAt + 1)
+        let theirs = try await offline.addComment(id, draft: DesignCommentIntegrationTests.draft(text: "On the mini"),
+                                                  baseRevision: nil, at: mine.createdAt + 2)
+        #expect(mine.number == 2 && theirs.number == 2, "both Macs gave theirs the same number")
+        let unit = FleetDesignsSource.fileUnit(id, "comments.json")
+        func bytes(_ mac: Mac) -> Data? {
+            mac.server.designs.folder(for: id).flatMap { try? Data(contentsOf: $0.appendingPathComponent("comments.json")) }
+        }
+        // The MacBook Pro's write is recorded before the mini comes back, so the mini's is the later one.
+        try await eventually("the MacBook Pro to record its comments") {
+            a.server.fleetSyncWinner(unit)?.blobHash == bytes(a).map(FleetSyncProtocol.hash)
+        }
+        let back = try await Self.mac("Mac mini", dir: dir, port: port) { $0.designs.mergesFleetComments = miniMerges }
+        defer { back.stop() }
+        try await a.waitForLink(to: back)
+
+        func settled() -> Bool {
+            guard let held = bytes(a), bytes(back) == held,
+                  let winner = a.server.fleetSyncWinner(unit), back.server.fleetSyncWinner(unit) == winner else { return false }
+            return winner.blobHash == FleetSyncProtocol.hash(held)
+        }
+        try await eventually("both Macs to hold one comments.json", timeout: .seconds(30)) {
+            guard settled() else { return false }
+            return (try? await a.server.designComments(id))?.comments.count == 3
+        }
+        let comments = try await back.server.designComments(id).comments
+        #expect(comments.map(\.id) == [shared.id, mine.id, theirs.id])
+        #expect(comments.map(\.number) == [1, 2, 3])
+        #expect(comments.first?.replies.map(\.text) == ["Reply on the MacBook Pro", "Reply on the mini"])
+        let winner = a.server.fleetSyncWinner(unit)
+        #expect(winner?.macName == "MacBook Pro", "the merge is what decides the file")
+
+        // Something sent each way after it: by then a further write of the comments would have gone too.
+        try await a.save(.agents, "from the MacBook Pro")
+        try await back.waitForText(.agents, "from the MacBook Pro")
+        try await back.save(.appendSystem, "from the mini")
+        try await a.waitForText(.appendSystem, "from the mini")
+        #expect(settled() && a.server.fleetSyncWinner(unit) == winner)
     }
 
     // MARK: A Mac paired later

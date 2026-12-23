@@ -56,6 +56,13 @@ struct RemoteHostClientTests {
         #expect(shown.designs.map(\.id) == (serves ? [designID] : []))
     }
 
+    /// The host gives a filter two minutes; giving up first would drop the connection mid-write.
+    @Test(arguments: [RemoteAgentQuery.changesUndoTurn(turnID: UUID()), .changesRedoTurn(turnID: UUID()),
+        .changesRevertFile(revision: ChangesRevision(old: "aaaa", new: "bbbb"), path: "a.bin", oldPath: nil)])
+    func aChangesWriteOutwaitsTheHostsFilters(query: RemoteAgentQuery) {
+        #expect(RemoteHostClient.replyTimeout(for: query) == 150)
+    }
+
     @Test func projectWorkerRequestsRefuseOldOwnersBeforeSending() async {
         let client = RemoteHostClient()
         #expect(await code {
@@ -74,6 +81,16 @@ struct RemoteHostClientTests {
     @Test func orchestratorsAreRefusedBeforeSendingToAHostWithoutThem() async {
         let client = RemoteHostClient()
         #expect(await code { _ = try await client.orchestrators(.list) } == "update_required")
+    }
+
+    @Test func aListingMissingAHarnessIsOneToAskForAgain() {
+        var listing = ModelListing(models: ["a/b"], defaultModel: nil)
+        #expect(!listing.isMissingAHarness)
+        listing.enabledHarnesses = ["pi", "kestrel"]
+        listing.newThreadModels = ["a/b"]
+        #expect(listing.isMissingAHarness)
+        listing.newThreadModels = ["a/b", "kestrel:a/c"]
+        #expect(!listing.isMissingAHarness)
     }
 
     @Test func aNewClientAdvertisesNoCapabilities() {

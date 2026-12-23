@@ -6,7 +6,7 @@ import ShepherdRemote
 
 /// A thread's side chat (`/btw`, `Agent.sideChatOf`) on iPhone, iPad and iPhone Duo: a read-only fork of the thread's conversation
 /// that its host runs, as the Mac's Side chat tab shows it. On regular width it is the side pane's Side chat tab; on a phone (and a
-/// half-open Duo) a sheet over the thread (`MobileNavigator.open`). It lives only while it is open: End, hiding the pane on it or
+/// half-open or laptop-posed Duo) a sheet over the thread (`MobileNavigator.open`). It lives only while it is open: End, hiding the pane on it or
 /// dismissing its sheet deletes it on its host, and nothing brings it back.
 @MainActor
 enum SideChats {

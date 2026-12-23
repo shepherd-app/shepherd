@@ -66,7 +66,7 @@ struct ChangesForgetTests {
         let queues = t.changes.captureQueueCount
         // A baseline taken for a prompt whose turn has not started.
         let agent = t.agent
-        t.changes.preparedTurns.withValue { $0[agent] = (t.repo.path, .success("tree")) }
+        t.changes.preparedTurns.withValue { $0[agent] = (t.repo.path, .success((tree: "tree", skipped: []))) }
 
         try await removal.apply(to: t.host.server, t.agent)
 

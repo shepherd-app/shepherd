@@ -615,6 +615,26 @@ struct ReviewCommitStoreTests {
         #expect(!store.closed() && store.operationID != nil, "a running commit keeps its progress")
     }
 
+    /// A host that restarted or updated answers that it doesn't hold the operation. A host out of reach says nothing about it.
+    @Test func aCommitTheHostNoLongerHoldsStopsBeingPolledAndClosingStartsOver() async {
+        let fake = host()
+        let store = fake.store()
+        await store.begin()
+        await store.commit()
+        fake.answer = { _ in throw RemoteHostClientError.timeout }
+        await store.pollOnce()
+        #expect(!store.closed() && !store.operationLost)
+
+        fake.answer = { _ in throw RemoteHostClientError.rejected(code: "query_failed", message: "Operation is unknown.") }
+        await store.pollOnce()
+        #expect(store.operationLost && store.outcome == .running)
+        #expect(store.error == "Operation is unknown. Don't commit again.")
+        await store.poll()
+
+        #expect(store.closed())
+        #expect(store.operationID == nil && store.stage == .loading && !store.operationLost)
+    }
+
     @Test func anUnknownOutcomeKeepsPollingRatherThanCommittingAgain() async {
         let store = host(commit: .failure(.timeout)).store()
         await store.begin()

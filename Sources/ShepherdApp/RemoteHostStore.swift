@@ -39,9 +39,22 @@ final class RemoteHostStore {
         /// `token` is this app's own (a fleet device token its host gave it), not the Mac's shared one,
         /// which a Mac can stop accepting.
         var ownToken: Bool
+        /// The other ways the fleet says this Mac is reached, tried in order after `host` and `port`.
+        var routes: [RemoteHostRoute]
+        /// The Mac's id in the fleet, asked for before the token is sent to any of its addresses; nil until the fleet has said.
+        var fleetHostID: UUID?
+
+        /// Every address to try, `host` and `port` first.
+        var reach: [RemoteHostRoute] {
+            var seen = Set<String>()
+            return ([RemoteHostRoute(host: host, port: port)] + routes).filter { seen.insert("\($0.host):\($0.port)").inserted }
+        }
 
         init(id: UUID = UUID(), name: String, host: String, port: UInt16, token: String,
-             bindingID: UUID = UUID(), localSocket: String? = nil, fleetManaged: Bool = false, ownToken: Bool = false) {
+             bindingID: UUID = UUID(), localSocket: String? = nil, fleetManaged: Bool = false, ownToken: Bool = false,
+             routes: [RemoteHostRoute] = [], fleetHostID: UUID? = nil) {
+            self.routes = routes
+            self.fleetHostID = fleetHostID
             self.localSocket = localSocket
             self.fleetManaged = fleetManaged
             self.ownToken = ownToken
@@ -53,7 +66,7 @@ final class RemoteHostStore {
             self.token = token
         }
 
-        private enum CodingKeys: String, CodingKey { case id, bindingID, name, host, port, token, fleetManaged, ownToken }
+        private enum CodingKeys: String, CodingKey { case id, bindingID, name, host, port, token, fleetManaged, ownToken, routes, fleetHostID }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +79,8 @@ final class RemoteHostStore {
             token = try values.decode(String.self, forKey: .token)
             fleetManaged = try values.decodeIfPresent(Bool.self, forKey: .fleetManaged) ?? false
             ownToken = try values.decodeIfPresent(Bool.self, forKey: .ownToken) ?? false
+            routes = try values.decodeIfPresent([RemoteHostRoute].self, forKey: .routes) ?? []
+            fleetHostID = try values.decodeIfPresent(UUID.self, forKey: .fleetHostID)
         }
     }
 
@@ -121,6 +136,7 @@ final class RemoteHostStore {
         fileprivate(set) var children: [AgentID: [ChildRun]] = [:] { didSet { onProjectionChanged?() } }
         @ObservationIgnored fileprivate var onProjectionChanged: (() -> Void)?
         @ObservationIgnored fileprivate var childRefreshTask: Task<Void, Never>?
+        @ObservationIgnored fileprivate var keepAliveTask: Task<Void, Never>?
         @ObservationIgnored fileprivate(set) var endpointID = UUID()
         @ObservationIgnored fileprivate(set) var transportID = UUID()
         @ObservationIgnored fileprivate var stateGeneration = 0
@@ -257,11 +273,33 @@ final class RemoteHostStore {
             client?.capabilities.isSuperset(of: [RemoteProtocol.creationOptionsCapability, RemoteProtocol.worktreeActionsCapability]) == true
         }
 
+        /// Empty rows are no entry, so a thread without subagents publishes nothing; an unchanged answer neither.
+        fileprivate func setChildren(_ agentID: AgentID, _ rows: [ChildRun]) {
+            guard (children[agentID] ?? []) != rows else { return }
+            children[agentID] = rows.isEmpty ? nil : rows
+        }
+
+        /// A connection that only listens can't tell that its Mac is gone (it slept, its network changed), so it is asked who it is
+        /// now and then: any answer will do, and one that never comes ends the connection (`RemoteHostClient`'s request timeout).
+        /// The sleep counts time asleep, so it asks at once after a wake.
+        fileprivate func startKeepAlive(client: RemoteHostClient, every interval: Duration, timeout: TimeInterval) {
+            keepAliveTask = Task { [weak self, weak client] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: interval)
+                    guard !Task.isCancelled, let client, self?.client === client else { return }
+                    _ = try? await client.fleetIdentify(timeout: timeout)
+                }
+            }
+        }
+
+        /// Ends what runs for one connection: the child rows' poll and the keepalive.
         func stopChildRefresh() {
+            keepAliveTask?.cancel()
+            keepAliveTask = nil
             childRefreshTask?.cancel()
             childRefreshTask = nil
             // Keep the last snapshot offline, like state. Clearing it would briefly finish a
-            // done parent on reconnect before the first child query restores its live work.
+            // done parent on reconnect before the host's answer restores its live work.
         }
 
         func startChildRefresh(client: RemoteHostClient, every interval: Duration) {
@@ -270,6 +308,8 @@ final class RemoteHostStore {
                 if !children.isEmpty { children = [:] }
                 return
             }
+            // Such a host sends every thread's rows as this Mac connects, then each change.
+            guard !client.supports(.agentChildren) else { return }
             childRefreshTask = Task { [weak self, weak client] in
                 while !Task.isCancelled {
                     guard let client, let agents = self?.state.agents,
@@ -279,10 +319,8 @@ final class RemoteHostStore {
                         do {
                             if case .children(let rows) = try await client.agentQuery(agentID: agent.id, query: .children),
                                !Task.isCancelled, self?.client === client,
-                               self?.state.agents.contains(where: { $0.id == agent.id }) == true,
-                               // The poll repeats; an unchanged answer must not republish.
-                               self?.children[agent.id] != rows {
-                                self?.children[agent.id] = rows
+                               self?.state.agents.contains(where: { $0.id == agent.id }) == true {
+                                self?.setChildren(agent.id, rows)
                             }
                         } catch {
                             // A failed query (a timeout on a busy host) is not an answer: keep the last rows.
@@ -385,7 +423,7 @@ final class RemoteHostStore {
     /// What the background host on this Mac asks of this app's window (`AppRelayJob`).
     @ObservationIgnored var onAppRelay: ((RemoteHostClient, Int, AppRelayJob) -> Void)?
     /// A host hinted that a subscribed thread has a newer revision (`native.revisions.v1`): one callback
-    /// for every window; at most one per agent per 250 ms from the host. A hint to pull, never content.
+    /// for every window; at most one per agent per 33 ms from this Mac's host, 250 ms from a paired one. A hint to pull, never content.
     @ObservationIgnored var onNativeThreadChanged: ((RemoteAgentRef) -> Void)?
     /// What each host was asked to hint about, and the threads on screen to ask for (`updateThreadHints`).
     @ObservationIgnored private var threadHints = RemoteThreadHints()
@@ -414,6 +452,11 @@ final class RemoteHostStore {
 
     private let defaults: UserDefaults
     private let childRefreshInterval: Duration
+    private let keepAliveInterval: Duration
+    private let keepAliveTimeout: TimeInterval
+    /// How long an address may take to open when another follows it, and when none does.
+    private static let routeOpenTimeout: TimeInterval = 4
+    private static let lastRouteOpenTimeout: TimeInterval = 10
     /// False keeps every host disconnected: a unit test's hosts, which never open a socket.
     private let connects: Bool
 
@@ -457,7 +500,10 @@ final class RemoteHostStore {
         }
     }
 
-    init(defaults: UserDefaults = .standard, childRefreshInterval: Duration = .seconds(3), connects: Bool = true) {
+    init(defaults: UserDefaults = .standard, childRefreshInterval: Duration = .seconds(3), connects: Bool = true,
+         keepAliveInterval: Duration = .seconds(30), keepAliveTimeout: TimeInterval = 20) {
+        self.keepAliveInterval = keepAliveInterval
+        self.keepAliveTimeout = keepAliveTimeout
         self.defaults = defaults
         self.childRefreshInterval = childRefreshInterval
         self.connects = connects
@@ -490,8 +536,9 @@ final class RemoteHostStore {
     /// one a test makes, and the fleet leaves it alone.
     @discardableResult
     func addHost(id: UUID = UUID(), name: String, host: String, port: UInt16, token: String, ownToken: Bool = false,
-                 fleetManaged: Bool = false) -> UUID {
-        let config = HostConfig(id: id, name: name, host: host, port: port, token: token, fleetManaged: fleetManaged, ownToken: ownToken)
+                 fleetManaged: Bool = false, routes: [RemoteHostRoute] = [], fleetHostID: UUID? = nil) -> UUID {
+        let config = HostConfig(id: id, name: name, host: host, port: port, token: token, fleetManaged: fleetManaged, ownToken: ownToken,
+                                routes: routes, fleetHostID: fleetHostID)
         let connection = Connection(config: config, designCache: designCache)
         allConnections.append(connection)
         persist()
@@ -506,6 +553,10 @@ final class RemoteHostStore {
         var config = connection.config
         if config.host != host || config.port != port || config.token != token {
             config.bindingID = UUID()
+        }
+        if config.host != host || config.port != port {
+            config.routes = []
+            config.fleetHostID = nil
         }
         config.name = name
         config.host = host
@@ -526,15 +577,22 @@ final class RemoteHostStore {
         reconnect(id: id)
     }
 
-    /// The fleet says this Mac is now at `host`:`port`, or has another name: its connection follows, and keeps its binding (the Mac is
-    /// the same).
-    func follow(id: UUID, name: String, host: String, port: UInt16) {
+    /// What the fleet says of this Mac: its name and the ways to reach it. Its connection keeps its binding (the Mac is the same).
+    /// One that is up stays up, and takes the new addresses when it next connects; one that isn't tries them now.
+    func follow(id: UUID, name: String, host: String, port: UInt16, routes: [RemoteHostRoute], fleetHostID: UUID) {
         guard let connection = allConnections.first(where: { $0.id == id }) else { return }
-        connection.endpointID = UUID()
-        connection.config.name = name
-        connection.config.host = host
-        connection.config.port = port
+        var config = connection.config
+        config.name = name
+        config.host = host
+        config.port = port
+        config.routes = routes
+        config.fleetHostID = fleetHostID
+        guard config != connection.config else { return }
+        let moved = config.reach != connection.config.reach
+        connection.config = config
         persist()
+        guard moved, connection.phase != .connected else { return }
+        connection.endpointID = UUID()
         reconnect(id: id)
     }
 
@@ -608,59 +666,78 @@ final class RemoteHostStore {
             self?.onDesignChanged?(hostID, design, revision, comments)
         }
         connection.transportID = UUID()
-        connection.phase = .connecting
+        // A workspace too large to send keeps saying so while it is tried again.
+        if connection.phase.failure?.kind != .workspaceTooLarge { connection.phase = .connecting }
         connection.reconnectTask = Task { [weak self, weak connection] in
             guard let self, let connection else { return }
-            let client = connection.config.localSocket.map(RemoteHostClient.init(localSocket:)) ?? RemoteHostClient()
-            self.wire(client: client, to: connection)
-            connection.client = client
-            let stateGeneration = connection.stateGeneration
-            do {
-                let state = try await client.connect(
-                    host: connection.config.host,
-                    port: connection.config.port,
-                    token: connection.config.token,
-                    clientName: Host.current().localizedName ?? "shepherd",
-                    capabilities: RemoteProtocol.clientCapabilities
-                        + [connection.isLocalHost ? RemoteProtocol.localThreadsCapability : RemoteProtocol.harnessAccountsCapability],
-                    shouldDrainLocalHost: { [appBuild = self.appBuild] hostBuild, capabilities in
-                        BackgroundHostClient.asksToDrain(appBuild: appBuild, hostBuild: hostBuild, capabilities: capabilities)
+            let config = connection.config
+            // The local socket has no address. A fleet Mac has several, tried in order; a failure that is the same on every one ends
+            // the round.
+            let routes = config.localSocket == nil ? config.reach : [RemoteHostRoute(host: config.host, port: config.port)]
+            let expecting = config.fleetManaged && config.ownToken ? config.fleetHostID : nil
+            var failure: RemoteHostFailure?
+            for (index, route) in routes.enumerated() {
+                guard !Task.isCancelled, self.allConnections.contains(where: { $0 === connection }) else { return }
+                let client = config.localSocket.map(RemoteHostClient.init(localSocket:)) ?? RemoteHostClient()
+                self.wire(client: client, to: connection)
+                connection.client = client
+                let stateGeneration = connection.stateGeneration
+                do {
+                    let state = try await client.connect(
+                        host: route.host,
+                        port: route.port,
+                        token: config.token,
+                        clientName: Host.current().localizedName ?? "shepherd",
+                        capabilities: RemoteProtocol.clientCapabilities
+                            + [RemoteProtocol.agentChildrenCapability]
+                            + [connection.isLocalHost ? RemoteProtocol.localThreadsCapability : RemoteProtocol.harnessAccountsCapability],
+                        expectingHostID: expecting,
+                        connectTimeout: index < routes.count - 1 ? Self.routeOpenTimeout : Self.lastRouteOpenTimeout,
+                        shouldDrainLocalHost: { [appBuild = self.appBuild] hostBuild, capabilities in
+                            BackgroundHostClient.asksToDrain(appBuild: appBuild, hostBuild: hostBuild, capabilities: capabilities)
+                        }
+                    )
+                    guard !Task.isCancelled,
+                          connection.client === client,
+                          self.allConnections.contains(where: { $0 === connection }) else {
+                        client.disconnect()
+                        return
                     }
-                )
-                guard !Task.isCancelled,
-                      connection.client === client,
-                      self.allConnections.contains(where: { $0 === connection }) else {
-                    client.disconnect()
+                    if connection.stateGeneration == stateGeneration {
+                        connection.state = state
+                        if connection.isLocalHost { self.onLocalHostState?(state, false) }
+                    }
+                    connection.phase = .connected
+                    self.rebindPanes(connection, to: client)
+                    // A new connection holds no subscriptions: ask again for the threads on screen.
+                    self.threadHints.forget(connection.id)
+                    self.sendThreadHints()
+                    connection.designs.connect(client, available: client.supports(.designs))
+                    connection.startChildRefresh(client: client, every: childRefreshInterval)
+                    if !connection.isLocalHost {
+                        connection.startKeepAlive(client: client, every: keepAliveInterval, timeout: keepAliveTimeout)
+                    }
+                    connection.reconnectDelay = .seconds(1)
+                    self.onHostConnected?(connection.id)
+                    self.onProjectExecutorConnected?(.remote(hostID: connection.config.id, bindingID: connection.config.bindingID))
                     return
+                } catch {
+                    if connection.client === client {
+                        connection.client = nil
+                    }
+                    client.disconnect()
+                    guard !Task.isCancelled else { return }
+                    failure = RemoteHostFailure(error)
+                    if failure?.endsRound == true { break }
                 }
-                if connection.stateGeneration == stateGeneration {
-                    connection.state = state
-                    if connection.isLocalHost { self.onLocalHostState?(state, false) }
-                }
-                connection.phase = .connected
-                self.rebindPanes(connection, to: client)
-                // A new connection holds no subscriptions: ask again for the threads on screen.
-                self.threadHints.forget(connection.id)
-                self.sendThreadHints()
-                connection.designs.connect(client, available: client.supports(.designs))
-                connection.startChildRefresh(client: client, every: childRefreshInterval)
-                connection.reconnectDelay = .seconds(1)
-                self.onHostConnected?(connection.id)
-                self.onProjectExecutorConnected?(.remote(hostID: connection.config.id, bindingID: connection.config.bindingID))
-            } catch {
-                if connection.client === client {
-                    connection.client = nil
-                }
-                client.disconnect()
-                guard !Task.isCancelled else { return }
-                let failure = RemoteHostFailure(error)
-                connection.phase = .failed(failure)
-                if connection.isLocalHost, failure.kind == .workspaceRepairRequired {
-                    self.onLocalHostRepairRequired?(failure.message(host: connection.config.name))
-                }
-                if failure.retries { self.scheduleReconnect(connection) }
-                if connection.config.fleetManaged, connection.tokenRefused { self.onFleetTokenRefused?() }
             }
+            guard let failure else { return }
+            connection.phase = .failed(failure)
+            if connection.isLocalHost, failure.kind == .workspaceRepairRequired {
+                self.onLocalHostRepairRequired?(failure.message(host: connection.config.name))
+            }
+            if failure.retries { self.scheduleReconnect(connection) }
+            if connection.config.fleetManaged, connection.tokenRefused { self.onFleetTokenRefused?() }
         }
     }
 
@@ -690,6 +767,10 @@ final class RemoteHostStore {
         client.onDesignImportProgress = { [weak self, weak connection] step in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
             self?.onLocalDesignImportProgress?(step)
+        }
+        client.onAgentChildren = { [weak connection] agentID, rows in
+            guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
+            connection.setChildren(agentID, rows)
         }
         client.onThreadNotice = { [weak self, weak connection] agentID, message in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
@@ -1116,7 +1197,7 @@ final class RemoteHostStore {
         if let existing = connection.panes[sessionID] {
             return existing
         }
-        let pane = RemotePaneSession(sessionID: sessionID, client: client)
+        let pane = RemotePaneSession(sessionID: sessionID, client: client, isLocalHost: connection.isLocalHost)
         pane.onDropError = { [weak self] in self?.onDropError?($0) }
         connection.panes[sessionID] = pane
         pane.start()
@@ -1169,7 +1250,9 @@ final class RemotePaneSession {
     @ObservationIgnored private var viewportDebounce: Task<Void, Never>?
     private static let resizeSettleMs = 120
 
-    init(sessionID: SessionID, client: RemoteHostClient) {
+    /// `isLocalHost`: the terminal runs on this Mac, so a dropped file is typed as its own path
+    /// rather than uploaded as a copy.
+    init(sessionID: SessionID, client: RemoteHostClient, isLocalHost: Bool) {
         self.sessionID = sessionID
         self.client = client
         self.terminal = AppTerminalModel(
@@ -1179,20 +1262,22 @@ final class RemotePaneSession {
             extraUnbinds: KeybindingsStore.shared.customGhosttyUnbinds,
             acceptsFileDrops: true
         )
-        terminal.maximumDropBytes = RemoteProtocol.uploadMaxBytes
         terminal.onFileDropError = { [weak self] in self?.onDropError?($0) }
-        terminal.onFileDrop = { [weak self] urls in
-            guard let self, let client = self.client else { return }
-            guard !self.uploading else { self.onDropError?("A file drop is already uploading"); return }
-            self.uploading = true
-            Task {
-                defer { self.uploading = false }
-                do {
-                    var paths: [String] = []
-                    for url in urls { paths.append(try await client.upload(file: url, sessionID: self.sessionID)) }
-                    let text = paths.map(shellQuoted).joined(separator: " ") + " "
-                    try await client.paste(sessionID: self.sessionID, text: text, submit: false)
-                } catch { self.onDropError?(String(describing: error)) }
+        if !isLocalHost {
+            terminal.maximumDropBytes = RemoteProtocol.uploadMaxBytes
+            terminal.onFileDrop = { [weak self] urls in
+                guard let self, let client = self.client else { return }
+                guard !self.uploading else { self.onDropError?("A file drop is already uploading"); return }
+                self.uploading = true
+                Task {
+                    defer { self.uploading = false }
+                    do {
+                        var paths: [String] = []
+                        for url in urls { paths.append(try await client.upload(file: url, sessionID: self.sessionID)) }
+                        let text = paths.map(shellQuoted).joined(separator: " ") + " "
+                        try await client.paste(sessionID: self.sessionID, text: text, submit: false)
+                    } catch { self.onDropError?(String(describing: error)) }
+                }
             }
         }
         terminal.onInput = { [weak self] data in

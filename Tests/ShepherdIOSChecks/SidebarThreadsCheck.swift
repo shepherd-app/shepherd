@@ -122,6 +122,13 @@ struct SidebarThreadsCheck {
         sidebar.select(AgentRef(host: seenID, agent: AgentID(rawValue: "keep")))
         check(build.received.isEmpty, "a host without the capability is never told (\(build.received))")
         check(seenHost.received == [.markSeen(upTo: 1_700)], "mini heard once, about its own thread (\(seenHost.received))")
+        // A new connection is told again while the host still says unseen, as after a mark it missed.
+        hosts.disconnect(seenID)
+        try await waitUntil("mini offline") { hosts.host(seenID)?.phase == .disconnected }
+        hosts.retry(seenID)
+        try await waitUntil("mini told again as it reconnects") {
+            seenHost.received == [.markSeen(upTo: 1_700), .markSeen(upTo: 1_700)]
+        }
         try await RenameCheck.run(hosts: hosts)
 
         // A host pushing Project summaries (no full records, as a current host sends a client that lists

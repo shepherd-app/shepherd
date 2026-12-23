@@ -451,9 +451,11 @@ final class PadDesignHost {
     /// loaded, so its picture is shown but not kept on disk (`keeping`); a page just loaded is kept.
     private func snapshot(_ path: DesignPath, slot: Slot, keeping: Bool = true) async {
         let width = min(slot.view.boardSize.width, PadDesignRasterizer.snapshotWidth)
+        // Asked before the picture: an upload arriving in between only goes unkept.
+        let incomplete = await slot.view.awaitsUploads()
         guard let image = try? await slot.view.snapshot(width: width), slots[path] === slot else { return }
         images.store(image, sha: slot.sha, width: PadDesignRasterizer.snapshotWidth, for: path, keeping: onScreen)
-        if keeping, isCurrent, let board = boards[path], board.drawing == slot.sha {
+        if keeping, !incomplete, isCurrent, let board = boards[path], board.drawing == slot.sha {
             DesignPictures.save(image, as: DesignPictures.key(content: board.sha, props: board.props, dependencies: board.dependencies, board: board.size,
                                                               width: PadDesignRasterizer.snapshotWidth))
         }
@@ -749,8 +751,11 @@ final class PadDesignRasterizer {
         Task { [weak self] in
             var image: CGImage?
             var lost = false
+            var incomplete = false
             do {
                 try await view.load()
+                // Asked before the picture: an upload arriving in between only costs another draw.
+                incomplete = await view.awaitsUploads()
                 image = try await view.snapshot(width: min(job.size.width, job.width))
             } catch DesignBoardError.terminated {
                 lost = true
@@ -774,8 +779,14 @@ final class PadDesignRasterizer {
                 self.run()
                 return
             }
-            if image == nil, !lost, job.failed < 2, job.wanted() {
-                // Not drawn: left alone its card or board would stay empty until the board changed.
+            if incomplete, !job.wanted() {
+                // Handed over, it would count as drawn until the board changed. Dropped, it is drawn when next asked for.
+                self.run()
+                self.dismissIdleSoon()
+                return
+            }
+            if image == nil || incomplete, !lost, job.failed < 2, job.wanted() {
+                // Not drawn, or drawn without an upload: left alone its card or board would stay so until the board changed.
                 var again = job
                 again.failed += 1
                 self.run()
@@ -785,11 +796,12 @@ final class PadDesignRasterizer {
                     self.enqueue(again)
                     self.run()
                 }
+                self.dismissIdleSoon()
                 return
             }
             if let image, let picture = job.picture {
                 self.rendered += 1
-                if job.keep() { DesignPictures.save(image, as: picture) }
+                if !incomplete, job.keep() { DesignPictures.save(image, as: picture) }
             }
             job.done(image)
             self.run()

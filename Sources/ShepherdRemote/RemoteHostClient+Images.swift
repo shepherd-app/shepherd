@@ -9,7 +9,8 @@ extension RemoteHostClient {
         guard !images.isEmpty else { return images }
         return try await Task.detached(priority: .userInitiated) {
             guard overFrame(request(images)) else { return images }
-            guard NativeImage.fitOneSend(images) else {
+            // Not the send's byte total: the shrinking below brings any such set within one frame.
+            guard images.count <= NativeImage.maxPerSend, images.allSatisfy({ $0.mimeType.hasPrefix("image/") }) else {
                 throw RemoteHostClientError.rejected(code: "too_large", message: imagesTooLarge)
             }
             let empty = images.map { NativeImage(mimeType: $0.mimeType, data: Data(), name: $0.name) }

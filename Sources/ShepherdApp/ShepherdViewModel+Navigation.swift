@@ -220,6 +220,7 @@ extension ShepherdViewModel {
         if page == .newThread { newThread.prepare(for: self) }
         // A project's page needs one picked; `openLogicalProject` sets it before this runs.
         if page == .project, orchestratorsAvailable ? orchestrators?.client.selected == nil : selectedLogicalProject == nil || !projectsEnabled { return }
+        leaveSidebarList()
         if selectedRemoteAgent != nil {
             remoteInspectingAgent = nil
             selectedRemoteAgent = nil
@@ -255,12 +256,26 @@ extension ShepherdViewModel {
         }
     }
 
+    /// The person picked a row. Picking the thread already open puts them back in its composer.
+    func pickSidebarRow(_ row: SidebarRowID) {
+        let again = selectedSidebarRow == row
+        selectSidebarRow(row)
+        guard again, selectedSidebarRow == row, !ComposerKeyboard.isHeld(NSApp.keyWindow?.firstResponder) else { return }
+        switch row {
+        // A thread left in its terminal comes back to the terminal.
+        case .local(let id) where focusedPaneID == agent(id: id)?.paneID: threadStores.input(for: id).focus()
+        case .remote(let ref): remoteThreadStores.input(for: ref).focus()
+        default: break
+        }
+    }
+
     func selectAgent(_ id: AgentID) {
         remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         guard !closingThreads.contains(.local(id)), let agent = state.agents.first(where: { $0.id == id }) else { return }
         ShepherdDiagnostics.shared.record(.threadSelected)
         willOpenSidebarThread(design(drawnBy: agent).map { .design($0.id) } ?? .local(id))
+        leaveSidebarList()
         selectedRemoteAgent = nil
         if destination != nil { destination = nil }
         rememberThread(.local(id))
@@ -284,15 +299,20 @@ extension ShepherdViewModel {
         guard closingThreads.insert(row).inserted else { return false }
         let shown = selectedRemoteAgent.map(SidebarRowID.remote) ?? selectedAgentID.map(SidebarRowID.local)
         guard destination == nil, shown == row else { return true }
+        openPreviousThread()
+        return true
+    }
+
+    /// The last thread read that is still listed, else the New thread page.
+    func openPreviousThread() {
         for candidate in selectionHistory.reversed() where !closingThreads.contains(candidate) {
-            if case .local(let id) = candidate, agent(id: id) != nil { selectAgent(id); return true }
+            if case .local(let id) = candidate, agent(id: id) != nil { selectAgent(id); return }
             if case .remote(let ref) = candidate, remoteAgent(ref) != nil {
-                selectRemoteAgent(hostID: ref.hostID, agentID: ref.agentID); return true
+                selectRemoteAgent(hostID: ref.hostID, agentID: ref.agentID); return
             }
         }
         selectedAgentID = nil
         openNewThread()
-        return true
     }
 
     /// The pane to focus when entering `tabID`.
@@ -314,11 +334,15 @@ extension ShepherdViewModel {
         guard !closingThreads.contains(row) else { return }
         rememberThread(row)
         willOpenSidebarThread(row)
+        leaveSidebarList()
         remoteInspectionRequest = UUID()
         remoteInspectingAgent = nil
         if destination != nil { destination = nil }
         selectedRemoteAgent = RemoteAgentRef(hostID: hostID, agentID: agentID)
         markRemoteAutomationRunsRead(hostID: hostID, agentID: agentID)
+        let listed = remoteAgent(RemoteAgentRef(hostID: hostID, agentID: agentID))
+        listedRemoteSelection = listed == nil ? nil : selectedRemoteAgent
+        listedRemoteSelectionDrewDesign = listed?.designID != nil
         if let connection = remoteHosts.allConnections.first(where: { $0.id == hostID }),
            let agent = connection.state.agents.first(where: { $0.id == agentID }),
            let tab = connection.state.tabs.first(where: { $0.id == agent.tabID }) {
@@ -405,7 +429,7 @@ extension ShepherdViewModel {
     func selectAgentDigit(_ digit: Int) {
         let recents = sidebarShortcutRows
         guard recents.indices.contains(digit - 1) else { return }
-        selectSidebarRow(recents[digit - 1].id)
+        pickSidebarRow(recents[digit - 1].id)
     }
 
     /// ⌘↑/↓: walk visible activity rows or open projects' threads, wrapping at the ends.

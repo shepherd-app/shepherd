@@ -88,7 +88,7 @@ public struct SHQuestionHead: View {
     /// `textTertiary` when several questions wait.
     private var title: some View {
         let sh = Color.sh
-        let asked = Text(SHProseInline.attributed(question)).foregroundStyle(sh.textPrimary)
+        let asked = Text(SHProseInline.unrouted(question)).foregroundStyle(sh.textPrimary)
         let more = Text(count > 1 ? "\u{2002}1 of \(count)" : "").font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textTertiary)
         return Text("\(asked)\(more)")
             .font(.sh(.body, weight: .semibold))
@@ -117,7 +117,7 @@ public struct SHQuestionHiddenLine: View {
             #if !os(macOS)
             SHQuestionAskerGlyph(size: SHQuestionHeadMetrics.hiddenGlyph)
             #endif
-            Text(SHProseInline.attributed(question)).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)
+            Text(SHProseInline.unrouted(question)).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel("\(SHQuestionHead.title): \(question)")

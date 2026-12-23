@@ -164,7 +164,7 @@ struct MCPSettingsControlTests {
         try window.press("Search", role: ControlRole.radioButton)
         try await eventuallyOnMain("Search to reach the file") { (try? fileSettings(store, "linear").exposure) == .proxy }
         #expect(try Self.fileSettings(store, "linear").tools == nil, "no tools are chosen by it")
-        #expect(cli.calls.map { $0.first } == ["list"], "choosing an exposure asks pi nothing: it takes effect at the next launch")
+        #expect(cli.calls.map { $0.first } == ["list"], "choosing an exposure asks pi nothing: threads read it from pi's file")
         // Each choice is as big as a pointer needs, whatever its label's size.
         let options = window.controls().filter { $0.role == ControlRole.radioButton && ($0.label == "Search" || $0.label == "Direct") }
         #expect(options.count == 2)

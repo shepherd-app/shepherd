@@ -13,9 +13,14 @@ public enum RemoteHostClientError: LocalizedError, CustomStringConvertible, Send
     case timeout
 
     public var errorDescription: String? {
-        // Notification settings display localizedDescription, not the debugging description.
-        guard case .rejected("push_registration", let message) = self else { return nil }
-        return message
+        // Screens show localizedDescription; without one the system says "The operation couldn’t be completed".
+        switch self {
+        case .rejected(_, let message), .outcomeUnknown(let message): message
+        case .resolveFailed(let host): "Couldn’t find \(host)."
+        case .system(_, let code): "Couldn’t reach the Mac: \(String(cString: strerror(code)))."
+        case .disconnected: "The connection to the Mac closed."
+        case .timeout: "The Mac took too long to answer."
+        }
     }
 
     public var description: String {
@@ -112,6 +117,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     public var onThreadNotice: ((AgentID, String) -> Void)?
     /// Every app's run on the background host on this Mac (`appsChanged`). Main queue, in order.
     public var onAppsChanged: (([RemoteAppProcess]) -> Void)?
+    /// A thread's subagent rows as the host now holds them (`agentChildrenChanged`). Main queue.
+    public var onAgentChildren: ((AgentID, [ChildRun]) -> Void)?
     /// Why one of the background host on this Mac's agents waits, or nil once it starts again (`agentStartProblem`). Main queue.
     public var onAgentStartProblem: ((AgentID, NativeStartProblem?) -> Void)?
     /// The host's automations changed (`automationsChanged`): the background host on this Mac's, or
@@ -145,6 +152,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         set { capabilityLock.lock(); storedHostID = newValue; capabilityLock.unlock() }
     }
     private var storedHostID: UUID?
+    /// The host's name, from a `connect` that asked who answers first (`expectingHostID`); nil otherwise. Behind the same lock.
+    public private(set) var identifiedName: String? {
+        get { capabilityLock.lock(); defer { capabilityLock.unlock() }; return storedIdentifiedName }
+        set { capabilityLock.lock(); storedIdentifiedName = newValue; capabilityLock.unlock() }
+    }
+    private var storedIdentifiedName: String?
 
     /// A request the Mac at the other end of this connection sent over it (`RemoteReply.fleetPeerCall`, `fleetLinkCapability`): serve it and
     /// call `reply` with the answer, from any thread. Called on the client's own queue, never main. Set before `connect`.
@@ -223,6 +236,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case designImportProgress(DesignImportProgress)
         case threadNotice(AgentID, String)
         case appsChanged([RemoteAppProcess])
+        case agentChildren(AgentID, [ChildRun])
         case agentStartProblem(AgentID, NativeStartProblem?)
         case automationsChanged(AutomationID?, UUID?)
         case automationNotify(String, String, AutomationNotifyKind?, AutomationID?)
@@ -270,6 +284,10 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     static let requestTimeout: TimeInterval = 10
     static let localHandshakeTimeout: TimeInterval = 60
+    /// How long a `slowRequest` waits before asking the host whether it is still there.
+    static let probeDelay: TimeInterval = 2
+    /// Tests only: scales the waits, so a test of a slow reply needn't take as long as one.
+    var timeScale: Double = 1
     private static let maxQueuedWriteBytes = 8 * 1024 * 1024
 
     /// This connection's Browser tunnels (`RemoteProtocol.browserTunnelCapability`): opened on
@@ -371,7 +389,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// the token is sent, and one that answers as another host never receives it
     /// (`RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost)`). It passes
     /// `fetchesState: false` too, having no use for the host's workspace. `shouldDrainLocalHost`
-    /// decides from `helloOk`, before a workspace fetch or normal app traffic can fail.
+    /// decides from `helloOk`, before a workspace fetch or normal app traffic can fail. An address that
+    /// doesn't open within `connectTimeout` seconds is given up on.
     public func connect(
         host: String,
         port: UInt16,
@@ -380,6 +399,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         capabilities: [String] = RemoteProtocol.clientCapabilities,
         expectingHostID: UUID? = nil,
         fetchesState: Bool = true,
+        connectTimeout: TimeInterval = 10,
         shouldDrainLocalHost: (@Sendable (String?, Set<String>) -> Bool)? = nil
     ) async throws -> ShepherdState {
         let opening = RemoteSocketOpen()
@@ -395,7 +415,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             let fd: Int32
             do {
-                fd = try await opening.open(host: host, port: port, override: socketOpen)
+                fd = try await opening.open(host: host, port: port, timeout: connectTimeout, override: socketOpen)
             } catch {
                 queue.sync { if connectionGeneration == attempt { pendingOpen = nil } }
                 throw error
@@ -424,12 +444,13 @@ public final class RemoteHostClient: @unchecked Sendable {
                 let handshake = isLocal ? Self.localHandshakeTimeout : Self.requestTimeout
                 if let expectingHostID {
                     let identity = try await request(timeout: handshake, connectionGeneration: attempt) { id in .fleetIdentify(id: id) }
-                    guard case .fleetIdentity(_, let answered, _, _, _) = identity else {
+                    guard case .fleetIdentity(_, let answered, let name, _, _) = identity else {
                         throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "The host did not say who it is.")
                     }
                     guard answered == expectingHostID else {
                         throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answers at this address.")
                     }
+                    identifiedName = name
                 }
                 let helloReply = try await request(timeout: handshake, connectionGeneration: attempt) { id in
                     .hello(id: id, token: token, clientName: clientName, protocolVersion: RemoteProtocol.version,
@@ -588,7 +609,8 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// The host's pi models, its configured default, and which take no thinking level.
     public func listModels() async throws -> ModelListing {
-        let reply = try await request { id in .listModels(id: id) }
+        // The host asks each harness, which starts a process and may reach a provider.
+        let reply = try await slowRequest(timeout: 50) { .listModels(id: $0) }
         guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let names) = reply else {
             if case .error(_, let code, let message) = reply {
                 throw RemoteHostClientError.rejected(code: code, message: message)
@@ -642,7 +664,18 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
     public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
-        let reply = try await request { id in .startThread(id: id, thread: thread) }
+        var prepared = thread
+        if let images = thread.initialImages {
+            prepared.initialImages = try await Self.preparingImages(images) { images in
+                var start = thread
+                start.initialImages = images
+                return .startThread(id: Int.max, thread: start)
+            }
+        }
+        let start = prepared
+        // The host answers once the worktree is made and the agent spawned: up to 40 s of git over the network and 600 s
+        // of checkout before the spawn. Failing sooner would report a thread that goes on to run.
+        let reply = try await slowRequest(timeout: 700) { .startThread(id: $0, thread: start) }
         switch reply {
         case .agentCreated(_, let agentID): return agentID
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
@@ -941,9 +974,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let reply: RemoteReply
         do {
-            let timeout: TimeInterval = if case .queue(_, _, _, .subagent) = command { 65 } else { 15 }
-            reply = try await request(timeout: timeout, cancellable: Self.isRead(command)) {
-                .nativeThread(id: $0, agentID: agentID, request: command)
+            let make: (Int) -> RemoteRequest = { .nativeThread(id: $0, agentID: agentID, request: command) }
+            if case .setModel = command {
+                // A move to another harness or provider answers once the new engine serves: up to 10 s for the old
+                // one to quit and 120 s for the new one.
+                reply = try await slowRequest(timeout: 150, make)
+            } else {
+                let timeout: TimeInterval = if case .queue(_, _, _, .subagent) = command { 65 } else { 15 }
+                reply = try await request(timeout: timeout, cancellable: Self.isRead(command), make)
             }
         } catch RemoteHostClientError.timeout {
             if case .transcriptSnapshot = command { throw RemoteHostClientError.timeout }
@@ -998,16 +1036,20 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// How long `agentQuery` waits. A drafted commit message runs a model. The Changes reads, Undo,
+    /// Redo and Revert run git and the repository's filters (an LFS download) over the tree.
+    static func replyTimeout(for query: RemoteAgentQuery) -> TimeInterval {
+        switch query {
+        case .commitMessage, .changesOverview, .changesList, .branchUpdate,
+             .changesUndoTurn, .changesRedoTurn, .changesRevertFile: 150
+        default: 30
+        }
+    }
+
     public func agentQuery(agentID: AgentID, query: RemoteAgentQuery) async throws -> RemoteAgentResult {
         let capability = Self.capability(for: query)
         guard capabilities.contains(capability) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to inspect remote agents.")
-        }
-        // A drafted commit message and the Changes reads run a model or git over a large tree.
-        let slow: Bool
-        switch query {
-        case .commitMessage, .changesOverview, .changesList, .branchUpdate: slow = true
-        default: slow = false
         }
         let cancellable: Bool
         switch query {
@@ -1015,7 +1057,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .changesWriteBegan: cancellable = true // The app gives up waiting for it rather than hold a Save.
         default: cancellable = false // Undo, Redo and Revert must still await their outcome.
         }
-        let reply = try await request(timeout: slow ? 150 : 30, cancellable: cancellable) { .agentQuery(id: $0, agentID: agentID, query: query) }
+        let reply = try await request(timeout: Self.replyTimeout(for: query), cancellable: cancellable) { .agentQuery(id: $0, agentID: agentID, query: query) }
         if case .agentResult(_, let result) = reply { return result }
         if case .error(_, let code, let message) = reply {
             throw RemoteHostClientError.rejected(code: code, message: message)
@@ -1378,9 +1420,10 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let timeout: TimeInterval = switch request {
         case .lookUp, .install, .checkUpdates: 180
-        default: RemoteHostClient.requestTimeout
+        default: 30
         }
-        let reply = try await self.request(timeout: timeout) { .skills(id: $0, request: request) }
+        // Every one waits on the host's disk, and a host from before the second skills queue on git too.
+        let reply = try await slowRequest(timeout: timeout) { .skills(id: $0, request: request) }
         switch reply {
         case .skills(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
@@ -1724,6 +1767,28 @@ public final class RemoteHostClient: @unchecked Sendable {
         var cancelled = false
     }
 
+    /// The one rule for a request that waits on slow work on the host (a harness listing or start, git, a helper): it
+    /// gets as long as the host may take, and running out never costs the connection. So that a dead link is still
+    /// found as fast as by any other request, the host is asked for something quick while this one waits.
+    func slowRequest(timeout: TimeInterval, _ make: @escaping (Int) -> RemoteRequest) async throws -> RemoteReply {
+        // Only the socket closing ends the link to this Mac's own host.
+        let probe: Task<Void, any Error>? = isLocal ? nil : Task { [weak self] in
+            var wait = Self.probeDelay
+            while !Task.isCancelled {
+                try await Task.sleep(for: .seconds(wait * (self?.timeScale ?? 1)))
+                wait = Self.requestTimeout - Self.probeDelay
+                // A host that said its `hostID` answers `fleetIdentify`, a tiny reply; an older one only has its state.
+                let identifies = self?.hostID != nil
+                // Cancellable: once the slow request is answered, a late probe must not end the connection.
+                _ = try await self?.request(timeout: Self.requestTimeout - Self.probeDelay, cancellable: true) {
+                    identifies ? .fleetIdentify(id: $0) : .stateFetch(id: $0)
+                }
+            }
+        }
+        defer { probe?.cancel() }
+        return try await request(timeout: timeout, keepConnectionOnTimeout: true, make)
+    }
+
     /// Issue an id-correlated request and await its reply. A `cancellable` request (a read: a
     /// snapshot, a page, an image) throws `CancellationError` as soon as its task is cancelled,
     /// and its late reply is dropped without ending the connection. A mutation is never
@@ -1757,7 +1822,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                             code: "not_sent", message: "The host isn't reading requests right now. Try again."))
                         return
                     }
-                    self.queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self.queue.asyncAfter(deadline: .now() + timeout * self.timeScale) { [weak self] in
                         guard let self else { return }
                         // Cancelled before it answered: nothing waits, and nothing is torn down.
                         if self.cancelledReplies.remove(id) != nil { return }
@@ -2048,6 +2113,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             self.push(.threadNotice(agentID, message), bytes: line.count)
         case .appsChanged(let processes):
             self.push(.appsChanged(processes), bytes: line.count)
+        case .agentChildrenChanged(let agentID, let children):
+            self.push(.agentChildren(agentID, children), bytes: line.count)
         case .agentStartProblem(let agentID, let problem):
             self.push(.agentStartProblem(agentID, problem), bytes: line.count)
         case .automationsChanged(let automationID, let cycleID):
@@ -2079,6 +2146,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         func replaces(_ previous: PushedEvent) -> Bool {
             switch (previous, event) {
             case (.nativeThreadChanged(let a), .nativeThreadChanged(let b)): return a == b
+            case (.agentChildren(let a, _), .agentChildren(let b, _)): return a == b
             case (.orchestratorsChanged(let a), .orchestratorsChanged(let b)): return a?.entry.id == b?.entry.id
             case (.state, .state), (.capabilities, .capabilities), (.designSystemsChanged, .designSystemsChanged), (.fleetViewChanged, .fleetViewChanged), (.appsChanged, .appsChanged): return true
             case (.designChanged(let a, _, _), .designChanged(let b, _, _)): return a == b
@@ -2217,6 +2285,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 case .designImportProgress(let step): self.onDesignImportProgress?(step)
                 case .threadNotice(let agentID, let message): self.onThreadNotice?(agentID, message)
                 case .appsChanged(let processes): self.onAppsChanged?(processes)
+                case .agentChildren(let agentID, let children): self.onAgentChildren?(agentID, children)
                 case .agentStartProblem(let agentID, let problem): self.onAgentStartProblem?(agentID, problem)
                 case .automationsChanged(let automationID, let cycleID): self.onAutomationsChanged?(automationID, cycleID)
                 case .automationNotify(let title, let body, let kind, let automationID): self.onAutomationNotify?(title, body, kind, automationID)

@@ -153,7 +153,18 @@ test("live recipient read, control, cancellable wait and deletion request", asyn
     assert.equal(frames.findLast((f) => f.type === "createAutomation").deleteAfterRun, false);
 
     await run("automation_create", { name: "unlimited", prompt: "One issue", cwd: dir, maxConcurrent: 0 });
-    assert.deepEqual(frames.findLast((f) => f.type === "createAutomation").settings.limits, { maxConcurrent: 0, maxPerDay: 20 });
+    assert.deepEqual(frames.findLast((f) => f.type === "createAutomation").settings.limits, { maxConcurrent: 0 });
+    const framesBefore = frames.length;
+    for (const [params, message] of [[{ trigger: { type: "cron" } }, /trigger\.type must be one of: manual, schedule, github/],
+      [{ trigger: { type: "github", triggers: [{ events: ["issueClosed"] }] } }, /event must be one of/],
+      [{ destination: "here" }, /destination must be one of/]]) {
+      await assert.rejects(run("automation_update", { automationID: "unlimited", ...params }), message);
+    }
+    assert.equal(frames.length, framesBefore, "a refused word reaches Shepherd as nothing");
+    await run("automation_update", { automationID: "unlimited", maxPerDay: 5 });
+    assert.deepEqual(frames.findLast((f) => f.type === "updateAutomation").settings.limits, { maxPerDay: 5 });
+    await run("automation_update", { automationID: "unlimited", maxConcurrent: 3 });
+    assert.deepEqual(frames.findLast((f) => f.type === "updateAutomation").settings.limits, { maxConcurrent: 3 });
     await run("automation_update", { automationID: "unlimited", maxConcurrent: 0, maxPerDay: 7 });
     assert.deepEqual(frames.findLast((f) => f.type === "updateAutomation").settings.limits, { maxConcurrent: 0, maxPerDay: 7 });
     const listed = (await run("automation_list", {})).content[0].text;

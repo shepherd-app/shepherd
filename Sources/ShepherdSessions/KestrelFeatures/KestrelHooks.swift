@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -6,7 +7,8 @@ import ShepherdRemote
 /// off, from This Mac's and the space's Shepherd, Claude Code and Codex files, runs on the thread's events, and what each
 /// did shows as a `shepherd.hook` row. Kestrel's own gates give the host its say: before and after every tool call
 /// (`set_tool_gate` with results, its own shell, read, edit and write and a Codemode script's calls too), before a prompt
-/// is taken (`input_gate`) and before a run settles (`settle_gate`). A broken hook setup never breaks the thread.
+/// is taken (`input_gate`) and before a run settles (`settle_gate`); a helper's start and finish come from the thread's
+/// published runs. A broken hook setup never breaks the thread.
 final class KestrelHooks {
     static let outputCap = 64 << 10
     static let contextCap = 10_000
@@ -18,25 +20,34 @@ final class KestrelHooks {
     /// Kestrel's tools under the names hooks match (`HookMatcher.agentTools`): its `shell` is pi's `bash`, `search` its `grep`.
     static let agentNames = ["shell": "bash", "search": "grep"]
 
-    static let proposeTool = RPCHostTool(
-        name: "hook_propose",
-        description: "Propose a hook (a command Shepherd runs at an agent event, e.g. after edits or on stop) for the person to add. "
-            + "It's tested on a sample event, then they choose. If the request leaves the event open, ask one question first with ask_user.",
-        parameters: .object([
-            "type": .string("object"),
-            "required": .array([.string("name"), .string("event"), .string("command"), .string("scope")]),
-            "properties": .object([
-                "name": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(80)]),
-                "event": .object(["type": .string("string"), "enum": .array(HookEvent.allCases.map { .string($0.rawValue) })]),
-                "matcher": .object(["type": .string("string"), "maxLength": .number(200),
-                                    "description": .string("Regex on the tool name (Edit|Write) or source; omit for all")]),
-                "command": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(4000)]),
-                "statusMessage": .object(["type": .string("string"), "maxLength": .number(120)]),
-                "timeout": .object(["type": .string("number"), "minimum": .number(1), "maximum": .number(maxTimeout)]),
-                "scope": .object(["type": .string("string"), "enum": .array([.string("space"), .string("mac")])]),
-                "sample": .object(["type": .string("object"), "additionalProperties": .bool(true), "description": .string("Event JSON to test with")]),
-            ]),
-        ]))
+    static let proposeTool = tool(events: HookEvent.allCases)
+
+    private static func tool(events: [HookEvent]) -> RPCHostTool {
+        RPCHostTool(
+            name: "hook_propose",
+            description: "Propose a hook (a command Shepherd runs at an agent event, e.g. after edits or on stop) for the person to add. "
+                + "It's tested on a sample event, then they choose. If the request leaves the event open, ask one question first with ask_user.",
+            parameters: .object([
+                "type": .string("object"),
+                "required": .array([.string("name"), .string("event"), .string("command"), .string("scope")]),
+                "properties": .object([
+                    "name": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(80)]),
+                    "event": .object(["type": .string("string"), "enum": .array(events.map { .string($0.rawValue) })]),
+                    "matcher": .object(["type": .string("string"), "maxLength": .number(200),
+                                        "description": .string("Regex on the tool name (Edit|Write) or source; omit for all")]),
+                    "command": .object(["type": .string("string"), "minLength": .number(1), "maxLength": .number(4000)]),
+                    "statusMessage": .object(["type": .string("string"), "maxLength": .number(120)]),
+                    "timeout": .object(["type": .string("number"), "minimum": .number(1), "maximum": .number(maxTimeout)]),
+                    "scope": .object(["type": .string("string"), "enum": .array([.string("space"), .string("mac")])]),
+                    "sample": .object(["type": .string("object"), "additionalProperties": .bool(true), "description": .string("Event JSON to test with")]),
+                ]),
+            ]))
+    }
+
+    /// `hook_propose` as this thread is offered it: only the events its harness runs.
+    var proposal: RPCHostTool {
+        Self.tool(events: HookEvent.allCases.filter { HarnessSupport.runs($0, harness: features.harness) })
+    }
 
     private unowned let features: KestrelFeatures
     private let catalog: HookCatalog
@@ -44,18 +55,25 @@ final class KestrelHooks {
     private var ranThisRun: Set<HookEvent> = []
     private var stopStreak = 0
     private var working = 0
+    /// The thread's `SessionStart` hook while it runs, and the messages that wait for what it says.
+    private var starting = false
+    private var startWaiters: [([KestrelRow]) -> Void] = []
+    /// The helpers seen so far, by run id: true while live.
+    private var helpers: [String: Bool] = [:]
 
     /// What a run's hooks have done so far, as an update hands it to the next build. A hook still running is not handed
     /// over: its command's answer is this process's (`isRunning`).
     struct Handoff: Codable {
         var ranThisRun: Set<HookEvent>
         var stopStreak: Int
+        var helpers: [String: Bool]?
     }
     var isRunning: Bool { working > 0 }
-    var handoff: Handoff { Handoff(ranThisRun: ranThisRun, stopStreak: stopStreak) }
+    var handoff: Handoff { Handoff(ranThisRun: ranThisRun, stopStreak: stopStreak, helpers: helpers) }
     func adopt(_ saved: Handoff) {
         ranThisRun = saved.ranThisRun
         stopStreak = saved.stopStreak
+        helpers.merge(saved.helpers ?? [:]) { current, _ in current }
     }
 
     init(features: KestrelFeatures, settingsDirectory: URL, home: String) {
@@ -123,14 +141,14 @@ final class KestrelHooks {
         let specific = json["hookSpecificOutput"]?.objectFields ?? [:]
         if json["decision"]?.stringValue == "block" {
             out.block = true
-            out.reason = json["reason"]?.stringValue ?? "A hook blocked this."
+            out.reason = HookTester.cut(json["reason"]?.stringValue ?? "A hook blocked this.")
         }
         if event == .preToolUse {
             let legacy = json["decision"]?.stringValue == "approve" ? "allow" : json["decision"]?.stringValue == "block" ? "deny" : nil
             let given = specific["permissionDecision"]?.stringValue
             if let decision = ["allow", "deny", "ask"].contains(given ?? "") ? given : legacy {
                 out.permission = decision
-                out.reason = specific["permissionDecisionReason"]?.stringValue ?? json["reason"]?.stringValue ?? out.reason
+                out.reason = HookTester.cut(specific["permissionDecisionReason"]?.stringValue ?? json["reason"]?.stringValue ?? out.reason)
             }
             if case .object(let input)? = specific["updatedInput"] { out.updatedInput = input }
         }
@@ -139,11 +157,11 @@ final class KestrelHooks {
             out.contexts.append(context)
         }
         if let message = json["systemMessage"]?.stringValue, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            out.systemMessage = message
+            out.systemMessage = HookTester.cut(message)
         }
         if json["continue"]?.boolValue == false {
             out.stop = true
-            out.stopReason = json["stopReason"]?.stringValue ?? ""
+            out.stopReason = HookTester.cut(json["stopReason"]?.stringValue ?? "")
         }
         return out
     }
@@ -191,6 +209,11 @@ final class KestrelHooks {
         return KestrelRow(customType: "shepherd.hook", content: content ?? "\(name) (\(event.rawValue))", details: .object(details), context: context)
     }
 
+    /// A context row's first lines; the whole of a long one is in the file the agent is told to read.
+    static func preview(_ context: String) -> [String] {
+        HookTester.cut(context).split(separator: "\n", omittingEmptySubsequences: false).prefix(5).map(String.init)
+    }
+
     private func contextText(_ name: String, _ event: HookEvent, _ context: String) -> String {
         guard context.count > Self.contextCap else { return "Hook context from \(name) (\(event.rawValue)):\n\(context)" }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-hook-context-\(UUID().uuidString).md")
@@ -202,17 +225,9 @@ final class KestrelHooks {
     /// The environment a hook runs in: the host's without any agent's identity or secrets, with the thread's PATH.
     private var hookEnvironment: [String: String] {
         var environment = PiHome.withoutAgentOnly(ProcessInfo.processInfo.environment)
-        if let path = features.environment["PATH"] ?? Self.loginPath { environment["PATH"] = path }
+        if let path = features.environment["PATH"] ?? LoginShell.path { environment["PATH"] = path }
         return environment
     }
-
-    /// The person's login shell PATH, as a thread's shell gets it; read once.
-    private static let loginPath: String? = {
-        guard let result = try? BoundedCommand.run(["/bin/zsh", "-l", "-c", "printf %s \"$PATH\""], input: nil, timeout: 10, outputLimit: 1 << 16),
-              result.status == 0 else { return nil }
-        let path = String(decoding: result.output, as: UTF8.self)
-        return path.isEmpty ? nil : path
-    }()
 
     /// Runs one command handler: `sh -c` in the space's root, the event on stdin. Blocking; never throws.
     static func run(_ command: String, root: String, event: HookEvent, input: JSONValue, timeout: Double,
@@ -226,7 +241,7 @@ final class KestrelHooks {
         do {
             let result = try BoundedCommand.run(["/bin/sh", "-c", command], directory: URL(fileURLWithPath: root),
                                                 environment: environment, input: data, timeout: max(timeout, 0.1), outputLimit: 4 << 20)
-            return Result(exit: result.status, stdout: String(decoding: result.output.prefix(outputCap), as: UTF8.self),
+            return Result(exit: result.status, stdout: HookTester.answer(result.output, exit: result.status),
                           stderr: String(decoding: result.errors.prefix(outputCap), as: UTF8.self), milliseconds: elapsed())
         } catch BoundedCommand.Failure.timedOut {
             return Result(exit: nil, milliseconds: elapsed(), timedOut: true)
@@ -316,7 +331,7 @@ final class KestrelHooks {
             for context in outcome.contexts {
                 merged.contexts.append(context)
                 merged.rows.append(row("context", event, entry, content: contextText(name, event, context), detail: rowDetail, meta: meta,
-                                       lines: Array(context.split(separator: "\n", omittingEmptySubsequences: false).prefix(5).map(String.init))))
+                                       lines: Self.preview(context)))
             }
             if let message = outcome.systemMessage {
                 merged.rows.append(row("systemMessage", event, entry, content: "\(name): \(message)", detail: rowDetail, meta: meta, lines: [message]))
@@ -339,10 +354,29 @@ final class KestrelHooks {
     // MARK: - Events
 
     func sessionStart() {
-        fire(.sessionStart, ["source": .string("startup")], name: "startup") { [weak self] merged in self?.features.post(merged.rows) }
+        starting = true
+        fire(.sessionStart, ["source": .string("startup")], name: "startup") { [weak self] merged in
+            guard let self else { return }
+            self.starting = false
+            let waiting = self.startWaiters
+            self.startWaiters = []
+            guard let first = waiting.first else { self.add(merged.rows); return }
+            first(merged.rows)
+            for next in waiting.dropFirst() { next([]) }
+        }
     }
 
+    /// `body` with the start hook's rows once it has finished, so they are ahead of the first message, as pi's
+    /// `session_start` awaits it; at once, with none, when it isn't running. The hook's timeout bounds the wait.
+    func afterStart(_ body: @escaping ([KestrelRow]) -> Void) {
+        if starting { startWaiters.append(body) } else { body([]) }
+    }
+
+    /// No prompt waits for the start hook any more: its rows are posted on their own when it ends.
+    func stopWaiting() { startWaiters = [] }
+
     func sessionEnd() {
+        stopWaiting()
         // The thread is gone: what the hooks say goes nowhere, but they run.
         fire(.sessionEnd, ["reason": .string("other")], name: nil) { _ in }
     }
@@ -388,10 +422,12 @@ final class KestrelHooks {
         let agent = Self.agentName(tool)
         let call = Self.callText(agent, arguments)
         let detail = Self.clip(call, 80)
+        features.hookDeciding(callID)
         fire(.preToolUse, ["tool_name": .string(HookMatcher.claudeName(forAgentTool: agent)), "tool_input": Self.claudeInput(arguments),
                            "tool_use_id": .string(callID)], name: agent, detail: detail) { [weak self] merged in
             guard let self else { completion(Verdict()); return }
-            self.permit(merged, detail: detail, call: call) { blocked in
+            self.permit(merged, callID: callID, detail: detail, call: call) { [weak self] blocked in
+                self?.features.hookDecided(callID)
                 var verdict = Verdict()
                 if let blocked { verdict.allowed = false; verdict.reason = blocked; completion(verdict); return }
                 if let updated = merged.updatedInput, case .object(var fields) = arguments {
@@ -413,7 +449,7 @@ final class KestrelHooks {
     }
 
     /// One verdict from what the hooks said: any deny blocks; an ask asks the person (no one to answer: deny). Posts the rows.
-    private func permit(_ merged: Merged, detail: String, call: String, completion: @escaping (String?) -> Void) {
+    private func permit(_ merged: Merged, callID: String, detail: String, call: String, completion: @escaping (String?) -> Void) {
         let decisions = merged.permissions.map(\.decision)
         if decisions.contains("deny"), let deny = merged.permissions.first(where: { $0.decision == "deny" })?.said {
             features.post(merged.rows + [row("denied", .preToolUse, deny.entry, content: "A hook denied \(detail): \(deny.reason.isEmpty ? "no reason given" : deny.reason)",
@@ -427,17 +463,20 @@ final class KestrelHooks {
             return
         }
         let canAsk = !features.unattended
-        let finish: (Bool) -> Void = { [weak self] allowed in
+        /// nil: the call ended before anyone answered.
+        let finish: (Bool?) -> Void = { [weak self] allowed in
             guard let self else { return }
-            self.features.post(merged.rows + [self.row("asked", .preToolUse, ask.entry, content: "A hook asked before \(detail): \(allowed ? "allowed once" : "denied")",
+            let said = allowed.map { $0 ? "allowed once" : "denied" } ?? "the call ended before an answer"
+            self.features.post(merged.rows + [self.row("asked", .preToolUse, ask.entry, content: "A hook asked before \(detail): \(said)",
                                                        detail: ask.detail, meta: ask.meta, lines: ask.reason.isEmpty ? [] : [ask.reason])])
-            completion(allowed ? nil : canAsk ? "The person denied this call after a hook asked." : "A hook asked for the person's approval and no one can answer here.")
+            completion(allowed == true ? nil : allowed == nil ? "The call ended before the person answered the hook."
+                       : canAsk ? "The person denied this call after a hook asked." : "A hook asked for the person's approval and no one can answer here.")
         }
         guard canAsk else { finish(false); return }
         // The whole call, never clipped: the person sees what they allow.
         let reason = (ask.reason.isEmpty ? "No reason given." : ask.reason).replacingOccurrences(of: #"\n\s*\n"#, with: "\n", options: .regularExpression)
-        features.openDialog(id: "hook-ask-\(UUID().uuidString)", method: "select", title: "A hook asks before this runs\n\n\(call)\n\n\(reason)\n\n\(ask.entry.file)",
-                            options: ["Deny", "Allow once"]) { answer in finish(answer == .value("Allow once")) }
+        features.askAboutCall(callID, title: "A hook asks before this runs\n\n\(call)\n\n\(reason)\n\n\(ask.entry.file)",
+                              options: ["Deny", "Allow once"], expired: { finish(nil) }) { answer in finish(answer == .value("Allow once")) }
     }
 
     /// `PostToolUse`: a block sends its reason back to the model with the result (`content`); `stop` ends the run.
@@ -488,10 +527,47 @@ final class KestrelHooks {
         }
     }
 
+    /// `SubagentStart` and `SubagentStop`: the thread's helpers as they are published, diffed by run as `shepherd-hooks.ts`
+    /// diffs pi's. One first seen already ended (restored from disk) runs neither.
+    func children(_ runs: [ChildRun]) {
+        guard HarnessSupport.runs(.subagentStart, harness: features.harness) else { return }
+        for run in runs {
+            var input: [String: JSONValue] = ["agent_id": .string(run.runID), "agent_type": .string(run.role ?? ""),
+                                              "task": .string(run.task ?? "")]
+            if helpers[run.runID] == nil, run.state == "running" || run.state == "queued" {
+                helpers[run.runID] = true
+                fire(.subagentStart, input, name: run.role) { [weak self] merged in self?.add(merged.rows) }
+            } else if helpers[run.runID] == true, ["complete", "failed", "stopped"].contains(run.state) {
+                helpers[run.runID] = false
+                input["state"] = .string(run.state)
+                input["output"] = .string(run.output ?? "")
+                input["stop_hook_active"] = .bool(false)
+                fire(.subagentStop, input, name: run.role) { [weak self] merged in
+                    guard let self else { return }
+                    let sent = merged.reasons.map { said in
+                        self.row("sentBack", .subagentStop, said.entry,
+                                 content: "A SubagentStop hook (\(Self.name(said.entry.handler))) on \(run.role ?? "a helper"): \(said.reason)",
+                                 meta: said.meta, lines: [said.reason])
+                    }
+                    self.add(merged.rows + sent)
+                }
+            }
+        }
+        // Ended ones go past the cap, so a thread that starts helpers for weeks doesn't keep them all.
+        for (id, live) in helpers where !live && helpers.count > 512 { helpers[id] = nil }
+    }
+
+    /// Rows that arrive on their own, never a reason for another turn of a run under way.
+    private func add(_ rows: [KestrelRow]) {
+        features.post(rows, deliverAs: features.running ? "context" : nil)
+    }
+
     /// `Notification`: the agent needs the person (a question, a failed run, a sign-in).
     func notify(reason: String, message: String) {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
-            self?.features.post(merged.rows)
+            guard let self else { return }
+            // Muse Code's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
+            self.features.post(merged.rows, deliverAs: self.features.onMuse ? "context" : nil)
         }
     }
 
@@ -499,6 +575,9 @@ final class KestrelHooks {
         switch event {
         case .agentStart:
             ranThisRun = []
+        // Muse Code's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
+        case .extensionUIRequest(let request) where features.onMuse && OrchestratorTurn.isDialog(request):
+            notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }
             let error = last.errorMessage ?? ""
@@ -513,7 +592,7 @@ final class KestrelHooks {
             let trigger = reason == "manual" ? "manual" : "auto"
             fire(.postCompact, ["trigger": .string(trigger)], name: trigger) { [weak self] merged in
                 self?.features.post(merged.rows)
-                self?.fire(.sessionStart, ["source": .string("compact")], name: "compact") { [weak self] merged in self?.features.post(merged.rows) }
+                self?.fire(.sessionStart, ["source": .string("compact")], name: "compact") { [weak self] merged in self?.add(merged.rows) }
             }
         default:
             break
@@ -534,6 +613,11 @@ final class KestrelHooks {
         let command = arguments["command"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
         guard !features.unattended else { answer("No one can approve a hook here.", true); return }
+        guard HarnessSupport.runs(event, harness: features.harness) else {
+            let name = features.harness == AgentEngine.claude.rawValue ? "Claude Code" : "Muse Code"
+            answer("\(event.rawValue) hooks don’t run on \(name), so none was tested or added.", true)
+            return
+        }
         if let damaged = damaged() {
             answer("Hook settings are damaged, so no hook was tested or added. \(damaged). Restore the file from a backup or fix its JSON.", true)
             return
@@ -545,7 +629,8 @@ final class KestrelHooks {
         let spaceFile = catalog.spaceRoot(forCwd: features.cwd).map { $0 + "/.shepherd/hooks.json" }
         let macFile = catalog.home + "/.shepherd/hooks.json"
         let finishTest: ([String: JSONValue]) -> Void = { [weak self] test in
-            guard let self else { return }
+            // A cancelled call opens no card: nobody would hear its answer.
+            guard let self, self.features.isWaiting(id) else { return }
             self.features.tested(id, test)
             self.choose(event: event, matcher: matcher, command: command, statusMessage: statusMessage, timeout: timeout,
                         name: arguments["name"]?.stringValue ?? "", scope: arguments["scope"]?.stringValue == "space" && spaceFile != nil ? "space" : "mac",

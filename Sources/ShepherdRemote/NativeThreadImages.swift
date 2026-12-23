@@ -1,7 +1,15 @@
 import Foundation
 import ImageIO
+import Observation
 import ShepherdProtocol
 import UniformTypeIdentifiers
+
+/// Counts the times a thread's images can be asked for afresh: its run loop started, or its session changed. A view whose picture was
+/// stopped or failed asks once more when this changes. Its own object, so watching it redraws nothing as bytes arrive.
+@MainActor @Observable
+public final class NativeImageRuns {
+    public fileprivate(set) var count = 0
+}
 
 /// The images of one thread, fetched from the host that saved them and kept briefly.
 /// A snapshot names an image (`NativeImageRef`) and this asks for its bytes in `NativeImage.chunkBytes` pieces
@@ -22,7 +30,7 @@ public final class NativeThreadImages {
         /// A failure that may pass (the connection): the viewer can offer to try again.
         case failed(String)
         /// The fetch was stopped before it finished: the thread left the screen, its poll restarted, or the session changed. Not a failure of the
-        /// image, and never something to show a person as an error: a view that is still here offers to try again.
+        /// image, and never something to show a person as an error: a view that is still here keeps loading and asks again (`runs`).
         case cancelled
     }
 
@@ -52,12 +60,17 @@ public final class NativeThreadImages {
     private var waiting: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     /// Fetches started, for tests.
     public private(set) var started = 0
+    public let runs = NativeImageRuns()
 
     public init() {}
+
+    /// The thread's host is being asked again (`NativeThreadStore.run`).
+    func askAgain() { runs.count += 1 }
 
     /// The session whose images the next fetches ask for; a new one drops everything held (the ids belong to the old one).
     public func configure(sessionID: String?, fetch: Fetch?) {
         if self.sessionID != sessionID {
+            askAgain()
             cancelAll()
             epoch = UUID()
             cache.removeAll()

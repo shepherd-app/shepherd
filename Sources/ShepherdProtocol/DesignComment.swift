@@ -191,6 +191,43 @@ public struct DesignComments: Codable, Hashable, Sendable {
 
     /// The next comment's number.
     public var nextNumber: Int { (comments.map(\.number).max() ?? 0) + 1 }
+
+    /// These comments with what `local` holds and they don't (another Mac's copy arriving over this one): its comments
+    /// and its replies, by id, as far as the limits allow. A comment both hold keeps the fields it has here. Two with one
+    /// number are told apart by when they were made, so either Mac numbers them the same. The revision passes both.
+    /// Nil when `local` adds nothing, so the caller keeps this copy byte for byte and the Macs stop sending.
+    public func adding(_ local: DesignComments) -> DesignComments? {
+        var merged = comments
+        var added = false
+        var places = Dictionary(merged.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for comment in local.comments.sorted(by: { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }) {
+            if let place = places[comment.id] {
+                let held = Set(merged[place].replies.map(\.id))
+                let replies = comment.replies.filter { !held.contains($0.id) }
+                    .prefix(max(0, DesignComment.maxReplies - merged[place].replies.count))
+                guard !replies.isEmpty else { continue }
+                merged[place].replies = (merged[place].replies + replies)
+                    .sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+                added = true
+            } else if merged.count < DesignComment.maxComments {
+                places[comment.id] = merged.count
+                merged.append(comment)
+                added = true
+            }
+        }
+        guard added else { return nil }
+        merged.sort { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+        var next = DesignComments(comments: merged).nextNumber
+        var taken: Set<Int> = []
+        for index in merged.indices where !taken.insert(merged[index].number).inserted {
+            merged[index].number = next
+            next += 1
+        }
+        var result = self
+        result.comments = merged
+        result.revision = max(revision, local.revision) + 1
+        return result
+    }
 }
 
 /// A new comment as the canvas makes it: the element picked (from the board's hit test) and

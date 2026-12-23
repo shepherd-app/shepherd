@@ -421,6 +421,8 @@ public enum FleetDispatchPresentation {
             return "The changes to send are too large to send. Run it here, or commit and push them first."
         case FleetDispatchCode.snapshotMismatch, FleetDispatchCode.snapshotFailed:
             return "\(host) couldn't make a worktree that matches this checkout, so nothing started." + (record.failureDetail.map { " (\($0))" } ?? "")
+        case FleetDispatchCode.restarted:
+            return "\(host) restarted before the thread started."
         case FleetDispatchCode.refused:
             return "\(host) refused it" + (record.failureDetail.map { " (\($0))" } ?? "") + "."
         default:

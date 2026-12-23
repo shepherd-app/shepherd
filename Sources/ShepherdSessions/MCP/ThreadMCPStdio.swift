@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// One process group and JSON-RPC session per server. The blocking exchange runs on a
@@ -14,6 +15,12 @@ final class ThreadMCPStdio: ThreadMCPConnection, @unchecked Sendable {
     private var nextID = 0
     private var outgoing = Data()
     private var closed = false
+    /// Ends the pump's idle poll. Open only while `pump` runs, and touched only under `lock`,
+    /// so a late write never reaches a reused descriptor.
+    private var wakeFD: Int32 = -1
+    /// Wakes the pump when the leader exits, which a helper holding its pipes would hide.
+    private var exitWatch: (any DispatchSourceProcess)?
+    private var exiting = false
     private let timeout: Duration
     private static let limit = LoopMCP.outputLimit
 
@@ -28,12 +35,19 @@ final class ThreadMCPStdio: ThreadMCPConnection, @unchecked Sendable {
         self.timeout = .seconds(timeout)
     }
 
-    func close() { lock.withLock { closed = true } }
+    func close() { lock.withLock { closed = true; wake() } }
+
+    /// Call under `lock`, after the change. A full pipe has already woken the pump.
+    private func wake() {
+        var byte: UInt8 = 0
+        if wakeFD >= 0 { _ = Darwin.write(wakeFD, &byte, 1) }
+    }
 
     private func enqueue(_ frame: Data) throws {
         guard !closed else { throw CancellationError() }
         guard frame.count <= Self.limit - outgoing.count else { throw Failure("The MCP request exceeded the input limit.") }
         outgoing.append(frame)
+        wake()
     }
 
     private func cancel(_ id: Int, reason: Error) {
@@ -113,6 +127,21 @@ final class ThreadMCPStdio: ThreadMCPConnection, @unchecked Sendable {
             changed = false
             return try exchange.frame("tools/list", [:])
         }
+        var wakePipe: [Int32] = [-1, -1]
+        guard pipe(&wakePipe) == 0 else { throw Failure("Couldn't start the MCP server.") }
+        for fd in wakePipe {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        }
+        lock.withLock { wakeFD = wakePipe[1] }
+        defer {
+            lock.withLock {
+                exitWatch?.cancel()
+                exitWatch = nil
+                wakeFD = -1
+            }
+            for fd in wakePipe { Darwin.close(fd) }
+        }
         _ = try BoundedCommand.run(command, directory: folder, directoryFD: nil, environment: environment,
             input: try exchange.initialize(), timeout: 86_400, outputLimit: Self.limit, exchange: { [self] chunk in
                 buffer.append(chunk)
@@ -134,7 +163,7 @@ final class ThreadMCPStdio: ThreadMCPConnection, @unchecked Sendable {
                         if let call = lock.withLock({ pending.removeValue(forKey: id) }) {
                             if let reply = message["result"] as? [String: Any], message["error"] == nil,
                                let result = try? JSONSerialization.data(withJSONObject: reply) { call.continuation.resume(returning: result) }
-                            else { call.continuation.resume(throwing: Failure("The MCP server rejected the request.")) }
+                            else { call.continuation.resume(throwing: NativeMCP.refusal(message)) }
                         }
                     } else if exchange.result == nil, message["id"] as? Int == exchange.id {
                         listed += line.count
@@ -155,6 +184,19 @@ final class ThreadMCPStdio: ThreadMCPConnection, @unchecked Sendable {
             }, streamInput: { [self] in
                 if exchange.result == nil, ContinuousClock.now >= deadline { throw NativeMCP.timedOut }
                 return try drain()
+            }, wake: wakePipe[0], wakeBy: { [self] in
+                lock.withLock { () -> ContinuousClock.Instant? in
+                    // The exit event can arrive just before the leader can be reaped.
+                    if exiting { return ContinuousClock.now + .seconds(1) }
+                    let call = pending.values.map(\.deadline).min()
+                    guard exchange.result == nil else { return call }
+                    return min(call ?? deadline, deadline)
+                }
+            }, didSpawn: { [self] pid in
+                let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
+                source.setEventHandler { [self] in lock.withLock { exiting = true; wake() } }
+                lock.withLock { exitWatch = source }
+                source.activate()
             })
     }
 }

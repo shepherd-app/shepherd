@@ -19,11 +19,11 @@ struct ManagedOnboardingFlowTests {
         #expect(!fresh.checksMuseUpdates)
         #expect(fresh.canInstall("muse"))
         #expect(!fresh.managesPi && !fresh.manages("kestrel"))
-        #expect(app.settings.harnessRows.map(\.id) == ["pi", "kestrel", "muse"])
-        #expect(app.settings.harnessRows.map(\.on) == [true, false, false])
+        #expect(app.settings.harnessRows.map(\.id) == ["pi", "claude", "kestrel", "muse"])
+        #expect(app.settings.harnessRows.map(\.on) == [true, false, false, false])
         #expect(fresh.preferred(in: ["pi"]) == "pi")
         app.settings.harnesses = ["pi": false, "kestrel": true, "muse": true]
-        #expect(app.settings.harnessRows.map(\.on) == [false, true, false])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, true, false])
 
         let installation = root.appendingPathComponent("muse")
         let helpers = installation.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
@@ -35,7 +35,7 @@ struct ManagedOnboardingFlowTests {
         let installed = manager()
         app.settings.harnessManager = installed
         #expect(installed.checksMuseUpdates)
-        #expect(app.settings.harnessRows.map(\.on) == [false, true, true])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, true, true])
         #expect(installed.preferred(in: ["pi", "muse"]) == "muse")
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd.nightly"))
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd"))

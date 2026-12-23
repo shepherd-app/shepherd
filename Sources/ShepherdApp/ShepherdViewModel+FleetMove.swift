@@ -71,12 +71,15 @@ extension ShepherdViewModel {
     func moveThread(_ row: SidebarRowID, to target: UUID, when: FleetMoveRequest.When = .now) {
         guard let subject = moveSubject(row), subject.capable else { return }
         let request = FleetMoveRequest(agentID: subject.ref.agentID, host: target.uuidString, when: when)
+        // Held before asking: the old Mac can drop the thread before the answer is in.
+        heldRemoteSelections.insert(subject.ref.agentID)
         Task {
             do {
                 try await remoteHosts.agentAction(subject.ref, action: .moveToMac(request))
                 if subject.isLocal { await fleet.refresh() } else { watchRemoteMoves(on: subject.ref.hostID) }
-                followMove(of: subject.ref.agentID)
+                followMove(from: row)
             } catch {
+                heldRemoteSelections.remove(subject.ref.agentID)
                 fail("Couldn’t move the thread", error)
             }
         }
@@ -134,17 +137,79 @@ extension ShepherdViewModel {
     }
 
     /// The thread moved to a row of another host: the person who is looking at it follows it there. Stops when they look elsewhere.
-    func followMove(of agent: AgentID) {
+    func followMove(from row: SidebarRowID) {
+        let agent: AgentID, source: UUID?
+        switch row {
+        case .local(let id): (agent, source) = (id, nil)
+        case .remote(let ref): (agent, source) = (ref.agentID, ref.hostID)
+        default: return
+        }
+        heldRemoteSelections.insert(agent)
         Task { [weak self] in
+            defer { self?.heldRemoteSelections.remove(agent) }
             for _ in 0..<1200 {
-                guard let self, case .local(agent)? = self.selectedSidebarRow else { return }
-                if !self.state.agents.contains(where: { $0.id == agent }),
-                   let connection = self.remoteHosts.allConnections.first(where: { $0.state.agents.contains { $0.id == agent } && $0.id != self.localHost?.id }) {
-                    self.selectSidebarRow(.remote(RemoteAgentRef(hostID: connection.id, agentID: agent)))
-                    return
+                guard let self, self.selectedSidebarRow == row else { return }
+                let stillThere = if let source {
+                    self.remoteHosts.allConnections.first { $0.id == source }?.state.agents.contains { $0.id == agent } == true
+                } else {
+                    self.state.agents.contains { $0.id == agent }
                 }
+                if !stillThere, self.keepingListCursor(past: row, { self.openMovedThread(agent, from: source) }) { return }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    /// Opens `agent` where another Mac than `source` (nil: This Mac) lists it now; false while none does.
+    private func openMovedThread(_ agent: AgentID, from source: UUID?) -> Bool {
+        if source != nil, state.agents.contains(where: { $0.id == agent && $0.movedTo == nil }) {
+            selectAgent(agent)
+            return true
+        }
+        guard let connection = remoteHosts.connections.first(where: {
+            $0.id != source && $0.phase == .connected && $0.state.agents.contains { $0.id == agent }
+        }) else { return false }
+        selectRemoteAgent(hostID: connection.id, agentID: agent)
+        return true
+    }
+
+    /// The paired Mac's thread on screen was listed by its host and no longer is (moved, or deleted on another device): follow
+    /// it, else go back to the last thread read, or to Designs from a design's chat (DesignDeleted). An offline host says
+    /// nothing, and a thread not listed yet is still coming.
+    func leaveGoneRemoteThread() {
+        guard let shown = selectedRemoteAgent,
+              let connection = remoteHosts.allConnections.first(where: { $0.id == shown.hostID }) else { return }
+        if let agent = connection.state.agents.first(where: { $0.id == shown.agentID }) {
+            listedRemoteSelection = shown
+            listedRemoteSelectionDrewDesign = agent.designID != nil
+            return
+        }
+        guard listedRemoteSelection == shown, connection.phase == .connected else { return }
+        keepingListCursor(past: .remote(shown)) {
+            if openMovedThread(shown.agentID, from: shown.hostID) || heldRemoteSelections.contains(shown.agentID) { return }
+            // With the Design tool off here there is no Designs page to go back to.
+            if listedRemoteSelectionDrewDesign, designToolEnabled {
+                openDestination(.designs)
+            } else {
+                openPreviousThread()
+            }
+        }
+    }
+
+    /// Runs `open` for a thread that went without the person opening anything: a list cursor they left on another
+    /// thread stays, with the plain keys.
+    private func keepingListCursor<T>(past gone: SidebarRowID, _ open: () -> T) -> T {
+        let cursor = listFocused && listCursorRow != gone ? listCursorRow : nil
+        let result = open()
+        let stays = switch cursor {
+        case .local(let id)?: agent(id: id) != nil
+        case .remote(let ref)?: remoteAgent(ref) != nil
+        default: false
+        }
+        if stays, !listFocused {
+            listCursorRow = cursor
+            listFocused = true
+        }
+        return result
     }
 }

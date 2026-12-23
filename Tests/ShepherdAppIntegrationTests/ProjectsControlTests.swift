@@ -54,106 +54,126 @@ struct ProjectsControlTests {
         let open = try ControlPress.press("Open dashboard", under: window.host)
         #expect(ControlPress.undersized([open], minimum: .desktop).isEmpty)
         try await eventuallyOnMain("the first project file") { model.fileLoaded }
-        for (category, label) in [(ProjectFile.Category.instructions, "Instructions"), (.pi, "Settings"), (.skills, "Resources"), (.mcp, "MCP servers")] {
-            window.layout()
-            if category != .instructions {
-                try ControlPress.press("Space category \(label)", under: window.host)
-            }
-            try await eventuallyOnMain("the category to load") { model.category == category && !model.fileLoading }
-            if category == .pi {
-                let file = root.appendingPathComponent(".shepherd/settings.json")
-                func saved() throws -> [String: Any] {
-                    try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-                }
-                func save(_ what: String) async throws {
-                    window.layout()
-                    try ControlPress.press("Save changes", under: window.host)
-                    try await eventuallyOnMain(what) { !model.saving && !model.dirty }
-                }
-                #expect(model.projectCodemode == .inherit)
-                for (label, expected) in [("Off", false as Bool?), ("On", true as Bool?), ("Follow global", nil as Bool?)] {
-                    window.layout()
-                    let choice = try ControlPress.press(label, role: ControlRole.radioButton, in: "Codemode", under: window.host)
-                    _ = choice
-                    #expect(model.dirty)
-                    try await save("codemode saved")
-                    #expect(PiCodemode.projectOverride(in: try saved()) == expected)
-                }
-                // The form writes the file's keys: a space tool selection, one tool off, then back to global.
-                window.layout()
-                try ControlPress.press("Space selection", role: ControlRole.radioButton, in: "Built-in tools", under: window.host)
-                window.layout()
-                try ControlPress.press("bash", role: ControlRole.checkBox, under: window.host)
-                try await save("tools saved")
-                #expect(try saved()["defaultTools"] as? [String] == ["read", "edit", "write"])
-                window.layout()
-                try ControlPress.press("Reset Built-in tools to global", under: window.host)
-                try await save("tools reset")
-                #expect(try saved()["defaultTools"] == nil)
-                // Edit JSON… opens the raw editor over the same draft, for keys the form doesn't show.
-                window.layout()
-                try ControlPress.press("Edit JSON…", under: window.host)
-                try await eventuallyOnMain("the JSON editor") { model.showingSettingsJSON }
-                window.layout()
-                let json = try #require(AccessibilityNode.all(under: window.host).first { $0.label == "Space file editor" })
-                _ = json.object.perform(NSSelectorFromString("setAccessibilityValue:"), with: "{\n  \"enabledModels\": [\"claude-*\"]\n}\n")
-                if let textView = json.object as? NSTextView { NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView) }
-                try await eventuallyOnMain("the JSON edit") { model.dirty }
-                window.layout()
-                try ControlPress.press("Save", under: window.host)
-                try await eventuallyOnMain("the JSON save") { !model.saving && !model.dirty }
-                #expect(try saved()["enabledModels"] as? [String] == ["claude-*"])
-                window.layout()
-                try ControlPress.press("Back to form", under: window.host)
-                #expect(!model.showingSettingsJSON)
-            }
-            if category == .skills {
-                let resources = model.resources
-                try await eventuallyOnMain("the space resources") { resources.loadedOnce && !resources.loading }
-                let settings = root.appendingPathComponent(".shepherd/settings.json")
-                func saveResources(_ what: String) async throws {
-                    window.layout()
-                    try ControlPress.press("Save changes", under: window.host)
-                    try await eventuallyOnMain(what) { !resources.saving && !resources.dirty && !resources.loading }
-                }
-                window.layout()
-                let toggle = try ControlPress.press("Enable check in dashboard", role: ControlRole.checkBox, under: window.host)
-                #expect(ControlPress.undersized([toggle], minimum: .desktop).isEmpty)
-                try await eventuallyOnMain("the toggle in the draft") { resources.dirty }
-                try await saveResources("the toggle saved")
-                let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any])
-                #expect(object["skills"] as? [String] == ["-../.shepherd/skills/check/SKILL.md"] || object["skills"] as? [String] == ["-skills/check/SKILL.md"])
-                window.layout()
-                try ControlPress.press("Remove check from dashboard", under: window.host)
-                try await eventuallyOnMain("the remove confirmation") { resources.removing != nil }
-                window.layout()
-                try ControlPress.press("Remove", under: window.host)
-                try await saveResources("the removal saved")
-                #expect(!FileManager.default.fileExists(atPath: skills.path))
-                window.layout()
-                try ControlPress.press("Slash commands", under: window.host)
-                window.layout()
-                try ControlPress.press("New command", under: window.host)
-                try await eventuallyOnMain("the editor") { resources.editor != nil }
-                resources.editor?.name = "review"; resources.editor?.body = "Review the changes."
-                window.layout()
-                try ControlPress.press("Create command", under: window.host)
-                try await eventuallyOnMain("the new command in the draft") { resources.editor == nil && resources.dirty }
-                try await saveResources("the command saved")
-                #expect(try String(contentsOf: root.appendingPathComponent(".shepherd/prompts/review.md"), encoding: .utf8) == "Review the changes.\n")
-            }
-            if category != .instructions {
-                window.layout()
-                try ControlPress.press("Back to dashboard", under: window.host)
-                try await eventuallyOnMain("the overview") { model.overview && model.category == .instructions && model.fileLoaded }
-            }
+        let settings = root.appendingPathComponent(".shepherd/settings.json")
+        let resources = model.resources
+        func saved() throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any])
         }
+        func offers(_ label: String) -> Bool {
+            ControlPress.controls(in: window.host).contains { $0.label == label && $0.isEnabled }
+        }
+        /// Opens a page from its row on the space's overview, and waits for what it reads.
+        func openPage(_ label: String, loaded: @MainActor () -> Bool) async throws {
+            window.layout()
+            try ControlPress.press("Space category \(label)", under: window.host)
+            try await eventuallyOnMain("\(label) to load") { loaded() }
+            window.layout()
+        }
+        func back() async throws {
+            window.layout()
+            try ControlPress.press("Back to dashboard", under: window.host)
+            try await eventuallyOnMain("the overview") { model.overview && model.category == .instructions && model.fileLoaded && !model.fileLoading }
+        }
+        func saveSettings(_ what: String) async throws {
+            window.layout()
+            try ControlPress.press("Save changes", under: window.host)
+            try await eventuallyOnMain(what) { !model.saving && !model.dirty }
+        }
+        func saveResources(_ what: String) async throws {
+            window.layout()
+            try ControlPress.press("Save changes", under: window.host)
+            try await eventuallyOnMain(what) { !resources.saving && !resources.dirty && !resources.loading }
+        }
+
+        // The overview holds the instructions and a row for every other page of the space.
+        try await eventuallyOnMain("the instructions to load") { model.category == .instructions && !model.fileLoading }
         window.layout()
-        try ControlPress.press("Space category Browser", under: window.host)
-        try await eventuallyOnMain("the project Browser page") { model.showingBrowser && vm.projectCookies.scope != nil && !vm.projectCookies.loading }
+        let prefix = "Space category "
+        let pages = ControlPress.controls(in: window.host).compactMap(\.label).filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+        #expect(pages == ["Skills", "Prompt templates", "MCP servers", "Subagent profiles", "Browser", "Hooks", "Context and tools", "Extensions"])
+
+        // Context and tools: pi's settings as a form.
+        try await openPage("Context and tools") { model.category == .pi && model.fileLoaded && !model.fileLoading }
+        #expect(model.projectCodemode == .inherit)
+        for (label, expected) in [("Off", false as Bool?), ("On", true as Bool?), ("Follow global", nil as Bool?)] {
+            window.layout()
+            try ControlPress.press(label, role: ControlRole.radioButton, in: "Codemode", under: window.host)
+            #expect(model.dirty)
+            try await saveSettings("codemode saved")
+            #expect(PiCodemode.projectOverride(in: try saved()) == expected)
+        }
+        // The form writes the file's keys: a space tool selection, one tool off, then back to global.
         window.layout()
-        try ControlPress.press("Back to dashboard", under: window.host)
-        try await eventuallyOnMain("instructions to load") { model.overview && model.category == .instructions && model.fileLoaded }
+        try ControlPress.press("Space selection", role: ControlRole.radioButton, in: "Built-in tools", under: window.host)
+        window.layout()
+        try ControlPress.press("bash", role: ControlRole.checkBox, under: window.host)
+        try await saveSettings("tools saved")
+        #expect(try saved()["defaultTools"] as? [String] == ["read", "edit", "write"])
+        window.layout()
+        try ControlPress.press("Reset Built-in tools to global", under: window.host)
+        try await saveSettings("tools reset")
+        #expect(try saved()["defaultTools"] == nil)
+        // Edit JSON… opens the raw editor over the same draft, for keys the form doesn't show.
+        window.layout()
+        try ControlPress.press("Edit JSON…", under: window.host)
+        try await eventuallyOnMain("the JSON editor") { model.showingSettingsJSON }
+        window.layout()
+        let json = try #require(AccessibilityNode.all(under: window.host).first { $0.label == "Space file editor" })
+        _ = json.object.perform(NSSelectorFromString("setAccessibilityValue:"), with: "{\n  \"enabledModels\": [\"claude-*\"]\n}\n")
+        if let textView = json.object as? NSTextView { NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView) }
+        try await eventuallyOnMain("the JSON edit") { model.dirty }
+        window.layout()
+        try ControlPress.press("Save", under: window.host)
+        try await eventuallyOnMain("the JSON save") { !model.saving && !model.dirty }
+        #expect(try saved()["enabledModels"] as? [String] == ["claude-*"])
+        window.layout()
+        try ControlPress.press("Back to form", under: window.host)
+        #expect(!model.showingSettingsJSON)
+        try await back()
+
+        // Skills: a toggle writes the settings file, a removal deletes the skill's file.
+        try await openPage("Skills") { model.category == .skills && resources.kind == .skill && resources.loadedOnce && !resources.loading }
+        let toggle = try ControlPress.press("Enable check in dashboard", role: ControlRole.checkBox, under: window.host)
+        #expect(ControlPress.undersized([toggle], minimum: .desktop).isEmpty)
+        try await eventuallyOnMain("the toggle in the draft") { resources.dirty }
+        try await saveResources("the toggle saved")
+        let patterns = try saved()["skills"] as? [String]
+        #expect(patterns == ["-../.shepherd/skills/check/SKILL.md"] || patterns == ["-skills/check/SKILL.md"])
+        window.layout()
+        try ControlPress.press("Remove check from dashboard", under: window.host)
+        try await eventuallyOnMain("the remove confirmation") { resources.removing != nil }
+        window.layout()
+        try ControlPress.press("Remove", under: window.host)
+        try await saveResources("the removal saved")
+        #expect(!FileManager.default.fileExists(atPath: skills.path))
+        try await back()
+
+        // Prompt templates, subagent profiles and extensions each open from their own row, on their own kind.
+        try await openPage("Prompt templates") { model.category == .skills && resources.kind == .prompt && !resources.loading }
+        try ControlPress.press("New command", under: window.host)
+        try await eventuallyOnMain("the editor") { resources.editor != nil }
+        resources.editor?.name = "review"; resources.editor?.body = "Review the changes."
+        window.layout()
+        try ControlPress.press("Create command", under: window.host)
+        try await eventuallyOnMain("the new command in the draft") { resources.editor == nil && resources.dirty }
+        try await saveResources("the command saved")
+        #expect(try String(contentsOf: root.appendingPathComponent(".shepherd/prompts/review.md"), encoding: .utf8) == "Review the changes.\n")
+        try await back()
+        try await openPage("Subagent profiles") { model.category == .skills && resources.kind == .agent && !resources.loading }
+        #expect(offers("New subagent"))
+        try await back()
+        try await openPage("Extensions") { model.category == .skills && resources.kind == .extension && !resources.loading }
+        #expect(offers("Add extension"))
+        try await back()
+
+        try await openPage("MCP servers") { model.category == .mcp && model.fileLoaded && !model.fileLoading }
+        #expect(offers("Add server"))
+        try await back()
+        try await openPage("Hooks") { model.showingHooks && vm.hooks.snapshot != nil }
+        #expect(offers("Add hook"))
+        try await back()
+        try await openPage("Browser") { model.showingBrowser && vm.projectCookies.scope != nil && !vm.projectCookies.loading }
+        try await back()
         // The files of the card's menu.
         for path in ["AGENTS.override.md", ".shepherd/SYSTEM.md", ".shepherd/APPEND_SYSTEM.md", "AGENTS.md"] {
             let file = try #require(model.selectedFiles.first { $0.path == path })

@@ -14,7 +14,7 @@ extension ShepherdTools {
                 + "Their line comments and summary arrive later as a regular message when they submit. "
                 + "Use cwd to review another repository or worktree without changing the agent's directory. "
                 + "Reuses the agent's review and reloads it. "
-                + "Changing cwd discards the previous review comments and summary. Use before finalizing substantial changes.",
+                + "Changing cwd discards the previous review, unless it holds unsent comments: then the request is not shown. Use before finalizing substantial changes.",
             parameters: Schema.object([
                 ("reference", Schema.string("Git commit, range, or branch to diff, such as 'master..HEAD' or a commit hash; "
                     + "omit for the working tree versus HEAD")),

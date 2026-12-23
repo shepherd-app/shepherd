@@ -138,7 +138,7 @@ public struct AutomationTriggerForm: Equatable, Sendable {
         if case .thread(let id) = settings.destination { thread = id }
         workspace = settings.workspace ?? .worktree
         gate = settings.authorGate ?? .collaborators
-        let limits = settings.limits ?? .default
+        let limits = settings.limits?.applied(to: .default) ?? .default
         (maxConcurrent, maxPerDay) = (limits.maxConcurrent, limits.maxPerDay)
         model = settings.model ?? ""
         thinking = settings.thinking ?? ""

@@ -38,7 +38,7 @@ extension SessionServer {
                 return
             }
             thread.lastInputFromPerson = false
-            thread.send(id: UUID(), text: text, delivery: thread.running ? .steer : .followUp, images: [], alone: true) { result in
+            thread.send(id: UUID(), text: text, delivery: thread.running ? .steer : .followUp, images: [], alone: true, fromPerson: false) { result in
                 if case .failure(_, let message) = result { done(failed(message)); return }
                 done(.init(text: "steering dispatch requested; acceptance and consumption are not confirmed"))
             }

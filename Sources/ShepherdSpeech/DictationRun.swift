@@ -55,6 +55,8 @@ public final class DictationRun {
     public private(set) var ending: Ending?
     /// Called once when it ends by itself (an edit); `stop` and `cancel` are the caller's own.
     public var onEdited: (() -> Void)?
+    /// Called when the microphone stops by itself and can't go on.
+    public var onLost: (() -> Void)?
     private let session: DictationSession
     private var insertion: DictationInsertion
     private let read: () -> String
@@ -78,6 +80,10 @@ public final class DictationRun {
         live = DictationLive(start: start, startedAt: session.startedAt, meter: session.meter,
                              display: DictationDisplay(settling: nil, caret: insertion.caret))
         session.heard = { [weak self] heard in self?.heard(heard) }
+        session.lost = { [weak self] in
+            guard let self, self.ending == nil else { return }
+            self.onLost?()
+        }
         armWatch()
     }
 

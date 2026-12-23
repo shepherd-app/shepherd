@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import Testing
 import ShepherdTestKit
 import UniformTypeIdentifiers
@@ -104,6 +105,33 @@ final class TerminalImageDropTests {
         let (output, outputType) = TerminalImageDrop.normalize(try Images.encoded(width: 2400, height: 4, as: .tiff), type: .tiff)
         #expect(outputType == .png)
         #expect(try #require(NSBitmapImageRep(data: output)).pixelsWide == 2000)
+    }
+
+    /// A camera's photo as PNG is far too big to send.
+    @Test(arguments: [(64, 48, 64, 48), (2400, 48, 2000, 40)])
+    func aHEICPhotoBecomesAJPEGWithinTheLimit(width: Int, height: Int, outputWidth: Int, outputHeight: Int) throws {
+        let (output, outputType) = TerminalImageDrop.normalize(try Images.heic(width: width, height: height), type: .heic)
+        #expect(outputType == .jpeg)
+        #expect(Array(output.prefix(2)) == [0xFF, 0xD8])
+        let rep = try #require(NSBitmapImageRep(data: output))
+        #expect(rep.pixelsWide == outputWidth && rep.pixelsHigh == outputHeight)
+    }
+
+    /// A portrait photo is stored sideways, with its orientation beside the pixels.
+    @Test func aRotatedHEICPhotoComesOutUpright() throws {
+        let (output, _) = TerminalImageDrop.normalize(try Images.heic(width: 64, height: 32, orientation: 6), type: .heic)
+        let rep = try #require(NSBitmapImageRep(data: output))
+        #expect(rep.pixelsWide == 32 && rep.pixelsHigh == 64)
+    }
+
+    @Test func aDroppedHEICFileIsCopiedAsJPEGAndTheOriginalIsUntouched() async throws {
+        let original = try Images.heic(width: 64, height: 48)
+        let source = try Images.write(original, ext: "heic", in: scratch)
+        let provider = try #require(NSItemProvider(contentsOf: source))
+        let url = try #require(await TerminalImageDrop.resolve([provider], directory: drops).first)
+        #expect(UTType(filenameExtension: url.pathExtension) == .jpeg)
+        #expect(Array(try Data(contentsOf: url).prefix(2)) == [0xFF, 0xD8])
+        #expect(try Data(contentsOf: source) == original)
     }
 
     /// An undecodable payload passes through rather than losing the drop.
@@ -227,6 +255,17 @@ enum Images {
         default: .png
         }
         return try #require(rep.representation(using: fileType, properties: [:]))
+    }
+
+    /// `NSBitmapImageRep` writes no HEIC; ImageIO does.
+    static func heic(width: Int, height: Int, orientation: Int = 1) throws -> Data {
+        let png = try encoded(width: width, height: height, as: .png)
+        let image = try #require(NSBitmapImageRep(data: png)?.cgImage)
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     static func write(_ data: Data, ext: String, in directory: URL) throws -> URL {

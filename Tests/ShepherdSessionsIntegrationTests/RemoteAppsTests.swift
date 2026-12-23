@@ -61,6 +61,16 @@ struct RemoteAppsTests {
             return true
         }
 
+        // Restart runs the command as the file has it now.
+        try AppsFile.save([AppDefinition(name: "Web app", command: "echo edited; sleep 30")], to: AppsFile.url(in: root))
+        _ = try await client.apps(.restart(spaceID: space.id, name: "Web app"))
+        try await eventually("the edited command to run") { await host.server.apps.lines(key, tail: 5).contains("edited") }
+        // A live run whose app left its file can still be stopped, and then isn't an app any more.
+        try AppsFile.save([], to: AppsFile.url(in: root))
+        _ = try await client.apps(.stop(spaceID: space.id, name: "Web app", mac: false))
+        try await eventually("the removed app to stop") { await host.server.apps.snapshots()[key]?.status.isLive == false }
+        #expect(await Self.refusal { try await client.apps(.stop(spaceID: space.id, name: "Web app", mac: false)) } == "no_such_app")
+
         #expect(await Self.refusal { try await client.apps(.run(spaceID: space.id, name: "Nope", mac: false, agentID: nil)) } == "no_such_app")
         #expect(await Self.refusal { try await client.apps(.list(spaceID: SpaceID())) } == "no_such_space")
     }

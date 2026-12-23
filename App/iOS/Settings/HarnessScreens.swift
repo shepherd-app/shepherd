@@ -64,10 +64,12 @@ struct HarnessAccountScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         let name = HarnessModelPicker.name(of: engine)
+        // As on MuseScreen: a sign-in keeps the page on its Mac while the browser has the phone.
+        let target = store.hostConfig.signingHost(in: store.hosts, page: .accounts(for: engine)) ?? store.settingsHost
         SettingsPageScaffold(name, store: store) {
-            HarnessSwitchSection(store: store, harness: engine.rawValue, name: name)
-            if let entry = store.harness(engine.rawValue), entry.installed != false {
-                HarnessAccountSections(store: store, engine: engine)
+            HarnessSwitchSection(store: store, harness: engine.rawValue, name: name, target: target)
+            if let entry = target.flatMap({ store.hostSettings.settings(of: $0) })?.harnesses.first(where: { $0.id == engine.rawValue }), entry.installed != false {
+                HarnessAccountSections(store: store, target: target, engine: engine)
                 if let footnote = HarnessSupport.gapSentence(harness: entry) { SettingsFootnote(footnote) }
             }
         }
@@ -174,6 +176,7 @@ enum HarnessAccounts {
 /// address goes back); keys show only once set, with Add an API key for the rest.
 private struct HarnessAccountSections: View {
     let store: SettingsStore
+    let target: SettingsHost?
     let engine: AgentEngine
     private var harnessName: String { HarnessModelPicker.name(of: engine) }
     private var page: ClientHostConfig.Page { .accounts(for: engine) }
@@ -182,7 +185,7 @@ private struct HarnessAccountSections: View {
 
     var body: some View {
         let config = store.hostConfig
-        HostConfigBody(store: store, configPage: page, explanation: nil) { host in
+        HostConfigBody(store: store, target: target, configPage: page, explanation: nil) { host in
             if !host.serves(RemoteProtocol.harnessAccountsCapability) {
                 SettingsFootnote("Update Shepherd on \(host.name) to sign in to \(harnessName).")
             } else if let providers = config.accounts(on: host, page: page) {

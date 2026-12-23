@@ -121,7 +121,10 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     var configRequests: [RemoteHostConfigRequest] { lock.withLock { configLog } }
     func showPrompt(_ prompt: HostSignInPrompt) { lock.withLock { pendingPrompt = prompt } }
     var refuses = false
+    var drops = false
     var requests: [String] { lock.withLock { log } }
+    /// The server's JSON as the host holds it, for `mcpEntry`.
+    var entryJSON = "{}"
 
     func skills(_ request: RemoteSkillsRequest) async throws -> RemoteSkillsResult { throw RemoteHostClientError.disconnected }
     func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings() }
@@ -164,9 +167,14 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
         try lock.withLock {
             log.append("config.\(String(describing: request).prefix { $0 != "(" })")
             configLog.append(request)
+            if drops { throw RemoteHostClientError.disconnected }
             if refuses { throw RemoteHostClientError.rejected(code: "config_failed", message: "The host said no.") }
             let id = UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!
             switch request {
+            case .mcpEntry:
+                return .mcpEntry(json: entryJSON)
+            case .mcpSave:
+                return .mcp(HostMCPInventory(servers: [server], configPath: "~/mcp.json"))
             case .mcpSetEnabled(_, let on):
                 server.enabled = on
                 return .mcp(HostMCPInventory(servers: [server], configPath: "~/mcp.json"))
@@ -351,6 +359,44 @@ struct ClientSettingsTests {
         #expect(config.muse[host.id] == nil)
     }
 
+    @Test func aSignInOutlivesALostConnectionAndEndsOnARefusal() async {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        config.pollInterval = .zero
+        let capabilities: Set<String> = [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability]
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: capabilities)
+        await config.perform(.providerSignIn(provider: "anthropic"), on: host)
+        client.drops = true
+        await config.follow(signInOn: host, page: .providers)
+        #expect(config.progress(on: host, page: .providers)?.phase == .waiting)
+        #expect(config.problems[host.id] == nil)
+        await config.follow(signInOn: SettingsHost(id: host.id, name: host.name, client: nil, capabilities: capabilities), page: .providers)
+        #expect(config.progress(on: host, page: .providers)?.phase == .waiting)
+
+        let reconnected = SettingsHost(id: host.id, name: host.name, client: FakeConfigClient(), capabilities: capabilities)
+        await config.follow(signInOn: reconnected, page: .providers)
+        #expect(config.progress(on: host, page: .providers)?.phase == .done)
+
+        client.drops = false
+        await config.perform(.providerSignIn(provider: "anthropic"), on: host)
+        client.refuses = true
+        await config.follow(signInOn: host, page: .providers)
+        #expect(config.progress(on: host, page: .providers) == nil)
+    }
+
+    @Test func aSignInIsFoundOnItsHostWhileThatHostIsAway() async {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        config.pollInterval = .zero
+        let capabilities: Set<String> = [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability]
+        let first = SettingsHost(id: UUID(), name: "Attic", client: client, capabilities: capabilities)
+        let second = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: capabilities)
+        await config.perform(.providerSignIn(provider: "anthropic"), on: second)
+        let away = [first, second].map { SettingsHost(id: $0.id, name: $0.name, client: nil, capabilities: []) }
+        #expect(config.signingHost(in: away, page: .providers)?.id == second.id)
+        #expect(config.signingHost(in: away, page: .muse) == nil)
+        await config.follow(signInOn: second, page: .providers)
+        #expect(config.signingHost(in: away, page: .providers) == nil, "a finished sign-in holds no page")
+    }
+
     @Test func museVerificationOnlyOpensHTTPSMetaOrigins() {
         for address in ["https://meta.ai/device", "https://www.meta.com/verify", "https://AUTH.Meta.AI/start", "https://meta.com/"] {
             #expect(MuseAccount.verificationURL(address) != nil)
@@ -451,6 +497,47 @@ struct ClientSettingsTests {
         await initial.value
         #expect(config.kestrel[host.id]?.first?.isSignedIn == signingIn)
         #expect((config.progress(on: host, page: .kestrel)?.phase == .done) == signingIn)
+    }
+
+    private static func configHost(_ client: FakeConfigClient, id: UUID = UUID()) -> SettingsHost {
+        SettingsHost(id: id, name: "Studio", client: client,
+                     capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability])
+    }
+
+    @Test func anMCPEditDoesNotSaveOverAChangeMadeElsewhere() async {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        let host = Self.configHost(client)
+        client.entryJSON = "opened"
+        var editor = MCPEditor(hostID: host.id, replacing: "db", json: "opened")
+        editor.json = "typed"
+        client.entryJSON = "changed elsewhere"
+        #expect(await config.save(editor, secrets: [:], on: host) == .changed("changed elsewhere"))
+        #expect(client.configRequests == [.mcpEntry(name: "db")], "nothing was saved")
+        #expect(config.problems[host.id]?.contains("changed on Studio") == true)
+        // Saving again is the person's choice.
+        editor.opened = "changed elsewhere"
+        #expect(await config.save(editor, secrets: [:], on: host) == .saved)
+        #expect(client.configRequests.last == .mcpSave(json: "typed", secrets: [:], replacing: "db"))
+        #expect(config.problems[host.id] == nil)
+    }
+
+    @Test func anMCPEditorStaysWithItsMacWhileAnotherIsTheOneShown() {
+        let first = Self.configHost(FakeConfigClient()), second = Self.configHost(FakeConfigClient())
+        let editor = MCPEditor(hostID: first.id, replacing: nil, json: MCPEditor.template)
+        let offline = SettingsHost(id: first.id, name: first.name, client: nil, capabilities: first.capabilities)
+        #expect(editor.host(in: [second, offline])?.id == first.id)
+        #expect(editor.host(in: [second]) == nil)
+    }
+
+    @Test func aProfileReadAgainKeepsAChangedDraftAndItsVersion() {
+        let old = HostSubagentProfileText(file: "a.md", text: "old", fingerprint: "1")
+        let new = HostSubagentProfileText(file: "a.md", text: "new", fingerprint: "2")
+        let untouched = ClientHostConfig.reread(new, loaded: old, draft: "old")
+        #expect(untouched.loaded == new && untouched.draft == "new")
+        let typed = ClientHostConfig.reread(new, loaded: old, draft: "typed")
+        #expect(typed.loaded == old && typed.draft == "typed")
+        #expect(ClientHostConfig.reread(new, loaded: old, draft: "new").loaded == new, "a save whose answer was lost")
+        #expect(ClientHostConfig.reread(new, loaded: nil, draft: "").draft == "new")
     }
 
     @Test func aHostsConfigurationIsReadOnlyUntilItAdvertisesHostConfig() async {
@@ -673,6 +760,35 @@ struct ClientSettingsTests {
         #expect(model.isEdited(.agents))
     }
 
+    @Test func aSaveKeepsALineAddedWhileItsDraftWaited() async throws {
+        let client = FakeSettingsClient(files: InstructionsSnapshot(agents: "- a\n", directory: "~/i"))
+        let hosts = [Self.host("demo-mac", client)]
+        let model = ClientInstructions(origin: "iPhone")
+        await model.refresh(hosts)
+        model.setText("- mine\n- a\n", file: .agents, in: hosts)
+        _ = try await client.instructions(.save(file: .agents, content: "- a\n- from the Mac\n", origin: "Mac", sync: false))
+
+        await model.save(.agents, in: hosts)
+        #expect(client.saved.agents == "- mine\n- a\n- from the Mac\n")
+        #expect(!model.isEdited(.agents))
+    }
+
+    @Test func aDraftTakesInANewLineAfterAReadThatFailed() async throws {
+        let client = FakeSettingsClient(files: InstructionsSnapshot(agents: "- a\n", directory: "~/i"))
+        let hosts = [Self.host("demo-mac", client)]
+        let model = ClientInstructions(origin: "iPhone")
+        await model.refresh(hosts)
+        model.setText("- mine\n- a\n", file: .agents, in: hosts)
+        client.beforeInstructions = { _ in throw RemoteHostClientError.disconnected }
+        await model.refresh(hosts)
+        client.beforeInstructions = nil
+        _ = try await client.instructions(.save(file: .agents, content: "- a\n- from the Mac\n", origin: "Mac", sync: false))
+
+        await model.refresh(hosts)
+        #expect(model.text(.agents, in: hosts) == "- mine\n- a\n- from the Mac\n")
+        #expect(model.isEdited(.agents))
+    }
+
     @Test func forgottenInstructionRepliesCannotRestoreFilesOrDrafts() async {
         let client = FakeSettingsClient(files: InstructionsSnapshot(agents: "old", directory: "~/i"))
         let host = Self.host("gone", client)
@@ -680,7 +796,10 @@ struct ClientSettingsTests {
         await model.refresh([host])
         model.setText("submitted", file: .agents, in: [host])
         let gate = SettingsRequestGate()
-        client.beforeInstructions = { _ in await gate.hold() }
+        client.beforeInstructions = { request in
+            if case .fetch = request { return }
+            await gate.hold()
+        }
         let save = Task { await model.save(.agents, in: [host]) }
         await gate.waitUntilHeld()
         model.forget(host: host.id)

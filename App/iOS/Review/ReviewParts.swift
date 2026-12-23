@@ -329,8 +329,8 @@ struct ReviewDiffRows: View {
     }
 }
 
-/// Comments a reload left without a line, on iPad (the phone lists every comment under Changes): a file's above its lines, or with no
-/// file those on files the diff no longer lists, over the files. Still edited, deleted and sent with the line they quote.
+/// Comments a reload left without a line, on iPad (the phone lists every comment under Changes, and edits there those on files the diff no
+/// longer lists): a file's above its lines, or with no file those on files the diff no longer lists, over the files. Still edited, deleted and sent with the line they quote.
 struct ReviewDetachedComments: View {
     let store: ReviewStore
     var fileID: String? = nil

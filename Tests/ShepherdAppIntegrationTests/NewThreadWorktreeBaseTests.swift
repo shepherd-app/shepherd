@@ -54,6 +54,29 @@ struct NewThreadWorktreeBaseTests {
         #expect(draft.worktreeBase == nil, "the pick is spent with the thread")
     }
 
+    /// Setup promises its first thread a worktree of its own, in a project that has no default base yet.
+    @MainActor
+    @Test func theFirstThreadFromSetupStartsInItsOwnWorktree() async throws {
+        try StubPi.installAsEngine()
+        let repo = try Self.repo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("proj", path: repo.path)
+        let vm = try await app.start(with: ShepherdState(spaces: [space]))
+        vm.openNewThread(in: space.id)
+        vm.newThread.startFromSetup("tools:0 first thread", harness: nil, vm: vm)
+        try await eventuallyOnMain("the thread to start", timeout: .seconds(60)) { vm.selectedAgentID != nil && !vm.newThread.starting }
+
+        let agent = try #require(vm.state.agents.first)
+        let path = try #require(agent.worktreePath)
+        #expect(agent.worktreeBranch != nil)
+        try await eventuallyOnMain("the worktree to be checked out", timeout: .seconds(60)) {
+            FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).appendingPathComponent("README.md").path)
+        }
+        #expect(!vm.newThread.worktree, "later threads keep the project's default")
+    }
+
     @MainActor
     @Test func aPickedBranchAmongManyIsTheOneWithTheCheck() async throws {
         try StubPi.installAsEngine()

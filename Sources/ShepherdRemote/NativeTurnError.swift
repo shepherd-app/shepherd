@@ -149,7 +149,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
         }
         // pi's failed OAuth refresh carries the provider's whole reply and a stack trace: the card says what happened, Details
         // keeps the rest. (The app offers Sign in again on the same text: `SignInFailure.matches`.)
-        let lapsedSignIn = text.range(of: #"OAuth refresh (?:failed|returned a token that expires too soon) for|invalid_grant"#, options: .regularExpression) != nil
+        let lapsedSignIn = Self.refreshLapse(in: text) ?? text.contains("invalid_grant")
         if lapsedSignIn {
             message = [.text("The sign-in to \(providerName ?? "the provider") expired or was revoked. Sign in again to continue.")]
         }
@@ -196,6 +196,22 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
         if !bodyText.isEmpty { copy.append("\n" + bodyText) }
         copyText = copy.joined(separator: "\n")
         signature = ([kind.rawValue, title] + chips).joined(separator: "|")
+    }
+
+    /// Whether `text` says pi's OAuth refresh failed because the sign-in no longer works. pi words every failed refresh
+    /// "OAuth refresh failed for X: <cause>", one that never reached the provider included, so a cause that reads as the
+    /// network or the provider's trouble is no lapse. Nil when the text is about no refresh.
+    public static func refreshLapse(in text: String) -> Bool? {
+        let failed = #"OAuth refresh (?:failed|returned a token that expires too soon) for"#
+        guard text.range(of: failed, options: .regularExpression) != nil else { return nil }
+        if text.contains("invalid_grant") { return true }
+        let cause = NativeProviderError(text)
+        // Only 500 reads as `.server` below; a gateway's 502 or 503 is the provider's trouble as well.
+        if let status = cause.status, status >= 500 { return false }
+        switch cause.kind {
+        case .network, .timeout, .server, .overloaded, .rateLimit: return false
+        case .auth, .contextTooLong, .other: return true
+        }
     }
 
     // MARK: Words

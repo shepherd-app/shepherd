@@ -90,16 +90,14 @@ struct YourPiImportTests {
         #expect(failures.map(\.reason) == ["Cannot find module 'x'", "Extension does not export a valid factory function: /h/b/index.ts"])
     }
 
-    /// Settings \u25b8 Skills manages the skills of Shepherd's pi's home, the only folder its pi reads
-    /// them from: a skill recorded as brought over is one of them and says where it came from; one
-    /// installed later lands beside it; and nothing is reported from outside the home.
+    /// Settings \u25b8 Skills manages Shepherd's own skills folder: a skill brought over into the pi home
+    /// before Shepherd had that folder moves there when the host starts and still says where it came
+    /// from; one installed later lands beside it; and nothing is reported from anywhere else.
     @Test func settingsSkillsListsShepherdsOwnPiSkillsWithWhereEachWasCopiedFrom() throws {
         let setup = try Setup()
         defer { setup.remove() }
         let pi = PiSetup(engine: setup.home.engine, home: setup.home.directory, userHome: setup.userHome)
         let support = setup.home.directory.deletingLastPathComponent()
-        let server = SessionServer(socketPath: support.appendingPathComponent("s.sock").path,
-                                   stateURL: support.appendingPathComponent("state.json"), pi: pi, modelCatalog: { ScratchServer.standInModels })
         try setup.importer().updateState { state in
             state.copied = true
             state.copies = [YourPiCopy(kind: .skills, name: "fixture-skill", source: "/elsewhere/skills/fixture-skill", destination: "skills/fixture-skill")]
@@ -109,6 +107,8 @@ struct YourPiImportTests {
             try Data("---\nname: \(name)\ndescription: \(description)\n---\n".utf8).write(to: folder.appendingPathComponent("SKILL.md"))
         }
         try writeSkill(setup.home.directory.appendingPathComponent("skills/fixture-skill"), "fixture-skill", "Fixture.")
+        let server = SessionServer(socketPath: support.appendingPathComponent("s.sock").path,
+                                   stateURL: support.appendingPathComponent("state.json"), pi: pi, modelCatalog: { ScratchServer.standInModels })
         try writeSkill(server.skills.directory.appendingPathComponent("hand-made"), "hand-made", "Mine.")
 
         guard case .skills(let snapshot) = try server.skills.perform(.fetch) else { Issue.record("no skills"); return }

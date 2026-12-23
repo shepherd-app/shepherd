@@ -519,14 +519,15 @@ struct ChangesTurnTests {
         let error = await #expect(throws: ChangesError.self) { _ = try await service.undoTurn(agentID: agent, turnID: turn.id) }
         #expect(error?.message.contains("Undo partially applied") == true)
         #expect(!publications.current.contains([]) && service.turns(agentID: agent).last?.id == turn.id)
-        #expect(repo.read("a.txt") == "original a\n" && repo.read("b.txt") == nil && repo.read("c.txt") == "new c\n")
+        // New files go to the Trash before any edited file is restored.
+        #expect(repo.read("a.txt") == "changed a\n" && repo.read("b.txt") == nil && repo.read("c.txt") == "new c\n")
         if !repairDuringUndo {
             #expect(try Data(contentsOf: url) == Data("{".utf8))
             try saved.write(to: url, options: .atomic)
         }
         backup.withValue { $0 = nil }
         let retried = try await service.undoTurn(agentID: agent, turnID: turn.id)
-        #expect(retried.state == .undone && repo.read("c.txt") == nil)
+        #expect(retried.state == .undone && repo.read("a.txt") == "original a\n" && repo.read("c.txt") == nil)
     }
 
     @Test func anUnreadableChangedFileCannotBeMistakenForTheTurnSnapshot() async throws {
@@ -579,16 +580,18 @@ struct ChangesTurnTests {
         let failure = await #expect(throws: ChangesError.self) { _ = try await service.undoTurn(agentID: agent, turnID: turn.id) }
 
         #expect(failure?.message.contains("partially applied") == true)
-        #expect(repo.read("a.txt") == "original\n" && repo.read("z1.txt") == nil && repo.read("z2.txt") == "new two\n")
+        // New files go to the Trash before any edited file is restored.
+        #expect(repo.read("a.txt") == "turn edit\n" && repo.read("z1.txt") == nil && repo.read("z2.txt") == "new two\n")
         service.turnStore.flush()
         let restarted = ChangesService(directory: directory, trash: move)
         #expect(restarted.turns(agentID: agent).last?.reason?.contains("partially applied") == true)
         fail.withValue { $0 = false }
         if changeAfterFailure {
             try repo.write("a.txt", "later user edit\n")
+            try repo.write("z1.txt", "later user file\n")
             let before = try repo.state()
             let error = await #expect(throws: ChangesError.self) { _ = try await restarted.undoTurn(agentID: agent, turnID: turn.id) }
-            #expect(error?.code == ChangesError.changedSince && error?.files == ["a.txt"])
+            #expect(error?.code == ChangesError.changedSince && error?.files == ["a.txt", "z1.txt"])
             try repo.expectUnchanged(since: before)
         } else {
             let result = try await restarted.undoTurn(agentID: agent, turnID: turn.id)

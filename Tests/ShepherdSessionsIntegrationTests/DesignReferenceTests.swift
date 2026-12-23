@@ -1060,9 +1060,46 @@ struct DesignReferenceIntegrationTests {
             == [kept.uuidString.lowercased()])
     }
 
-    /// A queued message carrying references, deleted before pi reads it, takes its grants and
-    /// copies with it, and can't be restored.
+    /// A queued message carrying references, deleted before pi reads it, can be restored for a short
+    /// while, its copies withheld meanwhile; after that its grants and copies go.
     @Test func deletingAQueuedMessageWithdrawsItsReferences() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let pi = try await PiAgent.launch(on: h)
+        let designID = try await design(h)
+        let client = try ExtensionClient(path: h.socketPath)
+        _ = try await pi.send("tools:1 build", from: try await pi.ready())
+        let running = try await pi.snapshot("the run's tool call") { s in s.running && s.provisional.contains { $0.status == "running" } }
+        _ = try await send(pi, "tools:0 then this", references: [reference(designID)], from: running)
+        let queued = try await pi.snapshot("the message to wait in the queue") { $0.queue?.items.count == 1 }
+        let item = try #require(queued.queue?.items.first)
+        #expect(grants(h, pi.agent.id).count == 1 && copies(h, pi.agent.id).count == 1)
+
+        _ = try await pi.queue(.delete(id: item.id), from: queued)
+        let deleted = try await pi.snapshot { $0.queue?.items.isEmpty == true }
+        guard case .error(1, "not_granted", _) = try await answer(client, 1, agent: pi.agent.id, reference(designID).string, "summary") else {
+            Issue.record("design_get read a deleted message's copy"); return
+        }
+        #expect(grants(h, pi.agent.id).count == 1 && copies(h, pi.agent.id).count == 1)
+        #expect(try await pi.queue(.restore(ids: [item.id], index: 0), from: deleted).failureCode == nil)
+        let restored = try await pi.snapshot("the message back") { $0.queue?.items.map(\.id) == [item.id] }
+
+        try await pi.thread { $0.deletedPayloadWindow = 0.2 }
+        _ = try await pi.queue(.delete(id: item.id), from: restored)
+        try await eventually("the grant to go") { grants(h, pi.agent.id).isEmpty }
+        try await eventually("the copy to go") { copies(h, pi.agent.id).isEmpty }
+        let after = try await pi.snapshot { $0.queue?.items.isEmpty == true }
+        guard case .failure("queue_item_unavailable", _) = try await pi.queue(.restore(ids: [item.id], index: 0), from: after) else {
+            Issue.record("a withdrawn message came back"); return
+        }
+        pi.finishTool(1)
+        _ = try await pi.snapshot("the run to settle") { !$0.running }
+        #expect(!prompts(pi).contains { $0.contains("design-ref") }, "pi never read it")
+    }
+
+    /// The Undo wait ends with the host: the next one holds no grant for a message that is gone.
+    @Test func aDeletedMessagesReferencesDoNotOutliveTheHost() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         drawing(h)
@@ -1073,18 +1110,10 @@ struct DesignReferenceIntegrationTests {
         _ = try await send(pi, "tools:0 then this", references: [reference(designID)], from: running)
         let queued = try await pi.snapshot("the message to wait in the queue") { $0.queue?.items.count == 1 }
         let item = try #require(queued.queue?.items.first)
-        #expect(grants(h, pi.agent.id).count == 1 && copies(h, pi.agent.id).count == 1)
-
         _ = try await pi.queue(.delete(id: item.id), from: queued)
-        try await eventually("the grant to go") { grants(h, pi.agent.id).isEmpty }
-        try await eventually("the copy to go") { copies(h, pi.agent.id).isEmpty }
-        let after = try await pi.snapshot { $0.queue?.items.isEmpty == true }
-        guard case .failure("queue_item_unavailable", _) = try await pi.queue(.restore(ids: [item.id], index: 0), from: after) else {
-            Issue.record("a withdrawn message came back"); return
-        }
-        pi.finishTool(1)
-        _ = try await pi.snapshot("the run to settle") { !$0.running }
-        #expect(!prompts(pi).contains { $0.contains("design-ref") }, "pi never read it")
+        _ = try await pi.snapshot { $0.queue?.items.isEmpty == true }
+        h.server.stop()
+        #expect(try h.persisted().agents.allSatisfy { $0.designGrants.isEmpty })
     }
 
     /// A queued message's references are the user's to take back until pi reads it: design_get
@@ -1391,6 +1420,33 @@ extension DesignReferenceIntegrationTests {
         await #expect(throws: DesignReferenceError("already_settled", "That board is already in the design.")) {
             try await h.server.settleDesignBoardProposal(agentID: g.pi.agent.id, payloadID: copy, accept: false)
         }
+    }
+
+    /// A draft drawn beside a board on a later page is added to that page, or to the first one
+    /// when the page was deleted before Add.
+    @Test(arguments: [false, true])
+    func aDraftIsAddedToThePageItsCardNames(pageDeleted: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let g = try await granted(h)
+        let home = JSONValue.object(["id": .string("home"), "name": .string("Home")])
+        _ = try await h.server.updateDesignIndex(g.design, patch: .object([
+            "pages": .array([home, .object(["id": .string("checkout"), "name": .string("Checkout")])]),
+            "boards": .object([Self.board.rawValue: .object(["page": .string("checkout")])])]))
+        let phone = DesignTests.board(root: #"<div style="width: 320px; height: 480px">Pay</div>"#, size: (320, 480))
+        guard case .designReference(1, let answer) = try await propose(g.client, 1, agent: g.pi.agent.id, g.ref, source: phone, title: "B"),
+              let copy = answer.lookedAt?.payload else { Issue.record("the draft was refused"); return }
+        let kept = try #require(await h.server.designReferencePayload(agentID: g.pi.agent.id, payloadID: copy)?.payload)
+        #expect(kept.boardPageTitle == "Checkout" && kept.proposal?.page == "checkout")
+        if pageDeleted {
+            _ = try await h.server.updateDesignIndex(g.design, patch: .object(["pages": .array([home])]),
+                                                     options: .init(allowDeletePages: true))
+        }
+        _ = try await h.server.settleDesignBoardProposal(agentID: g.pi.agent.id, payloadID: copy, accept: true)
+        let index = try await h.server.designs.snapshot(g.design).index
+        let path = try #require(DesignPath("B.dc.html"))
+        #expect(index.page(of: path) == (pageDeleted ? "home" : "checkout"))
+        #expect(index.boards[path]?.page == (pageDeleted ? nil : "checkout"))
     }
 
     /// A change applies over the board only while it is the version the agent drew from;

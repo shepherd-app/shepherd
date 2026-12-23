@@ -29,7 +29,7 @@ extension FixtureCatalog {
                 await CommitFixture.popover(app)
             }),
             FixtureScreen(name: "commit-pad-full", hosts: CommitFixture.hosts(), routes: [thread, changes], prepare: { app in
-                ReviewStores.shared.store(for: ref).padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
                 await CommitFixture.popover(app)
             }),
         ]

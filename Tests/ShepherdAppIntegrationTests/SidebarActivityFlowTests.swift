@@ -1,7 +1,7 @@
 import AppKit
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 import ShepherdUI
 import SwiftUI
@@ -165,6 +165,25 @@ struct SidebarActivityFlowTests {
         #expect(vm.sidebarLists.done.isEmpty)
     }
 
+    /// A mark made while the host was away never reached it: its next connection sends it.
+    @Test func aHostThatComesBackIsToldWhatWasSeenWhileItWasAway() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("workspace", path: app.dir.path)
+        var finished = Fixture.agent("finished", in: space, status: .done)
+        finished.agent.completedAt = 1_700
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [finished]))
+        let host = try #require(vm.localHost)
+        // What marking it seen records here when the send fails.
+        vm.sidebarSeenCompletions[.local(finished.agent.id)] = 1_700
+
+        vm.remoteHosts.onHostConnected?(host.id)
+
+        try await eventuallyOnMain("the host to keep it seen") {
+            app.server.state.agents.first { $0.id == finished.agent.id }?.completionSeen == true
+        }
+    }
+
     @Test func publishedChildrenKeepADoneParentWorkingUntilTheLastChildSettlesWithoutChangingItsTurnStatus() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -245,6 +264,8 @@ struct SidebarActivityFlowTests {
         let parent = Fixture.agent("remote parent", in: space, status: .done)
         _ = try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent]))
         let vm = try await app.start()
+        // An older host, which is asked for its rows: one that pushes them is never polled.
+        remote.host.server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.agentChildrenCapability }
         let connection = try await remote.connect(app.remoteHosts)
         let id = SidebarRowID.remote(.init(hostID: connection.id, agentID: parent.agent.id))
         let child = ChildRun(runID: "child", label: "worker", state: "running")
@@ -321,7 +342,7 @@ struct SidebarActivityFlowTests {
                 remote.host.publishChildren(parent.agent.id, [ChildRun(runID: "child", label: "worker", state: "complete")])
             }
             try await eventuallyOnMain("the fresh child's actual completion") { vm.sidebarLists.done.map(\.id) == [id] }
-            #expect(connection.children[parent.agent.id] == (childState == "removed" ? [] :
+            #expect(connection.children[parent.agent.id] == (childState == "removed" ? nil :
                 [ChildRun(runID: "child", label: "worker", state: "complete")]))
             #expect(connection.state.agents.first?.status == .done && hostVM.state.agents.first?.status == .done)
             #expect(vm.sidebarLists.done.first?.completion == before.generation + 1, "only the real child completion advances the generation")

@@ -20,6 +20,8 @@ struct SkillsStoreTests {
         let directory: URL
         let state: URL
         let repo: URL
+        /// Stands in for the Trash.
+        let trash: URL
         var url: String { "file://" + repo.path }
 
         init(files: [String: String] = ["README.md": "# skills\n", "skills/pdf/SKILL.md": SkillsStoreTests.pdf,
@@ -36,7 +38,12 @@ struct SkillsStoreTests {
             let root = try makeScratchDirectory("skills")
             directory = root.appendingPathComponent("agents-skills", isDirectory: true)
             state = root.appendingPathComponent("support-skills", isDirectory: true)
-            store = SkillsStore(directory: directory, stateDirectory: state)
+            let trash = root.appendingPathComponent("Trash", isDirectory: true)
+            self.trash = trash
+            store = SkillsStore(directory: directory, stateDirectory: state, trash: { url in
+                try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            })
         }
 
         func head() throws -> String {
@@ -162,6 +169,104 @@ struct SkillsStoreTests {
         #expect(checked.skill("pdf")?.update == nil)
         #expect(checked.skill("pdf")?.source?.commit == head)
         #expect(try fixture.skillFile("pdf").contains("New rule."))
+    }
+
+    @Test func aSkillRemovedWhileItsUpdateDownloadsStaysRemoved() throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        try fixture.commit("skills/pdf/SKILL.md", Self.pdf + "\nNew rule.\n")
+        fixture.store.onStaged = { [store = fixture.store] in _ = try? store.remove("pdf") }
+
+        let updated = try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+
+        #expect(updated.skills.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("pdf").path))
+        // Undo is still there.
+        #expect(try fixture.store.restore("pdf").skill("pdf") != nil)
+    }
+
+    /// Update automatically takes its list first: one removed while an earlier one downloads isn't installed again.
+    @Test func updateAutomaticallyLeavesASkillRemovedSinceTheCheck() throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf", "skills/docx"], commit: nil, invocation: nil)
+        try fixture.store.configure(autoUpdate: true)
+        try fixture.commit("skills/pdf/SKILL.md", Self.pdf + "\nNew rule.\n")
+        try fixture.commit("skills/docx/SKILL.md", Self.docx + "\nNew rule.\n")
+        // docx updates first.
+        fixture.store.onStaged = { [store = fixture.store] in _ = try? store.remove("pdf") }
+
+        let checked = try fixture.store.checkUpdates()
+
+        #expect(checked.skills.map(\.name) == ["docx"])
+        #expect(try fixture.skillFile("docx").contains("New rule."))
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("pdf").path))
+    }
+
+    @Test func aCheckThatReachesNoRepositoryIsTriedAgain() throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        let last = try fixture.store.checkUpdates().checkedAt
+        try FileManager.default.moveItem(at: fixture.repo, to: fixture.repo.appendingPathExtension("away"))
+        #expect(try fixture.store.checkUpdates().checkedAt == last)
+
+        let unchecked = try Fixture()
+        try unchecked.store.install(repo: unchecked.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        try FileManager.default.moveItem(at: unchecked.repo, to: unchecked.repo.appendingPathExtension("away"))
+        let first = try #require(unchecked.store.checkUpdatesIfDue())
+        #expect(first.checkedAt == nil)
+        #expect(unchecked.store.checkUpdatesIfDue() != nil)
+    }
+
+    @Test(arguments: ["pdf/SKILL.md", "pdf/notes.md", "pdf/.env"])
+    func updateAutomaticallyLeavesAnEditedSkillAndAnUpdateTrashesIt(_ path: String) throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        let installed = try fixture.head()
+        try fixture.store.configure(autoUpdate: true)
+        let mine = Self.pdf + "\nMy own rule.\n"
+        try mine.write(to: fixture.directory.appendingPathComponent(path), atomically: true, encoding: .utf8)
+        try fixture.commit("skills/pdf/SKILL.md", Self.pdf + "\nNew rule.\n")
+        let checked = try fixture.store.checkUpdates()
+        let update = try #require(checked.skill("pdf")?.update)
+        #expect(checked.skill("pdf")?.source?.commit == installed)
+        #expect(try String(contentsOf: fixture.directory.appendingPathComponent(path), encoding: .utf8) == mine)
+
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: update.commit, invocation: nil)
+        #expect(try fixture.skillFile("pdf").contains("New rule."))
+        #expect(try String(contentsOf: fixture.trash.appendingPathComponent(path), encoding: .utf8) == mine)
+    }
+
+    /// How a skill is used and what running it leaves behind are not edits.
+    @Test func updateAutomaticallyStillUpdatesASkillThatWasOnlySetOrRun() throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        try fixture.store.configure(autoUpdate: true)
+        try fixture.store.setInvocation("pdf", .slashOnly)
+        for path in [".DS_Store", "scripts/__pycache__/run.pyc"] {
+            let url = fixture.directory.appendingPathComponent("pdf/\(path)")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+        }
+        try fixture.commit("skills/pdf/SKILL.md", Self.pdf + "\nNew rule.\n")
+        let checked = try fixture.store.checkUpdates()
+        #expect(checked.skill("pdf")?.update == nil)
+        #expect(checked.skill("pdf")?.invocation == .slashOnly)
+        #expect(try fixture.skillFile("pdf").contains("New rule."))
+        #expect(!FileManager.default.fileExists(atPath: fixture.trash.path))
+    }
+
+    /// Fleet carries a file's content, not its mode, so another Mac's copy can differ in that alone.
+    @Test func updateAutomaticallyStillUpdatesASkillWhoseModesDiffer() throws {
+        let fixture = try Fixture()
+        try fixture.store.install(repo: fixture.url, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        try fixture.store.configure(autoUpdate: true)
+        let script = fixture.directory.appendingPathComponent("pdf/scripts/run.sh").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: script)
+        try fixture.commit("skills/pdf/SKILL.md", Self.pdf + "\nNew rule.\n")
+        let checked = try fixture.store.checkUpdates()
+        #expect(checked.skill("pdf")?.update == nil)
+        #expect(try fixture.skillFile("pdf").contains("New rule."))
+        #expect(!FileManager.default.fileExists(atPath: fixture.trash.path))
     }
 
     @Test func removeTakesASkillOffAndRestorePutsItBackWhereItWas() throws {

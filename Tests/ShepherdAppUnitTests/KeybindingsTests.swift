@@ -60,6 +60,18 @@ struct KeybindingsTests {
         #expect(keys.customGhosttyUnbinds == ["shift+cmd+e"])
     }
 
+    /// ⌘R and ⌘W mean two things each, routed by where the pointer and keyboard are.
+    @Test func theBrowsersReloadAndCloseTabKeepRenamesAndCloseTerminalsChords() {
+        let keys = KeybindingsStore(store: Fixture.defaults())
+        for (browser, app) in [(ShortcutAction.browserReload, ShortcutAction.renameAgent), (.browserCloseTab, .closeTerminal)] {
+            #expect(browser.defaultChord == app.defaultChord)
+            #expect(!browser.sharesScope(with: app) && !app.sharesScope(with: browser))
+            #expect(keys.validate(browser.defaultChord, for: browser) == nil)
+            #expect(keys.validate(app.defaultChord, for: app) == nil)
+        }
+        #expect(keys.validate(ShortcutAction.newSpace.defaultChord, for: .browserReload) == .conflict(.newSpace))
+    }
+
     /// Terminals are tabs only: there is no split to bind, every terminal chord is an app-wide
     /// action, and none of them says pane or split to the user.
     @Test func theTerminalChordsAreTabChordsAndNoneSaysPaneOrSplit() {
@@ -217,10 +229,10 @@ struct KeybindingsTests {
     @Test func conflictsAreCheckedAgainstOverridesNotJustDefaults() {
         let keys = KeybindingsStore(store: Fixture.defaults())
         let custom = KeyChord(key: "j", command: true, option: true)
-        #expect(keys.assign(custom, to: .renameAgent) == nil)
-        #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.renameAgent))
+        #expect(keys.assign(custom, to: .newSpace) == nil)
+        #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.newSpace))
         // The default it vacated is free again.
-        #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
+        #expect(keys.assign(ShortcutAction.newSpace.defaultChord, to: .closeTerminal) == nil)
     }
 
     /// ⌘P became Go to's default. A chord saved for another action before then is kept, and the
@@ -281,13 +293,13 @@ struct KeybindingsTests {
         let store = Fixture.defaults()
         let keys = KeybindingsStore(store: store)
         let custom = KeyChord(key: "k", command: true, shift: true)
-        #expect(keys.assign(custom, to: .renameAgent) == nil)
-        #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
-        #expect(keys.reset(.renameAgent) == .conflict(.closeTerminal))
-        #expect(keys.chord(for: .renameAgent) == custom)
+        #expect(keys.assign(custom, to: .newSpace) == nil)
+        #expect(keys.assign(ShortcutAction.newSpace.defaultChord, to: .closeTerminal) == nil)
+        #expect(keys.reset(.newSpace) == .conflict(.closeTerminal))
+        #expect(keys.chord(for: .newSpace) == custom)
         let reloaded = KeybindingsStore(store: store)
-        #expect(reloaded.chord(for: .renameAgent) == custom)
-        #expect(reloaded.chord(for: .closeTerminal) == ShortcutAction.renameAgent.defaultChord)
+        #expect(reloaded.chord(for: .newSpace) == custom)
+        #expect(reloaded.chord(for: .closeTerminal) == ShortcutAction.newSpace.defaultChord)
     }
 
     @Test func resettingOneActionKeepsTheOthers() {

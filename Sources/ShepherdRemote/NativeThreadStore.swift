@@ -432,6 +432,11 @@ public final class NativeThreadStore {
     /// The thread's last reply ended in an error and nothing has started since: the agent
     /// reads failed (Status language) until its next turn.
     public private(set) var lastTurnFailed = false { didSet { chromeVersion &+= 1 } }
+    /// The last question or turn's end that landed while the thread was caught up, for VoiceOver:
+    /// never what it already held when it was opened, shown again or reconnected.
+    public private(set) var announcement: ThreadAnnouncementEvent?
+    /// What the next announcement is told from; nil until the thread has caught up.
+    @ObservationIgnored private var announced: (session: String?, question: String?, running: Bool)?
     /// pi works with nothing moving in the thread, so the thread ends in the live "Thinking…"
     /// line (LiveText): between tools (the live turn's `betweenTools`), or before pi's reply has
     /// a row. False while a question waits (the composer shows it). A running call is its own
@@ -481,7 +486,32 @@ public final class NativeThreadStore {
     /// The first pull since `run` started has landed.
     private func caughtUp() {
         catchUpFailed = false
-        if catchUp == nil { catchUp = CatchUp(thread: threadVersion, chrome: chromeVersion) }
+        if catchUp == nil {
+            catchUp = CatchUp(thread: threadVersion, chrome: chromeVersion)
+            announced = nil
+            noteAnnouncement()
+        }
+    }
+
+    private func noteAnnouncement() {
+        // A preview from disk holds no question and no running turn: what pi then reports is not news.
+        guard catchUp != nil, !previewing else { announced = nil; return }
+        let dialog = dialogs.first
+        let now = (session: sessionKey, question: dialog?.id, running: settledRunning)
+        defer { announced = now }
+        guard let before = announced else { return }
+        if let dialog, dialog.id != before.question {
+            announce(.question(dialog.title.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return
+        }
+        // Only unattended goal work keeps a turn's end quiet, as it does the banner.
+        guard ready, now.session == before.session, goal?.state != .working, goal?.state != .checking else { return }
+        // Only a run's end counts: a failed row changes identity, or is covered and uncovered, with no turn run.
+        if before.running, !now.running { announce(lastTurnFailed ? .turnFailed : .turnFinished) }
+    }
+
+    private func announce(_ value: ThreadAnnouncement) {
+        announcement = ThreadAnnouncementEvent(number: (announcement?.number ?? 0) + 1, announcement: value)
     }
 
     /// A pull ended without landing (`catchUpFailed`). A failed page of older history reaches it too (`setLoadError`), harmless since
@@ -556,6 +586,8 @@ public final class NativeThreadStore {
     @ObservationIgnored private var startWaiters: [CheckedContinuation<Bool, Never>] = []
     /// A send made while pi started that the host turned away (`native_starting`): nothing went (`sendWhileStarting`).
     @ObservationIgnored private var refusedWhileStarting: UUID?
+    /// The last send `sendWhileStarting` put back in the field to wait for pi: if that wait fails, no record of it is left.
+    @ObservationIgnored public private(set) var returnedSend: UUID?
     @ObservationIgnored var settlePause: Pause = { try await Task.sleep(for: $0) }
     @ObservationIgnored private(set) var settleTask: Task<Void, Never>?
     @ObservationIgnored private var epoch = UUID()
@@ -1396,6 +1428,7 @@ public final class NativeThreadStore {
         let userTurns = projection.userCount
         if userTurns != userTurnCount { userTurnCount = userTurns }
         if subagents.isEmpty == hasSubagents { hasSubagents = !subagents.isEmpty }
+        noteAnnouncement()
     }
 
     private func showsThinking(running: Bool, dialogs: [NativeThreadDialog]) -> Bool {
@@ -1677,6 +1710,7 @@ public final class NativeThreadStore {
         let run = epoch
         self.request = request
         images.configure(sessionID: snapshot?.piSessionID, fetch: request)
+        images.askAgain()
         if let preview, snapshot == nil {
             Task { [weak self] in
                 guard let value = await preview(), let self, self.epoch == run else { return }
@@ -2738,6 +2772,7 @@ public final class NativeThreadStore {
         // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a
         // send that failed, which the composer offers to restore).
         guard restoreSubmission(operation) != nil else { return false }
+        returnedSend = operation
         notice = nil
         return nil
     }
@@ -3070,7 +3105,10 @@ public final class NativeThreadStore {
 
     /// "provider/id"; gated by `setModel` in `supportedActions`.
     public func setModel(_ model: String) async {
-        guard supports("setModel"), let current = snapshot, current.model != model || modelUnavailable else { return }
+        // While a turn or a helper runs, a move to another harness can be waiting with the model still unchanged: picking
+        // that model again calls the move off, so it is sent.
+        guard supports("setModel"), let current = snapshot,
+              current.model != model || modelUnavailable || current.running || hasLiveSubagents else { return }
         let operation = UUID()
         await perform(.setModel(expectedSessionID: current.piSessionID, generation: current.generation,
                                 operationID: operation, model: model), operation: operation, current: current)
@@ -3378,8 +3416,11 @@ public final class NativeThreadStore {
                 && snapshot?.initializing != true && snapshot?.piSessionID.isEmpty == false
             // A send held while pi started goes to the conversation pi serves, whatever this client showed when it sent it.
             let heldByHost = whileStarting && result == .accepted(operationID: operation)
-            guard heldByHost || snapshot?.generation == current.generation,
-                  heldByHost || snapshot?.piSessionID == current.piSessionID || startupFinished else {
+            // A pick of another harness's model ends on a new generation (the new engine's, or the old one's started again
+            // when the move failed), which a poll can show before the host answers.
+            let movedByPick = if case .setModel = action { true } else { false }
+            guard heldByHost || movedByPick || snapshot?.generation == current.generation,
+                  heldByHost || movedByPick || snapshot?.piSessionID == current.piSessionID || startupFinished else {
                 notice = "The session changed while the action was pending. Check the thread before trying again."
                 return false
             }

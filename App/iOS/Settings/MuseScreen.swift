@@ -8,10 +8,13 @@ import ShepherdUI
 struct MuseScreen: View {
     let hostID: UUID?
     @Environment(MobileHosts.self) private var hosts
+    @State private var browser = MuseVerificationBrowser()
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        let target = hostID == nil ? store.settingsHost : store.hosts.first { $0.id == hostID }
+        // A sign-in keeps the page on its Mac: backgrounding disconnects them all, and the first back need not be it.
+        let target = hostID == nil ? store.hostConfig.signingHost(in: store.hosts, page: .muse) ?? store.settingsHost
+            : store.hosts.first { $0.id == hostID }
         SettingsPageScaffold("Muse Code", store: store) {
             if let target {
                 switch store.hostSettings.state(of: target) {
@@ -20,9 +23,12 @@ struct MuseScreen: View {
                 case .failed(let problem): SettingsFootnote(problem, tone: .failed)
                 case .loaded(let settings) where target.supports(.harnesses) && settings.harnesses.contains(where: { $0.id == "muse" }):
                     HarnessSwitchSection(store: store, harness: "muse", name: "Muse Code", target: target)
+                    if let muse = settings.harnesses.first(where: { $0.id == "muse" }), let footnote = HarnessSupport.gapSentence(harness: muse) {
+                        SettingsFootnote(footnote)
+                    }
                     HostConfigBody(store: store, target: target, configPage: .muse, explanation: nil) { host in
                         if host.serves(RemoteProtocol.harnessAccountsCapability) {
-                            MuseAccounts(config: store.hostConfig, host: host).id(host.id)
+                            MuseAccounts(config: store.hostConfig, host: host, browser: browser).id(host.id)
                         } else {
                             SettingsFootnote("Update Shepherd on \(host.name) to sign in to Muse Code.")
                         }
@@ -33,12 +39,23 @@ struct MuseScreen: View {
                 SettingsFootnote("Reconnect to the Mac that runs Muse Code.")
             }
         }
+        .onChange(of: target.flatMap { store.hostConfig.progress(on: $0, page: .muse)?.phase }) { _, phase in
+            if phase != .waiting { browser.close() }
+        }
+        // Leaving the page gives the sign-in up; going offline only replaces what the page shows.
+        .onDisappear {
+            browser.close()
+            guard let target, store.hostConfig.progress(on: target, page: .muse) != nil else { return }
+            let current = store.hosts.first { $0.id == target.id } ?? target
+            Task { await store.hostConfig.cancelSignIn(on: current) }
+        }
     }
 }
 
 private struct MuseAccounts: View {
     let config: ClientHostConfig
     let host: SettingsHost
+    let browser: MuseVerificationBrowser
     @State private var signingIn: String?
     @State private var confirming = false
     @State private var adding = false
@@ -67,7 +84,7 @@ private struct MuseAccounts: View {
                         }
                     }
                     SettingsFootnote(subscription.isSignedIn ? account.warning : account.sharing)
-                    MuseSignIn(config: config, host: host)
+                    MuseSignIn(config: config, host: host, browser: browser)
                 }
                 .task(id: signingIn) {
                     guard let provider = signingIn else { return }

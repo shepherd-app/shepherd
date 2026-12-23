@@ -69,6 +69,24 @@ extension FixtureCatalog {
                 check(state.attachmentError == "design-notes.pdf isn't an image. Only images can be attached here.",
                                    "the PDF is refused with a message")
             }),
+            // A drop from another window: the words join the draft, a text file is refused by name.
+            FixtureScreen(name: "composer-drop-text", hosts: AcmeWeb.hosts(), routes: [.thread(thread)], prepare: { app in
+                let store = app.threads.store(for: thread)
+                await FixtureWindows.wait("the thread", seconds: 20) { !store.rows.isEmpty }
+                let state = ComposerStates.shared.state(for: thread)
+                store.draft = "Does the settings page match the mock now?"
+                let notes = NSItemProvider(item: Data("notes".utf8) as NSData, typeIdentifier: UTType.plainText.identifier)
+                notes.suggestedName = "notes.txt"
+                state.drop([NSItemProvider(object: "From the other window." as NSString), notes], into: store, takesImages: true)
+                await FixtureWindows.wait("the dropped words", seconds: 20) {
+                    store.draft.contains("From the other window.") && state.pendingImports == 0
+                }
+            }, verify: { app in
+                check(app.threads.store(for: thread).draft == "Does the settings page match the mock now?\n\nFrom the other window.",
+                      "dropped words join the draft")
+                check(ComposerStates.shared.state(for: thread).attachmentError == "notes.txt isn't an image. Only images can be attached here.",
+                      "a dropped text file is refused")
+            }),
         ]
     }
 }

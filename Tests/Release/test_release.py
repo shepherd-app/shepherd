@@ -1030,6 +1030,38 @@ class ContractTests(unittest.TestCase):
         for scheme in expected.values():
             self.assertIn(f'"{scheme}"', link)
 
+    def test_a_rerun_counts_only_a_public_release_as_published(self):
+        step = self.read(".github", "workflows", "release.yml").split("      - name: Plan\n", 1)[1]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", step.split("        run: |\n", 1)[0])
+        start = step.index('          published=""')
+        end = step.index('          # Only a manual run', start)
+        script = "\n".join(line[10:] for line in step[start:end].splitlines())
+        # git lists two tags on this commit and one elsewhere; gh answers for each tag as GitHub would.
+        fakes = """set -euo pipefail
+git() { printf '%s\\trefs/tags/%s\\n' abc nightly-1 abc nightly-2 def nightly-3; }
+gh() {
+  local tag=${2##*/} answer
+  answer=$(printf '%s' "$ANSWERS" | tr ' ' '\\n' | sed -n "s/^$tag=//p")
+  case "$answer" in
+    public) echo false ;;
+    draft) echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; return 1 ;;
+    *) echo 'gh: Server Error (HTTP 502)' >&2; return 1 ;;
+  esac
+}
+"""
+        for answers, status, published in (("nightly-1=draft nightly-2=draft", 0, ""),
+                                           ("nightly-1=draft nightly-2=public", 0, "nightly-2"),
+                                           ("nightly-1=public nightly-2=draft", 0, "nightly-1"),
+                                           ("nightly-1=draft nightly-2=error", 1, None)):
+            with self.subTest(answers=answers), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(["bash", "-e", "-c", fakes + script + '\nprintf "published=%s\\n" "$published"'],
+                                        env={**os.environ, "ANSWERS": answers, "RUNNER_TEMP": directory, "GITHUB_RUN_ATTEMPT": "2",
+                                             "GITHUB_SHA": "abc", "GITHUB_REPOSITORY": "example/app"},
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stderr)
+                if published is not None:
+                    self.assertEqual(result.stdout.splitlines()[-1], f"published={published}")
+
     def test_missing_expected_assets_stop_snapshot_selection(self):
         workflow = self.read(".github", "workflows", "release.yml")
         start = workflow.index('          while read -r tag asset archive feeds; do')

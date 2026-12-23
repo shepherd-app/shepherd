@@ -128,6 +128,13 @@ public enum AgentBanners {
                       entryID: entryID, checkpoint: checkpoint)
     }
 
+    /// A failed turn's checkpoint may still come: nothing but the settle itself holds it back (`recovery(in:)` is nil until then).
+    static func awaitsCheckpoint(_ thread: NativeThreadSnapshot) -> Bool {
+        guard thread.supportedActions.contains("checkpointRecovery"), thread.startProblem == nil, thread.dialogs.isEmpty,
+              thread.queue?.items.isEmpty != false, let refusal = thread.checkpointRecovery?.refusal else { return false }
+        return refusal == "recovery_busy" || refusal == "recovery_not_failed"
+    }
+
     public static func matchesRecovery(_ request: NativeThreadRequest, in snapshot: NativeThreadSnapshot) -> Bool {
         recovery(in: snapshot) == request
     }
@@ -152,6 +159,21 @@ public enum AgentBanners {
         return AgentBanner(identifier: identifier("status", target), target: target, title: agent.name,
                            subtitle: "Turn finished", body: quote(result) ?? "Finished its turn.",
                            level: .passive, actions: [.review], group: group(target))
+    }
+
+    /// A thread's goal was met, in place of its turn's "Turn finished".
+    public static func goalMet(_ agent: Agent, label: String?) -> AgentBanner {
+        let target = BannerTarget.agent(agent.id)
+        return AgentBanner(identifier: identifier("status", target), target: target, title: agent.name,
+                           subtitle: "Goal met", body: label ?? "The goal was met.", level: .active, actions: [.review],
+                           group: group(target))
+    }
+
+    /// A goal that stopped and waits on you. It is the thread's question, so answering takes it down.
+    public static func goalNeedsYou(title: String, label: String?, target: BannerTarget) -> AgentBanner {
+        AgentBanner(identifier: identifier("question", target), target: target, title: title,
+                    subtitle: "Goal needs you", body: label ?? "The goal stopped and needs your input.", level: .active,
+                    actions: [.open], group: group(target))
     }
 
     /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
@@ -199,11 +221,13 @@ public enum AgentBanners {
     }
 
     /// A merged pull request's thread was closed (Settings ▸ Worktrees).
-    public static func pullRequestClosed(_ agent: Agent, number: Int, branch: String, remote: String) -> AgentBanner {
-        AgentBanner(identifier: "pull-request-closed-\(agent.id.rawValue)", target: .host(pullRequestHost),
-                    title: "Closed \(agent.name)", subtitle: "Pull request #\(number) merged",
-                    body: "Deleted the thread, its worktree, \(branch) and \(remote).", level: .passive, actions: [],
-                    group: "pull-request-closed")
+    public static func pullRequestClosed(_ agent: Agent, number: Int, branch: String, remote: String,
+                                         keptBranch: String? = nil) -> AgentBanner {
+        let body = keptBranch.map { "Deleted the thread, its worktree and \(remote). \(GitWorktree.keptBranchNote($0))" }
+            ?? "Deleted the thread, its worktree, \(branch) and \(remote)."
+        return AgentBanner(identifier: "pull-request-closed-\(agent.id.rawValue)", target: .host(pullRequestHost),
+                           title: "Closed \(agent.name)", subtitle: "Pull request #\(number) merged",
+                           body: body, level: .passive, actions: [], group: "pull-request-closed")
     }
 
     /// A merged pull request's thread was kept, for `reason`.

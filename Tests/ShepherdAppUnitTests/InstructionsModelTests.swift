@@ -66,6 +66,58 @@ struct InstructionsModelTests {
         #expect(model.problem == nil)
     }
 
+    /// Writes AGENTS.md as another editor saving UTF-16 would, which the host can't read.
+    func breakAgents(_ text: String) throws {
+        let bytes = Data([0xFF, 0xFE]) + (text.data(using: .utf16LittleEndian) ?? Data())
+        try bytes.write(to: store.directory.appendingPathComponent("AGENTS.md"))
+    }
+
+    func repairAgents(_ text: String) throws {
+        try text.write(to: store.directory.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+    }
+
+    /// A save refused for an unreadable file, then repaired as the message asks, keeps the repaired text.
+    @Test(arguments: [false, true])
+    func savingAfterARepairKeepsTheRepairedText(refreshed: Bool) async throws {
+        try breakAgents("# Mine\n")
+        let model = await makeModel()
+        model.setText("typed", file: .agents)
+        await model.save()
+        #expect(model.problem != nil && model.isEdited(.agents))
+        try repairAgents("# Mine\n")
+        if refreshed { await model.refresh() }
+        await model.save()
+        #expect(store.snapshot().agents == "typed\n# Mine\n")
+        #expect(!model.isEdited(.agents) && model.problem == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aFileThatBreaksUnderADraftIsNotDoubledOnceRepaired(refreshed: Bool) async throws {
+        try store.save(.agents, content: "- a\n")
+        let model = await makeModel()
+        model.setText("- a\n- typed\n", file: .agents)
+        try breakAgents("- a\n")
+        if refreshed { await model.refresh() } else { await model.save() }
+        #expect(model.text(.agents) == "- a\n- typed\n")
+        try repairAgents("- a\n- repaired\n")
+        await model.save()
+        #expect(store.snapshot().agents == "- a\n- typed\n- repaired\n")
+    }
+
+    @Test func savingTheOtherFileAfterARepairKeepsTheRepairedText() async throws {
+        try breakAgents("# Mine\n")
+        let model = await makeModel()
+        model.setText("typed", file: .agents)
+        try repairAgents("# Mine\n")
+        model.file = .appendSystem
+        model.setText("rules", file: .appendSystem)
+        await model.save()
+        model.file = .agents
+        await model.save()
+        #expect(store.snapshot().agents == "typed\n# Mine\n")
+        #expect(store.snapshot().appendSystem == "rules")
+    }
+
     @Test(arguments: [false, true])
     func savingOrRestoringKeepsNewerEdits(restore: Bool) async throws {
         let entry = InstructionHistoryEntry(id: UUID(), file: .agents, savedAt: 0, summary: "older")

@@ -19,40 +19,39 @@ struct ForgeDiffScreen: View {
     let key: ForgeItemKey
     let path: String
     @Environment(MobileHosts.self) private var hosts
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var rows: [SHDiffRow]?
 
     var body: some View {
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
+    }
+
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
         let store = ForgeStore.of(hosts)
         let model = store.files[key]?.value
         let summary = model?.summaries.first { $0.path == path }
         let parts = reviewPathParts(path)
+        // Where the bars run down the side (iPhone Duo) the file's name heads the diff's own column.
+        let leading = verticalBars && sizeClass == .regular
         ScrollView {
             ForgeDiffRows(rows: rows, truncated: model?.file(path)?.truncated == true, key: key, path: path, store: store)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) { ForgeLineCommentBars(store: store, key: key, path: path) }
+        .modifier(DuoColumnHead(shown: verticalBars, leading: leading) {
+            title(parts, summary: summary, alignment: leading ? .leading : .center)
+        })
         .toolbar(.hidden, for: .tabBar)
         .navigationTitle(parts.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
-            ToolbarItem(placement: .principal) { Group {
-                VStack(spacing: SH.Space.xxs) {
-                    Text(parts.name)
-                        .font(.shBarMono(MobileLayout.touchBodyFont - 1, .semibold))
-                        .foregroundStyle(Color.sh.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let summary {
-                        Text("\(parts.directory.isEmpty ? "" : "\(parts.directory) \u{00B7} ")+\(summary.added) \u{2212}\(summary.removed)")
-                            .font(.shBar(.caption))
-                            .foregroundStyle(Color.sh.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            }.shBarTitleType() }
+            if !verticalBars {
+                ToolbarItem(placement: .principal) { Group {
+                    title(parts, summary: summary)
+                }.shBarTitleType() }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 let viewed = summary?.viewed == true
                 Button(viewed ? "Mark unviewed" : "Mark viewed", systemImage: viewed ? "checkmark.circle.fill" : SHGlyph.resolved.symbolName) {
@@ -65,6 +64,26 @@ struct ForgeDiffScreen: View {
             if store.files[key]?.value == nil { await store.loadFiles(key) }
             rows = store.files[key]?.value?.file(path).map { forgeDiffRows($0.file) } ?? []
         }
+    }
+
+    /// The file's name over its folder and counts.
+    private func title(_ parts: (directory: String, name: String), summary: ReviewFileSummary?,
+                       alignment: HorizontalAlignment = .center) -> some View {
+        VStack(alignment: alignment, spacing: SH.Space.xxs) {
+            Text(parts.name)
+                .font(.shBarMono(MobileLayout.touchBodyFont - 1, .semibold))
+                .foregroundStyle(Color.sh.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let summary {
+                Text("\(parts.directory.isEmpty ? "" : "\(parts.directory) \u{00B7} ")+\(summary.added) \u{2212}\(summary.removed)")
+                    .font(.shBar(.caption))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -126,6 +145,8 @@ struct ForgeDiffPane: View {
                     .padding(.vertical, SH.Space.m)
                 }
                 .scrollIndicators(.hidden)
+                // The chips end at the pane's edge, not under the bars down its side (iPhone Duo).
+                .clipped()
                 SHHairline()
             }
             if let summary {
@@ -137,7 +158,7 @@ struct ForgeDiffPane: View {
                 }
                 .padding(.horizontal, SH.Space.l)
                 .frame(minHeight: SH.Height.touch)
-                .background(sh.bgSunken)
+                .background(sh.bgSunken, ignoresSafeAreaEdges: [])
             }
             ScrollView {
                 ForgeDiffRows(rows: rows, truncated: model?.file(path)?.truncated == true, key: key, path: path, store: store)

@@ -379,6 +379,25 @@ public final class DesignBoardView: DesignPlatformView {
         }
     }
 
+    /// Whether an upload the board shows has yet to arrive: still loading, or not fetched though
+    /// the file source can still get it. A picture taken now would be missing it.
+    public func awaitsUploads() async -> Bool {
+        guard case .source(let source) = surface.schemeHandler.files else { return false }
+        let result = try? await webView.callAsyncJavaScript("""
+            var loading = false, failed = [];
+            Array.from(document.images).forEach(function (image) {
+              var url = image.currentSrc || image.src;
+              if (!url || (image.complete && image.naturalWidth > 0)) return;
+              var path = new URL(url, document.baseURI).pathname;
+              if (path.indexOf('/_blob/') !== 0) return;
+              if (image.complete) failed.push(path.slice('/_blob/'.length)); else loading = true;
+            });
+            return { loading: loading, failed: failed };
+            """, arguments: [:], in: nil, contentWorld: Self.bridgeWorld)
+        let images = result as? [String: Any]
+        return images?["loading"] as? Bool == true || (images?["failed"] as? [String] ?? []).contains(where: source.canRetryBlob)
+    }
+
     /// The board as drawn, `boardSize` from its top left, `width` points wide (the board's own
     /// width unless given) at the view's backing scale, whatever the zoom.
     public func snapshot(width: CGFloat? = nil) async throws -> CGImage {

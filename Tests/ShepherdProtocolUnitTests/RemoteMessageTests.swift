@@ -1050,11 +1050,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 72
+    static let caseCount = 73
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1164,6 +1164,7 @@ struct RemoteReplyTests {
                              run: RemoteAppRun(status: .running, port: 3000, command: "npm run dev", directory: "/tmp/acme-web", revision: 7)),
         ], lines: ["ready on localhost:3000"])),
         .appsChanged(processes: [RemoteAppProcess(spaceID: nil, name: "Postgres", run: RemoteAppRun(status: .starting))]),
+        .agentChildrenChanged(agentID: S.agent, children: []),
         .pullRequestLinks(links: [S.agent: ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 31), state: .open)],
                           notes: [S.agent: "2 uncommitted changes"]),
         .pullRequestLinks(links: [:], notes: [:]),
@@ -1703,7 +1704,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeThreadStalledCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,
             RemoteProtocol.pasteCapability, RemoteProtocol.paneControlCapability,
-            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability,
+            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability, RemoteProtocol.agentChildrenCapability,
             RemoteProtocol.worktreeActionsCapability, RemoteProtocol.worktreeRecordCapability, RemoteProtocol.worktreeMoveCapability,
             RemoteProtocol.uploadCapability, RemoteProtocol.creationOptionsCapability, RemoteProtocol.creationBranchesCapability,
             RemoteProtocol.automationsCapability,

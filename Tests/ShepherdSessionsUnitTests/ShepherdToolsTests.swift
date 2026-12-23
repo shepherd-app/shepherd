@@ -367,13 +367,16 @@ struct ShepherdToolsTests {
             """#), agentID: "me"))
         #expect(try same(settings, #"""
             {"trigger":{"type":"schedule","rrule":"FREQ=DAILY"},"destination":{"type":"thread","agentID":"me"},"workspace":"local",
-             "authorGate":"anyone","limits":{"maxConcurrent":2,"maxPerDay":5},"model":"","thinking":"high"}
+             "authorGate":"anyone","limits":{"maxPerDay":5},"model":"","thinking":"high"}
             """#))
         let github = try #require(try ShepherdTools.triggerSettings(arguments(#"{"trigger":{"type":"github","triggers":[{"events":["issueOpened"]}]},"destination":"newThread"}"#), agentID: "me"))
         #expect(try same(github, #"{"trigger":{"type":"github","triggers":[{"events":["issueOpened"]}]},"destination":{"type":"newThread"}}"#))
-        let manual = try #require(try ShepherdTools.triggerSettings(arguments(#"{"trigger":{"type":"whatever"}}"#), agentID: "me"))
+        let manual = try #require(try ShepherdTools.triggerSettings(arguments(#"{"trigger":{"type":"manual"}}"#), agentID: "me"))
         #expect(try same(manual, #"{"trigger":{"type":"manual"}}"#))
-        #expect(throws: ToolFailure.self) { try ShepherdTools.triggerSettings(arguments(#"{"maxConcurrent":"two"}"#), agentID: "me") }
+        for unknown in [#"{"trigger":{"type":"cron"}}"#, #"{"trigger":{"type":"Schedule"}}"#, #"{"destination":"here"}"#,
+                        #"{"trigger":{"type":"github","triggers":[{"events":["issueClosed"]}]}}"#, #"{"maxConcurrent":"two"}"#] {
+            #expect(throws: ToolFailure.self) { try ShepherdTools.triggerSettings(arguments(unknown), agentID: "me") }
+        }
     }
 
     @Test func aGoalLoopsSettingsAreWhatTheHostTakes() throws {

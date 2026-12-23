@@ -36,6 +36,7 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private var movie: CaptureMovieWriter?
     private var onAudio: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
     private var failure: Error?
+    private var onStop: (@Sendable (Error) -> Void)?
 
     private init(url: URL) {
         self.url = url
@@ -59,7 +60,8 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     ]
 
     static func start(_ target: CaptureShot.Display, hiding: Set<CGWindowID>, to url: URL,
-                      microphone: Microphone? = nil) async throws -> CaptureRecorder {
+                      microphone: Microphone? = nil,
+                      onStop: @escaping @Sendable (Error) -> Void = { _ in }) async throws -> CaptureRecorder {
         guard CGPreflightScreenCaptureAccess() else { throw CaptureShotError.notAllowed }
         let content: SCShareableContent
         do {
@@ -128,6 +130,7 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             recorder.movie = CaptureMovieWriter(writer: writer, input: input, audio: audio)
             recorder.onAudio = microphone?.onAudio
             recorder.stream = stream
+            recorder.onStop = onStop
         }
         do {
             try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: recorder.queue)
@@ -183,7 +186,10 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.failure = self.failure ?? error }
+        queue.async {
+            self.failure = self.failure ?? error
+            self.onStop?(error)
+        }
     }
 
     /// Only frames with new content: an idle tick carries no picture.

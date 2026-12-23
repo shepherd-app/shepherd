@@ -261,16 +261,21 @@ public struct LoopOptionRow: View {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                 LoopRadio(on: selected)
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text("\(letter) · \(title)").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                    // "Recommended" takes its room from the title's line only, so the facts under it keep the row's width.
+                    HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
+                        Text("\(letter) · \(title)").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if recommended { Text("Recommended").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
+                    }
                     if !summary.isEmpty {
                         Text(summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
                     }
                     if let facts, !facts.isEmpty {
-                        Text(facts).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
+                        Text(facts).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if recommended { Text("Recommended").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
             }
             .padding(.vertical, SH.Space.m)
             .contentShape(Rectangle())

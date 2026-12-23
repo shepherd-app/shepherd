@@ -103,7 +103,7 @@ public struct SHSteerField: View {
                     .padding(.vertical, (SHRunTouchMetrics.steerHeight - SHTextStyle.body.size * SHTextStyle.body.lineHeight) / 2)
                     .accessibilityLabel(accessibilityText)
                 SHComposerActionButton(.send, enabled: sendable, action: send)
-                    .padding(.bottom, (SHRunTouchMetrics.steerHeight - SHComposerMetrics.actionSize) / 2)
+                    .frame(minHeight: SHRunTouchMetrics.steerHeight)
                     .accessibilityLabel(sendLabel)
             }
             .padding(.leading, SH.Space.xl)

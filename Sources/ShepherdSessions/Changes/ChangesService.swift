@@ -67,7 +67,7 @@ public final class ChangesService: @unchecked Sendable {
     private let recents: ChangesRecents
     let turnStore: TurnStore
     let captureQueues = ChangesLocked<[AgentID: DispatchQueue]>([:])
-    let preparedTurns = ChangesLocked<[AgentID: (cwd: String, tree: Result<String, Error>)]>([:])
+    let preparedTurns = ChangesLocked<[AgentID: (cwd: String, snapshot: Result<(tree: String, skipped: [String]), Error>)]>([:])
     /// Who wrote in which working tree and when, in memory (ChangesWriters.swift).
     let writers = ChangesLocked(WriterLog())
     /// Agents with a re-cut of their settled turn already queued.
@@ -150,8 +150,10 @@ public final class ChangesService: @unchecked Sendable {
     /// starts as a copy of the user's and is reseeded when that index changes (so newly tracked
     /// ignored files stay). Between changes git's stat cache avoids rereading unchanged files
     /// and the index lives on in the support
-    /// directory. Untracked files over `ChangesLimits.untrackedFileBytes` stay out.
-    func snapshot(_ repository: Repository) throws -> (tree: String, skipped: [String]) {
+    /// directory. Untracked files over `ChangesLimits.untrackedFileBytes` stay out, as does an
+    /// untracked repository with no commit. A send waits for the snapshot before its prompt, and for anyone else's of the same
+    /// checkout, so `timeout` for the repository's filters stays under the 15 s a remote client waits for its answer.
+    func snapshot(_ repository: Repository, timeout: TimeInterval = 10) throws -> (tree: String, skipped: [String]) {
         let lock = lock(for: repository)
         lock.lock()
         defer { lock.unlock() }
@@ -159,6 +161,11 @@ public final class ChangesService: @unchecked Sendable {
         let untracked = try ChangesGit.checked(["ls-files", "-z", "--others", "--exclude-standard"], in: repository.root, index: index)
         let root = URL(fileURLWithPath: repository.root, isDirectory: true)
         let skipped = untracked.stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { path in
+            // git lists an untracked repository as "sub/" and, while it has no commit, fails the whole add over it.
+            if path.hasSuffix("/") {
+                let head = try? ChangesGit.run(["rev-parse", "-q", "--verify", "HEAD"], in: root.appendingPathComponent(path).path)
+                return head?.status != 0
+            }
             let size = (try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(path).path)[.size] as? NSNumber)?.intValue ?? 0
             return size > ChangesLimits.untrackedFileBytes
         }
@@ -166,7 +173,7 @@ public final class ChangesService: @unchecked Sendable {
         let input = Data(pathspecs.joined(separator: "\0").utf8)
         // An incomplete snapshot cannot prove that Undo is safe; never reuse unreadable entries.
         _ = try ChangesGit.checked(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                                   in: repository.root, index: index, input: input)
+                                   in: repository.root, index: index, input: input, timeout: timeout)
         let tree = try ChangesGit.checked(["write-tree"], in: repository.root, index: index).trimmed
         return (tree, skipped)
     }
@@ -366,7 +373,7 @@ public final class ChangesService: @unchecked Sendable {
     // MARK: Diffs
 
     private func diffArguments(_ options: ChangesOptions) -> [String] {
-        var arguments = ["diff", "--no-color", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/"]
+        var arguments = ["diff", "--no-color", "-M"] + GitDiff.patchArguments
         if options.ignoreWhitespace { arguments.append("-w") }
         if options.fullFiles { arguments.append("-U1000000") }
         return arguments
@@ -428,7 +435,7 @@ public final class ChangesService: @unchecked Sendable {
     /// A revision's diff as a patch `git apply` takes (binary files included).
     func patch(_ repository: Repository, _ revision: ChangesRevision, options: ChangesOptions) throws -> String {
         guard revision.isWellFormed else { throw ChangesError(ChangesError.invalid, "Not a revision.") }
-        var arguments = ["diff", "--no-color", "--no-ext-diff", "-M", "--binary", "--src-prefix=a/", "--dst-prefix=b/"]
+        var arguments = ["diff", "--no-color", "-M", "--binary"] + GitDiff.patchArguments
         if options.ignoreWhitespace { arguments.append("-w") }
         return try ChangesGit.checked(arguments + [revision.old, revision.new], in: repository.root).text
     }

@@ -119,6 +119,10 @@ struct ThreadView: View {
     private var tailGuard: ThreadTailGuard { retainedTailGuard ?? fallbackTailGuard }
     @State private var follower = NativeScrollFollower()
     @State private var historyPaging = NativeHistoryPaging()
+    /// The thread cannot scroll out of the follow band, so it pages its history while following.
+    @State private var cannotDetach = false
+    /// Bumped when a wheel with no scroll phase goes still, which nothing else reports.
+    @State private var wheelRearms = 0
     @State private var historyAnchor = ThreadHistoryAnchor()
     #if DEBUG
     @State private var fixtureMeasuredHistory = ThreadMeasuredHistory()
@@ -149,6 +153,7 @@ struct ThreadView: View {
     @State private var liveResizeGate = LiveResizeGate()
     /// The user turn the last ⌥⌘↑/↓ landed on.
     @State private var jumpedTurn: String?
+    @State private var workFolds = ThreadWorkFolds()
     @State private var arrivals = ThreadArrivals()
     @State private var rowIndex = ThreadRowIndex()
     @State private var restore = ThreadRestore()
@@ -317,6 +322,7 @@ struct ThreadView: View {
                         .modifier(ThreadGutterPadding(inset: composerInset, fixedGutter: workerStyle?.gutter))
                         .frame(maxWidth: .infinity)
                         .background { ThreadInputBackground(input: input) }
+                        .background { ThreadTextClickReader(input: input) }
                         .background {
                             #if DEBUG
                             ThreadScrollViewFinder(guardian: tailGuard,
@@ -377,9 +383,13 @@ struct ThreadView: View {
                         guard dormant, !follower.sticky else { return }
                         historyAnchor.cancel()
                         follower.jumpToLatest()
+                        jumpedTurn = nil
                         readerPins?.unpin(store, owner: storeOwner)
                     }
                     .onChange(of: historyEnabled) { _, _ in loadVisibleHistory() }
+                    .onChange(of: wheelRearms) { _, _ in loadVisibleHistory() }
+                    .onScrollGeometryChange(for: Bool.self) { Self.probe($0).cannotDetach } action: { _, value in cannotDetach = value }
+                    .task(id: fillCursor) { await fillHistory() }
                     .onChange(of: running) { _, running in
                         if !running { tailGuard.turnFinished() }
                     }
@@ -463,6 +473,7 @@ struct ThreadView: View {
                     SHJumpToLatest {
                         historyAnchor.cancel()
                         follower.jumpToLatest()
+                        jumpedTurn = nil
                         proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         tailGuard.asked()
                     }
@@ -475,6 +486,7 @@ struct ThreadView: View {
                              jumpToLatest: follower.showsJump(running: running) ? {
                                  historyAnchor.cancel()
                                  follower.jumpToLatest()
+                                 jumpedTurn = nil
                                  ThreadScrollTrace.write("thread.write.M10", "jumpToLatest", in: tailGuard.scrollView(), target: Self.bottomID)
                                  proxy.scrollTo(Self.bottomID, anchor: .bottom)
                                  tailGuard.asked()
@@ -573,11 +585,12 @@ struct ThreadView: View {
         .task(id: eagerReturning != nil) {
             if eagerReturning != nil { await returnEagerTail() }
         }
-        #if DEBUG
         .onChange(of: active) { _, active in
+            #if DEBUG
             SHRenderProbe.scrollEvent("thread.write.L14", active ? "thread.revealed" : "thread.hidden", from: tailGuard, kind: "layout")
+            #endif
+            if active { historyPaging.shownAgain(cursor: store.olderCursor) }
         }
-        #endif
         .task(id: LoopKey(active: active, run: loopRun)) {
             guard !Task.isCancelled else { return }
             guard active else {
@@ -613,6 +626,7 @@ struct ThreadView: View {
             }
             // On screen: this view needs the history whichever view's loop polls the store.
             readerPins?.pin(store, owner: storeOwner)
+            historyPaging.retryFill(cursor: store.olderCursor)
             installWheelMonitor()
             readerPins?.started(store, owner: storeOwner) { [$loopRun] in $loopRun.wrappedValue &+= 1 }
             await store.run(request: request, preview: preview, owner: storeOwner)
@@ -853,7 +867,8 @@ struct ThreadView: View {
                       retry: retryAction(row, running: running), review: review, recordedTurn: row.recordedTurn,
                       turnActions: turnActions, thinking: thinking, wait: wait, arriving: arriving,
                       settled: settled, footer: card == nil, cards: projectCardState(row),
-                      noteIDs: orchestrator?.inspecting == false ? OrchestratorThreadStyle.noteIDs(row) : [:])
+                      noteIDs: orchestrator?.inspecting == false ? OrchestratorThreadStyle.noteIDs(row) : [:],
+                      threadFold: workFolds.fold(row.id))
                 .equatable()
                 .modifier(CommentAnswer(inCard: card != nil))
         }
@@ -1075,7 +1090,14 @@ struct ThreadView: View {
 
     // Starting history during an animated jump can discard its restoration scroll request.
     // The rows of a thread still to bring its lazy stack back (`ThreadRestore`) are in memory, drawn or not: nothing to load for them.
-    private var historyEnabled: Bool { active && store.ready && !store.loadingOlder && !follower.sticky && !historyAnchor.animating && !restore.awaitsHistory }
+    private var historyReady: Bool { active && store.ready && !store.loadingOlder && !historyAnchor.animating && !restore.awaitsHistory }
+    private var historyEnabled: Bool { historyReady && !follower.sticky }
+    // A restore still bringing rows back, or a reply still parsing, is short only for now.
+    private var historyFillable: Bool {
+        historyReady && follower.sticky && cannotDetach && store.olderCursor != nil && !restore.restoring
+            && !store.tailAwaitsParse(lastRows: store.listRows.count)
+    }
+    private var fillCursor: String? { historyFillable ? store.olderCursor : nil }
 
     private var threadTopMargin: CGFloat {
         workerStyle != nil ? SHLeadMetrics.paneThreadTop : leadColumn ? SHLeadMetrics.columnTopPadding : AppLayout.threadTop
@@ -1102,6 +1124,14 @@ struct ThreadView: View {
     private func loadVisibleHistory() {
         guard historyPaging.takeRequest(session: store.sessionKey, cursor: store.olderCursor, enabled: historyEnabled) else { return }
         loadHistoryPage()
+    }
+
+    /// No anchor holds the old top row: the view stays on its tail as the page joins above.
+    private func fillHistory() async {
+        // Rows that just arrived are not measured yet, so `cannotDetach` may still be the last ones'.
+        guard fillCursor != nil, (try? await Task.sleep(for: NativeHistoryPaging.fillSettle)) != nil else { return }
+        guard historyPaging.takeFill(session: store.sessionKey, cursor: store.olderCursor, enabled: historyFillable) else { return }
+        Task { await store.loadOlder() }
     }
 
     private func loadHistoryPage() {
@@ -1147,9 +1177,10 @@ struct ThreadView: View {
             historyPaging.beginScroll()
             let userTurns = store.rows.filter(\.isUser).map(\.id)
             guard !userTurns.isEmpty else { NSSound.beep(); return }
-            let current = jumpedTurn.flatMap(userTurns.firstIndex(of:)) ?? userTurns.count
-            let target = command == .previousTurn ? max(0, current - 1) : current + 1
-            guard userTurns.indices.contains(target) else {
+            // A reader who scrolled here by hand counts from what they see.
+            let place = follower.sticky ? nil : tailGuard.placeOnScreen().map { (rowID: $0.rowID, cutOff: $0.top < -1) }
+            guard let target = nativeTurnTarget(forward: command == .nextTurn, turns: userTurns, rows: store.rows.map(\.id),
+                                                jumped: jumpedTurn, place: place) else {
                 jumpedTurn = nil
                 follower.jumpToLatest()
                 ThreadScrollTrace.write("thread.write.M11", "turnCommand.latest", in: tailGuard.scrollView(), target: Self.bottomID)
@@ -1157,9 +1188,9 @@ struct ThreadView: View {
                 tailGuard.asked()
                 return
             }
-            jumpedTurn = userTurns[target]
+            jumpedTurn = target
             follower.beginJump()
-            jump(to: userTurns[target], caller: "turnCommand.target", proxy: proxy)
+            jump(to: target, caller: "turnCommand.target", proxy: proxy)
         }
     }
 
@@ -1191,6 +1222,10 @@ struct ThreadView: View {
             pages += 1
         }
         guard let row = store.rows.first(where: { $0.turn.messages.contains { $0.entryID == entryID } }) else { NSSound.beep(); return }
+        if let message = row.turn.messages.first(where: { $0.entryID == entryID }),
+           row.presentation?.foldHides(message, live: row.live) == true {
+            workFolds.fold(row.id).isOpen = true
+        }
         jumpedTurn = nil
         follower.beginJump()
         jump(to: row.id, caller: "find", proxy: proxy)
@@ -1236,6 +1271,7 @@ struct ThreadView: View {
         follower.userScrolling = phase == .interacting
         input.decelerating = phase == .decelerating
         if phase == .interacting {
+            if jumpedTurn != nil { jumpedTurn = nil }
             historyAnchor.cancel()
             historyPaging.beginScroll()
             tailGuard.readerMoved()
@@ -1247,13 +1283,17 @@ struct ThreadView: View {
     }
 
     private func wheelIntent() -> (CGFloat) -> Void {
-        { [weak input = input, weak anchor = historyAnchor, weak paging = historyPaging, weak guardian = tailGuard] delta in
+        let jumped = $jumpedTurn
+        return { [weak input = input, weak anchor = historyAnchor, weak paging = historyPaging, weak guardian = tailGuard] delta in
             #if DEBUG
             if let trace = MacScrollValidationTrace.current, trace.guardian === guardian, delta != 0 {
                 trace.wheelUntil = .now + .milliseconds(350)
             }
             #endif
             anchor?.cancel()
+            // Previous and Next Turn count from where the reader scrolls to, not from their last jump. Written only when there is
+            // one, so wheel events redraw nothing.
+            if delta != 0, jumped.wrappedValue != nil { jumped.wrappedValue = nil }
             if delta != 0 { input?.readerScrolled(upward: delta > 0) }
             paging?.beginScroll()
             guardian?.readerMoved()
@@ -1267,13 +1307,30 @@ struct ThreadView: View {
         // `wheelMonitor` back to nil (a window released with the thread in it) would leave the pair and the store alive for good. The
         // handler holds only what it moves.
         let hovering = $hovering
-        let wheel = wheelIntent()
+        let rearms = $wheelRearms
+        let move = wheelIntent()
+        let wheel = { [weak paging = historyPaging] (event: NSEvent) in
+            move(event.scrollingDeltaY)
+            // A plain wheel has no phases: its ticks are grouped by time.
+            if event.phase.isEmpty && event.momentumPhase.isEmpty {
+                if paging?.wheelTick(upward: event.scrollingDeltaY > 0, at: .now) == true {
+                    paging?.afterWheelBurst { [weak paging] in
+                        if paging?.scrolledUp() == true { rearms.wrappedValue &+= 1 }
+                    }
+                }
+                return
+            }
+            // A trackpad's gesture begins once and its momentum is part of it. Its page is asked for when its scroll phase
+            // ends (`scrollPhaseChanged`), past the wheel's own cancels.
+            if event.phase.contains(.began) || event.phase.contains(.mayBegin) { paging?.beginGesture() }
+            if event.scrollingDeltaY > 0 { paging?.scrolledUp() }
+        }
         #if DEBUG
         if let measuredHistory {
             wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .leftMouseUp]) {
                 [weak measuredHistory, weak guardian = tailGuard] event in
                 if event.type == .scrollWheel {
-                    if hovering.wrappedValue { wheel(event.scrollingDeltaY) }
+                    if hovering.wrappedValue { wheel(event) }
                 } else if let scroll = guardian?.scrollView() {
                     measuredHistory?.observeScroller(event, in: scroll)
                 }
@@ -1283,7 +1340,7 @@ struct ThreadView: View {
         }
         #endif
         wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            if hovering.wrappedValue { wheel(event.scrollingDeltaY) }
+            if hovering.wrappedValue { wheel(event) }
             return event
         }
     }

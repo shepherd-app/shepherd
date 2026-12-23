@@ -44,12 +44,10 @@ public struct ClaudeAccount: Sendable {
     }
 
     /// Blocking launch preflight; run off the main and session queues.
-    public func isSignedIn() -> Bool {
-        do {
-            if try keys.read() != nil { return true }
-            return try subscriptionSignedIn()
-        } catch { return false }
-    }
+    public func isSignedIn() -> Bool { (try? signedIn()) ?? false }
+
+    /// `isSignedIn`, throwing when it couldn't find out.
+    func signedIn() throws -> Bool { try keys.read() != nil || subscriptionSignedIn() }
 
     /// Reads the saved windows, asking Claude Code again once they're a minute old.
     package func subscriptionUsage(now: Double = Date().timeIntervalSince1970) -> (windows: [HostUsageWindow], observedAt: Double?) {

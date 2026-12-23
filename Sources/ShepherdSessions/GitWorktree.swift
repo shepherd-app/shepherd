@@ -132,8 +132,9 @@ public enum GitWorktree {
 
     /// Read an existing linked worktree's primary checkout, branch, and best
     /// local base. A primary checkout is rejected because it belongs as a
-    /// Space, not as a worktree Agent beneath itself.
-    public static func identity(at path: String) throws -> Identity {
+    /// Space, not as a worktree Agent beneath itself. A detached HEAD (a stopped rebase, a checked-out
+    /// commit) is refused unless `allowDetached`, which only Delete Worktree passes: `branch` is then "".
+    public static func identity(at path: String, allowDetached: Bool = false) throws -> Identity {
         let checkout = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
             .resolvingSymlinksInPath().standardized.path
         let commonDir = try run(["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -145,7 +146,7 @@ public enum GitWorktree {
         }
         let branch = try run(["-C", checkout, "branch", "--show-current"])
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !branch.isEmpty else {
+        guard allowDetached || !branch.isEmpty else {
             throw Failure(message: "Detached worktrees cannot be imported")
         }
         let repo = try primaryCheckout(at: checkout)
@@ -346,7 +347,8 @@ public enum GitWorktree {
 
     /// Destructive remote operations must not treat a failed probe as a clean checkout. A paired
     /// Mac counts every commit no remote has; `otherBranchesKeep` (this Mac's own app) spares
-    /// commits another local branch reaches too (`unreconciledWork`), in its words.
+    /// commits another local branch reaches too (`unreconciledWork`), in its words. `branch` is ""
+    /// for a detached HEAD.
     public static func checkedUnreconciledWork(worktree: String, branch: String, otherBranchesKeep: Bool = false) throws -> String? {
         let status = try run(["-C", worktree, "status", "--porcelain"])
         let kept = otherBranchesKeep ? ["--exclude=\(branch)", "--branches", "--remotes"] : ["--remotes"]
@@ -357,7 +359,15 @@ public enum GitWorktree {
         var parts: [String] = []
         let dirty = status.split(separator: "\n").count
         if dirty > 0 { parts.append("\(dirty) uncommitted change\(dirty == 1 ? "" : "s")") }
-        if unpushed > 0 { parts.append("\(unpushed) commit\(unpushed == 1 ? "" : "s") \(otherBranchesKeep ? "only on this branch" : "not on a remote")") }
+        let here = branch.isEmpty ? "on no branch or remote" : "only on this branch"
+        if unpushed > 0 { parts.append("\(unpushed) commit\(unpushed == 1 ? "" : "s") \(otherBranchesKeep ? here : "not on a remote")") }
+        if branch.isEmpty {
+            // `rebase --autostash` holds the changes it took in the checkout's git directory, which goes with it.
+            let gitDir = try run(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trimmingCharacters(in: .newlines)
+            if ["rebase-merge/autostash", "rebase-apply/autostash"].contains(where: { FileManager.default.fileExists(atPath: gitDir + "/" + $0) }) {
+                parts.append("changes the unfinished rebase set aside")
+            }
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " and ")
     }
 
@@ -377,12 +387,13 @@ public enum GitWorktree {
     }
 
     public static func deletionFingerprint(worktree: String) throws -> String {
-        let identity = try identity(at: worktree)
+        let identity = try identity(at: worktree, allowDetached: true)
         var digest = SHA256()
         func add(_ value: String) { digest.update(data: Data((value + "\0").utf8)) }
         add(identity.repo); add(identity.path); add(identity.branch)
         add(try run(["-C", worktree, "rev-parse", "HEAD"]))
-        add(try run(["-C", worktree, "ls-files", "--stage", "-z"]))
+        let staged = try run(["-C", worktree, "ls-files", "--stage", "-z"])
+        add(staged)
         add(try run(["-C", worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all"]))
         // Match status's ignore rules; tracked files are still included.
         let files = try run(["-C", worktree, "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -401,6 +412,8 @@ public enum GitWorktree {
                 let handle = try FileHandle(forReadingFrom: path)
                 defer { try? handle.close() }
                 while let bytes = try handle.read(upToCount: 256 * 1024), !bytes.isEmpty { digest.update(data: bytes) }
+            } else if type == .typeDirectory, try isEmptySubmodule(file, staged: staged, worktree: worktree) {
+                add("submodule")
             } else {
                 throw Failure(message: "Cannot safely fingerprint nested repository or special file: \(file)")
             }
@@ -408,8 +421,25 @@ public enum GitWorktree {
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Whether `file` is a submodule that was never checked out here, so removing the worktree loses
+    /// nothing. One with files, or whose git folder this worktree still keeps (after `submodule
+    /// deinit`), can hold work that the outer status does not show, and throws.
+    private static func isEmptySubmodule(_ file: String, staged: String, worktree: String) throws -> Bool {
+        // `ls-files --stage`: "<mode> <object> <stage>\t<path>"; 160000 is a submodule.
+        guard staged.split(separator: "\0").contains(where: { $0.hasPrefix("160000 ") && $0.hasSuffix("\t\(file)") }) else { return false }
+        let gitDirectory = try run(["-C", worktree, "rev-parse", "--path-format=absolute", "--git-dir"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = URL(fileURLWithPath: worktree).appendingPathComponent(file)
+        guard try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
+              !FileManager.default.fileExists(atPath: gitDirectory + "/modules") else {
+            throw Failure(message: "The submodule \(file) is checked out in this worktree, so it was kept: removing it could lose work inside the submodule.")
+        }
+        return true
+    }
+
     public static func verifyIdentity(worktree: String, repo: String, branch: String) throws {
-        let current = try identity(at: worktree)
+        // An expected branch of "" is a detached checkout being deleted.
+        let current = try identity(at: worktree, allowDetached: branch.isEmpty)
         let expectedRepo = try primaryCheckout(at: repo)
         guard current.repo == expectedRepo, current.branch == branch else {
             throw Failure(message: "Checkout repository or branch changed. Checkout was kept.")
@@ -417,8 +447,11 @@ public enum GitWorktree {
     }
 
     /// Remove the confirmed checkout and its original branch, if it still exists.
-    /// A checkout switched after merging keeps its new branch.
-    public static func remove(repo: String, branch: String, worktree: String? = nil, fingerprint: String? = nil, checkoutBranch: String? = nil) throws {
+    /// A checkout switched after merging keeps its new branch. The loss checks count only the
+    /// checkout's HEAD, so an original branch the checkout has left is deleted only when another
+    /// branch or a remote holds all its commits. Returns that branch's name when it was kept.
+    @discardableResult
+    public static func remove(repo: String, branch: String, worktree: String? = nil, fingerprint: String? = nil, checkoutBranch: String? = nil) throws -> String? {
         let path = worktree ?? existingDestination(repo: repo, branch: branch)
         try verifyIdentity(worktree: path, repo: repo, branch: checkoutBranch ?? branch)
         if let fingerprint, try deletionFingerprint(worktree: path) != fingerprint {
@@ -431,8 +464,20 @@ public enum GitWorktree {
         ])
         let branches = try run(["-C", repoPath, "for-each-ref", "--format=%(refname)", "refs/heads/"])
         if branches.split(separator: "\n").contains(Substring("refs/heads/\(branch)")) {
+            if let checkoutBranch, checkoutBranch != branch {
+                // A count that can't be read keeps the branch too.
+                let count = try? run(["-C", repoPath, "rev-list", "--count", "refs/heads/\(branch)",
+                                      "--not", "--exclude=\(branch)", "--branches", "--remotes"])
+                if count?.trimmingCharacters(in: .whitespacesAndNewlines) != "0" { return branch }
+            }
             try run(["-C", repoPath, "branch", "-D", "--", branch])
         }
+        return nil
+    }
+
+    /// What the person is told when `remove` keeps a branch.
+    public static func keptBranchNote(_ branch: String) -> String {
+        "Kept the local branch \(branch): Shepherd found no other branch or remote holding all its commits."
     }
 
     /// Run git, returning stdout; nonzero exit throws stderr as `Failure`.
@@ -443,6 +488,11 @@ public enum GitWorktree {
     private static func run(_ arguments: [String], timeout: TimeInterval? = nil) throws -> String {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        // What can run a hook, filter or helper gets the person's PATH. The quick reads stay as they are:
+        // some run on main, and the first read of that PATH waits for a login shell.
+        if !Set(arguments).isDisjoint(with: ["add", "remove", "status", "fetch", "set-head"]), let path = LoginShell.path {
+            environment["PATH"] = path
+        }
         let result: BoundedCommand.Result
         do {
             // Bounded so cancellation or app quit can stop it; generous because a big repository's

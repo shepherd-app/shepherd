@@ -106,6 +106,7 @@ public struct ShepherdMacApp: App {
                 // App-side diagnostics only; the host's server metrics aren't reported to the app (#561 Q5).
                 ShepherdDiagnostics.shared.start(settings: .shared)
                 let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent)
+                vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()
                 vm.backgroundService = service
@@ -430,6 +431,23 @@ public enum ShepherdHost {
             shell = { ShellIntegration.command(shell: settings.shellCommand) }
         }
 
+        /// A client's sign-in lands in the host's own store: the threads waiting on it start again here, as the app's
+        /// own sign-ins do for the app.
+        func restartOnSignIn(_ piAuth: PiAuthStore, on server: SessionServer) {
+            let settings = settings, threads = threads
+            piAuth.onSignedIn = { [weak server] provider in
+                Task { @MainActor in
+                    guard let server else { return }
+                    await server.restartThreadsAwaitingSignIn(hosting: threads(server)) { agent, lines in
+                        let waiting = PiAuthText.missingProvider(lines: lines, model: agent.model,
+                                                                 defaultModel: settings.defaultModel(piHome: server.pi.home))
+                        return waiting == nil || waiting == provider
+                    }
+                }
+                return 0
+            }
+        }
+
         /// `SessionHost.serve` with these services, for a host the test process runs.
         @discardableResult
         func serve(_ server: SessionServer, socket: String, recovering: Bool = true) async -> ThreadBanners? {
@@ -459,10 +477,13 @@ public enum ShepherdHost {
                 let subagents = SubagentDefinitionsModel(pi: server.pi)
                 let piAuth = PiAuthStore(pi: server.pi)
                 piAuth.bundledUsage = { [settings] in settings.piUsageExtension }
+                restartOnSignIn(piAuth, on: server)
                 let stores = HostStores(mcp: mcpStore, subagents: { subagents }, piAuth: piAuth, yourPi: YourPiModel(pi: server.pi),
                                         remoteSignIns: RemoteSignIns())
                 stores.serve(on: server)
                 stores.serveTurnErrors(on: server)
+                // A server a fleet sync switched off or changed reaches the threads already running.
+                server.onMCPServersSynced = { [mcpStore] in mcpStore.writePiConfigSoon() }
                 let settings = settings
                 let worktrees = server.serveAgentQueries(WorktreeHosting(defaults: { settings.worktreeHostingDefaults },
                                                                          deleteAgent: { id, _ in try await server.deleteAgent(id) }))
@@ -514,10 +535,11 @@ public enum ShepherdHost {
                 let lookup = hosting.lookup
                 hosting.lookup = { [weak self] cwd in
                     if let stand = self?.pullRequestLookup { return await stand(cwd) }
-                    return await lookup(cwd)
+                    return try await lookup(cwd)
                 }
-                hosting.closed = { agent, link, branch, remote in
-                    notifications.post(AgentBanners.pullRequestClosed(agent, number: link.ref.number, branch: branch, remote: remote))
+                hosting.closed = { agent, link, branch, remote, kept in
+                    notifications.post(AgentBanners.pullRequestClosed(agent, number: link.ref.number, branch: branch, remote: remote,
+                                                                      keptBranch: kept))
                 }
                 hosting.keptOpen = { agent, link, reason in
                     notifications.post(AgentBanners.pullRequestKept(agent, number: link.ref.number, reason: reason))

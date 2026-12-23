@@ -17,7 +17,8 @@ struct ClaudeHarnessTests {
         let root = try makeScratchDirectory("missing-claude")
         defer { try? FileManager.default.removeItem(at: root) }
         let harness = ClaudeHarness(support: root)
-        #expect(harness.models().models.isEmpty)
+        #expect(try harness.models().models.isEmpty)
+        #expect(!harness.continuesInterruptedTurns)
         let row = try #require(AgentHarnesses.rows([harness], switched: ["claude": true]).first { $0.id == "claude" })
         #expect(row.installed == false && !row.on && row.note == "Not installed")
         let old = Data(#"{"id":"pi","name":"Pi","note":"Built in","on":true}"#.utf8)
@@ -96,9 +97,11 @@ struct ClaudeHarnessTests {
         agent.coordinatorFor = nil
         launch.context.readOnly = true
         #expect(try build().keys.sorted() == ["shepherd"])
+        harness.removeLaunchFiles(sessionID: agent.effectivePiSessionID)
+        #expect(!FileManager.default.fileExists(atPath: config.path), "a deleted thread leaves no expanded secrets")
     }
 
-    @Test func portableHistorySurvivesAChangeOfWorkspaceAndHarness() throws {
+    @Test func portableHistorySurvivesAChangeOfWorkspaceAndHarness() async throws {
         let root = try makeScratchDirectory("claude-handoff")
         defer { try? FileManager.default.removeItem(at: root) }
         let harness = ClaudeHarness(support: root)
@@ -120,6 +123,10 @@ struct ClaudeHarnessTests {
         #expect(page.messages.count == 2)
         #expect(KestrelSessionFile.transcriptText(file: file) == "user: Which date?\n\nassistant: Friday.")
         let sessions = root.appendingPathComponent("pi/sessions")
+        let id = AgentID()
+        let found = await PaletteContentSearch.search(query: "friday", agents: [(id, "thread-a", root.path)], sessionsRoot: sessions,
+                                                      claude: (harness, [id]))
+        #expect(found.map(\.agentID) == [id], "⌘K reads what Claude Code keeps")
         let forked = try harness.fork(sessionID: "thread-a", cwd: root.path, sessionsRoot: sessions)
         let child = try #require(forked)
         #expect(child != "thread-a")

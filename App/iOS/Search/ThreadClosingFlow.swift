@@ -69,8 +69,9 @@ enum ThreadClosingFlow {
 
     /// The host's worktree delete, confirmed as `info` read: start it, then follow it to its end. The host
     /// refusing the start, or the operation ending in an error, leaves the agent where it was.
+    /// Returns the host's note on a finished delete, such as a branch it kept.
     static func deleteWorktree(_ ref: AgentRef, info: RemoteWorktreeInfo, operationID: UUID, client: RemoteHostClient,
-                               hosts: MobileHosts, operations: WorktreeOperations) async throws {
+                               hosts: MobileHosts, operations: WorktreeOperations) async throws -> String? {
         var result: RemoteAgentResult
         do {
             result = try await client.agentQuery(agentID: ref.agent, query: WorktreeDeletion.query(info, operationID: operationID))
@@ -91,10 +92,10 @@ enum ThreadClosingFlow {
             if status.finished {
                 operations.finish(ref)
                 if let failure = status.error { throw ThreadClosing.Refusal(failure) }
-                return
+                return status.note
             }
             try? await Task.sleep(for: .seconds(2))
-            guard let host = hosts.host(ref.host) else { return }
+            guard let host = hosts.host(ref.host) else { return nil }
             // Retirement can precede checkout cleanup. Only the operation says whether it finished.
             if let polled = host.connectedClient {
                 do { result = try await polled.agentQuery(agentID: ref.agent, query: .worktreeStatus(operationID: operationID)) } catch {
@@ -105,6 +106,7 @@ enum ThreadClosingFlow {
                 }
             }
         }
+        return nil
     }
 }
 #endif

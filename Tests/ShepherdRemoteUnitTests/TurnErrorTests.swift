@@ -114,6 +114,31 @@ struct TurnErrorTests {
         #expect(error.copyText.contains("at postJson"), "Copy and Details keep what pi sent")
     }
 
+    /// pi words a refresh that never reached the provider like a refused one: it stays a connection error.
+    @Test(arguments: [
+        #"OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=TypeError: fetch failed; code=ENOTFOUND"#,
+        "OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed",
+        "OAuth refresh failed for anthropic: details=TimeoutError: The operation was aborted due to timeout",
+        "OAuth refresh failed for anthropic: details=Error: HTTP request failed. status=502; body=Bad Gateway",
+        "OAuth refresh failed for anthropic: details=Error: HTTP request failed. status=503; body=upstream unavailable",
+    ])
+    func aRefreshThatNeverGotThroughIsNoLapsedSignIn(text: String) {
+        #expect(NativeTurnError.refreshLapse(in: text) == false)
+        let error = NativeTurnError(text: text, provider: "anthropic", timeZone: Self.utc)
+        #expect(!error.messageText.contains("expired or was revoked"))
+        #expect(NativeTurnError.refreshLapse(in: error.copyText) != true, "the card's Sign in again reads Copy's text")
+        #expect(!error.offersSignIn)
+    }
+
+    @Test(arguments: [
+        "OAuth refresh failed for anthropic",
+        "OAuth refresh failed for anthropic: invalid_grant",
+        "OAuth refresh failed for kimi-coding: unauthorized (status 401)",
+    ])
+    func aRefusedRefreshIsALapsedSignIn(text: String) {
+        #expect(NativeTurnError.refreshLapse(in: text) == true)
+    }
+
     @Test func keysAreCutLinksMarkedAndQuotedNamesSetAsCode() {
         let key = NativeTurnError(text: Self.cases[0].text, provider: "openai", model: "gpt-5", timeZone: Self.utc)
         #expect(key.message == [

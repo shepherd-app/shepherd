@@ -29,7 +29,7 @@ public struct FleetHost: Equatable, Sendable {
     public var port: UInt16
     public var phase: RemoteHostPhase
     public var state: ShepherdState
-    /// The host has not answered since the app started: `state` is what it said last time (`HostStateCache`), not a connection that
+    /// The host has not answered since the app started or came back to the front: `state` is what it said last time, not a connection that
     /// dropped, so its threads read as they last were, in their groups and undimmed, instead of offline until it answers.
     public var awaiting: Bool
     /// A new attempt is under way while `phase` still says why the last one failed: the notice keeps the words it had (no shorter line to
@@ -345,6 +345,8 @@ public struct FleetAttention: Identifiable, Equatable, Sendable {
     public var hostTag: String?
     /// When the thread last moved (ms since epoch).
     public var since: Double?
+    /// Its Mac is not back yet (`FleetHost.awaiting`): the card shows what it last said, and nothing can be sent to it.
+    public var reconnecting = false
 
     public var id: String { "\(ref.host.uuidString)/\(ref.agent.rawValue)/\(dialogID ?? "blocked")" }
 
@@ -506,7 +508,8 @@ public struct FleetModel: Equatable, Sendable {
                 let space = spaces[agent.spaceID]
                 let ordinary = host.state.isSidebarThread(agent, workers: workers)
                 let attention = connected ? Self.attention(agent, ref: ref, digest: digest, automation: automation,
-                                                           project: !ordinary, hostName: host.name, hostTag: tag) : []
+                                                           project: !ordinary, hostName: host.name, hostTag: tag,
+                                                           reconnecting: !host.phase.isConnected) : []
                 needs += attention.count
                 needsYou.append(contentsOf: attention)
                 // Automation runs live under Automations, not among the threads.
@@ -550,7 +553,7 @@ public struct FleetModel: Equatable, Sendable {
 
 
     static func attention(_ agent: Agent, ref: FleetRef, digest: FleetDigest?, automation: Automation?, project: Bool = false,
-                          hostName: String, hostTag: String?) -> [FleetAttention] {
+                          hostName: String, hostTag: String?, reconnecting: Bool = false) -> [FleetAttention] {
         var items: [FleetAttention] = []
         let origin: FleetAttention.Origin = project ? .project : automation.map { .automation($0.name) } ?? .thread
         let since = digest?.lastActivity ?? agent.lastActiveAt
@@ -573,12 +576,12 @@ public struct FleetModel: Equatable, Sendable {
                                         question: consent ? NativeHookPrompt.spoken(hook) : question.title,
                                         message: consent ? NativeHookPrompt(hook)?.readable.message : question.message, reason: shortReason(agent.waitingReason) ?? "asked you", reply: reply,
                                         dialogID: question.dialogID, session: digest?.session, hostName: hostName,
-                                        hostTag: hostTag, since: since))
+                                        hostTag: hostTag, since: since, reconnecting: reconnecting))
         } else if agent.status == .blocked {
             // The host's live state names the question before (or without) the thread's snapshot.
             items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name, question: agent.waitingOn ?? "Waiting on you",
                                         reason: shortReason(agent.waitingReason) ?? "needs you", reply: .open, session: digest?.session,
-                                        hostName: hostName, hostTag: hostTag, since: since))
+                                        hostName: hostName, hostTag: hostTag, since: since, reconnecting: reconnecting))
         }
         return items
     }

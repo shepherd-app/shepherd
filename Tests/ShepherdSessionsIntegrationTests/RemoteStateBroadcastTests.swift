@@ -117,6 +117,27 @@ struct RemoteStateBroadcastTests {
         #expect(pushes.last == view(server.state))
     }
 
+    @Test func aWorkspaceOverTheFrameCapIsRefusedByNameAndTheConnectionStays() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let space = Fixture.space()
+        let agent = Fixture.agent(in: space, name: String(repeating: "x", count: NDJSON.maxPayloadBytes))
+        try await r.host.seed(Fixture.workspace([agent], space: space))
+
+        let error = await #expect(throws: RemoteHostClientError.self) { _ = try await r.typed() }
+        guard case .rejected(RemoteProtocol.stateTooLargeCode, _)? = error else {
+            Issue.record("expected a named refusal, got \(String(describing: error))"); return
+        }
+
+        let client = try await r.raw()
+        for id in [1, 2] {
+            try client.send(.stateFetch(id: id))
+            let frames = try await client.frames(until: { if case .error(id, _, _) = $0 { true } else { false } })
+            guard case .error(_, let code, _) = try #require(frames.last) else { return }
+            #expect(code == RemoteProtocol.stateTooLargeCode)
+        }
+    }
+
     @Test func anIsolatedChangeStillArrives() async throws {
         let rig = try await Rig(agents: 3)
         defer { rig.stop() }

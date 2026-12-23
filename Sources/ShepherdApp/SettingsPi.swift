@@ -90,6 +90,9 @@ struct PiContextSettings: View {
                     }
                 }
                 .accessibilityLabel("Compact at")
+                // macOS 27.2 drops a native menu button's label, so a group around it says the name too.
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Compact at")
             }
             SettingsRow(title: "Trim old tool output") {
                 SettingsSwitch(label: "Trim old tool output from the model's context", isOn: $settings.trimToolOutput)

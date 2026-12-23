@@ -54,7 +54,7 @@ extension RPCThreadState {
         /// ahead of the message, and the thread and the queue show the message alone.
         var context: String?
         /// The design references' copies it carries (`DesignReferencePayload.id`): deleting it
-        /// before pi reads it withdraws them, and it can't be restored.
+        /// before pi reads it withdraws them once it can no longer be restored (`deletedPayloadWindow`).
         var designPayloads: [UUID] = []
         /// Sent straight to interrupt pi (`NativeThreadDelivery.interrupt`): it never sat in Up
         /// next by choice, so it starts the next turn as an ordinary message, not "From the queue".
@@ -85,20 +85,24 @@ extension RPCThreadState {
         var designPayloads: [UUID] = []
         var delivery: RPCStreamingBehavior = .followUp
         var fleetResultID: UUID?
+        /// The fence `text` starts with, if any.
+        var context: String?
+        /// The page elements a direct send carries, for its row if it goes back to the queue.
+        var elements: [BrowserElement] = []
     }
 
     var effectiveMode: NativeQueueMode { modeOverride ?? defaultQueueMode }
 
     /// pi is working, or about to be on a prompt it has not answered: a send now waits in the
     /// queue (or steers).
-    var piBusy: Bool { running || steersInFlight > 0 || recoveryResumePending || retryDispatch != nil || !dispatches.isEmpty || settleCapture != nil || recoveryPreparations.values.contains { $0.operation != nil } }
+    var piBusy: Bool { running || steersInFlight > 0 || recoveryResumePending || retryDispatch != nil || !dispatches.isEmpty || settleCapture != nil || awaitingSaveRetry || recoveryPreparations.values.contains { $0.operation != nil } }
 
     /// pi settling does not leave the agent idle: a prompt of ours is on its way, or the
     /// queue goes next.
     var continuesAfterSettle: Bool {
         // A reply that failed because the user stopped the run (an interrupt, whose queue goes on)
         // is not a failed turn: the agent is not done between it and the message that follows.
-        !dispatches.isEmpty || (!paused && (!runFailed || stopRequested) && dialogs.isEmpty && session.isAlive && !items.isEmpty
+        !dispatches.isEmpty || awaitingSaveRetry || (!paused && (!runFailed || stopRequested) && dialogs.isEmpty && session.isAlive && !items.isEmpty
             && !items.contains { $0.entry.held })
     }
 
@@ -115,10 +119,10 @@ extension RPCThreadState {
         return NativeQueue(items: items.map(\.entry), mode: effectiveMode, paused: (paused || uncertain) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
     }
 
-    /// A goal yields to host input, not to an empty queue. Keep that intent until the last
-    /// queued or pending row lands, including commands that never start a user message.
+    /// A goal yields to host input, not to an empty queue or a paused one, which cannot go. Keep that intent until
+    /// the last queued or pending row lands, including commands that never start a user message.
     func yieldGoalToQueue() {
-        guard goal?.isActive == true, !stopRequested else { return }
+        guard goal?.isActive == true, !stopRequested, !paused else { return }
         let generation = generation
         goalYieldGeneration = generation
         session.request(.prompt(message: "/shepherd-goal {\"action\":\"yield\"}", streamingBehavior: .steer),
@@ -152,10 +156,11 @@ extension RPCThreadState {
     /// A new message: to pi now when it is idle, else into the queue (or steered in). `alone`
     /// keeps a queued message from being joined with others (`QueueItem.goesAlone`). `context`
     /// is a fenced design view record that goes to pi ahead of the message (`QueueItem.context`).
+    /// `fromPerson` is false for another agent's message, which never resumes a queue the person has waiting.
     func send(id: UUID, text: String, delivery: NativeThreadDelivery, images: [NativeImage], alone: Bool = false,
               context: String? = nil, designPayloads: [UUID] = [], elements: [BrowserElement] = [],
-              fleetResultID: UUID? = nil, authorization: @escaping () -> Bool = { true }, preparedItem: QueueItem? = nil,
-              completion: @escaping (NativeThreadResult) -> Void) {
+              fleetResultID: UUID? = nil, fromPerson: Bool = true, authorization: @escaping () -> Bool = { true },
+              preparedItem: QueueItem? = nil, completion: @escaping (NativeThreadResult) -> Void) {
         guard workAdmission(), authorization() else {
             completion(.failure(code: "host_updating", message: "Host update in progress."))
             return
@@ -170,9 +175,15 @@ extension RPCThreadState {
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
             let commandDone = beginCommandWindow(for: text)
+            let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Every other argument resumes a goal or sets one.
+            let starts = fromPerson && !["", "status", "pause", "clear", "off"].contains(word)
+            let endStop: () -> Void = starts ? stopEnder() : {}
             session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { result in
                 commandDone?()
-                completion(Self.dispatchFailure(result) ?? .accepted(operationID: id))
+                let failure = Self.dispatchFailure(result)
+                if failure == nil { endStop() }
+                completion(failure ?? .accepted(operationID: id))
             }
             return
         }
@@ -192,11 +203,13 @@ extension RPCThreadState {
             restoringRecovery = false
             recoveryAtLaunch = nil
             if delivery == .interrupt { interruptGoal() }
-            // A new message resumes a paused queue: it drains after this turn.
-            paused = false
-            queueNotice = nil
+            // A person's new message resumes a paused queue: it drains after this turn.
+            if fromPerson || items.isEmpty {
+                paused = false
+                queueNotice = nil
+            }
             dispatch(id: id, text: text, context: context, images: images, parts: nil, items: [], designPayloads: designPayloads,
-                     fleetResultID: fleetResultID, authorization: authorization, completion: completion)
+                     elements: elements, fleetResultID: fleetResultID, authorization: authorization, completion: completion)
             return
         }
         var item = preparedItem ?? QueueItem(
@@ -205,6 +218,12 @@ extension RPCThreadState {
             images: images, goesAlone: alone, context: context, designPayloads: designPayloads, fleetResultID: fleetResultID)
         item.direct = delivery == .interrupt
         guard admitsQueue(items + [item]) else { completion(queueFull); return }
+        // A pause over an empty queue holds nothing back: after a Stop, what is queued during a Continue or a goal's run
+        // goes as usual. Ahead of the checkpoint, so the pause isn't saved.
+        if paused, items.isEmpty, !stopRequested {
+            paused = false
+            queueNotice = nil
+        }
         if preparedItem == nil {
             var candidate = checkpointForInput(item, pending: false)
             if delivery == .steer {
@@ -215,8 +234,8 @@ extension RPCThreadState {
                 guard let self else { return }
                 guard saved else { completion(Self.recoverySaveFailure); return }
                 self.send(id: id, text: text, delivery: delivery, images: images, alone: alone, context: context,
-                          designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, authorization: authorization, preparedItem: item,
-                          completion: completion)
+                          designPayloads: designPayloads, elements: elements, fleetResultID: fleetResultID, fromPerson: fromPerson,
+                          authorization: authorization, preparedItem: item, completion: completion)
             }
             return
         }
@@ -229,19 +248,21 @@ extension RPCThreadState {
         restoringRecovery = false
         recoveryAtLaunch = nil
         if delivery == .interrupt { interruptGoal() }
+        let resumes = fromPerson || items.isEmpty
         items.append(item)
-        if delivery != .interrupt { yieldGoalToQueue() }
         if delivery == .interrupt {
             // It is first in the queue for as long as pi takes to stop; the plan says how.
             interrupt([id], operationID: id, completion: completion)
             return
         }
-        if settleCapture != nil, !running, dispatches.isEmpty, paused {
+        if settleCapture != nil, !running, dispatches.isEmpty, paused, resumes {
             // A fresh send after Stop still resumes the queue, even while its end is captured.
             sendAfterCapture = [id]
             paused = false
             queueNotice = nil
         }
+        // After the resume above: a goal does not step aside for a paused queue.
+        yieldGoalToQueue()
         // Only a running pi can take a steer: one of our prompts still on its way has not
         // started a run, pi refuses a prompt while it compacts, and one being stopped for an
         // interrupt would deliver it into the run it aborts. Such a message goes first after
@@ -446,6 +467,16 @@ extension RPCThreadState {
         }
     }
 
+    /// A person resuming or setting a goal ends a Stop, as Continue does. Taken when the command is sent with nothing
+    /// running, and applied once pi accepts it, unless another Stop arrived meanwhile.
+    func stopEnder() -> () -> Void {
+        guard !running else { return {} }
+        let epoch = recoveryEpoch
+        return { [weak self] in
+            if self?.recoveryEpoch == epoch { self?.stopRequested = false }
+        }
+    }
+
     /// Send now: pi is idle, or settled with its turn's end still being recorded (these go the
     /// moment it is), else a steer.
     func sendQueuedNow(_ ids: [UUID], operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
@@ -456,6 +487,7 @@ extension RPCThreadState {
                 return
             }
             sendAfterCapture = chosen
+            armPushForResume()
             paused = false
             queueNotice = nil
             commit()
@@ -467,6 +499,13 @@ extension RPCThreadState {
             return
         }
         sendNow(ids, completion: completion, operationID: operationID)
+    }
+
+    /// A failed turn's push ends its run while the queue waits, so resuming the queue starts another.
+    private func armPushForResume() {
+        guard paused else { return }
+        pushRunArmed = true
+        pushAwaitingStart = !running
     }
 
     /// pi can take a steer now: a run is going, and nothing keeps a prompt from queueing in it.
@@ -482,16 +521,38 @@ extension RPCThreadState {
         signalParentInput(waiting: false)
     }
 
-    /// Keeps deleted items for Undo, except one carrying design references: its grants and copies
-    /// are withdrawn at once, so it can't come back.
+    /// Keeps deleted items for Undo. One carrying design references keeps them only for `deletedPayloadWindow`
+    /// (its `holdUntil`), withheld from pi meanwhile; then it is forgotten and its grants and copies are withdrawn.
     private func remember(_ removed: [(item: QueueItem, index: Int)]) {
         if !removed.isEmpty { parentInputWithdrawn() }
-        let withdrawn = removed.flatMap(\.item.designPayloads)
-        if !withdrawn.isEmpty { onDesignPayloadsWithdrawn?(withdrawn) }
-        let removed = removed.filter { $0.item.designPayloads.isEmpty }
-        deleted.append(contentsOf: removed)
-        if deleted.count > Self.deletedLimit { deleted.removeFirst(deleted.count - Self.deletedLimit) }
+        let due = Date().addingTimeInterval(deletedPayloadWindow)
+        for var entry in removed {
+            if !entry.item.designPayloads.isEmpty { entry.item.holdUntil = due }
+            deleted.append(entry)
+        }
+        if deleted.count > Self.deletedLimit {
+            let over = deleted.count - Self.deletedLimit
+            let evicted = deleted.prefix(over).flatMap(\.item.designPayloads)
+            deleted.removeFirst(over)
+            if !evicted.isEmpty { onDesignPayloadsWithdrawn?(evicted) }
+        }
+        if removed.contains(where: { !$0.item.designPayloads.isEmpty }) { scheduleDesignPayloadWithdrawal() }
         unknownQueueChildren.formIntersection(items.map(\.entry.id) + deleted.map(\.item.entry.id))
+    }
+
+    func scheduleDesignPayloadWithdrawal() {
+        queue.asyncAfter(deadline: .now() + deletedPayloadWindow + 0.05) { [weak self] in
+            self?.withdrawDeletedDesignPayloads()
+        }
+    }
+
+    /// Forgets the deleted messages whose references are due, or every one carrying some (`all`, when pi exits).
+    func withdrawDeletedDesignPayloads(all: Bool = false) {
+        let now = Date()
+        let due = deleted.filter { !$0.item.designPayloads.isEmpty && (all || ($0.item.holdUntil ?? .distantPast) <= now) }
+        guard !due.isEmpty else { return }
+        deleted.removeAll { entry in due.contains { $0.item.entry.id == entry.item.entry.id } }
+        onDesignPayloadsWithdrawn?(due.flatMap(\.item.designPayloads))
     }
 
     private func releaseLapsedHolds() {
@@ -512,6 +573,7 @@ extension RPCThreadState {
             completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
             return
         }
+        armPushForResume()
         paused = false
         queueNotice = nil
         // The chosen items go first, in the order given.
@@ -556,7 +618,7 @@ extension RPCThreadState {
     /// Called while pi awaits its turn-end extension hook, before it dequeues steering.
     /// The host keeps editing ownership until this point; one host-selected batch goes to pi.
     func deliverAtBoundary(expiresAt: Double, completion: @escaping () -> Void) {
-        guard workAdmission(), running, !paused, !stopRequested, session.isAlive, isServable,
+        guard workAdmission(), !heldForHandOff, running, !paused, !stopRequested, session.isAlive, isServable,
               dialogs.isEmpty, compactingRun == nil, retry == nil,
               !inputActive, !inputOutcomeUnknown, dispatches.isEmpty, preparingPrompts.isEmpty, recoveryPreparations.isEmpty,
               interrupting == nil, !interruptAbortPending, settleCapture == nil, sendAfterCapture == nil,
@@ -595,8 +657,17 @@ extension RPCThreadState {
         dispatch(id: batch[0].entry.id, text: NativeQueueRules.joined(batch), context: context, images: batch.flatMap(\.images),
                  parts: parts, items: batch, delivery: delivery, expiresAt: expiresAt, fleetResultID: batch.count == 1 ? batch[0].fleetResultID : nil) { [weak self] result in
             defer { completion() }
+            guard let self, self.generation == generation else { return }
+            guard case .failure(let code, let message) = result, code != "outcome_unknown" else { self.drainSaveRefusals = 0; return }
+            // A refused save took nothing, so the batch is still queued, and nobody is waiting to send it again.
+            if code == "persist_failed", !self.paused, self.workAdmission(),
+               self.retryAfterSaveRefusal(attempt: self.drainSaveRefusals, { $0.drainIfReady() }) {
+                self.drainSaveRefusals += 1
+                self.commit()
+                return
+            }
+            self.drainSaveRefusals = 0
             // pi refused the delivery: the items return to the head, and the queue waits.
-            guard let self, self.generation == generation, case .failure(let code, let message) = result, code != "outcome_unknown" else { return }
             NativeQueueRules.insert(batch, atQueuedIndex: 0, into: &self.items)
             self.paused = true
             self.queueNotice = message
@@ -611,7 +682,7 @@ extension RPCThreadState {
     /// own (an extension, a child's report) queues it instead of refusing it; while idle pi
     /// treats it as a plain prompt. A fenced design record (`context`) goes ahead of the text.
     func dispatch(id: UUID, text: String, context: String? = nil, images: [NativeImage], parts: [NativeQueuePart]?, items batch: [QueueItem],
-                  designPayloads: [UUID] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
+                  designPayloads: [UUID] = [], elements: [BrowserElement] = [], delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
                   fleetResultID: UUID? = nil, authorization: @escaping () -> Bool = { true }, preparedAt: Double? = nil,
                   completion: @escaping (NativeThreadResult) -> Void) {
         let boundaryExpired = NativeThreadResult.failure(code: "boundary_expired", message: "Queue delivery timed out before the next turn. Resume the queue to try again.")
@@ -645,7 +716,7 @@ extension RPCThreadState {
                     return
                 }
                 self.dispatch(id: id, text: text, context: context, images: images, parts: parts, items: batch,
-                              designPayloads: designPayloads, delivery: delivery, expiresAt: expiresAt,
+                              designPayloads: designPayloads, elements: elements, delivery: delivery, expiresAt: expiresAt,
                               fleetResultID: fleetResultID, authorization: authorization, preparedAt: sentAt, completion: completion)
             }
             return
@@ -653,7 +724,8 @@ extension RPCThreadState {
         items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
         dispatches.append(Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
                                    parts: parts, items: batch, expectsMessage: expectsMessage,
-                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID))
+                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
+                                   context: context, elements: elements))
         if expectsMessage {
             var row = NativeThreadMessage.pendingSend(operationID: id, text: text, images: images.count,
                                                       timestamp: Date().timeIntervalSince1970 * 1000)
@@ -777,6 +849,8 @@ extension RPCThreadState {
         guard prompt.hasPrefix("/") else { return nil }
         let name = prompt.dropFirst().prefix { !$0.isWhitespace }
         if name == "shepherd-goal" { return .failure(code: "invalid", message: "This is a host control command. Use /goal.") }
+        // `usesMuseContext` marks a Muse Code thread; without this, /goal would reach the model as ordinary words.
+        if name == "goal", usesMuseContext { return .failure(code: "unsupported", message: "Goals don’t work on Muse Code yet. Send your message without /goal.") }
         if name == "goal", !goalsEnabled { return .failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.") }
         if hiddenCommands.contains(String(name)) {
             return .failure(code: "unsupported", message: "/\(name) is disabled. Turn it back on in Settings ▸ Slash commands.")
@@ -1077,6 +1151,35 @@ extension RPCThreadState {
 
     // MARK: - Stop and settle
 
+    /// Stop reached a prompt the host still held ahead of Kestrel (its hooks were running), so Kestrel never took it: it
+    /// goes back to the head of the queue, as steering pi never read does.
+    func reclaimHeld(_ prompt: String) {
+        var back: [QueueItem] = []
+        if let dispatch = dispatches.first(where: { $0.expectsMessage && markedPrompt($0.text, id: $0.id) == prompt }) {
+            back = dispatch.items
+            if back.isEmpty {
+                var text = dispatch.text
+                if let context = dispatch.context, text.hasPrefix(context) { text.removeFirst(context.count) }
+                let entry = NativeQueuedMessage(id: dispatch.id, text: text,
+                                                images: dispatch.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
+                                                sentAt: dispatch.sentAt, elements: dispatch.elements)
+                // It was a prompt of its own, so it stays one.
+                back = [QueueItem(entry: entry, images: dispatch.images, goesAlone: true, context: dispatch.context,
+                                  designPayloads: dispatch.designPayloads, fleetResultID: dispatch.fleetResultID)]
+            }
+            dropDispatch(dispatch.id)
+            discardPreparedTurn?()
+        } else if let index = items.firstIndex(where: { $0.entry.state == .steering && ($0.piText ?? $0.promptText) == prompt }) {
+            var item = items.remove(at: index)
+            item.piText = nil
+            unboundSteers.removeAll { $0 == item.entry.id }
+            back = [item]
+        }
+        guard !back.isEmpty else { return }
+        NativeQueueRules.insert(back, atQueuedIndex: 0, into: &items)
+        commit()
+    }
+
     /// Stop: pi's queue is emptied first (pi's recipe; `abort` alone still delivers it), steering
     /// items return to the queue, and the queue pauses until the user resumes it.
     /// Stop/reset/exit must answer a send even while its filesystem preparation is still held.
@@ -1158,6 +1261,8 @@ extension RPCThreadState {
         // A settle or a released editor can arrive before clear_queue answers.
         paused = true
         queueNotice = nil
+        // A held message waiting for a save slot is not sent behind the user's back.
+        if awaitingSaveRetry { queueStagedOpenings(notice: nil) }
         let stopSaved = onRecoveryChanged?() != false
         commit() // Persist Stop before waiting for children or pi to acknowledge it.
         cancelPreparingPrompts()

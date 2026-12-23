@@ -1,7 +1,7 @@
 import Foundation
 @testable import ShepherdApp
 import ShepherdCore
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdProtocol
 import ShepherdTestSupport
 
@@ -36,7 +36,8 @@ extension AppHarness {
 extension AppHarness {
     /// A thread's subagents as its extension publishes them to the host (`agentChildren`).
     func publishChildren(_ agentID: AgentID, _ children: [ChildRun]) {
-        server.onAgentChildren?(agentID, children)
+        let server = server
+        server.queue.async { server.applyAgentChildren(agentID: agentID, children: children) }
     }
 }
 

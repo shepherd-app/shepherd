@@ -112,11 +112,17 @@ struct NewThreadImagesTests {
         ([image], "build-01", true, nil),
         ([image], "build-01", false, "Update Shepherd on build-01 to start a thread with images."),
         ([NativeImage](), "build-01", false, nil),
-        (Array(repeating: NativeImage(mimeType: "image/png", data: Data(count: 2 * mib)), count: 3), nil, true,
-         "The images come to over 5 MiB together. Remove one to send."),
+        // Over one send's total: the client compresses them to fit.
+        (Array(repeating: NativeImage(mimeType: "image/png", data: Data(count: 2 * mib)), count: 3), nil, true, nil),
     ] as [([NativeImage], String?, Bool, String?)])
     func imagesGoWhereTheOpeningPromptCanTakeThem(images: [NativeImage], host: String?, takesImages: Bool, refusal: String?) {
         #expect(NewThreadPlaces.imagesRefusal(images, host: host.map { ($0, takesImages) }) == refusal)
+    }
+
+    @Test func aNewDesignStillRefusesImagesOverOneSendsTotal() {
+        let images = Array(repeating: NativeImage(mimeType: "image/png", data: Data(count: 2 * Self.mib)), count: 3)
+        #expect(NewThreadPlaces.designImagesRefusal(images) == "The images come to over 5 MiB together. Remove one to send.")
+        #expect(NewThreadPlaces.designImagesRefusal([Self.image]) == nil)
     }
 }
 

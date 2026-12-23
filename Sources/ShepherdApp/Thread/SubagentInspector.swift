@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSessions
 
 /// The inspector for one subagent run (Agents board): header, the run's brief, its own
 /// transcript one step smaller than the thread, following live, and a Steer composer. A
@@ -208,7 +209,7 @@ private struct SubagentRunInspector: View {
                     .padding(.horizontal, SH.Space.xs).padding(.vertical, SH.Space.xs)
             }
             SHOptionsMenu("Inspector options") {
-                if let run, !SubagentPresentation.isFinished(run), nativeRunPhase(run) != .asked {
+                if let run, !SubagentPresentation.isFinished(run), nativeRunPhase(run) != .asked, run.paused == true || nativeRunCanPause(run) {
                     Button(run.paused == true ? "Continue" : "Pause") {
                         Task { await store.subagentCommand(runID: runID, action: run.paused == true ? .continue : .pause) }
                     }
@@ -306,8 +307,8 @@ private struct SubagentRunInspector: View {
                     }
                     .buttonStyle(.sh(.secondary, size: .s))
                     .shAnimation(.content, value: forking)
-                    .disabled(!active || forking || run.sessionFile == nil)
-                    .help("Fork as a new agent with this run's transcript")
+                    .disabled(!active || forking || run.sessionFile == nil || !SubagentFork.supports(run.model))
+                    .help(SubagentFork.supports(run.model) ? "Fork as a new agent with this run's transcript" : SubagentFork.refusal)
                     .accessibilityLabel("Fork \(Self.role(run)) as a new agent")
                 }
                 Button("Copy transcript") { copyTranscript() }

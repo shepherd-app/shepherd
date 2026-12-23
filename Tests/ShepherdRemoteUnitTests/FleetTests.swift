@@ -35,6 +35,22 @@ struct FleetTests {
 
     // MARK: Digest
 
+    @Test func aQuestionKeptThroughAReconnectCannotBeAnsweredInPlace() throws {
+        var host = Self.host(Self.studio, "Studio", .connecting, agents: [Self.agent("plan", .blocked)])
+        host.awaiting = true
+        let digests = [Self.ref("plan"): Self.digest(Self.snapshot(dialogs: [NativeThreadDialog(id: "d1", kind: .confirm, title: "Ship it?")]))]
+
+        let waiting = FleetModel(hosts: [host], digests: digests)
+        let kept = try #require(waiting.needsYou.first)
+        #expect(kept.reconnecting)
+        #expect(kept.reply == .confirm, "the buttons keep their place")
+        #expect(waiting.offlineHosts.isEmpty)
+
+        host.awaiting = false
+        host.phase = .connected
+        #expect(try #require(FleetModel(hosts: [host], digests: digests).needsYou.first).reconnecting == false)
+    }
+
     @Test(arguments: [
         (#"{"command":"swift build\nswift test"}"#, "bash", "swift build"),
         (#"{"path":"App/iOS/ThreadView.swift","oldText":"a","newText":"b"}"#, "edit", "edit ThreadView.swift"),

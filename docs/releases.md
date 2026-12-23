@@ -39,8 +39,9 @@ the tag.
   other branch it builds nothing.
 - **One build number, one release.** A re-run keeps `github.run_number`, and `generate_appcast`
   refuses two archives of one build, which blocks every feed update. So a nightly re-run whose commit
-  already has a `nightly-*` tag builds nothing (push again), and a tag's re-run stops at
-  `gh release create`.
+  already has a published `nightly-*` release builds nothing (push again), and a tag's re-run stops at
+  `gh release create`. A tag or draft left by a failed publish does not count: the re-run ships under
+  a new stamp. Never publish the leftover draft by hand, since it has the same build number.
 - **Nightly pushes batch.** A running release is never cancelled; pushes during it collapse into one
   pending run that ships the latest commit.
 - **Default channel:** Shepherd defaults to the channel parsed from its marketing version

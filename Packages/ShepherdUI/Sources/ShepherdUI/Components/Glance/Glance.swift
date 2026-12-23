@@ -266,6 +266,24 @@ public struct SHGlance: Codable, Hashable, Sendable {
         return copy
     }
 
+    /// The glance once a card's button was accepted and nothing will read the thread again soon: an answered
+    /// question's thread is `.running`, a stopped turn's `.done`. `updated` stays, so nothing reads as freshly
+    /// seen. Unchanged when the item is gone, or asks something other than `dialogID`.
+    public func settling(_ id: String, as state: State, dialogID: String? = nil, at now: Date) -> SHGlance {
+        guard let index = items.firstIndex(where: { $0.id == id && (dialogID == nil || $0.dialogID == dialogID) }) else { return self }
+        var copy = self
+        copy.items[index].state = state
+        copy.items[index].since = now
+        copy.items[index].tag = nil
+        copy.items[index].question = nil
+        copy.items[index].options = []
+        copy.items[index].confirms = false
+        copy.items[index].dialogID = nil
+        copy.items[index].command = nil
+        copy.items = Self.ordered(copy.items)
+        return copy
+    }
+
     /// One item, when it is still known.
     public func item(_ id: String) -> Item? { items.first { $0.id == id } }
 }

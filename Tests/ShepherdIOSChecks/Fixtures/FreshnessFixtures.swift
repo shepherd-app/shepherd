@@ -14,10 +14,14 @@ extension FixtureCatalog {
         let preview = FixtureData.ref(FixtureData.preview)
         return [
             FixtureScreen(name: "home-pins-many", hosts: FreshnessFixtures.manyThreads(50), prepare: FreshnessFixtures.pinAll),
+            // More threads than the iPad's sidebar holds, for walking it with the keyboard (KeyboardFlows).
+            FixtureScreen(name: "sidebar-many", hosts: FreshnessFixtures.manyThreads(50)),
             FixtureScreen(name: "thread-reconnecting", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FreshnessFixtures.reconnecting),
             FixtureScreen(name: "thread-offline", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FreshnessFixtures.offline),
+            FixtureScreen(name: "thread-refused", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
+                          prepare: FreshnessFixtures.refused),
             // The real ReviewStore over large files: what it holds, letting it go off screen, and a
             // fetch that a shed overtakes. Checks only; its shot is the thread.
             FixtureScreen(name: "review-retention", hosts: ReviewRetentionFixture.hosts(), routes: [.thread(preview)],
@@ -118,6 +122,18 @@ extension FixtureCatalog {
         let labels = SidebarAutomationsCheck.labels()
         check(labels.contains { $0.contains("Studio stopped answering") } && labels.contains("Retry"), "offline says so, with Retry")
         check(labels.contains { $0.contains("Offline") }, "the title does not call a thread it can't reach running")
+    }
+
+    /// The thread on screen; then its host drops and refuses this device: the thread says why, not that the Mac stopped answering.
+    static func refused(_ app: MobileApp) async {
+        SidebarAutomationsCheck.enableAccessibility()
+        FixtureHost.running(FixtureData.studio)?.refuseToken()
+        FixtureHost.running(FixtureData.studio)?.dropConnections()
+        let reason = RemoteHostFailure(kind: .sharedTokenRetired, detail: "").message(host: "Studio")
+        await FixtureWindows.wait("the refusal", seconds: 30) { SidebarAutomationsCheck.labels().contains(reason) }
+        let labels = SidebarAutomationsCheck.labels()
+        check(labels.contains(reason) && !labels.contains { $0.contains("stopped answering") }, "a Mac that refuses says why")
+        check(labels.contains("Retry connection") && labels.contains { $0.contains("Offline") }, "with Retry connection, and the title reads Offline")
     }
 
     /// iPad: preview, then another thread, then back and forth. Kept threads flip visibility:

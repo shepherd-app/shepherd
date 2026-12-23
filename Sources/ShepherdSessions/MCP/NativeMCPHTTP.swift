@@ -116,9 +116,7 @@ extension NativeMCP {
                 try await consume(response, connection: connection, budget: &budget, changed: changed) { data in
                     guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                           message["method"] == nil, message["id"] as? Int == id else { return false }
-                    guard let reply = message["result"] as? [String: Any], message["error"] == nil else {
-                        throw Failure("The MCP server rejected the request.")
-                    }
+                    guard let reply = message["result"] as? [String: Any], message["error"] == nil else { throw NativeMCP.refusal(message) }
                     result = try JSONSerialization.data(withJSONObject: reply)
                     return true
                 }

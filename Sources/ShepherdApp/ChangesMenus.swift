@@ -439,9 +439,7 @@ private struct ReviewCompactItems: View {
         Button("Diff Options…") { model.toggleMenu(.options) }
     }
 
-    private var canRevert: Bool {
-        session.engine == nil ? !session.isPRMode : session.scope == .uncommitted
-    }
+    private var canRevert: Bool { session.canRevertFiles }
 }
 
 extension ReviewPaneModel {

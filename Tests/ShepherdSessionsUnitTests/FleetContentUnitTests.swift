@@ -220,6 +220,29 @@ struct FleetContentUnitTests {
         #expect(repaired.history.first?.summary == "Synced from Mac mini")
     }
 
+    @Test(.timeLimit(.minutes(1))) func anUnreadableInstructionFileIsNeitherSentNorOverwritten() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let receiver = try FleetStore(directory: dir.appendingPathComponent("receiver"), mac: UUID())
+        let materializer = FleetMaterializer(store: receiver, directory: receiver.directory)
+        let instructions = InstructionsStore(directory: dir.appendingPathComponent("instructions"))
+        try instructions.save(.agents, content: "local", now: .init(timeIntervalSince1970: 1))
+        materializer.add(FleetInstructionsSource(instructions))
+        #expect(!materializer.scan(name: "This Mac").isEmpty)
+
+        let url = instructions.directory.appendingPathComponent("AGENTS.md")
+        let bytes = Data([0xFF, 0xFE, 0x61, 0x00])
+        try bytes.write(to: url)
+        #expect(materializer.scan(name: "This Mac").isEmpty, "an unreadable file is not an edit to empty")
+
+        let sender = try Sender(dir: dir)
+        let remote = "from the fleet"
+        _ = receiver.receive(sender.blob(FleetUnit.instruction(.agents), remote))
+        _ = receiver.putBlob(Data(remote.utf8), named: sender.hash(remote))
+        #expect(!materializer.materialize(name: "This Mac").failed, "defers instead of trying a doomed write")
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+
     // MARK: Whole or nothing
 
     /// A Mac as a receiver: its own store and pi home, with the extensions and skills sources.
@@ -385,6 +408,24 @@ struct FleetContentUnitTests {
         #expect(receiver.listed() == [entry])
         #expect((try? String(contentsOf: receiver.file("paths/acme/lib/helper.ts"), encoding: .utf8)) == "h2\n")
         #expect(receiver.imports.heldExtensions().isEmpty)
+        #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
+    }
+
+    /// The other Macs leave an extension off until its digest matches its files, so an edit sends both at once.
+    @Test func anEditToASyncedExtensionSendsItsDigestWithItsFiles() throws {
+        let receiver = try Receiver()
+        defer { try? FileManager.default.removeItem(at: receiver.dir) }
+        let sender = try Sender(dir: receiver.dir)
+        sender.blob(FleetUnit.extensionFile("paths/acme/index.ts"), "v1\n")
+        sender.value(FleetUnit.extensionMeta("paths/acme"), Self.extensionMeta(["index.ts": "v1\n"]))
+        sender.deliver(to: receiver, blobs: [sender.hash("v1\n")])
+        _ = receiver.materializer.materialize(name: "Mac studio")
+        #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
+
+        try Data("version 2\n".utf8).write(to: receiver.file("paths/acme/index.ts"))
+        let ops = receiver.materializer.scan(name: "Mac studio")
+        #expect(ops.map(\.unit) == [FleetUnit.extensionFile("paths/acme/index.ts"), FleetUnit.extensionMeta("paths/acme")])
+        #expect(ops.last?.change == .value(String(decoding: Self.extensionMeta(["index.ts": "version 2\n"]), as: UTF8.self)))
         #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
     }
 

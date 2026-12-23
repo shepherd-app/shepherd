@@ -103,6 +103,13 @@ struct FleetDevices: Codable, Equatable, Sendable {
         return true
     }
 
+    /// A device held already entered a new code (it forgot this Mac, or was reinstalled): it paired at `at`, under `name`.
+    mutating func pairedAgain(_ deviceID: UUID, name: String, at: Double) {
+        guard let index = devices.firstIndex(where: { $0.deviceID == deviceID }) else { return }
+        devices[index].name = name
+        devices[index].pairedAt = at
+    }
+
     /// Revokes `deviceID` as of `at` (epoch milliseconds): its token hash is dropped and the record
     /// stays as a tombstone. False when nothing changed: unknown, or revoked already.
     @discardableResult

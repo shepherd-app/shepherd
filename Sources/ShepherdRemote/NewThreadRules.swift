@@ -588,6 +588,17 @@ public enum LastNewThreadModel {
         defaults.stringArray(forKey: recentKey(host)) ?? []
     }
 
+    /// The model a form nobody has changed shows: the space's Startup model while the host offers it (or before its
+    /// catalog answers), else the host's default, or what `opening` puts in its place. While the space's is still
+    /// `spaceModelUnread`, it names none, so a thread started then gets the host's choice for that space.
+    public static func starting(spaceModel: String?, hostModel: String?, listing: ModelListing?, host: UUID?,
+                                spaceModelUnread: Bool = false, defaults: UserDefaults = .standard) -> String {
+        if spaceModelUnread { return "" }
+        if let spaceModel, listing?.models.contains(spaceModel) != false { return spaceModel }
+        let current = hostModel ?? ""
+        return listing.flatMap { opening($0, host: host, current: current, defaults: defaults) } ?? current
+    }
+
     /// The model the page opens on in place of `current` (the host's default), or nil to keep it: the last one a thread
     /// there started with while the host still offers it, else the offer's own default when it lacks `current`.
     public static func opening(_ listing: ModelListing, host: UUID?, current: String, defaults: UserDefaults = .standard) -> String? {

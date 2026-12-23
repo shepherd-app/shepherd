@@ -21,6 +21,34 @@ extension TerminalViewState: @retroactive TerminalSurfaceOpenURLDelegate {
     }
 }
 
+/// What to ask before a paste Ghostty holds back (newlines into a program that can't tell a paste from
+/// typing), or nil to refuse: only the user's own paste is ever allowed, never a program's clipboard request.
+func terminalPasteQuestion(kind: TerminalClipboardRequestKind, contents: String) -> String? {
+    guard case .paste = kind else { return nil }
+    var lines = contents.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    if lines.last?.isEmpty == true { lines.removeLast() }
+    return lines.count == 1 ? "Paste 1 line?" : "Paste \(lines.count) lines?"
+}
+
+/// Without this conformance the vendored surface drops such a paste with no word.
+extension TerminalViewState: @retroactive TerminalSurfaceClipboardConfirmationDelegate {
+    public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        guard let question = terminalPasteQuestion(kind: request.kind, contents: request.contents),
+              let window = attachedView?.window else {
+            request.respond(allow: false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = "The program in this terminal can't tell a paste from typing, so each line may run as it arrives."
+        alert.addButton(withTitle: "Paste")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            request.respond(allow: response == .alertFirstButtonReturn)
+        }
+    }
+}
+
 /// Ghostty-facing colors for a surface. Hex strings, with or without "#".
 public struct TerminalAppearance: Sendable {
     public var background: String

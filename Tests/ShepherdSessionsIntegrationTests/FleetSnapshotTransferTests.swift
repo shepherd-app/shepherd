@@ -263,7 +263,9 @@ struct FleetSnapshotTransferTests {
         #expect(a.sent().first?.failure == nil && b.taken().first?.failure == nil)
     }
 
-    @Test func aLinkThatDropsMidTransferResumesWithoutSendingWhatAlreadyArrived() async throws {
+    /// "closed" is the link's own refusal; `.disconnected` and `.timeout` are what the client throws for one that goes under a request.
+    @Test(arguments: ["closed", "disconnected", "timeout"])
+    func aLinkThatDropsMidTransferResumesWithoutSendingWhatAlreadyArrived(how: String) async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
         for index in 0..<6 { try Self.writeBinary(600_000, to: "assets/part\(index).bin", in: a.folder, seed: UInt8(index + 1)) }
@@ -274,7 +276,11 @@ struct FleetSnapshotTransferTests {
             // The third content's second chunk: the link goes away once.
             if first.current.count == 3, chunk.offset > 0, !cut.current {
                 cut.withValue { $0 = true }
-                throw RemoteHostClientError.rejected(code: "closed", message: "The link went away.")
+                switch how {
+                case "disconnected": throw RemoteHostClientError.disconnected
+                case "timeout": throw RemoteHostClientError.timeout
+                default: throw RemoteHostClientError.rejected(code: "closed", message: "The link went away.")
+                }
             }
             return chunk
         } }
@@ -287,6 +293,210 @@ struct FleetSnapshotTransferTests {
         let built = try Self.tree(of: worktree)
         let expected = try Self.tree(of: a.folder)
         #expect(built == expected, "differs at \(Self.difference(built, expected))")
+    }
+
+    // MARK: Sent again
+
+    static func expectEdits(in thread: Agent) throws {
+        let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
+        #expect(try String(contentsOf: worktree.appendingPathComponent("NOTES.md"), encoding: .utf8) == "take notes\n")
+    }
+
+    @Test func tryingAgainAfterAFailureStillSendsTheUncommittedEdits() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        _ = Self.engine(a) { $0.wire = { chunk in
+            var chunk = chunk
+            if chunk.offset == 0, !chunk.data.isEmpty { chunk.data[0] ^= 0xFF }
+            return chunk
+        } }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "again", host: "Mac mini")
+        try await FleetDispatchTests.wait("the dispatch to fail") { a.sent().first?.state == .failed }
+        _ = Self.engine(a) { $0.wire = nil }
+        let failed = try #require(a.sent().first)
+        _ = try await a.local.fleetAction(.retryDispatch(id: failed.id, host: nil))
+        try Self.expectEdits(in: try await b.runningThread())
+    }
+
+    @Test func tryingAgainAfterATooLargeRefusalSendsTheCheckoutAsItIsNow() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        try Self.writeBinary(5_000, to: "big.bin", in: a.folder)
+        _ = Self.engine(a) { $0.caps = (500, 1_000) }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "large", host: "Mac mini")
+        try await FleetDispatchTests.wait("the dispatch to be refused") { a.sent().first?.failure == FleetDispatchCode.snapshotTooLarge }
+        _ = Self.engine(a) { $0.caps = (FleetSnapshotCap.warnAbove, FleetSnapshotCap.refuseAbove) }
+        try FileManager.default.removeItem(at: a.folder.appendingPathComponent("big.bin"))
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        try git(["add", "NOTES.md"], in: a.folder)
+        try git(["commit", "-qm", "notes"], in: a.folder)
+        let refused = try #require(a.sent().first)
+        _ = try await a.local.fleetAction(.retryDispatch(id: refused.id, host: nil))
+        let thread = try await b.runningThread()
+        #expect(try Self.head(URL(fileURLWithPath: try #require(thread.worktreePath))) == Self.head(a.folder))
+    }
+
+    /// Mac A with an edit and a dispatch that waits for the Mac mini, which is off.
+    private static func waitingWithEdits() async throws -> (a: Mac, b: Mac, origin: FleetDispatchTests.Origin, parent: FleetDispatchTests.Parent) {
+        let (a, b, origin) = try await pair()
+        try write("take notes\n", to: "NOTES.md", in: a.folder)
+        let parent = try await a.parent()
+        try parent.hello()
+        b.stop(keepFiles: true)
+        try await FleetDispatchTests.wait("A to see B's link down") { try await a.local.fleetRead().snapshot.peers.first?.link != .connected }
+        _ = try await parent.dispatch("Fix it.", key: "later", host: "Mac mini")
+        #expect(a.sent().first?.state == .waitingWake)
+        return (a, b, origin, parent)
+    }
+
+    @Test func sendAfterTheSenderRestartsStillCarriesTheUncommittedEdits() async throws {
+        let (a, b, origin, _) = try await Self.waitingWithEdits()
+        let (dir, port) = (a.host.dir, a.port)
+        a.stop(keepFiles: true)
+        let restartedA = try await Mac("MacBook Pro", origin: origin, dir: dir, port: port)
+        defer { restartedA.stop() }
+        try await FleetDispatchTests.wait("the record to come back held") { restartedA.sent().first?.state == .heldRestart }
+        let restartedB = try await Mac("Mac mini", origin: origin, dir: b.host.dir, port: b.port)
+        defer { restartedB.stop() }
+        try await FleetDispatchTests.waitForReports(restartedA, restartedB)
+        let held = try #require(restartedA.sent().first)
+        _ = try await restartedA.local.fleetAction(.retryDispatch(id: held.id, host: nil))
+        try Self.expectEdits(in: try await restartedB.runningThread())
+    }
+
+    /// An update taken in place is no restart: what waited goes by itself, from the checkout it was pinned at.
+    @Test func whatWaitedThroughAnUpdateGoesByItselfWithItsEdits() async throws {
+        let (a, b, origin, _) = try await Self.waitingWithEdits()
+        defer { a.stop() }
+        // The next build has only what was saved.
+        _ = Self.engine(a) { engine in
+            engine.stop()
+            engine.pins = [:]
+            engine.start(tookOver: true)
+        }
+        #expect(a.sent().first?.state == .waitingWake)
+        let restartedB = try await Mac("Mac mini", origin: origin, dir: b.host.dir, port: b.port)
+        defer { restartedB.stop() }
+        try Self.expectEdits(in: try await restartedB.runningThread())
+    }
+
+    /// Mac A with an edit whose transfer is held on the wire, which keeps both Macs from becoming another build.
+    private static func stoppedMidTransfer() async throws -> (a: Mac, b: Mac, origin: FleetDispatchTests.Origin, gate: FleetTestGate) {
+        let (a, b, origin) = try await pair()
+        try write("take notes\n", to: "NOTES.md", in: a.folder)
+        let gate = FleetTestGate()
+        await gate.close()
+        _ = engine(a) { engine in engine.wire = { chunk in await gate.pass(); return chunk } }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "held", host: "Mac mini")
+        try await FleetDispatchTests.wait("the files to be on their way") { await gate.waiting > 0 }
+        #expect((engine(a) { $0.handoffBlocker } ?? nil) == "sending a thread to another Mac")
+        #expect((engine(b) { $0.handoffBlocker } ?? nil) == "taking a thread from another Mac")
+        return (a, b, origin, gate)
+    }
+
+    @Test func anUpdateWaitsForASnapshotOnItsWayAndASenderThatRestartsFinishesIt() async throws {
+        let (a, b, origin, gate) = try await Self.stoppedMidTransfer()
+        defer { b.stop() }
+        let (dir, port) = (a.host.dir, a.port)
+        a.stop(keepFiles: true)
+        let restarted = try await Mac("MacBook Pro", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        try Self.expectEdits(in: try await b.runningThread())
+        try await FleetDispatchTests.wait("neither Mac to hold an update back") {
+            (Self.engine(restarted) { $0.handoffBlocker } ?? nil) == nil && (Self.engine(b) { $0.handoffBlocker } ?? nil) == nil
+        }
+        await gate.open()
+    }
+
+    @Test func aReceiverThatRestartsMidTransferSaysItRestarted() async throws {
+        let (a, b, origin, gate) = try await Self.stoppedMidTransfer()
+        defer { a.stop() }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        #expect(restarted.taken().first?.failure == FleetDispatchCode.restarted)
+        await gate.open()
+    }
+
+    @Test func aSenderThatCannotReadItsCheckoutAgainAfterARestartStopsTheOtherMacWaiting() async throws {
+        let (a, b, origin, gate) = try await Self.stoppedMidTransfer()
+        defer { b.stop() }
+        let (dir, port, folder) = (a.host.dir, a.port, a.folder)
+        a.stop(keepFiles: true)
+        try FileManager.default.moveItem(at: folder, to: dir.appendingPathComponent("web-moved"))
+        let restarted = try await Mac("MacBook Pro", origin: origin, dir: dir, port: port, checkout: false)
+        defer { restarted.stop() }
+        try await FleetDispatchTests.wait("the other Mac to stop waiting") { b.taken().first?.state == .cancelled }
+        #expect(restarted.sent().first?.state == .failed)
+        await gate.open()
+    }
+
+    @Test func tryingAgainWhileTheOtherMacIsOffStillTellsItToDropTheFirstTry() async throws {
+        let (a, b, origin, gate) = try await Self.stoppedMidTransfer()
+        defer { a.stop() }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await FleetDispatchTests.wait("A to see B's link down") { try await a.local.fleetRead().snapshot.peers.first?.link != .connected }
+        let first = try #require(a.sent().first)
+        _ = Self.engine(a) { engine in
+            guard var record = engine.outbound[first.id] else { return }
+            engine.endSending(&record, FleetDispatchCode.snapshotFailed, "made up")
+        }
+        _ = try await a.local.fleetAction(.retryDispatch(id: first.id, host: nil))
+        #expect((Self.engine(a) { $0.owedCancels[first.id] } ?? nil) != nil)
+        await gate.open()
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        try await FleetDispatchTests.wait("the other Mac to be told") { Self.engine(a) { $0.owedCancels.isEmpty } == true }
+    }
+
+    /// The snapshot kept for the first Mac names the folder that Mac holds; the second has no such folder, so it is sent one made for it.
+    @Test func sendingToAnotherMacAfterTheLinkDropsSendsWhatOnlyTheFirstMacHeld() async throws {
+        let (a, b, origin) = try await Self.pair()
+        defer { a.stop() }
+        let c = try await Mac("Studio Mac", origin: origin)
+        defer { c.stop() }
+        try await a.pair(with: c)
+        try await FleetDispatchTests.waitForReports(a, c)
+        for folder in [a.folder, b.folder] { try Self.nodeModules(in: folder) }
+        try await Self.waitForNodeModules(of: b, heldBy: a)
+        let bID = try await b.hostID(), cID = try await c.hostID()
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        let gate = FleetTestGate()
+        await gate.close()
+        _ = Self.engine(a) { engine in engine.wire = { chunk in await gate.pass(); return chunk } }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "elsewhere", host: "Mac mini")
+        try await FleetDispatchTests.wait("the files to be on their way") { await gate.waiting > 0 }
+        let first = try #require(a.sent().first)
+        let named = Self.engine(a) { $0.snapshots[first.id]?.plan.manifest.directories.map(\.path) } ?? nil
+        #expect(named == ["node_modules"])
+
+        b.stop()
+        try await FleetDispatchTests.wait("A to see B's link down") {
+            try await a.local.fleetRead().snapshot.peers.first { $0.hostID == bID }?.link != .connected
+        }
+        _ = Self.engine(a) { $0.wire = nil }
+        await gate.open()
+        try await FleetDispatchTests.wait("the dispatch to wait for the first Mac") {
+            a.sent().first?.state == .waitingWake && Self.engine(a) { $0.transferring.isEmpty } == true
+        }
+
+        _ = try await a.local.fleetAction(.retryDispatch(id: first.id, host: cID))
+        let thread = try await c.runningThread(dispatch: first.id)
+        let built = try Self.tree(of: URL(fileURLWithPath: try #require(thread.worktreePath)))
+        let expected = try Self.tree(of: a.folder)
+        #expect(built == expected, "differs at \(Self.difference(built, expected))")
+        #expect(a.sent().first?.failure == nil)
     }
 
     // MARK: What stays home
@@ -360,6 +570,19 @@ struct FleetSnapshotTransferTests {
         var nodeModulesBytes: UInt64
     }
 
+    /// Waits until `a` knows that `b` holds the same node_modules, so a dispatch names the folder by its hash.
+    static func waitForNodeModules(of b: Mac, heldBy a: Mac) async throws {
+        let bID = try await b.hostID()
+        let repo = FleetDispatchTests.repoKey
+        try await FleetDispatchTests.wait("the sender to hold a manifest of node_modules on the target", timeout: .seconds(120)) {
+            let index = a.server.queue.sync { a.server.fleet?.index.index(at: a.folder.path) }
+            // node_modules is not in the event stream, so a directory made after an index's first scan is found by a catch-up, as a dispatch does.
+            if let held = b.server.queue.sync(execute: { b.server.fleet?.index.index(at: b.folder.path) }) { held.queue.sync { _ = held.catchUp() } }
+            guard let hash = index.flatMap({ index in index.queue.sync { _ = index.catchUp(); return index.hash(ofDirectory: "node_modules") } }) else { return false }
+            return a.server.queue.sync { a.server.fleet?.index.manifest(of: bID, repo: repo)?.contains(hash) } == true
+        }
+    }
+
     static func warm(nodeModulesMegabytes: Int = 0, tracked: Int = 2_000, edits: Int = 5) async throws -> Warm {
         var extra: [String: String] = [:]
         for index in 0..<tracked { extra["src/gen/f\(index).ts"] = "export const v\(index) = \(index)\n" }
@@ -368,17 +591,9 @@ struct FleetSnapshotTransferTests {
             try Self.nodeModules(in: folder, packages: 60)
             for index in 0..<(nodeModulesMegabytes / 5) { try Self.writeLarge(5, to: "node_modules/big/native\(index).bin", in: folder, seed: index + 1) }
         }
-        let bID = try await b.hostID()
-        let repo = FleetDispatchTests.repoKey
         // The sender's index has the directory, and holds the target's manifest naming it; the target has its spare. The directory's hash
         // is read again at every look: the first one is the directory as far as the index had read it, and the target never holds that.
-        try await FleetDispatchTests.wait("the sender to hold a manifest of node_modules on the target", timeout: .seconds(120)) {
-            let index = a.server.queue.sync { a.server.fleet?.index.index(at: a.folder.path) }
-            // node_modules is not in the event stream, so a directory made after an index's first scan is found by a catch-up, as a dispatch does.
-            if let held = b.server.queue.sync(execute: { b.server.fleet?.index.index(at: b.folder.path) }) { held.queue.sync { _ = held.catchUp() } }
-            guard let hash = index.flatMap({ index in index.queue.sync { _ = index.catchUp(); return index.hash(ofDirectory: "node_modules") } }) else { return false }
-            return a.server.queue.sync { a.server.fleet?.index.manifest(of: bID, repo: repo)?.contains(hash) } == true
-        }
+        try await Self.waitForNodeModules(of: b, heldBy: a)
         let canonical = PiHome.canonical(b.folder.path)
         try await FleetDispatchTests.wait("the target's spare and its listing", timeout: .seconds(120)) {
             Self.engine(b) { engine in engine.spares.current(repo: canonical).flatMap { engine.spares.listing(repo: canonical, commit: $0.commit) } } != nil

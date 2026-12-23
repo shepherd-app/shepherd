@@ -115,7 +115,7 @@ private struct SidebarListsView: View {
                 vm.openProjectHoldingSelection()
                 vm.openActivitySectionHoldingSelection()
                 DispatchQueue.main.async {
-                    withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
+                    withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }
             }
             // List-navigation moves (j/k) scroll their cursor row into view the same way.
@@ -124,10 +124,15 @@ private struct SidebarListsView: View {
                 vm.openProjectHoldingSelection()
                 vm.openActivitySectionHoldingSelection()
                 DispatchQueue.main.async {
-                    withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
+                    withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }
             }
         }
+    }
+
+    /// Asked once the row's section or fold is open, so it is in the list.
+    private func scrollID(_ row: SidebarRowID) -> AnyHashable {
+        vm.sidebarStyle == .activity ? vm.sidebarActivityItems.scrollID(of: row) : AnyHashable(row)
     }
 }
 
@@ -191,7 +196,7 @@ private struct SidebarItemView: View, Equatable {
                              unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
                              childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
-                    .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
+                    .sidebarTapRow { vm.clickSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])

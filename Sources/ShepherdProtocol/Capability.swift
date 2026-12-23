@@ -7,6 +7,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     private init(_ rawValue: String) { self.rawValue = rawValue }
 
     public static let agentActions = Capability("agent.actions.v1")
+    public static let agentChildren = Capability("agent.children.v1")
     public static let agentInspection = Capability("agent.inspection.v1")
     public static let agentRestart = Capability("agent.restart.v1")
     public static let appRelay = Capability("appRelay.v1")

@@ -23,6 +23,20 @@ extension ShepherdViewModel {
         listRevealRequest += 1
     }
 
+    /// A row was clicked: it opens, then the list holds the keys on it. In that order, since
+    /// opening anything ends list focus.
+    func clickSidebarRow(_ row: SidebarRowID) {
+        pickSidebarRow(row)
+        focusList(on: row)
+    }
+
+    /// Something else is on screen now: the sidebar marks that, and the plain keys no longer
+    /// act on the row the cursor was left on.
+    func leaveSidebarList() {
+        if listFocused { listFocused = false }
+        if listCursorRow != nil { listCursorRow = nil }
+    }
+
     /// The sidebar row with this id, for the `.` row-menu sheet (AppDialogs).
     func sidebarListRow(_ id: SidebarRowID) -> SidebarListRow? {
         sidebarLists.all.first { $0.id == id }
@@ -131,7 +145,7 @@ extension ShepherdViewModel {
     private func openListCursor() {
         guard let row = listCursor else { return }
         listFocused = false
-        selectSidebarRow(row)
+        pickSidebarRow(row)
     }
 
     /// x archives through Delete's own flow (its confirmation, or the remembered skip);

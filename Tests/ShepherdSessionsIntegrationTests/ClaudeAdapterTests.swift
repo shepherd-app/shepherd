@@ -304,6 +304,28 @@ struct ClaudeAdapterTests {
         #expect(messages[1]["details"] as? [String: Bool] == ["backgroundReport": true])
     }
 
+    /// The host decides how often a Stop hook sends the agent back. What it puts in the thread, Claude gets.
+    @Test func aSecondSendBackInOneTurnReachesClaude() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        for id in first second; do
+          echo '{"type":"control_request","request_id":"'$id'","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":'$([ $id = first ] && echo false || echo true)'}}}'
+          record
+        done
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        for (index, text) in ["run the tests", "helper report"].enumerated() {
+            let rows: [Frame] = [["customType": "shepherd-child", "display": false, "content": text]]
+            try await f.answer(f.event("settle_gate_request", index: index), ["continue": true, "messages": rows])
+        }
+        try await f.event("agent_settled")
+        let replies = try f.read("received").compactMap { ($0["response"] as? Frame)?["response"] as? [String: String] }
+        #expect(replies == [["decision": "block", "reason": "run the tests"], ["decision": "block", "reason": "helper report"]])
+    }
+
     @Test func inputGateHandlesOrAddsContextBeforeLaunch() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
@@ -347,6 +369,53 @@ struct ClaudeAdapterTests {
         #expect(try f.read("messages.jsonl").isEmpty)
     }
 
+    /// Stop must not lose a steer the CLI was never seen to read: the host takes it back with `clear_queue`.
+    @Test func stopGivesBackSteeringClaudeNeverRead() async throws {
+        let f = try GateFixture(scratch.make(), script: """
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"one","name":"Read","input":{}}]}}'
+        record
+        exec sleep 30
+        """)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "prompt", "message": "use tabs", "streamingBehavior": "steer"])
+        try f.adapter.receive(["type": "clear_queue"])
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        try f.adapter.receive(["type": "clear_queue"])
+        try f.adapter.receive(["type": "clear_queue"])
+        let cleared = try f.events("response").filter { $0["command"] as? String == "clear_queue" }
+            .map { ($0["data"] as? Frame)?["steering"] as? [String] }
+        #expect(cleared == [[], ["use tabs"], []])
+        // A person's Stop is no failed run for a Notification hook.
+        #expect(try f.events("agent_end").allSatisfy { $0["messages"] == nil })
+    }
+
+    /// Hook rows and helper reports that arrive mid-turn are never the person's queued messages.
+    @Test func stopKeepsReportsInTheThreadAndOutOfTheQueue() async throws {
+        let f = try GateFixture(scratch.make(), script: """
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"one","name":"Read","input":{}}]}}'
+        exec sleep 30
+        """)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "custom_message", "customType": "shepherd.hook", "display": true, "content": "Hook ran: lint"])
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "display": false, "content": "report"])
+        try f.adapter.receive(["type": "prompt", "message": "then commit", "streamingBehavior": "followUp"])
+        #expect(try await f.event("queue_update")["followUp"] as? [String] == ["then commit"])
+        try f.adapter.receive(["type": "clear_queue"])
+        let cleared = try #require(try f.events("response").last { $0["command"] as? String == "clear_queue" }?["data"] as? Frame)
+        #expect(cleared["followUp"] as? [String] == ["then commit"])
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { $0["customType"] as? String } == ["shepherd.hook", "shepherd-child"])
+        #expect(rows.filter { $0["role"] as? String == "user" }.count == 1)
+        #expect(try f.events("agent_start").count == 1, "a report starts no turn after a Stop")
+    }
+
     @Test func failedHelperTurnSkipsInputButSettlesGoal() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
@@ -362,6 +431,9 @@ struct ClaudeAdapterTests {
         #expect(try f.events("agent_settled").isEmpty)
         try f.answer(stop, ["continue": false, "messages": []])
         try await f.event("agent_settled")
+        // Failed-run Notification hooks read the reply from here.
+        let reply = try #require((try f.events("agent_end").last?["messages"] as? [Frame])?.first)
+        #expect(reply["stopReason"] as? String == "error")
     }
 
     @Test func missingHostAnswerDeniesToolAndLateAnswerIsIgnored() async throws {
@@ -397,6 +469,26 @@ struct ClaudeAdapterTests {
         try await f.answer(f.event("tool_result_request"), ["content": "reviewed"])
         #expect(f.frames.withValue { $0.count } == count)
         #expect(try f.read("received").count == received.count)
+    }
+
+    /// A moved conversation reaches Claude as text: from its newest compaction on, with no picture's data. The thread keeps all of it.
+    @Test func aMovedConversationIsTextSinceItsCompaction() throws {
+        let root = try scratch.make()
+        let file = root.appendingPathComponent("messages.jsonl"), seed = root.appendingPathComponent("handoff.json")
+        try #"""
+        {"version":1,"messages":[
+          {"role":"user","content":[{"type":"text","text":"before the summary"}],"timestamp":1},
+          {"role":"user","content":[{"type":"text","text":"kept words"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo"}],"timestamp":2},
+          {"role":"compactionSummary","summary":"what came first","keptMessages":1,"timestamp":3},
+          {"role":"user","content":[{"type":"text","text":"after the summary"}],"timestamp":4}]}
+        """#.write(to: seed, atomically: true, encoding: .utf8)
+        _ = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--seed-history", seed.path], relay: ClaudeToolRelay { _ in })
+        let binding = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: root.appendingPathComponent("native.json")))
+        let context = try #require(binding["context"])
+        for text in ["what came first", "kept words", "[image]", "after the summary"] { #expect(context.contains(text)) }
+        #expect(!context.contains("before the summary") && !context.contains("iVBOR"))
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains("before the summary") && saved.contains("iVBORw0KGgo"))
     }
 
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {

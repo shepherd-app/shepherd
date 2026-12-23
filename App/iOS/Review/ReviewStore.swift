@@ -66,6 +66,38 @@ final class ReviewStores {
     }
 }
 
+/// Where one window is in a thread's review: two windows on the same thread don't drive each other. What was loaded and what
+/// the reviewer marked is `ReviewStore`'s, shared by every window.
+@MainActor
+@Observable
+final class ReviewPresentation {
+    /// iPad: beside the thread or full screen.
+    var padLayout: ReviewStore.PadLayout = .docked
+    /// The base picker is open (the phone's sheet, the iPad's popover).
+    var pickingBase = false
+    /// The file Next file has reached in the pushed diff opened at `path`, whose route keeps naming the file it was opened at.
+    struct Step: Equatable {
+        let path: String
+        let fileID: String
+    }
+    var step: Step?
+}
+
+/// A window's review presentations (`MobileNavigator.reviewPresentation`).
+@MainActor
+final class ReviewPresentations {
+    private var states: [AgentRef: ReviewPresentation] = [:]
+
+    func state(for ref: AgentRef) -> ReviewPresentation {
+        if let state = states[ref] { return state }
+        let state = ReviewPresentation()
+        states[ref] = state
+        return state
+    }
+
+    func forget(host: UUID) { states = states.filter { $0.key.host != host } }
+}
+
 /// An agent's review on this device (MobileChanges, MobileDiff, iPadReview, iPadReviewSplit):
 /// what the host's Changes engine compares (`changes.v1`: a scope, its files, each file's hunks
 /// fetched when it is drawn), or on an older host the working tree's (or the PR's) whole diff;
@@ -172,13 +204,10 @@ final class ReviewStore {
     /// The comment as written so far.
     var draft = ""
 
-    /// iPad: beside the thread or full screen, and the file shown. `diffStyle` is the reviewer's
-    /// choice; nil draws split where the diff is wide enough and unified where it is not.
-    var padLayout: PadLayout = .docked
+    /// iPad: the file shown. `diffStyle` is the reviewer's choice; nil draws split where the diff
+    /// is wide enough and unified where it is not.
     var diffStyle: DiffStyle?
     var currentFile: String?
-    /// The base picker is open (the phone's sheet, the iPad's popover).
-    var pickingBase = false
     /// The path a route asked for, until a file in the list answers to it.
     @ObservationIgnored private var pendingFocus: String?
 
@@ -991,7 +1020,8 @@ final class ReviewStore {
         return notes.filter { !lines.contains($0.lineID) }
     }
 
-    /// The comments, and the one being written, on files the diff no longer lists: still sent, so iPad draws them over the files.
+    /// The comments, and the one being written, on files the diff no longer lists: still sent, so iPad draws them over the files and
+    /// the phone edits them in its list of comments.
     var unlistedComments: [ReviewComment] {
         let listed = Set(entries.map(\.id))
         var notes = comments.filter { !listed.contains($0.fileID) }
@@ -1077,7 +1107,7 @@ final class ReviewStore {
         }
         submitting = true
         defer { submitting = false }
-        let agentID = ref.agent
+        let agentID = ref.agent, sent = comments
         do {
             try await remoteReviewSend(text) { request in try await client.nativeThread(agentID: agentID, request: request) }
         } catch {
@@ -1086,13 +1116,19 @@ final class ReviewStore {
         }
         // Sent: the review closes, as the Mac's does; the next one starts over, on the agent's reply.
         loadedKey = nil
-        comments = []
+        // Words that didn't go stay: a comment written or changed meanwhile, and a half-written one, on screen or not.
+        // A reload can have moved a comment's line, so it is known by when it was written.
+        func went(_ comment: ReviewComment, saying text: String) -> Bool {
+            sent.contains { $0.fileID == comment.fileID && $0.createdAt == comment.createdAt && $0.text == text }
+        }
+        comments = comments.filter { !went($0, saying: $0.text) }
+        let written = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if written.isEmpty || selected.map({ went($0, saying: written) }) ?? true { clearSelection() }
         viewed = []
         collapsed = []
         revealed = [:]
         wholeFiles = []
         if usesChanges { pickedScope = .lastTurn }
-        clearSelection()
         return true
     }
 

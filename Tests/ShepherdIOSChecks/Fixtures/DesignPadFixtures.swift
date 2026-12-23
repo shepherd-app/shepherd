@@ -19,6 +19,8 @@ extension FixtureCatalog {
         let design = DesignPadFixtures.ref
         let thread = FixtureData.ref(FixtureData.extensions)
         return [
+            // A draw missing an upload that nothing wants any more is not handed over as the board's picture.
+            FixtureScreen(name: "design-pad-incomplete-dropped", prepare: { _ in await DesignPadFixtures.checkIncompleteDropped() }),
             // The canvas beside its chat (iPadDesign), framed as the board frames it.
             FixtureScreen(name: "design-pad", hosts: DesignPadFixtures.hosts(),
                           routes: [.padDesign(.list), .padDesign(.design(design))],
@@ -599,5 +601,34 @@ struct FixtureDesigns: Sendable {
 
     static func sha256(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A board showing an upload that hasn't arrived and still may.
+private struct MissingUploadFiles: DesignFileSource {
+    func projectFile(_ path: String) async -> Data? {
+        guard path == "Main.dc.html" else { return nil }
+        return Data("""
+            <html><head><script src="./support.js"></script></head><body>
+            <x-dc><img src="/_blob/3f2a91c0" style="width: 40px; height: 40px"></x-dc></body></html>
+            """.utf8)
+    }
+
+    func blob(_ id: String) async -> (name: String, data: Data)? { nil }
+    func canRetryBlob(_ id: String) -> Bool { true }
+}
+
+extension DesignPadFixtures {
+    /// Wanted as it starts, not once drawn: a board scrolled away while it drew.
+    @MainActor static func checkIncompleteDropped() async {
+        var asked = 0
+        var handed = 0
+        let surface = DesignSurface(designID: DesignID(), source: MissingUploadFiles())
+        PadDesignRendering.shared.rasterizer.enqueue(PadDesignRasterizer.Job(
+            key: "fixture/incomplete", surface: surface, path: DesignPath("Main.dc.html")!, size: CGSize(width: 200, height: 100),
+            picture: nil, wanted: { asked += 1; return asked == 1 }) { _ in handed += 1 })
+        await FixtureWindows.wait("the board to draw without its upload", seconds: 30) { asked >= 2 }
+        guard handed == 0 else { FixtureCheck.fail("An unwanted draw missing its upload was handed over") }
+        print("FIXTURE CHECK ok: the incomplete draw was dropped")
     }
 }

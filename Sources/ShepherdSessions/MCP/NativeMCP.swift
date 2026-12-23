@@ -27,7 +27,8 @@ public enum NativeMCP {
     /// Translate only the selected server. In particular, a project's configuration cannot read the
     /// Keychain variables carried for Settings' servers. No other server's secrets reach a child.
     static func server(_ candidate: KestrelMCP.Candidate, home: PiHome, cwd: String,
-                       environment: [String: String], timeout: TimeInterval) throws -> Server {
+                       environment: [String: String], timeout: TimeInterval,
+                       inherited: [String: String] = ProcessInfo.processInfo.environment) throws -> Server {
         // Check raw configuration, before translation hides literals behind variable references.
         let commandValue = ["env", "headers"].contains { field in
             (candidate.entry[field] as? [String: Any])?.values.contains { ($0 as? String)?.hasPrefix("!") == true } == true
@@ -46,7 +47,7 @@ public enum NativeMCP {
         guard candidate.entry["auth"] == nil else {
             throw Failure("Provider-managed MCP authentication needs pi. Configure an Authorization header or OAuth instead.", permanent: true)
         }
-        var base = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SHEPHERD_") && !$0.key.hasPrefix("PI_") }
+        var base = inherited.filter { !$0.key.hasPrefix("SHEPHERD_") && !$0.key.hasPrefix("PI_") }
         base["HOME"] = home.userHome
         var expansion = base
         if case .settings = candidate.source { expansion.merge(environment) { _, new in new } }
@@ -63,6 +64,10 @@ public enum NativeMCP {
                     return literal + expand(reference)
                 }
                 guard let value = expansion[name] else {
+                    // A Keychain value reaches a thread only as it starts, so a secret saved since isn't here.
+                    if name.hasPrefix(MCPPiConfig.secretPrefix) {
+                        throw Failure("The Keychain secret for \(field) isn't loaded. Restart the thread, or enter the secret in Settings ▸ MCP servers.", permanent: true)
+                    }
                     throw Failure("Couldn't load \(field) from environment variable: \(name)", permanent: true)
                 }
                 return literal + value
@@ -107,8 +112,13 @@ public enum NativeMCP {
         return signIn
     }
 
-    public static func list(home: PiHome, environment: [String: String], timeout: TimeInterval) async throws -> String {
+    /// `inherited` is what local servers start with; nil reads the login shell's, as the app's own
+    /// environment has neither the person's PATH nor their variables.
+    public static func list(home: PiHome, environment: [String: String], timeout: TimeInterval,
+                            inherited: [String: String]? = nil) async throws -> String {
         let entries = try entries(home.mcpConfig)
+        let base: [String: String]
+        if let inherited { base = inherited } else { base = await LoginShell.environment() }
         var rows = [[String: Any]](), errors = [String]()
         let deadline = Date().addingTimeInterval(timeout)
         for name in entries.keys.sorted() {
@@ -125,10 +135,12 @@ public enum NativeMCP {
             if enabled {
                 do {
                     let server = try server(.init(name: name, entry: entry, source: .settings), home: home, cwd: home.directory.path,
-                                            environment: environment, timeout: deadline.timeIntervalSinceNow)
-                    if case .stdio(let arguments, _, _) = server.endpoint, let program = arguments.dropFirst(2).first,
-                       program.hasPrefix("/"), !FileManager.default.fileExists(atPath: program) {
-                        throw Failure("ENOENT: MCP server command not found.")
+                                            environment: environment, timeout: deadline.timeIntervalSinceNow, inherited: base)
+                    if case .stdio(let arguments, _, _) = server.endpoint, let command = arguments.dropFirst(2).first {
+                        let program = MCPPiConfig.program(command: command, args: Array(arguments.dropFirst(3)))
+                        if program.hasPrefix("/"), !FileManager.default.fileExists(atPath: program) {
+                            throw Failure("ENOENT: MCP server command not found.")
+                        }
                     }
                     let data = try await execute(server, home: home, call: nil)
                     row["tools"] = try JSONDecoder().decode([String].self, from: data)
@@ -149,6 +161,7 @@ public enum NativeMCP {
         do {
             let cwd = (context.directory as NSString).expandingTildeInPath
             let name = KestrelMCP.namespace(request.server)
+            let inherited = await LoginShell.environment()
             var environment = context.environment
             if context.space.hasPrefix("/") { environment["SHEPHERD_MCP_SPACE"] = context.space }
             var sources: [(URL, KestrelMCP.Candidate.Source)] = [(home.mcpConfig, .settings)]
@@ -159,7 +172,7 @@ public enum NativeMCP {
                 let entries = try entries(file)
                 guard let key = entries.keys.sorted().first(where: { KestrelMCP.namespace($0) == name }) else { continue }
                 let server = try server(.init(name: key, entry: entries[key]!, source: source), home: home, cwd: cwd,
-                                        environment: environment, timeout: LoopMCP.timeout)
+                                        environment: environment, timeout: LoopMCP.timeout, inherited: inherited)
                 return try await execute(server, home: home, call: request)
             }
             throw Failure("No MCP server named \(request.server) is set up for this folder.", permanent: true)
@@ -202,6 +215,16 @@ public enum NativeMCP {
         }
     }
 
+    /// A JSON-RPC error, in the server's words so the agent can correct its call. Bounded to one line:
+    /// it also shows in Settings and in a loop's error.
+    static func refusal(_ reply: [String: Any]) -> LoopMCP.Failure {
+        let message = (reply["error"] as? [String: Any])?["message"] as? String ?? ""
+        let line = message.components(separatedBy: CharacterSet.controlCharacters.union(.newlines)).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return LoopMCP.Failure("The MCP server rejected the request.") }
+        return LoopMCP.Failure("The MCP server refused: " + line.prefix(500))
+    }
+
     /// Each transport advances the same request sequence. Notifications and server requests are not replies.
     struct Exchange {
         var call: LoopMCP.Request?
@@ -228,9 +251,7 @@ public enum NativeMCP {
         mutating func receive(_ line: Data) throws -> [Data] {
             guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any], message["method"] == nil,
                   message["id"] as? Int == id else { return [] }
-            guard let reply = message["result"] as? [String: Any], message["error"] == nil else {
-                throw Failure("The MCP server rejected the request.")
-            }
+            guard let reply = message["result"] as? [String: Any], message["error"] == nil else { throw NativeMCP.refusal(message) }
             id += 1
             if id == 2 {
                 guard let negotiated = reply["protocolVersion"] as? String, negotiated.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) != nil else {

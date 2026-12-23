@@ -45,7 +45,15 @@ public struct WorktreeHosting {
 public final class WorktreeQueries {
     public var operations: [UUID: RemoteWorktreeOperation] = [:]
     public var operationAgents: [UUID: AgentID] = [:]
-    public var busy: Set<String> = []
+    public var busy: Set<String> = [] {
+        didSet {
+            busySince = busySince.filter { busy.contains($0.key) }
+            for path in busy where busySince[path] == nil { busySince[path] = .now }
+        }
+    }
+    @ObservationIgnored private var busySince: [String: ContinuousClock.Instant] = [:]
+    /// Branch updates and aborts running. Apart from `busy`, which would also refuse new agents in the checkout.
+    @ObservationIgnored var branchOperations: [UUID: ContinuousClock.Instant] = [:]
     public var starting: [UUID: String] = [:]
     @ObservationIgnored public var hosting: WorktreeHosting?
     @ObservationIgnored public var commitRunner: ReviewCommitGit.Runner = { await LoginShell.run($0, cwd: $1) }
@@ -53,6 +61,16 @@ public final class WorktreeQueries {
 
     public init(server: SessionServer) {
         self.server = server
+    }
+
+    /// How long an operation holds an update back. A commit has no time limit of its own, so a hook that hangs can't hold it for good.
+    static let handoffPatience: Duration = .seconds(15 * 60)
+
+    /// Why the host can't become another build yet: these operations run inside this process and end with it.
+    func handoffBlocker(now: ContinuousClock.Instant = .now) -> String? {
+        let holds = { (began: ContinuousClock.Instant) in began.duration(to: now) < Self.handoffPatience }
+        return busySince.values.contains(where: holds) || branchOperations.values.contains(where: holds)
+            ? "finishing a commit or worktree change" : nil
     }
 
     private func hosted() throws -> WorktreeHosting {
@@ -90,7 +108,7 @@ public final class WorktreeQueries {
         }
         let deletedBranch = agent.worktreeOriginalBranch ?? branch
         let path = agent.worktreePath ?? GitWorktree.existingDestination(repo: space.path, branch: deletedBranch)
-        let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
+        let identity = try await Task.detached { try GitWorktree.identity(at: path, allowDetached: true) }.value
         let repo = try await Task.detached { try GitWorktree.primaryCheckout(at: space.path) }.value
         // The checkout's own branch is read now: a `git switch` the host hasn't recorded yet is
         // still this agent's checkout. Delete removes the branch Shepherd made, never the one
@@ -118,7 +136,7 @@ public final class WorktreeQueries {
         switch query {
         case .worktreeInfo:
             return .worktreeInfo(RemoteWorktreeInfo(
-                path: identity.path, branch: branch, warning: warning,
+                path: identity.path, branch: deletedBranch, warning: warning,
                 fingerprint: try await Task.detached { try GitWorktree.deletionFingerprint(worktree: identity.path) }.value
             ))
         case .deleteWorktree(let id, let confirmedWarning, let fingerprint):
@@ -142,8 +160,10 @@ public final class WorktreeQueries {
                         throw RemoteCreateAgentError("Work changed while the agent stopped. Checkout was kept.")
                     }
                     try verifyCheckoutUnused(identity.path, except: agentID)
-                    try await Task.detached { try GitWorktree.remove(repo: repo, branch: deletedBranch, worktree: identity.path, fingerprint: fingerprint, checkoutBranch: identity.branch) }.value
-                    operations[id]?.progress = ["agent, checkout and local branch removed"]
+                    let kept = try await Task.detached { try GitWorktree.remove(repo: repo, branch: deletedBranch, worktree: identity.path, fingerprint: fingerprint, checkoutBranch: identity.branch) }.value
+                    let note = kept.map(GitWorktree.keptBranchNote)
+                    operations[id]?.note = note
+                    operations[id]?.progress = note.map { ["agent and checkout removed", $0] } ?? ["agent, checkout and local branch removed"]
                 } catch { operations[id]?.error = String(describing: error) }
                 operations[id]?.finished = true
             }
@@ -293,13 +313,11 @@ extension SessionServer {
         storageQueries = queries
         queries.hosting = hosting
         verifyCheckoutAvailable = { [weak queries] in try queries?.verifyCheckoutAvailable($0) }
-        let children = HostedChildren()
-        onAgentChildren = { agentID, rows in MainActor.assumeIsolated { children.runs.apply(agentID: agentID, children: rows) } }
         onRemoteAgentQuery = { [weak self] agentID, query, local, completion in
             Task { @MainActor in
                 do {
                     guard let self else { throw RemoteCreateAgentError("host is shutting down") }
-                    completion(.success(try await self.answer(query, agentID: agentID, local: local, queries: queries, children: children)))
+                    completion(.success(try await self.answer(query, agentID: agentID, local: local, queries: queries)))
                 } catch { completion(.failure(RemoteCreateAgentError(String(describing: error)))) }
             }
         }
@@ -307,8 +325,8 @@ extension SessionServer {
     }
 
     @MainActor
-    private func answer(_ query: RemoteAgentQuery, agentID: AgentID, local: Bool, queries: WorktreeQueries,
-                        children: HostedChildren) async throws -> RemoteAgentResult {
+    private func answer(_ query: RemoteAgentQuery, agentID: AgentID, local: Bool,
+                        queries: WorktreeQueries) async throws -> RemoteAgentResult {
         switch query {
         case .deleteKeepingWorktree, .worktreeInfo, .deleteWorktree, .worktreeStatus:
             return try await queries.worktree(agentID, query: query, local: local)
@@ -319,10 +337,9 @@ extension SessionServer {
         case .branchStatus, .branchUpdate, .branchAbort:
             return try await branch(query, agentID: agentID)
         case .children:
-            // Swept on read rather than on a timer: a publisher that went quiet keeps only its
-            // finished transcripts.
-            _ = children.runs.sweep()
-            return .children(children.runs.children(of: agentID))
+            return .children(await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: self.sweptChildren(of: agentID)) }
+            })
         case .search, .review:
             guard let agent = state.agents.first(where: { $0.id == agentID }),
                   let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { throw RemoteCreateAgentError("Agent no longer exists") }
@@ -330,7 +347,9 @@ extension SessionServer {
             if case .search(let text) = query {
                 let matches = await PaletteContentSearch.search(query: text, agents: [(agentID, agent.effectivePiSessionID, cwd)],
                                                                 sessionsRoot: pi.sessionsRoot,
-                                                                kestrel: kestrelEngine.map { ($0.home, agent.engine == .kestrel ? [agentID] : []) })
+                                                                kestrel: kestrelEngine.map { ($0.home, agent.engine == .kestrel ? [agentID] : []) },
+                                                                muse: (harnesses[.muse] as? MuseHarness).map { ($0.home, agent.engine == .muse ? [agentID] : []) },
+                                                                claude: (harnesses[.claude] as? ClaudeHarness).map { ($0, agent.engine == .claude ? [agentID] : []) })
                 return .search(snippet: matches.first?.snippet)
             }
             let pullRequest = if case .review(pullRequest: true) = query { true } else { false }
@@ -374,25 +393,23 @@ extension SessionServer {
             // Update rewrites the tree for the person: no turn running meanwhile takes it for the agent's.
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
-            defer { changes.endWrite(span); onThreadFocused?(agentID) }
-            let outcome = try await Task.detached { try BranchGit.update(cwd: cwd, base: base, rebase: rebase) }.value
+            storageQueries?.branchOperations[span] = .now
+            defer { storageQueries?.branchOperations[span] = nil; changes.endWrite(span); onThreadFocused?(agentID) }
+            // Read here: a detached task carries no task-local value.
+            let limit = BranchGit.deviceUpdateTimeout
+            let outcome = try await Task.detached { try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit) }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)
         case .branchAbort:
             guard let stopped = await Task.detached(operation: { BranchGit.conflict(cwd: cwd) }).value else { return .ok }
             let span = UUID()
             try? changes.personWriteBegan(span, agentID: agentID, paths: nil)
-            defer { changes.endWrite(span); onThreadFocused?(agentID) }
+            storageQueries?.branchOperations[span] = .now
+            defer { storageQueries?.branchOperations[span] = nil; changes.endWrite(span); onThreadFocused?(agentID) }
             try await Task.detached { try BranchGit.abort(cwd: cwd, stopped.kind) }.value
             return .ok
         default:
             throw RemoteCreateAgentError("Not a branch request.")
         }
     }
-}
-
-/// The subagent rows each thread's pi last published, for a client's `children` query.
-@MainActor
-private final class HostedChildren {
-    var runs = ChildRuns()
 }

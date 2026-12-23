@@ -82,6 +82,17 @@ struct SuggestionsStoreTests {
         #expect(host.instructions.snapshot().agents == "# How I work\n")
     }
 
+    @Test func undoKeepsALineItCannotReadTheFileToRemove() throws {
+        let host = try Host()
+        defer { try? FileManager.default.removeItem(at: host.dir) }
+        _ = try host.suggest("Ask for join keys first.")
+        let id = try #require(host.suggestions.snapshot().waiting.first?.id)
+        try host.suggestions.add(id, now: Self.start)
+        try Data([0xFF, 0xFE, 0x61, 0x00]).write(to: host.dir.appendingPathComponent("AGENTS.md"))
+        #expect(throws: InstructionsStore.StoreError.self) { try host.suggestions.undo(id) }
+        #expect(try host.suggestions.snapshot().added.map(\.id) == [id])
+    }
+
     @Test(arguments: ["add", "retarget", "addAll"])
     func addingAnExistingLessonNeverOffersToUndoUserContent(action: String) throws {
         let host = try Host()
