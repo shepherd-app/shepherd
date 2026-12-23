@@ -529,10 +529,11 @@ struct FleetSnapshotTransferTests {
         #expect(built == expected, "differs at \(Self.difference(built, expected))")
     }
 
-    /// Server queue: `mac` runs as many threads from the Mac `sender` as it admits.
+    /// Server queue: `mac` answers as one on an older build, and runs as many threads from the Mac `sender` as that admits.
     private static func fill(_ mac: Mac, from sender: UUID) {
         mac.server.queue.sync {
-            for number in 0..<FleetDispatchProtocol.admissionLimit {
+            mac.server.fleet?.dispatch.olderAdmissionLimit = 8
+            for number in 0..<8 {
                 var record = FleetDispatchRecord(parentHostID: sender, parentHostName: "MacBook Pro", state: .running, title: "Held \(number)", task: "",
                                                  repoKey: FleetDispatchTests.repoKey, createdAt: 1)
                 record.remoteAgentID = AgentID()

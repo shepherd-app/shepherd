@@ -150,7 +150,7 @@ whose icon was chosen this way. A link or special file at that path is `unsafe_p
 `RemoteProtocol.logicalProjectCapabilities` (`logicalProjects.*`, `logicalProjectRuntime*`,
 `experiments.projects.v1` and related), refuses their requests and keeps their records
 unchanged. The wire shapes still decode. Clients may use them only with an older host that offers
-them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.md).
+them. Don't remove or repurpose the shapes. See [ADR 0009](adr/0009-replace-projects-without-migration.md).
 
 **Sidebar icons** need no capability (older clients ignore the keys). `ShepherdState.sidebarIcons` holds a 48px PNG per space ID, drawn by
 the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push that changes them carries the images and a
@@ -158,18 +158,15 @@ the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push 
 
 ## Orchestrators
 
-- `orchestrators.v1` is offered only while the host serves them; clients refuse with
-  `update_required` otherwise. `experiments.orchestrators.v1` offers the switch even when off
-  (`orchestratorsEnabled`, default false). The host refuses to turn it off while work is active or
-  queued.
-- A viewer sends work instructions only through the lead's inbox. Message, stop and resume carry an
-  operation ID and the scope revision the viewer saw.
-- Agent tools use `ExtensionMessage.orchestrator`, served only on the calling thread's own pi
-  connection.
-- `orchestrators.composer.v1` adds `.compose` (images and lead model, level and tier). Against older
-  hosts a client never drops a selection or attachment to fall back to text.
-- `orchestrators.scheduler.v1` adds `.schedule`. A scheduling resume releases only a scheduling pause;
-  no control undoes Stop or a host hold. Never substitute a chat message on an older host.
+- An Orchestrator is a thread whose `Agent.orchestrator` holds its work, sent with the rest of the state.
+  Reading and writing to it is `nativeThread`, as for any thread.
+- `orchestrators.v2` is offered only while the host has them on; clients refuse with `update_required`
+  otherwise. `RemoteRequest.orchestrators` starts one (answered `agentCreated`), or stops or resumes all
+  its work (`ok`). `experiments.orchestrators.v1` offers the switch even when off
+  (`orchestratorsEnabled`, default false). Off stops new ones being made; those there keep working.
+- Agent tools use `ExtensionMessage.orchestrator` (`OrchestratorCall`), served only on the calling
+  thread's own connection and only for work that thread dispatched.
+- `orchestrators.v1` was a separate team with its own conversation. Neither side of it is spoken now.
 
 ## Native threads
 
@@ -426,10 +423,11 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
 
 Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `FleetMoveWire.swift`.
 
-- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send, the depth and
-  per-thread limits, and what a restart does. The setting is `fleetThreadsCanSend` (`send_off` while
-  off); a thread a person sends from New thread, a move and a loop step don't need it. The per-thread
-  cap is `fleetThreadCap`, 1 to 10. A receiver refuses new work under 20 GiB free (`disk_low`).
+- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send and what a
+  restart does. The setting is `fleetThreadsCanSend` (`send_off` while
+  off); a thread a person sends from New thread, a move and a loop step don't need it. No
+  limit applies to how many. `fleetThreadCap` is still synced only for older Macs, which hold a dispatch
+  past it (`heldLimit`) and refuse one three deep (`too_deep`). A receiver refuses new work under 20 GiB free (`disk_low`).
 - A Mac can't take a dispatch when it lacks git, lacks Xcode for a repository with an Xcode project at
   its top level, or can't start the model's provider (`host_not_ready`), or when the thread's model
   isn't in the models it reported (`model_missing`). Auto passes it by and naming it is refused. A

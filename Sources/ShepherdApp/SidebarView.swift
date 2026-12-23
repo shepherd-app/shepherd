@@ -62,7 +62,7 @@ private struct SidebarDestinations: View {
     var vm: ShepherdViewModel
 
     var body: some View {
-        let rows = SidebarDerivation.destinations(shown: vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
+        let rows = SidebarDerivation.destinations(shown: vm.shownDestination == .newThread && vm.newThread.orchestrator ? nil : vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
                                                   designs: vm.designToolEnabled,
                                                   automations: SidebarDerivation.automationsTrailing(
                                                     runs: vm.localAutomationRuns, statuses: vm.automationTriggerStatuses,
@@ -95,8 +95,6 @@ private struct SidebarListsView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Orchestrators lead the list where the host offers them; the old Projects rows are not drawn then.
-                    OrchestratorSidebarSection(vm: vm)
                     switch vm.sidebarStyle {
                     case .activity: SidebarActivityList(vm: vm)
                     case .projects:
@@ -171,7 +169,8 @@ private struct SidebarItemView: View, Equatable {
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
-                                       chip: section == .projects ? ("New project", { vm.showNewProject() }) : nil)
+                                       chip: section == .projects ? ("New project", { vm.showNewProject() })
+                                           : section == .orchestrators && vm.orchestratorsAvailable ? ("New Orchestrator", { vm.newOrchestrator() }) : nil)
             case .project(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project)
             case .archivedProjects(let count, let shown):
@@ -342,6 +341,7 @@ struct SidebarRowMenu: View {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
+                OrchestratorMenuItems(vm: vm, row: row.id)
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }
@@ -436,6 +436,7 @@ private struct RemoteRowMenu: View {
 
     var body: some View {
         Button("Rename…") { vm.remoteRenameTarget = ref }
+        OrchestratorMenuItems(vm: vm, row: row.id)
         PinMenuItem(vm: vm, row: row)
         ThreadGroupMenuItems(vm: vm, row: row)
         if !row.worktree, vm.remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.supportsThreadMove == true {

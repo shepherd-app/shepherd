@@ -21,7 +21,7 @@ struct FleetDispatchPreviewTests {
     static let toolCall = "call_1"
     static let senderTitle = "Speed up checkout CI"
 
-    static var context: FleetCardContext { FleetCardContext(snapshot: P.snapshot, cap: 3, locale: Locale(identifier: "en_US")) }
+    static var context: FleetCardContext { FleetCardContext(snapshot: P.snapshot, locale: Locale(identifier: "en_US")) }
 
     static func record(_ state: FleetDispatchState, title: String = "Fix flaky payment test", target: UUID? = P.mini, host: String? = "Mac mini",
                        kind: FleetDispatchRecord.Kind = .agentDispatch, reasons: [FleetPlacementReason] = [FleetPlacementReason(.localIneligible, skip: "cpu"), FleetPlacementReason(.mostRoom, ratio: 3.4)],
@@ -322,15 +322,12 @@ struct FleetDispatchPreviewTests {
 
     func settingsDispatchSection() async throws {
         let model = FleetPreviewTests.model(peers: FleetPreviewTests.peers)
-        let state = DispatchState()
         try await Preview.renderMatrix("fleet4d-settings-dispatch", size: CGSize(width: 1000, height: 1240)) {
             FleetSettings(model: model, serviceKeepsRunning: true, dispatch: FleetDispatchControls(
-                autoDispatch: .constant(true), threadsCanSend: .constant(true), threadCap: .constant(state.cap), batteryCountsHalf: .constant(true)))
+                autoDispatch: .constant(true), threadsCanSend: .constant(true), batteryCountsHalf: .constant(true)))
                 .frame(width: 1000, height: 1240).background(Color.sh.bgWindow)
         }
     }
-
-    final class DispatchState { let cap = 3 }
 
     func fleetPagePlacementCard() async throws {
         var snapshot = P.snapshot

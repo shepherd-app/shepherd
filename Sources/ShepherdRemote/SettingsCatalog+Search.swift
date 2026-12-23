@@ -80,7 +80,7 @@ extension SettingsCatalog {
              .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add API key")]
         case .antigravity:
             [.row("Antigravity", ["engine", "agent", "harness", "Google", "Gemini", "agy", "install"]),
-             .row("Google", ["login", "sign in", "account", "full access"]), .row("Check again")]
+             .row("Google", ["login", "account", "full access"]), .row("Sign in with Google")]
         case .muse:
             [.row("Muse Code", ["engine", "agent", "harness", "Meta", "install"]), .row("Subscription", ["usage", "limits", "login"]),
              .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key")]
@@ -123,7 +123,7 @@ extension SettingsCatalog {
             [.row("Add app", ["dev server", "storybook", "simulator", "command", "apps.json", "package.json", "script"]), .row("On this Mac"),
              .row("Run", ["stop", "running", "start", "localhost", "port"]), .row("Show as a quick action")]
         case .fleet:
-            [.row("Auto"), .row("Threads can send work to other Macs"), .row("At most per thread"), .row("On battery"), .row("Uncommitted changes"),
+            [.row("Auto"), .row("Threads can send work to other Macs"), .row("On battery"), .row("Uncommitted changes"),
              .row("Ignored files", [".env", "node_modules", "build caches", "exclude"]),
              .row("Macs", ["pair", "code", "bonjour", "peers", "machines", "lan"]), .row("Add a Mac", ["pair", "code", "6 digit"]),
              .row("Join a fleet", ["code", "address", "pair"]),
@@ -137,7 +137,7 @@ extension SettingsCatalog {
             [.row("Suggested instructions", ["lessons", "learned"]), .row("Waiting"), .row("Learn from", ["threads", "loops", "automations"]),
              .row("Can suggest for"), .row("Instruction files"), .row("Design tool", ["designs", "boards", "mockups"]), .row("Goals"),
              .row(projectsExperiment, ["coordinate", "project work", "new project"]),
-             .row(orchestratorsExperiment, ["team", "engineers", "manage", "lead", "delegate", "orchestrator"]),
+             .row(orchestratorsExperiment, ["team", "subthreads", "manage", "dispatch", "delegate", "orchestrator"]),
              .row("Thread groups", ["sidebar", "group threads"]),
              .row("Computer use", ["apps", "click", "type", "control", "desktop", "permissions"]),
              .row("Allowed apps", ["accessibility", "screen recording", "permissions"]),
@@ -192,7 +192,7 @@ extension SettingsCatalog {
         case .codex:
             [.row("Codex"), .row("Subscription"), .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
         case .antigravity:
-            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["sign in", "account", "full access"]), .row("Check again")]
+            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["account", "full access"]), .row("Sign in with Google")]
         case .muse:
             [.row("Muse Code"), .row("Subscription"), .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key"), .row("Remove")]
         case .instructions:

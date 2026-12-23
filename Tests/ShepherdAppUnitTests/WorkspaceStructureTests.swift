@@ -1,3 +1,4 @@
+import Foundation
 import ShepherdCore
 import Testing
 @testable import ShepherdApp
@@ -45,6 +46,20 @@ struct WorkspaceStructureTests {
             turn.agents[index].completedAt = 1_800_000_000_000
         }
         #expect(masked(turn) == masked(base))
+    }
+
+    /// An Orchestrator's record moves with every turn of every thread it dispatched; only the person stops it.
+    @Test func anOrchestratorsWorkMasksEqualAndItsStopDoesNot() throws {
+        var base = state()
+        base.agents[1].orchestrator = OrchestratorLead()
+        var busy = base
+        _ = try busy.agents[1].orchestrator?.add(.init(title: "Fix", brief: "Do it", spaceID: space.id), at: .now)
+        #expect(busy != base)
+        #expect(masked(busy) == masked(base))
+        var stopped = busy
+        _ = stopped.agents[1].orchestrator?.stop(at: .now)
+        #expect(masked(stopped) != masked(base))
+        #expect(masked(base) != masked(state()), "being an Orchestrator is structure")
     }
 
     @Test func statesDifferingInStructureMaskUnequal() {

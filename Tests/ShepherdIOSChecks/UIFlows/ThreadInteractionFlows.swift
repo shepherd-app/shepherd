@@ -98,6 +98,41 @@ final class ThreadInteractionFlows: FlowCase {
         XCTAssertEqual(composer.find(app).value as? String, "ok", "the composer has the keyboard back")
     }
 
+    /// The same bar over a page in the Browser, which says "working" three times: ⇧↩ goes one match back, ↩ on again, and another ↩ one
+    /// further. Which match the search starts on depends on how fast the letters came. Keys as in `testFindInThread`.
+    func testFindInPage() {
+        // On iPhone the browser covers the thread, whose snapshot the fixture waits for and else quits over.
+        app.launchEnvironment["FIXTURE_FLOWS"] = "1"
+        launch("browser-page", settle: 8)
+        let duo = environment["FLOW_DEVICE"] == "duo"
+        let field = FlowElement(name: "find-field") { $0.textFields["Find in Page"].firstMatch }
+        func expect(_ count: String, _ why: String) {
+            XCTAssertTrue(anyElement("count", beginning: count).find(app).waitForExistence(timeout: 5), why)
+        }
+        // ⌘F is the page's once the reader is in it; beside a thread on iPad it is the thread's until then.
+        step("tap-page", watching: []) { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap() }
+        step("hardware-keyboard", watching: []) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("command-f", watching: [field]) { app.typeKey("f", modifierFlags: .command) }
+        guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the page's find bar") }
+        step("type", watching: [field]) { app.typeText("working") }
+        guard let start = (1...3).first(where: { anyElement("count", beginning: "\($0) of 3").find(app).waitForExistence(timeout: 3) }) else {
+            dump("count")
+            return XCTFail("the search found no match")
+        }
+        step("shift-return", settle: 2, watching: [field]) {
+            if duo { press(button("previous-match", "Previous match")) } else { app.typeKey("\n", modifierFlags: .shift) }
+        }
+        expect("\((start + 1) % 3 + 1) of 3", "⇧↩ goes to the match before")
+        step("return", settle: 2, watching: [field]) { app.typeText("\n") }
+        expect("\(start) of 3", "↩ goes on to the next match")
+        step("return-again", settle: 2, watching: [field]) {
+            if duo { app.typeText("\n") } else { app.typeKey("\n", modifierFlags: []) }
+        }
+        expect("\(start % 3 + 1) of 3", "the field kept the keyboard after ↩")
+        step("close", watching: [field]) { press(button("close-find", "Close find")) }
+        XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
+    }
+
     // MARK: Sending
 
     /// The composer takes focus, grows as a long message is typed, the message is sent and appears, and the reply streams in

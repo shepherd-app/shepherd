@@ -18,14 +18,13 @@ struct AntigravityDiscoveryTests {
         let root = try makeScratchDirectory("agy")
         let stub = try StubAgy(installedIn: root)
         let discovery = discovery(root)
-        #expect(discovery.snapshot == nil && discovery.signInCommand == nil)
+        #expect(discovery.snapshot == nil)
         guard case .ready(let version, let binary) = discovery.refresh() else {
             Issue.record("not ready: \(String(describing: discovery.snapshot))")
             return
         }
         #expect(version == "1.6.2" && binary.lastPathComponent == "agy")
         discovery.refresh()
-        #expect(discovery.signInCommand == "AGY_CLI_DISABLE_AUTO_UPDATE=true '\(stub.executable.path)' login")
         #expect(stub.launches().map(\.argv) == [["--version"]])
         let env = try #require(stub.launches().first?.env)
         #expect(env.contains("AGY_CLI_DISABLE_AUTO_UPDATE") && !env.contains { $0.hasSuffix("API_KEY") || $0.hasPrefix("SHEPHERD_") })

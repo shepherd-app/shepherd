@@ -18,11 +18,11 @@ struct AntigravityPresentationTests {
         #expect(mac.status == "1.6.2 installed on this Mac" && mac.signIn == "Signed in" && mac.offersSwitch)
         let phone = AntigravityPresentation(account: row(.notSignedIn), harness: harness(installed: true), host: "Studio", saysInstalled: false)
         #expect(phone.status == "1.6.2 on Studio")
-        #expect(phone.signIn == "Not signed in. Open Settings ▸ Antigravity on Studio to sign in." && !phone.offersSignIn)
+        #expect(phone.signIn == "Not signed in" && phone.offersSignIn && !phone.offersCheck)
         let signedOut = AntigravityPresentation(account: row(.notSignedIn), harness: harness(installed: true))
-        #expect(signedOut.signIn == "Not signed in. Copy the sign-in command and run it in a terminal." && signedOut.offersSignIn && !mac.offersSignIn)
+        #expect(signedOut.signIn == "Not signed in" && signedOut.offersSignIn && !mac.offersSignIn && !mac.offersCheck)
         let unknown = AntigravityPresentation(account: row(.notSignedIn, problem: "Couldn’t check sign-in."), harness: harness(installed: true))
-        #expect(unknown.signIn == "Couldn’t check sign-in." && unknown.signInFailed && !unknown.statusFailed)
+        #expect(unknown.signIn == "Couldn’t check sign-in." && unknown.signInFailed && !unknown.statusFailed && unknown.offersCheck)
         #expect(!mac.statusFailed && !mac.signInFailed && !phone.signInFailed, "not signed in is no problem")
     }
 
@@ -38,7 +38,7 @@ struct AntigravityPresentationTests {
         for problem in ["Antigravity 1.4.8 is too old. Update it to 1.6.1 or later.",
                         "Antigravity isn’t signed by Google, so Shepherd won’t run it. Reinstall it."] {
             let broken = AntigravityPresentation(account: row(.notSignedIn, version: nil, problem: problem), harness: harness(installed: false))
-            #expect(broken.status == problem && broken.statusFailed && !broken.signInFailed && !broken.isMissing)
+            #expect(broken.status == problem && broken.statusFailed && broken.offersCheck && !broken.offersSignIn && !broken.signInFailed && !broken.isMissing)
         }
     }
 

@@ -181,7 +181,8 @@ persisted, with no sidebar rows; a subagent's question goes to its parent, never
   Google's release bucket and only on a click. Never look for or run a copy the person installed.
 - `agy` owns its sign-in. Never read its token or Keychain item, never send ACP `authenticate` (it
   opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
-  Signing in is the person's own step: Settings copies the command, and Shepherd never runs `agy login`.
+  Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
+  elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
 - Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
 - Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
   stderr or show its error text: either can hold secrets.
@@ -434,13 +435,9 @@ Fleet dispatch (a thread sending work to another Mac) is gated by the hosts, nev
 
 - The synced "Threads can send work to other Macs" setting is off by default.
 - No mission or project worker, coordinator, design agent or automation run may send (`fleet_scope`).
-- No thread `StartedBy.maxDepth` (3) below one the person started may start another, by dispatch or
-  `agent_spawn` (`too_deep`; the depth travels on the dispatch).
 - `agent_spawn` is refused in a turn a person didn't start unless Settings ▸ Agents ▸ Threads can
   start threads is on (`not_asked`, read from the thread's latest message).
-- Each thread has a cap (Settings ▸ Fleet ▸ At most per thread, default 3). A dispatch past it waits
-  (`heldLimit`); an `agent_spawn` past it is refused (`held_limit`). Each receiving Mac runs at most
-  eight dispatches.
+- Nothing limits how many threads or helpers run, or how deep one starts another. Don't add a cap.
 - One id is one thread: a repeated create never starts a second.
 - A restart never sends a waiting dispatch by itself (it comes back `heldRestart`) and never creates
   a running one again. An update taken in place is not a restart: what waited goes on waiting and goes

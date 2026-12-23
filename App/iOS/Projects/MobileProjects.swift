@@ -43,6 +43,8 @@ final class MobileProjects {
     let model: LogicalProjectsModel
     private(set) var rows: [MobileProjectRow] = []
     private(set) var owners: [MobileProjectOwner] = []
+    /// An older paired host still serves Projects: their tab and section show.
+    var isShown: Bool { serving || !rows.isEmpty }
     private(set) var pages: [LogicalProjectRef: ProjectPagePresentation] = [:]
     @ObservationIgnored let hosts: MobileHosts
     @ObservationIgnored private var threads: [MobileProjectThreadKey: MobileProjectThread] = [:]

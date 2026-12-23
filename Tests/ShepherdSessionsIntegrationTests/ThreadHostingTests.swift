@@ -435,17 +435,17 @@ struct ThreadHostingTests {
         try await eventuallyOnMain("its worktree") { FileManager.default.fileExists(atPath: path + "/web/index.html") }
         #expect(spawned.first?.cwd.hasSuffix("/web") == true, "it starts in the same folder of its worktree")
 
-        // The child is three below the thread the person started: it starts none, here or on another Mac.
+        // The child is three below the thread the person started, and starts one of its own.
         let childCaller = try ExtensionClient(path: h.socketPath)
         try childCaller.send(.helloAgent(agentID: id))
         try childCaller.send(.spawnAgent(id: 2, agentID: id, cwd: space.path, prompt: "Go deeper"))
-        guard case .error(2, FleetDispatchCode.tooDeep, _) = try await childCaller.reply() else { Issue.record("a thread three deep started another"); return }
-        #expect(h.server.state.agents.count == 2)
+        guard case .agents(2, let deeper, _) = try await childCaller.reply() else { Issue.record("a thread three deep was refused another"); return }
+        #expect(h.server.state.agents.first { $0.id == deeper.first?.id }?.startedBy?.depth == 4)
     }
 
     /// With Threads can start threads off, a thread whose turn a person didn't start is refused; one whose turn a person started may start
-    /// threads, at most three running at once.
-    @Test func agentSpawnNeedsAPersonsTurnAndHoldsToTheCap() async throws {
+    /// threads, as many as it likes.
+    @Test func agentSpawnNeedsAPersonsTurnAndHasNoLimit() async throws {
         try StubPi.installAsEngine()
         let (h, _, _) = try host()
         defer { h.stop() }
@@ -468,13 +468,11 @@ struct ThreadHostingTests {
 
         let caller = try ExtensionClient(path: h.socketPath)
         try caller.send(.helloAgent(agentID: lead.id))
-        for id in 2...4 {
+        for id in 2...13 {
             try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: space.path, prompt: "Part \(id)"))
             guard case .agents(id, _, _) = try await caller.reply() else { Issue.record("spawn \(id) refused"); return }
         }
-        try caller.send(.spawnAgent(id: 5, agentID: lead.id, cwd: space.path, prompt: "One too many"))
-        guard case .error(5, "held_limit", _) = try await caller.reply() else { Issue.record("a fourth thread started while three ran"); return }
-        #expect(h.server.state.agents.count { $0.startedBy?.agentID == lead.id } == 4, "the three and the idle one")
+        #expect(h.server.state.agents.count { $0.startedBy?.agentID == lead.id } == 13, "the twelve and the idle one")
     }
 
     @Test func locatingASpaceAtTheFolderItHasStopsNoThread() async throws {

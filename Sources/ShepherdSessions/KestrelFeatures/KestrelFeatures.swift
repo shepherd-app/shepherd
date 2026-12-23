@@ -268,7 +268,8 @@ final class KestrelFeatures {
     }
 
     private func publishInstructions() {
-        let text = [KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let orchestrator = environment[OrchestratorExtension.environmentKey] == "1" ? OrchestratorExtension.spec.instructions : ""
+        let text = [orchestrator, KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard text != sentInstructions else { return }
         sentInstructions = text
         // Its own section: the Project's live context is another (`ProjectLiveContext`), so neither overwrites the other.

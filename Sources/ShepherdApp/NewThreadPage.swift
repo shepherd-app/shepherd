@@ -63,6 +63,7 @@ struct NewThreadPage: View {
     private let previewPicker: (query: String, tab: String?)?
 
     private var draft: NewThreadState { vm.newThread }
+    private var prompt: String { draft.orchestrator ? "What should the Orchestrator get done?" : "What should the agent work on?" }
 
     /// This Mac's designs, for the @ picker and the chips; nil with the Design tool off.
     private var references: DesignReferenceChips? { vm.designToolEnabled ? draft.referenceChips : nil }
@@ -113,7 +114,7 @@ struct NewThreadPage: View {
         let _ = slash.update(query: query, commands: menuCommands)
         VStack(spacing: 0) {
             // The boards' toolbar row: 44pt under the window's 8pt padding, its title 28pt in (the page header is 52pt and 24 in).
-            DestinationPageHeader(title: "New thread", chrome: chrome, rule: false)
+            DestinationPageHeader(title: draft.orchestrator ? "New Orchestrator" : "New thread", chrome: chrome, rule: false)
                 .frame(height: SHToolbarMetrics.height)
                 .padding(.leading, chrome.showSidebar == nil ? SHToolbarMetrics.leadingPadding - SHPageMetrics.headerLeading : 0)
             // The boards' `.hero`: the composer and the suggestions under it, centred a little above the middle.
@@ -253,8 +254,8 @@ struct NewThreadPage: View {
             leadingControls
         } field: {
             ComposerTextField(text: Binding(get: { draft.prompt }, set: { draft.prompt = $0 }),
-                              caret: caret, placeholder: "What should the agent work on?",
-                              label: "What should the agent work on?", focus: $composing, attach: draft.attach,
+                              caret: caret, placeholder: prompt,
+                              label: prompt, focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
             .dictating(dictates ? DictationController.shared.live(for: dictation)?.display : nil)
             .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
@@ -345,7 +346,7 @@ struct NewThreadPage: View {
             .modifier(CycleThinkingShortcut(focused: composing && !draft.starting && !draft.loadingDefaults,
                                           current: draft.thinkingLevel(vm).rawValue, levels: draft.thinkingLevels(vm).map(\.rawValue),
                                           choose: { id in if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) } }))
-            .accessibilityLabel("What should the agent work on?")
+            .accessibilityLabel(prompt)
         } controls: {
             controls
         }
@@ -806,9 +807,10 @@ struct ContinueCard: Equatable {
 
 extension ShepherdViewModel {
     /// The most recent running thread (automation runs and offline hosts' threads aside, pinned or
-    /// not), for the New thread page.
+    /// not), for the New thread page. Not one an Orchestrator runs: that is the Orchestrator's to continue.
     var continueCard: ContinueCard? {
-        for row in sidebarLists.activity where row.leading == .dot(.running) && !row.offline {
+        let lists = sidebarLists, dispatched = lists.dispatchedByOrchestrators
+        for row in lists.activity where row.leading == .dot(.running) && !row.offline && !dispatched.contains(row.id) {
             switch row.id {
             case .local(let id):
                 return ContinueCard(id: row.id, title: row.title, since: statusSince[id])

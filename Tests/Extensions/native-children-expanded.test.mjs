@@ -54,9 +54,8 @@ test("a child's space always counts as trusted; only the home folder never does"
     assert.equal(config.childTargetContext(ctx, fs.realpathSync(other)).isProjectTrusted(), true);
     assert.equal(config.childTargetContext({ ...ctx, isProjectTrusted: () => false }, fs.realpathSync(cwd)).isProjectTrusted(), true);
     assert.equal(config.childTargetContext(ctx, fs.realpathSync(os.homedir())).isProjectTrusted(), false);
-    assert.deepEqual(config.childDefaults({}), { concurrency: 4, thinking: undefined, model: undefined, context: "fresh", scope: "shepherd" });
-    assert.equal(config.childDefaults({ SHEPHERD_CHILD_CONCURRENCY: "9", SHEPHERD_CHILD_MODEL: "x/y", SHEPHERD_CHILD_CONTEXT: "fork" }).concurrency, 9);
-    assert.throws(() => config.childDefaults({ SHEPHERD_CHILD_CONCURRENCY: "99" }), /1..16/);
+    assert.deepEqual(config.childDefaults({}), { thinking: undefined, model: undefined, context: "fresh", scope: "shepherd" });
+    assert.equal(config.childDefaults({ SHEPHERD_CHILD_MODEL: "x/y", SHEPHERD_CHILD_CONTEXT: "fork" }).context, "fork");
   } finally {
     if (old === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = old;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -123,7 +122,7 @@ test("workflow calls drain as replies arrive, not on the safety tick", async () 
   assert(Date.now() - start < 2000, "forty chained calls settle in well under forty safety ticks");
 });
 
-test("worker deadlines cover synchronous, async and microtask loops and stalled dispatch; admission is bounded", async () => {
+test("worker deadlines cover synchronous, async and microtask loops and stalled dispatch, however many calls are waiting", async () => {
   for (const script of ['while(true) {}', 'await Promise.resolve(); while(true) {}', 'await new Promise(() => {});', 'await new Promise(() => { function spin() { Promise.resolve().then(spin); } spin(); });']) {
     const start = Date.now();
     await assert.rejects(executeWorkflow(script, () => {}, { timeoutMs: 200 }), /deadline|synchronous/);
@@ -131,7 +130,7 @@ test("worker deadlines cover synchronous, async and microtask loops and stalled 
   }
   let count = 0;
   await assert.rejects(executeWorkflow('for(let i=0;i<10000;i++) runs.run("x"+i,{task:"x"}).catch(()=>{}); return 1;', () => { count++; return new Promise(() => {}); }, { timeoutMs: 200 }), /pending|deadline|synchronous/);
-  assert(count <= 64);
+  assert.equal(count, 10000, "no limit on how many run at once");
   const controller = new AbortController();
   const pending = executeWorkflow('return runs.run("x",{task:"x"});', () => new Promise(() => {}), { signal: controller.signal, timeoutMs: 5000 });
   setTimeout(() => controller.abort(), 100);

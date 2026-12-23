@@ -54,7 +54,7 @@ struct PromptSuggestionTests {
 
     @Test func onlyThreadsAPersonWritesToGetOne() {
         #expect(SessionServer.suggestsPrompts(environment: ["SHEPHERD_MODEL": "acme/large"]))
-        for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP", "SHEPHERD_PROJECT_CONTEXT", "SHEPHERD_DESIGN_ID", "SHEPHERD_ORCHESTRATOR_ROLE"] {
+        for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP", "SHEPHERD_PROJECT_CONTEXT", "SHEPHERD_DESIGN_ID", "SHEPHERD_ORCHESTRATOR"] {
             #expect(!SessionServer.suggestsPrompts(environment: [key: "1"]), "\(key)")
         }
     }
