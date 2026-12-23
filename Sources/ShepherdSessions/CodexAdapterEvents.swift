@@ -94,6 +94,8 @@ extension CodexBridge {
         let stop = status == "completed" ? nil : status == "interrupted" ? "aborted" : "error"
         let compacted = compactionTurn == id
         try closeTurn(stop: stop, error: problem?.message)
+        // A compaction's tokens are no pass of the goal's.
+        if compacted { spent = 0 }
         // The gate is asked before the run ends; a signed-out process is going, so nothing can carry on.
         let asks = gates.settle && started && !compacted && problem != .signedOut
         if !asks { try endRun(stop: stop, error: problem?.message) }

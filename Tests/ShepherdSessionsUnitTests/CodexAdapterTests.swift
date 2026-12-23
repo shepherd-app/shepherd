@@ -1022,6 +1022,25 @@ struct CodexAdapterTests {
         #expect(fixture.messages.last?["stopReason"] as? String == "error")
     }
 
+    @Test func aCompactionsTokensAreNotThePassesThatFollow() throws {
+        let (fixture, bridge) = try gated()
+        func spend(_ turn: String, _ total: Int) throws {
+            try bridge.receiveServer(["method": "thread/tokenUsage/updated", "params": ["threadId": "native", "turnId": turn,
+                "tokenUsage": ["last": ["totalTokens": total], "total": ["totalTokens": 9000]] as CodexFrame] as CodexFrame])
+        }
+        try bridge.receiveHost(["type": "compact", "id": "c"])
+        try fixture.answer(bridge, "thread/compact/start", [:])
+        try bridge.receiveServer(["method": "turn/started", "params": ["threadId": "native", "turn": ["id": "c1"]] as CodexFrame])
+        try spend("c1", 500)
+        try fixture.complete(bridge, turn: "c1")
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try spend("t1", 100)
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.events("settle_gate_request").map { $0["tokens"] as? Int } == [100])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

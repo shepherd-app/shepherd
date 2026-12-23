@@ -207,7 +207,8 @@ final class KestrelGoal {
 
     /// A whole pass's tokens, told as it ends: the goal it worked on has them even when that pass finished it.
     func spend(_ tokens: Int) {
-        guard enabled, tokens > 0, goal != nil, goal?.id == workOwner else { return }
+        // A pass that was already running when the goal was set isn't the goal's: its first pass follows.
+        guard enabled, tokens > 0, !pendingKickoff, goal != nil, goal?.id == workOwner else { return }
         goal?.tokensUsed += tokens
         save()
         publish()
