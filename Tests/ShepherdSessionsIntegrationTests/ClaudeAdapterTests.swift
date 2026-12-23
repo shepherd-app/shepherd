@@ -280,7 +280,7 @@ struct ClaudeAdapterTests {
         let initialize = try #require(sent[0]["request"] as? Frame)
         #expect(initialize["subtype"] as? String == "initialize")
         let hooks = try #require(initialize["hooks"] as? [String: [Frame]])
-        for name in ["PreToolUse", "PostToolUse", "Stop"] {
+        for name in ["PreToolUse", "PostToolUse", "Stop", "PreCompact", "PostCompact"] {
             #expect(hooks[name]?.first?["hookCallbackIds"] as? [String] == [name])
         }
         #expect(sent[1]["type"] as? String == "user")
@@ -324,6 +324,26 @@ struct ClaudeAdapterTests {
         try await f.event("agent_settled")
         let replies = try f.read("received").compactMap { ($0["response"] as? Frame)?["response"] as? [String: String] }
         #expect(replies == [["decision": "block", "reason": "run the tests"], ["decision": "block", "reason": "helper report"]])
+    }
+
+    /// Claude Code compacts on its own; the host's hooks hear of it and the thread's conversation is left alone.
+    @Test func aCompactionIsToldToTheHostsHooksAndNothingWaits() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        for name in PreCompact PostCompact; do
+          echo '{"type":"control_request","request_id":"'$name'","request":{"subtype":"hook_callback","callback_id":"'$name'","input":{"hook_event_name":"'$name'","trigger":"auto"}}}'
+          record
+        done
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        let told = try f.events("compaction_hook_request")
+        #expect(told.compactMap { $0["phase"] as? String } == ["start", "end"])
+        #expect(told.compactMap { $0["trigger"] as? String } == ["auto", "auto"])
+        #expect(try f.events("compaction_start").isEmpty)
     }
 
     /// The host hides a goal's tools while no goal runs.

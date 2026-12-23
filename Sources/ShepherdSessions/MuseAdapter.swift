@@ -55,9 +55,11 @@ public enum MuseAdapter {
             let skillsIndex = fds.count
             fds.append(changes.fileHandleForReading.fileDescriptor)
             var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
-            let count = poll(&descriptors, nfds_t(fds.count), -1)
+            let wait = bridge.deadline.map { Int32(max(0, min(3_600, $0.timeIntervalSinceNow) * 1000).rounded(.up)) } ?? -1
+            let count = poll(&descriptors, nfds_t(fds.count), wait)
             if count == -1 && errno == EINTR { continue }
-            guard count > 0 else { throw MuseFailure("Muse Code disconnected.") }
+            try bridge.tick()
+            guard count >= 0 else { throw MuseFailure("Muse Code disconnected.") }
             for i in descriptors.indices where descriptors[i].revents != 0 {
                 if i == skillsIndex {
                     if read(descriptors[i].fd, &bytes, bytes.count) > 0 { try bridge.host(["type": "skills_changed"]) }

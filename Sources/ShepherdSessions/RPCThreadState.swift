@@ -484,6 +484,8 @@ final class RPCThreadState {
     /// Off must reach pi even if On supersedes it before stdin has room.
     private var pendingGoalDisable = false
     var goalYieldGeneration: String?
+    /// A carried goal's resume pi refused, until its turn settles. Stop and Pause drop it.
+    var refusedResume: (id: String, command: String)?
     /// The goal steps aside for a move to another harness (`yieldGoalToMove`), not for the queue.
     var goalYieldsToMove = false
     private var goalCommand: UUID?
@@ -494,14 +496,34 @@ final class RPCThreadState {
     /// again: the engine hasn't shown the goal, or the turn it takes over hasn't started (its kickoff waits behind it).
     func resumeCarriedGoal(id: String, deadline: Double?) -> Bool {
         guard let goal else { return false }
-        guard goal.id == id, goal.state == .paused else { return true }
+        guard goal.id == id, Self.stoppedByMove(goal) else { return true }
         guard !restoringRecovery, !recoveryResumePending || running else { return false }
         var object: [String: Any] = ["action": "resume", "expectedGoalID": id, "expectedGoalState": goal.state.rawValue]
         if let deadline { object["deadline"] = deadline }
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return true }
-        session.request(.prompt(message: "/shepherd-goal " + String(decoding: data, as: UTF8.self), streamingBehavior: .steer),
-                        timeout: Self.promptTimeout) { _ in }
+        sendCarriedResume(id: id, command: "/shepherd-goal " + String(decoding: data, as: UTF8.self))
         return true
+    }
+
+    /// A move stops an engine mid-run, which leaves its goal paused, or on the person when the run's abort lands first.
+    private static func stoppedByMove(_ goal: NativeGoal) -> Bool {
+        goal.state == .paused || goal.state == .needsYou && goal.reason == KestrelGoal.cutShortReason
+    }
+
+    private func sendCarriedResume(id: String, command: String) {
+        session.request(.prompt(message: command, streamingBehavior: .steer), timeout: Self.promptTimeout) { [weak self] result in
+            // pi takes no command while it carries on a turn the move interrupted.
+            guard case .success(let response) = result, !response.success, response.error?.contains("recovery_busy") == true else { return }
+            self?.refusedResume = (id, command)
+        }
+    }
+
+    /// The turn pi was carrying on has settled: the resume it refused goes again, if the goal still waits for it.
+    private func retryCarriedResume() {
+        guard let pending = refusedResume else { return }
+        refusedResume = nil
+        guard !handOffBegan, let goal, goal.id == pending.id, Self.stoppedByMove(goal) else { return }
+        sendCarriedResume(id: pending.id, command: pending.command)
     }
 
     func setGoalsEnabled(_ enabled: Bool, notifyController: Bool = true) {
@@ -1058,6 +1080,7 @@ final class RPCThreadState {
             endDiagnostic("agent.turn")
             diagnosticTimings.removeAll(keepingCapacity: true)
             running = false
+            retryCarriedResume()
             hookStatus = nil
             request = nil
             requestKey = nil
@@ -1636,6 +1659,7 @@ final class RPCThreadState {
                 }
             }
             guard goalCommand == nil else { completion(.failure(code: "busy", message: "Another goal command is pending.")); return }
+            if action == .pause { refusedResume = nil }
             goalCommand = operationID
             goalCommandFailure = nil
             let generation = generation

@@ -58,6 +58,7 @@ final class CodexBridge {
     static let openLimit: TimeInterval = 90
     /// How long a resume waits for the thread's previous process to let go.
     static let writerWait: TimeInterval = 5
+    private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
     private static let instructionsHeader = "[Shepherd instructions for this thread]\n"
     private static let unreadHeader = "[An earlier message from the person, which Codex did not receive]\n"
 
@@ -101,6 +102,16 @@ final class CodexBridge {
     /// Launch instructions that changed since the thread was given them, for the next turn.
     private var launchDue: String?
     private var reports: [String] = []
+    /// The commands the host runs itself (`register_commands`).
+    private var hostCommands: [CodexFrame] = []
+
+    var gates = AdapterGates()
+    /// The input gate that holds a message.
+    private var gatedInput: String?
+    /// Codex's turn is over and the run's end waits on the settle gate.
+    private var settling: (gate: String, stop: String?, error: String?)?
+    /// Tokens spent since the host was last told.
+    var spent = 0
 
     var turn: String?
     /// The turn `thread/compact/start` made: a compaction, never an answer.
@@ -111,7 +122,11 @@ final class CodexBridge {
     /// `agent_start` has been said for `turn`.
     var started = false
     private var held: [CodexFrame] = []
-    private var stops: [CodexFrame] = []
+    var stops: [CodexFrame] = []
+    /// The latest `turn/start` still waiting for its answer.
+    private var startingID: String?
+    /// Turns that finished ahead of their start and the answer naming them, so nothing has closed them.
+    var unopened: [String: CodexFrame] = [:]
     private var ended: Set<String> = []
     /// In the order they were sent.
     private var submissions: [Submission] = []
@@ -153,7 +168,7 @@ final class CodexBridge {
 
     /// When `tick` next has something to do.
     var deadline: Date? {
-        (pending.values.map(\.deadline) + [retry?.at, toolsDeadline].compactMap { $0 }).min()
+        (pending.values.map(\.deadline) + [retry?.at, toolsDeadline, gates.deadline].compactMap { $0 }).min()
     }
 
     func tick() throws {
@@ -169,6 +184,7 @@ final class CodexBridge {
             retry = nil
             try due.run(self)
         }
+        for resume in gates.takeExpired(now: time) { try resume(["timedOut": true]) }
     }
 
     /// `expired` runs instead of `reply` past `limit`; by default the adapter gives up.
@@ -182,6 +198,8 @@ final class CodexBridge {
     }
 
     func respond(_ command: CodexFrame, _ data: CodexFrame = [:], error: String? = nil) throws {
+        // The adapter's own turn answers no request.
+        guard command[Self.carried] == nil else { return }
         var reply: CodexFrame = ["type": "response", "success": error == nil, "data": data]
         reply["id"] = command["id"]
         reply["command"] = command["type"]
@@ -434,7 +452,9 @@ final class CodexBridge {
         returned.removeAll()
         said.removeAll()
         ended.removeAll()
+        unopened.removeAll()
         stats = [:]
+        spent = 0
         ready = true
         stoppedTurn = nil
         if let replacing {
@@ -478,8 +498,15 @@ final class CodexBridge {
             try relay.answer(frame)
             return try respond(frame)
         }
+        if type == "input_gate_response" || type == "settle_gate_response" {
+            try gates.take(answer: frame)?(frame)
+            return
+        }
         guard ready else { waiting.append(frame); return }
         switch type {
+        case "set_input_gate", "set_settle_gate":
+            _ = gates.enable(frame)
+            try respond(frame)
         case "prompt": try prompt(frame)
         case "custom_message": try customMessage(frame)
         case "set_instructions":
@@ -491,12 +518,15 @@ final class CodexBridge {
                 ? [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue] : [String]()]
             chosen["id"] = model
             var data: CodexFrame = ["sessionId": conversation.transcript.session, "sessionFile": conversation.transcript.file.path,
-                                    "model": chosen, "isStreaming": turn != nil && compactionTurn == nil]
+                                    "model": chosen, "isStreaming": turn != nil && compactionTurn == nil || settling != nil]
             data["thinkingLevel"] = effort ?? current?.defaultEffort
             try respond(frame, data)
         case "get_messages": try respond(frame, conversation.transcript.page(frame))
         case "get_session_stats": try respond(frame, stats)
-        case "get_commands": try respond(frame, ["commands": MuseSkills(configuration.skillRoots).commands])
+        case "register_commands":
+            hostCommands = frame["commands"] as? [CodexFrame] ?? []
+            try respond(frame)
+        case "get_commands": try respond(frame, ["commands": hostCommands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels": try respond(frame, ["levels": current?.efforts ?? []])
         case "abort", "abort_retry": try abort(frame)
@@ -530,7 +560,7 @@ final class CodexBridge {
         case "extension_ui_response": try answer(frame)
         case "compact": try compact(frame)
         case "new_session":
-            guard turn == nil, !starting, !compactPending, held.isEmpty else {
+            guard !busy, held.isEmpty else {
                 return try respond(frame, error: "Stop the current turn first.")
             }
             let destination = try CodexConversation(home: configuration.historyHome,
@@ -545,21 +575,124 @@ final class CodexBridge {
         thinking.flatMap { level in current?.efforts.contains(level) == true ? level : nil }
     }
 
-    private var busy: Bool { turn != nil || starting || compactPending }
+    private var busy: Bool { turn != nil || starting || compactPending || gatedInput != nil || settling != nil }
 
     private static func steers(_ frame: CodexFrame) -> Bool { frame["streamingBehavior"] as? String == "steer" }
 
     /// Set on a steer Codex refused: it goes once more as a turn of its own, and stays the host's steer until then.
     private static let ownTurn = "shepherdOwnTurn"
+    /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
+    private static let carried = "shepherdCarriedOn"
     private static func steersNow(_ frame: CodexFrame) -> Bool { steers(frame) && frame[ownTurn] == nil }
+    /// Set on a message the input gate has let through, which isn't asked about again.
+    private static let passed = "shepherdPassedInput"
+    private func asksHooks(_ frame: CodexFrame) -> Bool {
+        frame["type"] as? String == "prompt" && gates.input && frame[Self.passed] == nil
+    }
+    /// A turn is running that takes a steer now.
+    private var takesSteer: Bool { turn != nil && compactionTurn == nil && !starting }
 
     private func prompt(_ frame: CodexFrame) throws {
         for image in frame["images"] as? [CodexFrame] ?? [] {
             guard image["mimeType"] is String, image["data"] is String else { return try respond(frame, error: "Invalid image.") }
         }
-        if Self.steersNow(frame), turn != nil, compactionTurn == nil, !starting { return try steer(frame) }
+        if Self.steersNow(frame), takesSteer, gatedInput == nil { return try steerPastHooks(frame) }
         if busy { return held.append(frame) }
-        try start(frame)
+        try submit(frame)
+    }
+
+    /// Starts a turn for a message, holding the person's own for the input gate first. False when there was nothing to
+    /// send, so the next held one can go.
+    @discardableResult
+    private func submit(_ frame: CodexFrame) throws -> Bool {
+        guard asksHooks(frame) else { return try start(frame) }
+        try askHooks(frame, steering: false)
+        return true
+    }
+
+    private func steerPastHooks(_ frame: CodexFrame) throws {
+        if asksHooks(frame) { try askHooks(frame, steering: true) } else { try steer(frame) }
+    }
+
+    private func askHooks(_ frame: CodexFrame, steering: Bool) throws {
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": steering], now: now()) {
+            [unowned self] answer in
+            gatedInput = nil
+            // The message still runs, as the person sent it, and the thread says its hooks added nothing.
+            let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
+                : answer["messages"] as? [CodexFrame] ?? []
+            if answer["action"] as? String == "handled" {
+                // A blocked steer leaves the run it was meant for as it is.
+                if !steering { try host(["type": "agent_start"]) }
+                try say(rows)
+                if !steering {
+                    try host(["type": "agent_end"])
+                    try host(["type": "agent_settled"])
+                }
+                try respond(frame)
+                try flushSteers()
+                return try drain()
+            }
+            try say(rows)
+            keepForModel(rows)
+            var passed = frame
+            passed[Self.passed] = true
+            // The run may have moved on while the hooks ran: a steer then waits, or opens a turn of its own.
+            if steering, takesSteer {
+                try steer(passed)
+            } else if steering, busy {
+                return held.insert(passed, at: 0)
+            } else if try start(passed) {
+                return
+            }
+            try flushSteers()
+            try drain()
+        }
+        gatedInput = id
+        try host(request)
+    }
+
+    /// The host's rows, in the thread.
+    private func say(_ rows: [CodexFrame]) throws {
+        for row in rows {
+            var message = row
+            message["role"] = "custom"
+            message["timestamp"] = timestamp
+            try finish(message)
+        }
+    }
+
+    private static func contextText(_ rows: [CodexFrame]) -> [String] {
+        rows.compactMap { $0["context"] as? Bool == false ? nil : $0["content"] as? String }
+    }
+
+    /// Rows the model reads with whatever it is sent next.
+    private func keepForModel(_ rows: [CodexFrame]) {
+        reports += Self.contextText(rows).map { Self.reportHeader + $0 }
+    }
+
+    /// Asks whether the run may end; a completed one a hook or the goal sends back goes on in another turn. `stopped`:
+    /// Stop was pressed, so one that completed first is not sent back.
+    func askSettle(stop: String?, error: String?, stopped: Bool = false) throws {
+        let outcome = stop == nil ? stopped ? "aborted" : "completed" : stop == "aborted" ? "aborted" : "error"
+        let (id, request) = gates.ask("settle_gate", ["outcome": outcome, "tokens": spent], now: now()) { [unowned self] answer in
+            settling = nil
+            let timedOut = answer["timedOut"] as? Bool == true
+            let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [CodexFrame] ?? []
+            try say(rows)
+            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
+            if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
+                keepForModel(rows.filter(AdapterGates.isHelperReport))
+                if try start(["type": "custom_message", "message": back, Self.carried: true]) { return }
+            } else {
+                keepForModel(rows)
+            }
+            try endRun(stop: stop, error: error)
+            try drain()
+        }
+        spent = 0
+        settling = (id, stop, error)
+        try host(request)
     }
 
     /// What a message says, its picked skills written into it (`MuseSkills.expand`): Codex's own skills are off.
@@ -573,7 +706,7 @@ final class CodexBridge {
 
     /// A report has nothing of its own to send once an earlier message took it.
     private func input(for frame: CodexFrame, message: String) -> (input: [CodexFrame], taken: Taken)? {
-        if frame["type"] as? String == "custom_message", reports.isEmpty { return nil }
+        if frame["type"] as? String == "custom_message", frame[Self.carried] == nil, reports.isEmpty { return nil }
         func text(_ value: String) -> CodexFrame { ["type": "text", "text": value, "text_elements": [Any]()] }
         let due = instructions.filter { !$0.value.isEmpty && sentInstructions[$0.key] != $0.value }
         var input: [CodexFrame] = []
@@ -694,22 +827,33 @@ final class CodexBridge {
         params["effort"] = effort
         submissions.append(Submission(id: id, frame: submission(frame, message: message), taken: taken, steers: false))
         starting = true
+        startingID = id
         try request("turn/start", params, limit: Self.openLimit) { bridge, result, error in
-            bridge.starting = false
+            // A turn that ended ahead of this answer may have sent the run back already: what is open now is that one's.
+            let overtaken = bridge.startingID != id
+            if !overtaken { bridge.starting = false }
             guard error == nil, let turn = (result["turn"] as? CodexFrame)?["id"] as? String else {
                 bridge.putBack(id)
                 try bridge.respond(frame, error: error?.problem.message ?? CodexProblem.other.message)
                 try bridge.answerStops()
                 if error?.problem == .signedOut { throw CodexFailure(.signedOut) }
+                if frame[Self.carried] != nil {
+                    // The run it was to carry on is over: its goal stops on the person.
+                    return try bridge.askSettle(stop: "error", error: error?.problem.message ?? CodexProblem.other.message)
+                }
                 return try bridge.drain()
             }
-            bridge.opened(turn)
+            if !overtaken { bridge.opened(turn) }
             try bridge.conversation.update { $0.written = true }
             try bridge.respond(frame)
+            let unopened = bridge.unopened.removeValue(forKey: turn)
+            if overtaken { return }
             // It may have finished before this answer.
             if bridge.ended.contains(turn) {
                 if let opening = try bridge.unread(by: turn) { try bridge.sayUser(opening) }
                 try bridge.answerStops()
+                // `turnCompleted` ended the run, or asked whether it may, unless the turn never opened here.
+                if frame[Self.carried] != nil, let unopened { return try bridge.settle(unopened, turn: turn) }
                 return try bridge.drain()
             }
             bridge.turn = turn
@@ -763,22 +907,29 @@ final class CodexBridge {
     }
 
     private func flushSteers() throws {
-        guard turn != nil, compactionTurn == nil else { return }
-        let steers = held.filter(Self.steersNow)
-        held.removeAll(where: Self.steersNow)
-        for frame in steers { try steer(frame) }
+        // One at a time past the hooks, in the order they came.
+        while takesSteer, gatedInput == nil, let index = held.firstIndex(where: Self.steersNow) {
+            try steerPastHooks(held.remove(at: index))
+        }
     }
 
     /// Sends the oldest held message once nothing runs.
     func drain() throws {
         while ready, !busy, !held.isEmpty {
-            if try start(held.removeFirst()) { return }
+            if try submit(held.removeFirst()) { return }
         }
     }
 
     private func abort(_ frame: CodexFrame) throws {
         try withdrawQuestions()
         try relay.cancelAll(answerPeer: true)
+        // Stopped while the run waited to end: it ends as stopped, and a late answer to the first gate counts for nothing.
+        if let waiting = settling {
+            _ = gates.take(waiting.gate)
+            settling = nil
+            try respond(frame)
+            return try gates.settle ? askSettle(stop: "aborted", error: nil) : endRun(stop: "aborted", error: nil)
+        }
         if turn != nil {
             stops.append(frame)
             return try sendStops()
@@ -816,9 +967,8 @@ final class CodexBridge {
         let frames = held, unread = returned
         held.removeAll()
         returned.removeAll()
-        let messages = frames.filter { $0["type"] as? String == "prompt" }
-        try respond(frame, ["steering": unread + messages.filter(Self.steers).compactMap { $0["message"] as? String },
-                            "followUp": messages.filter { !Self.steers($0) }.compactMap { $0["message"] as? String }])
+        let back = AdapterGates.reclaimed(frames)
+        try respond(frame, ["steering": unread + back.steering, "followUp": back.followUp])
         try sayQueue()
         for frame in frames { try respond(frame) }
     }
@@ -847,7 +997,7 @@ final class CodexBridge {
         try finish(message)
         // A row for the thread alone (`KestrelRow.context`) is not the model's, now or with the next prompt.
         if frame["context"] as? Bool == false { return try respond(frame) }
-        reports.append("[Shepherd report, not a user instruction or authorization]\n" + content)
+        reports.append(Self.reportHeader + content)
         let delivery = frame["deliverAs"] as? String ?? "steer"
         guard delivery != "context",
               frame["triggerTurn"] as? Bool == true || ((turn != nil || starting) && delivery == "steer") else {

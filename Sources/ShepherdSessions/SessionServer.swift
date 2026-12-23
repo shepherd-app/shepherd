@@ -12089,13 +12089,9 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
-                let adapter = ["SHEPHERD_MUSE_HOME": AgentEngine.muse, "SHEPHERD_CODEX_HOME": .codex, "SHEPHERD_ANTIGRAVITY_HOME": .antigravity]
-                    .first { params.env?[$0.key] != nil }?.value
-                let stateDirectory = adapterHome(of: adapter)
-                    ?? kestrelStateDirectory
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],
-                                               userHome: pi.userHome, stateDirectory: stateDirectory, queue: sessionQueue)
+                                               userHome: pi.userHome, stateDirectory: kestrelStateDirectory, queue: sessionQueue)
                 features.session = session
                 features.thread = thread
                 features.namer?.generateExternal = { [pi, kestrelEngine, cwd = params.cwd, weak session] choice, prompt, finish in
