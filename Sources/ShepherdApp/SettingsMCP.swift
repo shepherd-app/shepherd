@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdRemote
 
 /// Settings ▸ MCP servers (SettingsMCP, MCPStates): the servers every agent on this Mac can use,
 /// kept in ~/.config/mcp/mcp.json, in Settings ▸ Tools: the servers (a filter, All / Connected /
@@ -65,10 +66,8 @@ struct MCPSettings<Extras: View>: View {
                             MCPListRow(row: row, hint: hint(row), tone: tone(row), actions: rowActions(row.name)).equatable()
                         }
                     }
-                    SettingsGroup(title: "Configuration", trailing: store.configPath) {
-                        SettingsRow(title: "Also use a repo’s .mcp.json", subtitle: "When off, all repos use only the servers above") {
-                            SettingsSwitch(label: "Also use a repo’s .mcp.json", isOn: projectConfig)
-                        }
+                    SettingsCatalogGroup(.configuration, trailing: store.configPath) { row in
+                        SettingsRow(row) { SettingsSwitch(row, isOn: projectConfig) }
                     }
                     extras
                 }

@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdRemote
 
 // MARK: Page chrome
 
@@ -132,6 +133,57 @@ struct SettingsGroup<Content: View>: View {
             }
         }
         .shControlScale(.settings)
+    }
+}
+
+/// A group of described rows (`SettingsCatalog`): its words, its order and which rows show; `row` draws each one's control.
+struct SettingsCatalogGroup<Content: View>: View {
+    let group: SettingsCatalog.Group
+    var shown: SettingsCatalog.Shown = .everything
+    /// The file the group edits (`SettingsGroup.trailing`).
+    var trailing: String?
+    @ViewBuilder var row: (SettingsCatalog.Row) -> Content
+
+    init(_ group: SettingsCatalog.Group, shown: SettingsCatalog.Shown = .everything, trailing: String? = nil,
+         @ViewBuilder row: @escaping (SettingsCatalog.Row) -> Content) {
+        self.group = group
+        self.shown = shown
+        self.trailing = trailing
+        self.row = row
+    }
+
+    var body: some View {
+        SettingsGroup(title: group.title, footnote: group.footnote, trailing: trailing) {
+            ForEach(group.rows(shown)) { row($0) }
+        }
+    }
+}
+
+extension SettingsRow {
+    /// A described row. `hint` is one this Mac fills in (the agent's own default model).
+    init(_ row: SettingsCatalog.Row, hint: String? = nil, @ViewBuilder control: () -> Control) {
+        self.init(title: row.title, subtitle: hint ?? row.hint, control: control)
+    }
+}
+
+extension SettingsSwitch {
+    init(_ row: SettingsCatalog.Row, isOn: Binding<Bool>) { self.init(label: row.label, isOn: isOn) }
+}
+
+/// A row its page has no control for: a described row nobody drew.
+struct SettingsUndrawnRow: View {
+    let row: SettingsCatalog.Row
+
+    var body: some View {
+        let _ = assertionFailure("\(row.group.page.title) doesn't draw \(row)")
+        EmptyView()
+    }
+}
+
+extension AppSettings {
+    /// Which described rows this Mac's switches show.
+    var catalogShown: SettingsCatalog.Shown {
+        SettingsCatalog.Shown(designTool: designToolEnabled, computerUse: computerUseEnabled, nativeSubagents: piNativeSubagents)
     }
 }
 

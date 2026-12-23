@@ -42,15 +42,15 @@ extension FixtureCatalog {
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-mcp", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings),
             // Tools' foot (SplitTools): how the agent uses the servers, and Shepherd's tools for every harness.
-            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.configuredHosts(), routes: [.settings(.tools)], tab: .settings,
+            FixtureScreen(name: "settings-tools-shepherd", hosts: FixtureData.inFleet(FixtureData.configuredHosts()), routes: [.settings(.tools)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // A host that predates `harnesses.v1` keeps pi's extensions and switches on Tools and Agents.
             FixtureScreen(name: "settings-tools-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
                           routes: [.settings(.tools)], tab: .settings, prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-agents-older-host", hosts: FixtureData.configuredHosts(without: [RemoteProtocol.harnessesCapability]),
                           routes: [.settings(.agents)], tab: .settings),
-            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, Context and tools, Subagents.
-            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
+            // Pi's own (SplitPhonePi), scrolled to its foot: Slash commands, the addendum, Context and tools, Subagents.
+            FixtureScreen(name: "settings-pi-engine", hosts: FixtureData.inFleet(FixtureData.configuredHosts()), routes: [.settings(.pi)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             // "subagent" (SplitPhoneSearch): Pi's switches, Agents' Profiles (not on Kestrel yet), a space's profiles.
             FixtureScreen(name: "settings-search-subagent", hosts: FixtureData.configuredHosts(), routes: [.settings(.root)], tab: .settings,

@@ -36,12 +36,12 @@ extension FixtureCatalog {
                           setup: { FixtureData.pairing(code: "482913", failure: "That code isn't right. 4 tries left.") }),
             FixtureScreen(name: "addhost-none", routes: [.settings(.fleet), .settings(.host(nil))], tab: .settings,
                           setup: { FixtureData.pairing(found: [], code: "") }),
-            // Each host's own settings (hostSettings.v1).
-            FixtureScreen(name: "settings-models", routes: [.settings(.models)], tab: .settings),
-            FixtureScreen(name: "settings-agents", routes: [.settings(.agents)], tab: .settings),
-            FixtureScreen(name: "settings-worktrees", routes: [.settings(.worktrees)], tab: .settings),
-            // Its lower half: Deleting, with Close threads when their pull request merges.
-            FixtureScreen(name: "settings-worktrees-lower", routes: [.settings(.worktrees)], tab: .settings,
+            // Each host's own settings (hostSettings.v1), on Macs of one fleet: the page says which Mac it changes.
+            FixtureScreen(name: "settings-models", hosts: FixtureData.inFleet(), routes: [.settings(.models)], tab: .settings),
+            FixtureScreen(name: "settings-agents", hosts: FixtureData.inFleet(), routes: [.settings(.agents)], tab: .settings),
+            FixtureScreen(name: "settings-worktrees", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings),
+            // Its lower half: When work is done and Deleting a worktree agent.
+            FixtureScreen(name: "settings-worktrees-lower", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings,
                           prepare: { _ in await TriggerFlowCheck.scrollDown(holding: nil) }),
             FixtureScreen(name: "settings-tools", routes: [.settings(.tools)], tab: .settings),
             // Root instructions, the fleet's (instructions.v1): one copy, no host to pick.
@@ -102,7 +102,7 @@ extension FixtureCatalog {
                               await HomeFeed.of(app.hosts).refresh()
                               let selection = app.navigator.settingsSelection
                               selection.searchQuery = "model"
-                              selection.select(.models, row: "Image reading model")
+                              selection.select(.models, row: "Model")
                           },
                           verify: { app in
                               let aliases: [(String, SettingsPage, String)] = [
@@ -119,7 +119,7 @@ extension FixtureCatalog {
                               let hits = SettingsSearch.hits(for: "model", showsHooks: true)
                               let selection = app.navigator.settingsSelection
                               let selected = hits.flatMap { page, rows in rows.filter { selection.isSelected(page, row: $0) } }
-                              FixtureCheck.report(selected == ["Image reading model"]
+                              FixtureCheck.report(selected == ["Model"]
                                   ? "FIXTURE CHECK ok: settings search selects one matching Models row"
                                   : "FIXTURE CHECK FAILED: settings search selected \(selected)")
                           }),
@@ -178,6 +178,15 @@ extension FixtureData {
                 host.online = true
                 host.refusesToken = true
             }
+            return host
+        }
+    }
+
+    /// The given hosts (the usual ones by default) as Macs of one fleet, so what a fleet keeps the same changes every Mac.
+    static func inFleet(_ hosts: [FixtureHostData] = hosts()) -> [FixtureHostData] {
+        hosts.map { host in
+            var host = host
+            if host.online { host.fleet = FleetFixtureData.snapshot() }
             return host
         }
     }

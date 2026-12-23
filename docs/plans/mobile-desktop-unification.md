@@ -67,7 +67,7 @@ December 22, 2026.
 | A hook can be approved from a notification without its command showing | Also on `nightly`. |
 | A question asked while the Mac is in use never reaches the phone | `PushNotifications.send` returns early, and the question already counts as pushed. |
 | A visible way to the side pane's tabs on the phone | The ••• menu has them all; a button may be enough instead of the drawer. |
-| One description of each settings page | Not started. |
+| One description of the rest of Settings | `SettingsCatalog` holds the pages, their order and groups, search, and the rows of Models, Agents, Tools, Git and Pi's own. Hooks, Instructions, Skills, MCP, Experiments, Fleet, Notifications and accounts still write theirs twice. |
 | The away bar at the largest text size, and its 9 pt shift on each try | Cosmetic. |
 
 ## How views are shared

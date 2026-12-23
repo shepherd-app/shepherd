@@ -21,6 +21,12 @@ extension SettingsStore {
     /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
     var harnessLayout: Bool { settingsHost.map { $0.supports(.harnesses) } ?? showsHarnesses }
 
+    /// The described rows the settings host's pages draw now; every one until its settings are read.
+    var catalogShown: SettingsCatalog.Shown {
+        guard let host = settingsHost, let settings else { return .everything }
+        return SettingsCatalog.Shown(settings, on: host)
+    }
+
     /// The settings host's own entry for a harness, once its settings are read.
     func harness(_ id: String) -> HostSettings.Harness? { settings?.harnesses.first { $0.id == id } }
 
@@ -29,7 +35,8 @@ extension SettingsStore {
 }
 
 /// Settings ▸ Pi (SplitPhonePi): everything that is pi's own. Its switch, the host's providers, keys and custom providers
-/// (Subscription usage ends Subscriptions), its extensions, its / menu, context and tools, and its native subagents.
+/// (Subscription usage ends Subscriptions), its extensions, its / menu, its system prompt addendum, context and tools, and its
+/// native subagents.
 struct PiScreen: View {
     @Environment(MobileHosts.self) private var hosts
     static let extensionsID = "settings.pi.extensions"
@@ -37,16 +44,19 @@ struct PiScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         ScrollViewReader { proxy in
-            SettingsPageScaffold("Pi", store: store) {
+            SettingsPageScaffold(SettingsPage.pi.title, store: store) {
                 HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
-                InstructionsFileSection(store: store, file: .appendSystem)
+                // The Mac's order: the addendum follows Slash commands.
+                if !store.harnessLayout { InstructionsFileSection(store: store, file: .appendSystem) }
                 if store.harnessLayout {
                     ProviderSections(store: store, onPi: true) {
                         // Providers come from extensions, further down this page.
                         withSHAnimation(.scroll) { proxy.scrollTo(Self.extensionsID, anchor: .top) }
                     }
                     PiExtensionSections(store: store).id(Self.extensionsID)
-                    PiEngineSections(store: store)
+                    SlashCommandsLinkSection(store: store)
+                    InstructionsFileSection(store: store, file: .appendSystem)
+                    HostSettingsSections(store: store, groups: [.context, .subagents])
                 } else if store.showsHarnesses {
                     // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
                     ProviderSections(store: store)

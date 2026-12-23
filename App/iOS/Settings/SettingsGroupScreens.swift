@@ -13,9 +13,9 @@ struct ModelsScreen: View {
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        SettingsPageScaffold("Models", store: store) {
+        SettingsPageScaffold(SettingsPage.models.title, store: store) {
             if !store.showsHarnesses { ProviderSections(store: store) }
-            ModelDefaultsSections(store: store)
+            HostSettingsSections(store: store, groups: SettingsCatalog.groups(on: .models))
         }
     }
 }
@@ -27,8 +27,8 @@ struct AgentsScreen: View {
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        SettingsPageScaffold("Agents", store: store) {
-            if store.harnessLayout { SharedAgentSections(store: store) } else { AgentSettingsSections(store: store) }
+        SettingsPageScaffold(SettingsPage.agents.title, store: store) {
+            HostSettingsSections(store: store, groups: store.harnessLayout ? SettingsCatalog.groups(on: .agents) : SettingsCatalog.olderHostGroups(on: .agents))
         }
     }
 }
@@ -40,9 +40,16 @@ struct ToolsScreen: View {
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        SettingsPageScaffold("Tools", store: store) {
+        SettingsPageScaffold(SettingsPage.tools.title, store: store) {
             MCPSections(store: store)
-            if store.harnessLayout { ShepherdToolSections(store: store) } else { ExtensionSections(store: store) }
+            if store.harnessLayout {
+                HostSettingsSections(store: store, groups: SettingsCatalog.groups(on: .tools))
+            } else {
+                HostSettingsSections(store: store, groups: SettingsCatalog.olderHostGroups(on: .tools).filter { $0 != .slashCommands })
+                PiExtensionSections(store: store)
+                SlashCommandsLinkSection(store: store)
+                InstalledExtensionSections(store: store)
+            }
         }
     }
 }
@@ -60,7 +67,7 @@ struct SubagentProfilesRow: View {
             let profiles = config.profiles[host.id]
             let gap = HarnessSupport.note(.subagentProfiles, among: store.settings?.harnesses ?? [])
             Button { navigator.open(.settings(.subagents)) } label: {
-                SettingsNavRow("Profiles", note: profiles.map { $0.map(\.name).joined(separator: ", ") },
+                SettingsNavRow(SettingsCatalog.Row.profiles.title, note: profiles.map { $0.map(\.name).joined(separator: ", ") },
                                value: gap ?? profiles.map { String($0.count) })
             }
             .buttonStyle(.shRow(radius: 0))
