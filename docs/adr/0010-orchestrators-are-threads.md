@@ -1,6 +1,6 @@
 # Make an Orchestrator an ordinary thread that dispatches ordinary threads
 
-The first Orchestrator was a separate runtime: a lead with no tools of its own, sandboxed engineers, a lock on each shared checkout, and an evidence review before work counted as done. In five days of real use it started 80 assignments and merged one pull request. An ordinary thread told to start subthreads merged six in the same repository that week. Engineers waited 98 hours to run for 24, and the review step rejected 25 reports, most of them wrongly.
+The first Orchestrator was a separate runtime: a lead with no tools of its own, sandboxed engineers, a lock on each shared checkout, and an evidence review before work counted as done. In real use it merged far less than an ordinary thread told to start subthreads. Engineers spent most of their time waiting for a checkout, and the evidence step rejected sound reports.
 
 An Orchestrator is now a thread with a work list (`Agent.orchestrator`). It keeps every tool a thread has, including the browser, and is told to dispatch changes rather than make them. Each piece of work is an ordinary thread on its own branch in its own worktree, so nothing waits for a checkout. Work ends when GitHub says its pull request merged, and a change gets at most two reviews. The host does what a thread forgets: it wakes the Orchestrator when work ends or goes quiet, moves work off a limited provider onto a model the person approved, and closes finished threads whose work is safe elsewhere.
 

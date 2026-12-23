@@ -474,7 +474,8 @@ enum HomeFixtureData {
         host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
         host.state.automations = []
         let now = Date(timeIntervalSince1970: FixtureData.start / 1000), space = FixtureData.shepherdSpace.id
-        let workers = host.state.agents.map(\.id).filter { $0 != FixtureData.extensions }.prefix(2)
+        // The one that asks first: on a real host the thread that needs the person is the one whose agent asked.
+        let workers = host.state.agents.filter { $0.id != FixtureData.extensions }.sorted { $0.status == .blocked && $1.status != .blocked }.map(\.id).prefix(2)
         var lead = OrchestratorLead()
         for (index, thread) in workers.enumerated() {
             guard let id = try? lead.add(.init(title: "Piece \(index + 1)", brief: "Do it", spaceID: space), at: now) else { continue }
