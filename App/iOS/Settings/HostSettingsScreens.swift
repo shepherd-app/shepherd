@@ -413,7 +413,7 @@ struct HostSettingsBody<Content: View>: View {
                 case .loaded(let settings):
                     if store.hosts.count > 1,
                        let line = SettingsCatalog.reachLine(groups, shown: SettingsCatalog.Shown(settings, on: host), host: host.name,
-                                                            inFleet: host.serves(RemoteProtocol.fleetViewCapability)) {
+                                                            sharing: store.fleet.sharing[host.id]) {
                         SettingsLead(line)
                     }
                     content(settings, host)
@@ -432,6 +432,15 @@ struct HostSettingsBody<Content: View>: View {
             }
         }
         .shAnimation(.content, value: host.map { store.hostSettings.state(of: $0) })
+        .task(id: SharingRead(host: host?.id, refreshes: store.refreshes)) {
+            if !groups.isEmpty, store.hosts.count > 1, let host { await store.fleet.readSharing(host) }
+        }
+    }
+
+    /// Whether the host shares its settings is read again with the page.
+    private struct SharingRead: Equatable {
+        var host: UUID?
+        var refreshes: Int
     }
 }
 

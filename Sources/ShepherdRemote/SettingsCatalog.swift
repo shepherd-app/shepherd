@@ -388,19 +388,21 @@ public enum SettingsCatalog {
     // MARK: Which Mac
 
     /// A client's line over a host's rows, while it is paired with several Macs: which one they change, and which rows change
-    /// every Mac. Profiles and Worktree storage are left to their pages. `inFleet` is whether the host shares settings with other Macs.
-    public static func reachLine(_ groups: [Group], shown: Shown = .everything, host: String, inFleet: Bool) -> String? {
+    /// every Mac of its fleet. Profiles and Worktree storage are left to their pages. `sharing` is whether the host is in a fleet
+    /// with another Mac (`ClientFleet.sharing`); nil while it hasn't said, when the line claims only that Mac.
+    public static func reachLine(_ groups: [Group], shown: Shown = .everything, host: String, sharing: Bool?) -> String? {
         let rows = groups.flatMap { $0.rows(shown) }.filter { $0.setting != nil }
-        let every = rows.filter { inFleet && $0.reach == .everyMac }
-        let one = rows.filter { !every.contains($0) }
+        if rows.isEmpty { return nil }
+        let every = rows.filter { $0.reach == .everyMac }
+        let one = rows.filter { $0.reach != .everyMac }
+        if every.isEmpty || sharing == false { return "The settings below change \(host) only." }
+        if sharing == nil { return "The settings below change \(host)." }
+        if one.isEmpty { return "The settings below change every Mac in \(host)’s fleet." }
         func named(_ rows: [Row]) -> String {
             rows.map(\.title).formatted(.list(type: .and)) + (rows.count == 1 ? " changes" : " change")
         }
-        if rows.isEmpty { return nil }
-        if every.isEmpty { return "The settings below change \(host) only." }
-        if one.isEmpty { return "The settings below change every Mac." }
         return every.count <= one.count
-            ? "The settings below change \(host). \(named(every)) every Mac."
-            : "The settings below change every Mac. \(named(one)) \(host) only."
+            ? "The settings below change \(host). \(named(every)) every Mac in its fleet."
+            : "The settings below change every Mac in \(host)’s fleet. \(named(one)) \(host) only."
     }
 }

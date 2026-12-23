@@ -133,22 +133,23 @@ struct SettingsCatalogTests {
     }
 
     @Test(arguments: [
-        ([.newThreads, .smallJobs], "The settings below change every Mac."),
-        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio. Send queued messages changes every Mac."),
+        ([.newThreads, .smallJobs], "The settings below change every Mac in Studio’s fleet."),
+        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio. Send queued messages changes every Mac in its fleet."),
         ([.configuration, .shepherdTools], "The settings below change Studio only."),
-        ([.storage, .newWorktrees, .workDone, .deleting], "The settings below change every Mac."),
-        ([.context, .subagents], "The settings below change Studio. Compact at changes every Mac."),
+        ([.storage, .newWorktrees, .workDone, .deleting], "The settings below change every Mac in Studio’s fleet."),
+        ([.context, .subagents], "The settings below change Studio. Compact at changes every Mac in its fleet."),
         ([.slashCommands], "The settings below change Studio only."),
     ] as [([SettingsCatalog.Group], String)])
     func aPageSaysWhichMacItChanges(groups: [SettingsCatalog.Group], line: String) {
-        #expect(SettingsCatalog.reachLine(groups, host: "Studio", inFleet: true) == line)
-        #expect(SettingsCatalog.reachLine(groups, host: "Studio", inFleet: false) == "The settings below change Studio only.",
+        #expect(SettingsCatalog.reachLine(groups, host: "Studio", sharing: true) == line)
+        #expect(SettingsCatalog.reachLine(groups, host: "Studio", sharing: false) == "The settings below change Studio only.",
                 "a Mac that shares nothing changes itself")
+        #expect(SettingsCatalog.reachLine(groups, host: "Studio", sharing: nil)?.contains("fleet") == false, "nothing is claimed before it says")
     }
 
     @Test func nothingIsSaidWhereNothingChanges() {
-        #expect(SettingsCatalog.reachLine([], host: "Studio", inFleet: true) == nil)
-        #expect(SettingsCatalog.reachLine([.storage], host: "Studio", inFleet: true) == nil)
+        #expect(SettingsCatalog.reachLine([], host: "Studio", sharing: true) == nil)
+        #expect(SettingsCatalog.reachLine([.storage], host: "Studio", sharing: true) == nil)
     }
 
     // MARK: Search
