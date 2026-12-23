@@ -297,12 +297,12 @@ struct MuseToolsTests {
     }
 
     @Test func registrationPrecedesOpeningAndChildrenStayIsolated() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
+        // Its folder is left locked, which only the fixture unlocks to delete.
+        let fixture = MuseAdapterTests.Fixture(), root = fixture.directory
         var env = ["SHEPHERD_MUSE_HOME": root.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse", "SHEPHERD_MUSE_SESSION": "fixture",
                    "SHEPHERD_MUSE_MODEL": "fixture", KestrelLaunch.hostToolsKey: "1"]
         var sent = [MuseFrame]()
-        let bridge = try MuseBridge(configuration: MuseConfiguration(environment: env), host: { _ in }, server: { sent.append($0) })
+        let bridge = try MuseBridge(configuration: MuseConfiguration(environment: env, cwd: "/fixture"), host: { _ in }, server: { sent.append($0) })
         try bridge.initialize()
         let params = try #require(sent.first?["params"] as? MuseFrame)
         #expect((params["clientInfo"] as? MuseFrame)?["name"] as? String == "shepherd")
