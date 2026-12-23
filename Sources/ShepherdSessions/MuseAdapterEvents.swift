@@ -158,7 +158,9 @@ extension MuseBridge {
             let failed = item["status"] as? String != "completed"
             let shown = item["visibleOutput"] as? String ?? item["streamed"] as? String
             let shell = MuseShellOutput.tools.contains(tool) ? shown.flatMap(MuseShellOutput.text) : nil
-            let result = shell ?? [shown, item["failureReason"] as? String].compactMap { $0?.isEmpty == false ? $0 : nil }
+            let answered = item["tool"] as? String == "request_user_input"
+                ? shown.flatMap { MuseQuestionOutput.text($0, args: item["args"] as? String) } : nil
+            let result = shell ?? [answered ?? shown, item["failureReason"] as? String].compactMap { $0?.isEmpty == false ? $0 : nil }
                 .joined(separator: "\n")
             let content = [["type": "text", "text": result]]
             try host(["type": "tool_execution_end", "toolName": tool, "toolCallId": id,
