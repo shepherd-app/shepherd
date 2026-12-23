@@ -39,7 +39,8 @@ public struct AntigravityPresentation: Equatable, Sendable {
         switch harness?.installed {
         case true?: return installed(harness?.note ?? "")
         case false?: return harness?.note ?? ""
-        case nil: return "Checking Antigravity…"
+        // Nothing known yet, for the moment it takes to hear.
+        case nil: return ""
         }
     }
 

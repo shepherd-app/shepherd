@@ -43,7 +43,7 @@ struct AntigravityPresentationTests {
     }
 
     @Test func theSwitchRowStandsInUntilTheAccountIsRead() {
-        #expect(AntigravityPresentation(account: nil, harness: harness(installed: nil, note: "Checking")).status == "Checking Antigravity…")
+        #expect(AntigravityPresentation(account: nil, harness: harness(installed: nil, note: "Checking")).status == "")
         #expect(AntigravityPresentation(account: nil, harness: harness(installed: true)).status == "1.6.2 installed on this Mac")
         let old = AntigravityPresentation(account: nil, harness: harness(installed: false, note: "1.4.8, needs 1.6.1"))
         #expect(old.status == "1.4.8, needs 1.6.1" && !old.offersSwitch && old.signIn == nil && !old.isMissing)

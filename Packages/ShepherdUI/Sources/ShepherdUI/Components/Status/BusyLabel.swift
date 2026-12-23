@@ -23,17 +23,22 @@ public struct SHBusyLabel: View {
 
 extension View {
     /// Words that say a page is waiting: shown only once the wait is long enough to notice, so a quick answer never flashes them.
-    public func shOnLongWait() -> some View { modifier(LongWait()) }
+    public func shOnLongWait(_ waiting: Bool = true) -> some View { modifier(LongWait(waiting: waiting)) }
 }
 
 private struct LongWait: ViewModifier {
+    let waiting: Bool
     @State private var noticed = false
+
+    private var shown: Bool { !waiting || noticed }
 
     func body(content: Content) -> some View {
         content
-            .opacity(noticed ? 1 : 0)
-            .accessibilityHidden(!noticed)
-            .task {
+            .opacity(shown ? 1 : 0)
+            .accessibilityHidden(!shown)
+            .task(id: waiting) {
+                noticed = false
+                guard waiting else { return }
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled { noticed = true }
             }

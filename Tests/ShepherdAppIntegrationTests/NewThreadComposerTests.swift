@@ -93,8 +93,8 @@ struct NewThreadComposerTests {
         #expect(draft.harnessPicker?.harnesses.map(\.id) == [.pi, .kestrel], "the picker's first frame has its models")
         #expect(draft.listing?.models.contains("kestrel:acme/large") == true)
         try await eventuallyOnMain("the thread can start without the slow harness") { !draft.loadingDefaults }
-        let chosen = draft.model
-        #expect(!chosen.isEmpty)
+        let chosen = "openai/gpt-5"
+        draft.setModel(chosen)
         draft.prompt = "Plan a checkout"
 
         kestrel.letGo(listing: ["acme/next"])

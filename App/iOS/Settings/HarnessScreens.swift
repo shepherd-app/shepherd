@@ -97,7 +97,7 @@ struct HarnessAccountScreen: View {
                     HarnessAccountSections(store: store, engine: engine, target: target).id(target.id)
                     if let footnote = HarnessSupport.gapSentence(harness: entry) { SettingsFootnote(footnote) }
                 } else if engine == .codex, let entry {
-                    SettingsFootnote(CodexAccount.unavailable(note: entry.note, host: target.name))
+                    SettingsFootnote(CodexAccount.unavailable(note: entry.note, host: target.name)).shOnLongWait(entry.note == "Checking")
                     if entry.note != CodexAccount.notInstalled {
                         Button("Check again") { Task { await store.refresh() } }.buttonStyle(.shTouchPill)
                     }

@@ -513,6 +513,8 @@ struct ProviderSections: View {
                 if !editable {
                     SettingsFootnote(HostInventoryPresentation.providersGuidance(host: host.name))
                 }
+            } else {
+                SettingsFootnote("Reading the sign-ins on \(host.name)…").shOnLongWait()
             }
         }
     }

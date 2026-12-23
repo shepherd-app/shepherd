@@ -410,6 +410,7 @@ final class RemoteHostStore {
     @ObservationIgnored var onDropError: ((String) -> Void)?
     /// A host connected (again): what waits on it can go now (Settings ▸ Instructions' sync).
     @ObservationIgnored var onHostConnected: ((UUID) -> Void)?
+    @ObservationIgnored var onHarnessAccountsChanged: ((UUID) -> Void)?
     @ObservationIgnored var onHostRemoved: ((UUID) -> Void)?
     /// A Mac of the fleet refused this app's token (`Connection.tokenRefused`): `FleetConnections` gets the app a new one.
     @ObservationIgnored var onFleetTokenRefused: (() -> Void)?
@@ -763,7 +764,10 @@ final class RemoteHostStore {
         }
         client.onSettingsChanged = { [weak self, weak connection] page in
             guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
-            if page == .harnessAccounts { self?.readModels(connection) }
+            if page == .harnessAccounts {
+                self?.readModels(connection)
+                self?.onHarnessAccountsChanged?(connection.id)
+            }
             // Account notifications only invalidate the visible page; it reads from its own host.
             if connection.isLocalHost || page == .harnessAccounts { self?.onLocalSettingsChanged?(page) }
         }
