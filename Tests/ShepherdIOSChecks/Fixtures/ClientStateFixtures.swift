@@ -592,7 +592,9 @@ enum ClientStateChecks {
                 case .laptop, .laptopOnAnother:
                     switch tool {
                     case .sideChat: sheet
-                    case .terminal: nav.sidePane.arrangedTerminal && nav.padPath.isEmpty && !nav.sidePane.isOpen && nav.presented == nil
+                    case .terminal, .changes:
+                        nav.sidePane.arrangedTab == (tool == .terminal ? .terminal : .changes)
+                            && nav.padPath.isEmpty && !nav.sidePane.isOpen && nav.presented == nil
                     default: pushed
                     }
                 }
@@ -603,40 +605,107 @@ enum ClientStateChecks {
         let terminal = posed(.laptop, on: a)
         terminal.open(.paneScreen(.changes, thread: a))
         terminal.open(.paneScreen(.terminal, thread: a))
-        check(terminal.padPath.isEmpty && terminal.sidePane.arrangedTerminal, "laptop: Terminal returns to the arrangement's own")
+        check(terminal.padPath.isEmpty && terminal.sidePane.arrangedTab == .terminal, "laptop: Terminal returns to the arrangement's own")
         let folded = posed(.flat, on: a)
         folded.open(.paneScreen(.terminal, thread: a))
         folded.poseLaptop(true)
-        check(folded.sidePane.arrangedTerminal, "folding with the pane on Terminal keeps the terminal")
+        check(folded.sidePane.arrangedTab == .terminal, "folding with the pane on Terminal keeps the terminal")
+        let comparing = posed(.flat, on: a)
+        comparing.open(.paneScreen(.changes, thread: a))
+        comparing.poseLaptop(true)
+        check(comparing.sidePane.arrangedTab == .changes, "folding with the pane on Changes keeps the changes")
         let reading = posed(.flat, on: a)
-        reading.open(.paneScreen(.changes, thread: a))
+        reading.open(.paneScreen(.files, thread: a))
         reading.poseLaptop(true)
-        check(!reading.sidePane.arrangedTerminal, "folding with the pane elsewhere shows the transcript")
+        check(reading.sidePane.arrangedTab == .transcript, "folding with the pane elsewhere shows the transcript")
         folded.poseLaptop(false)
         folded.sidePane.arranged = nil
         folded.sidePane.isOpen = false
         folded.poseLaptop(true)
-        check(!folded.sidePane.arrangedTerminal && folded.sidePane.arranged == a,
+        check(folded.sidePane.arrangedTab == .transcript && folded.sidePane.arranged == a,
               "folding again with the pane closed shows the transcript")
         let b = FixtureData.ref(FixtureData.deletion)
         let chose = posed(.flat, on: a)
         chose.open(.paneScreen(.terminal, thread: a))
         chose.poseLaptop(true)
-        chose.sidePane.arrangedTerminal = false
+        chose.sidePane.arrangedTab = .transcript
         chose.open(.thread(b))
         chose.arrangeLaptop()
-        check(!chose.sidePane.arrangedTerminal && chose.sidePane.arranged == b, "laptop: another thread keeps the Transcript chosen")
+        check(chose.sidePane.arrangedTab == .transcript && chose.sidePane.arranged == b, "laptop: another thread keeps the Transcript chosen")
         let shut = posed(.laptop, on: a)
-        let changes = MobileRoute.paneScreen(.changes, thread: a)
-        shut.open(changes)
+        let files = MobileRoute.paneScreen(.files, thread: a)
+        shut.open(files)
         shut.adopt(.phone)
-        check(shut.homePath == [.thread(a), changes], "laptop: closing keeps the pushed screen")
+        check(shut.homePath == [.thread(a), files], "laptop: closing keeps the pushed screen")
         shut.adopt(.pad)
-        check(shut.padPath == [changes] && !shut.sidePane.isOpen, "laptop: opening again keeps it over the arrangement")
+        check(shut.padPath == [files] && !shut.sidePane.isOpen, "laptop: opening again keeps it over the arrangement")
         shut.sidePane.arranged = nil
-        check(shut.padPath.isEmpty && shut.sidePane.isOpen && shut.sidePane.tab == .changes,
+        check(shut.padPath.isEmpty && shut.sidePane.isOpen && shut.sidePane.tab == .files,
               "the arrangement's end moves the pushed screen into the pane")
+        changesAboveTheFold(a, b)
         bookTurns(a, b)
+    }
+
+    /// Changes in the laptop pose's switch (DuoLaptopChanges): its list, a file's diff over it, and the outer display.
+    private static func changesAboveTheFold(_ a: AgentRef, _ b: AgentRef) {
+        let diff = MobileRoute.review(.diff(a, path: "file.swift"))
+        let nav = posed(.laptop, on: a)
+        nav.open(diff)
+        check(nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == "file.swift" && nav.padPath.isEmpty,
+              "laptop: a file's diff opens above the fold")
+        nav.arrangedBack()
+        check(nav.sidePane.arranged == a && nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == nil,
+              "laptop: Back from a diff returns to the list")
+        ReviewHooks.open(thread: a, file: "file.swift", navigator: nav)
+        check(nav.showsArrangedChanges(a) && nav.sidePane.arrangedDiff == "file.swift" && nav.padPath.isEmpty,
+              "laptop: a changes card's file opens its diff over the list")
+        nav.open(.thread(b))
+        nav.arrangeLaptop()
+        check(nav.sidePane.arrangedTab == .changes && nav.sidePane.arrangedDiff == nil,
+              "laptop: another thread shows its own list")
+        nav.queuedReview = b
+        nav.sidePane.arrangedTab = .transcript
+        check(nav.queuedReview == nil, "laptop: leaving Changes in the switch leaves the review queue")
+        nav.open(.paneScreen(.changes, thread: b))
+        nav.queuedReview = b
+        nav.arrangedBack()
+        check(nav.queuedReview == nil && nav.sidePane.arranged == nil, "laptop: Back from the list leaves the arrangement and the queue")
+        let beside = posed(.flat, on: a)
+        beside.open(.paneScreen(.changes, thread: a))
+        beside.poseLaptop(true)
+        beside.queuedReview = a
+        beside.arrangedBack()
+        check(beside.queuedReview == a && beside.sidePane.isOpen && beside.sidePane.tab == .changes,
+              "laptop: Back to a pane on Changes keeps the review queue")
+        let shown = posed(.laptop, on: a)
+        shown.open(.paneScreen(.changes, thread: a))
+        shown.queuedReview = a
+        shown.leaveArrangement(showingPane: true)
+        check(shown.queuedReview == a, "laptop: showing the side pane on Changes keeps the review queue")
+
+        let shut = posed(.laptop, on: a)
+        shut.open(.paneScreen(.changes, thread: a))
+        shut.adopt(.phone)
+        check(shut.homePath == [.thread(a)] && shut.sidePane.arranged == a && shut.sidePane.arrangedTab == .changes,
+              "laptop: closing keeps Changes above the composer")
+        shut.open(.paneScreen(.changes, thread: a))
+        check(shut.homePath == [.thread(a)], "laptop: closed, the menu's Changes pushes no second screen of them")
+        let reading = posed(.laptop, on: a)
+        reading.open(diff)
+        reading.adopt(.phone)
+        check(reading.homePath == [.thread(a), diff], "laptop: closing pushes the open diff over the thread")
+        reading.adopt(.pad)
+        check(reading.padPath.isEmpty && reading.sidePane.arrangedDiff == "file.swift", "laptop: opening again puts the diff back above the fold")
+        let covered = posed(.laptop, on: a)
+        let runs = MobileRoute.paneScreen(.subagents, thread: a)
+        covered.open(diff)
+        covered.open(runs)
+        covered.adopt(.phone)
+        check(covered.homePath == [.thread(a), diff, runs] && covered.sidePane.arrangedDiff == nil,
+              "laptop: closing puts the open diff under the tool over the thread")
+        covered.adopt(.pad)
+        check(covered.padPath == [runs] && covered.sidePane.arrangedDiff == "file.swift",
+              "laptop: opening again keeps the tool over the diff above the fold")
     }
 
     /// Laptop, book and laptop again brings back what was above the fold, whichever of `PadShell`'s handlers runs first.
@@ -658,7 +727,19 @@ enum ClientStateChecks {
         for endsFirst in [true, false] {
             for posesFirst in [true, false] {
                 let order = "\(endsFirst ? "ends" : "folds") first, \(posesFirst ? "poses" : "folds") first back"
-                for tool in [PadSidePaneTab.changes, .files, .subagents, .browser] {
+                let changed = posed(.laptop, on: a)
+                changed.open(.review(.diff(a, path: "file.swift")))
+                toBook(changed, endsFirst: endsFirst)
+                toLaptop(changed, posesFirst: posesFirst)
+                check(changed.sidePane.arranged == a && changed.sidePane.arrangedTab == .changes && changed.sidePane.arrangedDiff == "file.swift"
+                      && changed.padPath.isEmpty, "\(order): the diff is above the fold again")
+                let later = posed(.laptop, on: a)
+                toBook(later, endsFirst: endsFirst)
+                later.open(.review(.diff(a, path: "file.swift")))
+                toLaptop(later, posesFirst: posesFirst)
+                check(later.showsArrangedChanges(a) && later.sidePane.arrangedDiff == "file.swift" && later.padPath.isEmpty,
+                      "\(order): a diff opened in the book pose is above the fold")
+                for tool in [PadSidePaneTab.files, .subagents, .browser] {
                     let route = MobileRoute.paneScreen(tool, thread: a)
                     let nav = posed(.laptop, on: a)
                     nav.open(route)
@@ -671,15 +752,15 @@ enum ClientStateChecks {
                 terminal.open(.paneScreen(.terminal, thread: a))
                 toBook(terminal, endsFirst: endsFirst)
                 toLaptop(terminal, posesFirst: posesFirst)
-                check(terminal.sidePane.arranged == a && terminal.sidePane.arrangedTerminal, "\(order): the terminal is above the fold again")
+                check(terminal.sidePane.arranged == a && terminal.sidePane.arrangedTab == .terminal, "\(order): the terminal is above the fold again")
                 let reading = posed(.flat, on: a)
                 reading.open(.paneScreen(.terminal, thread: a))
                 reading.poseLaptop(true)
-                reading.sidePane.arrangedTerminal = false
+                reading.sidePane.arrangedTab = .transcript
                 toBook(reading, endsFirst: endsFirst)
                 toLaptop(reading, posesFirst: posesFirst)
-                check(reading.sidePane.arranged == a && !reading.sidePane.arrangedTerminal, "\(order): the transcript chosen stays")
-                // Changes pushed over the arrangement, or in the pane it was folded with.
+                check(reading.sidePane.arranged == a && reading.sidePane.arrangedTab == .transcript, "\(order): the transcript chosen stays")
+                // Changes chosen in the switch, or carried from the pane it was folded with.
                 for start in [Pose.laptop, .flat] {
                     let switched = posed(start, on: a)
                     switched.open(.paneScreen(.changes, thread: a))
@@ -687,13 +768,13 @@ enum ClientStateChecks {
                     toBook(switched, endsFirst: endsFirst)
                     switched.open(.paneScreen(.terminal, thread: a))
                     toLaptop(switched, posesFirst: posesFirst)
-                    check(switched.sidePane.arranged == a && switched.sidePane.arrangedTerminal && switched.padPath.isEmpty,
+                    check(switched.sidePane.arranged == a && switched.sidePane.arrangedTab == .terminal && switched.padPath.isEmpty,
                           "\(order), from \(start.rawValue): a Terminal opened in the book pose is above the fold")
                 }
             }
         }
         let closed = posed(.laptop, on: a)
-        closed.open(.paneScreen(.changes, thread: a))
+        closed.open(.paneScreen(.files, thread: a))
         toBook(closed, endsFirst: true)
         closed.sidePane.isOpen = false
         toLaptop(closed, posesFirst: true)
@@ -704,13 +785,13 @@ enum ClientStateChecks {
         other.open(.thread(b))
         other.open(.thread(a))
         toLaptop(other, posesFirst: true)
-        check(!other.sidePane.arrangedTerminal, "another thread chosen in the book pose forgets the arrangement")
+        check(other.sidePane.arrangedTab != .terminal, "another thread chosen in the book pose forgets the arrangement")
         let flat = posed(.laptop, on: a)
         flat.open(.paneScreen(.terminal, thread: a))
         toBook(flat, endsFirst: true)
         flat.forgetBookReturn()
         toLaptop(flat, posesFirst: true)
-        check(!flat.sidePane.arrangedTerminal, "laid flat, the next fold reads the pane")
+        check(flat.sidePane.arrangedTab != .terminal, "laid flat, the next fold reads the pane")
     }
 
     private static func posed(_ pose: Pose, on thread: AgentRef) -> MobileNavigator {

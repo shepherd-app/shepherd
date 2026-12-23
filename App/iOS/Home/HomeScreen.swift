@@ -6,7 +6,7 @@ import ShepherdRemote
 /// (MobileAgents, DuoClosedHome), no card. Hosts that are not connected come first with Retry, then `SidebarContent`: Issues & PRs and
 /// the Review queue, Needs you with its answers, Working, Done, Pinned, the tabs' own lists, and Recents with the spaces, and the
 /// footer's Fleet line and Settings under the list. Designs, Projects and Automations are tabs beside it (`PhoneShell`). A row's long
-/// press is the Mac's row menu (`ThreadRowMenu`).
+/// press is the Mac's row menu (`ThreadRowMenu`), and a swipe offers its Pin, Mute and Delete (`ThreadRowSwipes`).
 struct HomeScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -28,6 +28,7 @@ struct HomeScreen: View {
                 .padding(.bottom, SHSidebarMetrics.touchListFade)
             }
         }
+        .swipeActionsContainer()
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarFooterBar()

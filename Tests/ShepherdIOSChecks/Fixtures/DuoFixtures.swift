@@ -9,7 +9,8 @@ import UIKit
 
 // iPhone Duo's side pane and laptop pose (DuoOpenSidePane, DuoSidePaneTabs, DuoClosedThreadMenu, DuoLaptop, DuoLaptopOpen). Run them
 // posed (`run-simulator.sh -f`): `duo-subagents` and `duo-terminal` open (the pane's tabs), `duo-unfold` closed (it unfolds itself),
-// `duo-laptop` book held in landscape (the inner display upright, the fold across: the laptop pose).
+// `duo-laptop`, `duo-laptop-changes` and `duo-laptop-diff` book held in landscape (the inner display upright, the fold across: the
+// laptop pose).
 extension FixtureCatalog {
     static var duo: [FixtureScreen] {
         let review = FixtureData.ref(FixtureData.preview)
@@ -31,6 +32,10 @@ extension FixtureCatalog {
             // for the fold and hides again after it. Folded once more, shut and reopened, the sidebar stays out.
             FixtureScreen(name: "duo-book-sidebar", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
                           prepare: { app in await DuoFixtures.bookSidebar(app) }),
+            // Held like a book (`-f book`), ⌘K shows the results alone (DuoBookSearch): no preview is built. Laid flat the
+            // preview is back, and held like a book again it goes, which is what the shot shows.
+            FixtureScreen(name: "duo-book-palette", hosts: ResizeFixtures.acme(SearchFixtures.hosts()), routes: [.thread(review)],
+                          prepare: { app in await DuoFixtures.bookPalette(app, thread: review) }),
             // Closed on Subagents, then unfolded: the pushed screen becomes the open pane's tab beside the thread.
             FixtureScreen(name: "duo-unfold", hosts: SubagentFixtures.hosts(), routes: [.thread(live), .subagents(.list(live))],
                           prepare: { app in await DuoFixtures.unfold(app, thread: live) }),
@@ -42,9 +47,15 @@ extension FixtureCatalog {
                           prepare: { app in await DuoFixtures.laptop(app, thread: review, flatten: false) }),
             FixtureScreen(name: "duo-laptop-open", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
                           prepare: { app in await DuoFixtures.laptop(app, thread: review, flatten: true) }),
-            // Laptop pose (`-f book -r landscape`) with Changes open over the terminal, then turned to hold it like a book: the split
-            // view is back. Turned again, the thread is arranged again, its draft, Terminal and Changes kept.
-            FixtureScreen(name: "duo-laptop-book", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
+            // Laptop pose (`-f book -r landscape`) with Changes chosen in the switch (DuoLaptopChanges), and with a file open there,
+            // one of its lines tapped (DuoLaptopChangesDiff).
+            FixtureScreen(name: "duo-laptop-changes", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
+                          prepare: { app in await DuoFixtures.laptopChanges(app, thread: review, openFile: false) }),
+            FixtureScreen(name: "duo-laptop-diff", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
+                          prepare: { app in await DuoFixtures.laptopChanges(app, thread: review, openFile: true) }),
+            // Laptop pose (`-f book -r landscape`) with Files open over the terminal, then turned to hold it like a book: the split
+            // view is back. Turned again, the thread is arranged again, its draft, Terminal and Files kept.
+            FixtureScreen(name: "duo-laptop-book", hosts: DuoFixtures.reviewHostsWithFiles(), routes: [.thread(review)],
                           prepare: { app in await DuoFixtures.laptopToBook(app, thread: review) }),
             // Laptop pose (`-f book -r landscape`) with a long question, then its field focused: the card scrolls inside the
             // lower half and Answer stays under it. The keyboard then takes that half, and the whole card, its field and Answer are
@@ -191,13 +202,42 @@ enum DuoFixtures {
         FixtureCheck.report("FIXTURE CHECK \(navigator.padColumns == .all ? "ok" : "FAILED"): shut while folded and reopened, the sidebar stays")
     }
 
+    static func bookPalette(_ app: MobileApp, thread: AgentRef) async {
+        let navigator = app.navigator
+        try? await Task.sleep(for: .seconds(2))
+        let book = navigator.hingeClosed == false && navigator.padFolded
+        SHRenderProbe.start()
+        defer { SHRenderProbe.stop() }
+        if navigator.layout == .pad {
+            navigator.present(.search(.palette(query: "review")))
+        } else {
+            navigator.open(.search(.search(query: "review")))
+        }
+        try? await Task.sleep(for: .seconds(3))
+        guard book else {
+            return FixtureCheck.report("FIXTURE CHECK ok: not an iPhone Duo held like a book")
+        }
+        let alone = SHRenderProbe.count("palette.preview") == 0
+        FixtureCheck.report("FIXTURE CHECK \(alone ? "ok" : "FAILED"): held like a book, the palette shows the results alone")
+        print("FIXTURE POSE open")
+        fflush(stdout)
+        await FixtureCheck.wait("the flat display", seconds: 20) { !navigator.padFolded }
+        try? await Task.sleep(for: .seconds(2))
+        let previews = SHRenderProbe.count("palette.preview") > 0
+        FixtureCheck.report("FIXTURE CHECK \(previews ? "ok" : "FAILED"): laid flat, the preview is beside the results")
+        print("FIXTURE POSE book")
+        fflush(stdout)
+        await FixtureCheck.wait("the book pose's fold again", seconds: 20) { navigator.padFolded }
+        try? await Task.sleep(for: .seconds(2))
+    }
+
     static func laptopToBook(_ app: MobileApp, thread: AgentRef) async {
         let navigator = app.navigator
         await FixtureCheck.wait("the laptop arrangement", seconds: 20) { navigator.sidePane.arranged == thread }
         app.threads.store(for: thread).draft = draft
-        let changes = MobileRoute.paneScreen(.changes, thread: thread)
+        let files = MobileRoute.paneScreen(.files, thread: thread)
         navigator.open(.paneScreen(.terminal, thread: thread))
-        navigator.open(changes)
+        navigator.open(files)
         try? await Task.sleep(for: .seconds(1))
         print("FIXTURE POSE book portrait")
         fflush(stdout)
@@ -211,8 +251,29 @@ enum DuoFixtures {
         try? await Task.sleep(for: .seconds(1))
         let kept = app.threads.store(for: thread).draft == draft
         FixtureCheck.report("FIXTURE CHECK \(kept ? "ok" : "FAILED"): turned back, the thread is arranged again with its draft")
-        let same = navigator.padPath == [changes] && navigator.sidePane.arrangedTerminal
-        FixtureCheck.report("FIXTURE CHECK \(same ? "ok" : "FAILED"): with Changes over its terminal again")
+        let same = navigator.padPath == [files] && navigator.sidePane.arrangedTab == .terminal
+        FixtureCheck.report("FIXTURE CHECK \(same ? "ok" : "FAILED"): with Files over its terminal again")
+    }
+
+    static func laptopChanges(_ app: MobileApp, thread: AgentRef, openFile: Bool) async {
+        let navigator = app.navigator
+        await FixtureCheck.wait("the laptop arrangement", seconds: 20) { navigator.sidePane.arranged == thread }
+        navigator.open(.paneScreen(.changes, thread: thread))
+        let store = ReviewStores.shared.store(for: thread)
+        await ReviewFixture.loaded(store)
+        let chosen = navigator.showsArrangedChanges(thread) && navigator.padPath.isEmpty
+        FixtureCheck.report("FIXTURE CHECK \(chosen ? "ok" : "FAILED"): Changes is picked in the switch, nothing pushed")
+        guard openFile else { return }
+        guard let entry = store.entry(matching: ReviewFixture.fleet) else {
+            return FixtureCheck.report("FIXTURE CHECK FAILED: the review has no \(ReviewFixture.fleet)")
+        }
+        navigator.open(.review(.diff(thread, path: entry.path)))
+        await ReviewFixture.until { store.diff(entry.id) != nil }
+        let shown = navigator.sidePane.arrangedDiff == entry.path && navigator.padPath.isEmpty
+        FixtureCheck.report("FIXTURE CHECK \(shown ? "ok" : "FAILED"): the file's diff is above the fold, nothing pushed")
+        if let line = store.diff(entry.id)?.hunks.lazy.flatMap(\.lines).first(where: { $0.kind == .added }) {
+            store.select(fileID: entry.id, lineID: line.id)
+        }
     }
 
     static func laptopQuestion(_ app: MobileApp, thread: AgentRef) async {

@@ -72,6 +72,11 @@ extension FixtureCatalog {
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
             }),
             FixtureScreen(name: "home-empty", hosts: []),
+            // The iPhone's and the closed Duo's thread rows (rows boards): a finished row offers the swipes' actions to VoiceOver,
+            // its Pin pins, and the shot is its Delete's confirmation.
+            FixtureScreen(name: "home-swipes", prepare: { app in await settle(app); await ThreadRowSwipeCheck.run(app) }),
+            // Macs that take neither Mute nor Delete, as while they are offline: a row's swipe has only Pin.
+            FixtureScreen(name: "home-pin-only", hosts: HomeFixtureData.pinOnly(), prepare: settle),
             // iPad: the overview with nothing in its columns and Macs that cannot be reached: one (as the closed screen
             // shows it), then more than a screen holds, which scrolls so New thread stays reachable.
             FixtureScreen(name: "overview-offline-one", hosts: HomeFixtureData.offline(1), prepare: { app in
@@ -520,6 +525,16 @@ enum HomeFixtureData {
         }
     }
 
+    /// The fleet on hosts that can neither mute nor delete a thread.
+    static func pinOnly() -> [FixtureHostData] {
+        let missing = [RemoteProtocol.agentActionsCapability, RemoteProtocol.worktreeActionsCapability, RemoteProtocol.pushMuteCapability]
+        return FixtureData.hosts().map { host in
+            var host = host
+            host.capabilities = host.defaultCapabilities.filter { !missing.contains($0) }
+            return host
+        }
+    }
+
     /// Two hosts with threads and nothing waiting on the user.
     static func quiet() -> [FixtureHostData] {
         let started = Date().timeIntervalSince1970 * 1000
@@ -666,5 +681,44 @@ enum HomeFixtureData {
             check(false, "a run row to activate (labels: \(labels().prefix(40)))")
         }
         app.navigator.open(.thread(FixtureData.ref(FixtureData.preview)))
+    }
+}
+
+/// A thread row's VoiceOver actions are the long-press menu's Pin, Mute and Delete, each once, and run as the menu's do. The
+/// swipes themselves need a touch: UIFlows/RowSwipeFlows.
+@MainActor enum ThreadRowSwipeCheck {
+    static func run(_ app: MobileApp) async {
+        // The iPad's and the open Duo's rows are the sidebar's, which neither swipe nor add these. At an accessibility text size
+        // (run-simulator.sh -t) the finished row starts below the first screen, so the shot is Home as it opens.
+        guard app.navigator.layout != .pad, !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory else { return }
+        func check(_ ok: Bool, _ what: String) { FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)") }
+        SidebarAutomationsCheck.enableAccessibility()
+        let ref = FixtureData.ref(FixtureData.deletion)
+        func row() -> NSObject? {
+            SidebarAutomationsCheck.all.first { $0.accessibilityLabel?.hasPrefix("Fix remote subagent deletion") == true }
+        }
+        func names() -> [String] { row()?.accessibilityCustomActions?.map(\.name) ?? [] }
+        func press(_ name: String) -> Bool {
+            guard let action = row()?.accessibilityCustomActions?.first(where: { $0.name == name }) else { return false }
+            if let handler = action.actionHandler { return handler(action) }
+            guard let target = action.target as? NSObject, target.responds(to: action.selector) else { return false }
+            _ = target.perform(action.selector, with: action)
+            return true
+        }
+        await FixtureCheck.wait("the finished row's actions", seconds: 10) { names().contains("Delete") }
+        for name in ["Pin", "Mute", "Delete"] {
+            check(names().filter { $0 == name }.count == 1, "the row offers \(name) once (\(names()))")
+        }
+        let sidebar = SidebarThreads.of(app.hosts)
+        check(press("Pin"), "Pin can be run")
+        await FixtureCheck.wait("the thread to be pinned", seconds: 5) { sidebar.isPinned(ref) }
+        await FixtureCheck.wait("the pinned row to offer Unpin", seconds: 5) { names().contains("Unpin") }
+        check(press("Unpin"), "Unpin can be run")
+        await FixtureCheck.wait("the thread to be unpinned", seconds: 5) { !sidebar.isPinned(ref) }
+        await FixtureCheck.wait("the unpinned row's actions", seconds: 5) { names().contains("Delete") }
+        check(press("Delete"), "Delete can be run")
+        await FixtureCheck.wait("Delete's confirmation", seconds: 5) { app.navigator.presented?.route == .search(.delete(ref)) }
+        check(app.navigator.presented?.route == .search(.delete(ref)) && app.hosts.host(ref.host)?.agent(ref.agent) != nil,
+              "Delete asks first: the thread is still there")
     }
 }
